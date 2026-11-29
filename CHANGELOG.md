@@ -2,6 +2,29 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.13.0（2026-11-29）
+
+v0.13.0: 沉淀多域运行时增强、PG 分区管理、审计归档与独立 NATS 总线子模块
+
+- **核心运行时与配置**：
+  - 根包新增 `ErrNotProvided` 与可选依赖解析 `ResolveOptional[T]` / `ResolveOptionalNamed[T]`
+  - `config` 支持 YAML AST 级 `${VAR}` / `${VAR:-default}` 环境变量展开（含嵌套切片与映射）
+  - `bootstrap` 新增 `ProfileOptions.DisableEnvOverride`、`Database.{DirectURL,MaxConns,QueryExecMode}` 及 `Deps.LockPool` / `ProfileDeps.LockPool`
+- **服务间安全通信与鉴权**：
+  - `contract.SecureClientOptions` 新增 `AllowInsecureHTTP`（集群内明文 HTTP 显式 opt-in，保留 origin 锁定、禁重定向、`Firewall` 与强制服务 JWT）
+  - `authn` 新增 `ServiceDelegationAuthorizer`、`ServiceDelegationAuthorizerFunc`、`ParseServicePublicKey`、`ParseEd25519PrivateKeyPEM`、`LoadEd25519PrivateKey` 与 `CachingServiceCredentialProvider`
+  - `bootstrap` 新增声明式 `security.service.partition_delegations` 与 `SecurityOptions.ServiceDelegationAuthorizer`
+- **PostgreSQL 事务、RLS 与分区治理**：
+  - `pgtx` 优化 `applyScope` 为单次 RTT 批量设置，新增 `WithQueryExecMode` / `ParseQueryExecMode`
+  - `pgtx.VerifyTenantRLS` 兼容分区父表（`relkind IN ('r', 'p')`），新增 `EnsurePartitionRLSSQL` / `EnsurePartitionRLSSQLBare`
+  - 新增 `pgpartition` 通用 PostgreSQL 按日 RANGE 分区管理器与 `PropagateTenantRLS`、`NewModule`
+- **Outbox、幂等与审计归档**：
+  - `outbox` 新增 `RoutedPublisher`、`WithConcurrency` 与 `WithDeleteOnPublish`
+  - `idem` 新增 `WithRequired`、`WithStoreTTL` 与 `RoutedMiddleware`
+  - `audit` 新增 `Sink`、`RoutedRecorder`、`NoopSink`、`BusSink`、`PGArchiveSink`、`FileArchiveSink`、`Batcher`、`NewArchiveHandler` 与 `ArchiveMigrationSQL`
+- **独立嵌套子模块 `natsbus/`**：
+  - 新增独立 Go module `github.com/forgeplex/appkit/natsbus`（`natsbus/v0.13.0`），基于 NATS JetStream 实现 `outbox.Bus` / `appkit.ManagedSubscriber` 并支持多 Stream 路由及 subject 重叠校验，根 `go.mod` 保持零 NATS 依赖
+
 ## v0.12.0（2026-11-27）
 
 v0.12.0: 清理旧兼容 API、补齐 lint/archcheck/CI 静态门禁并上提公共 money 原语
