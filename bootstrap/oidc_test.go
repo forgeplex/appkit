@@ -386,4 +386,53 @@ security:
 			t.Fatalf("env=dev 应允许 loopback http JWKS 并继续到 database.url 检查，实际 %v", err)
 		}
 	})
+
+	t.Run("accept/dev-allow-insecure-http", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "dev-kiri.yaml")
+		body := `env: dev
+security:
+  mode: user_facing
+  oidc:
+    allow_insecure_http: true
+    realms:
+      - issuer: http://demo.sso.kiri.local/
+        audience: https://api.psp.local
+        partition: demo
+        jwks_url: http://demo.sso.kiri.local:8081/.well-known/jwks.json
+`
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := Run(context.Background(), Options{
+			Service: "bpoidcenv",
+			Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
+		}, RunOptions{ConfigFile: p})
+		if err == nil || !strings.Contains(err.Error(), "未配置 database.url") {
+			t.Fatalf("env=dev 显式 allow_insecure_http 应允许集群内 http JWKS 并继续到 database.url 检查，实际 %v", err)
+		}
+	})
+
+	t.Run("reject/prod-allow-insecure-http", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "prod-insecure.yaml")
+		body := `env: prod
+security:
+  mode: user_facing
+  oidc:
+    allow_insecure_http: true
+    realms:
+      - issuer: https://demo.auth.day/
+        audience: https://api.psp.example.com
+        partition: demo
+`
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := Run(context.Background(), Options{
+			Service: "bpoidcenv",
+			Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
+		}, RunOptions{ConfigFile: p})
+		if err == nil || !strings.Contains(err.Error(), "禁止开启 security.oidc.allow_insecure_http") {
+			t.Fatalf("env=prod 应拒绝 allow_insecure_http，实际 %v", err)
+		}
+	})
 }

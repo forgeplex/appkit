@@ -39,6 +39,7 @@ security:
 security:
   mode: user_facing
   oidc:
+    allow_insecure_http: true
     realms:
       - issuer: http://sso.example.com/
         jwks_url: http://sso.example.com/jwks.json
@@ -48,6 +49,7 @@ debug:
 			},
 			want: []wantV{
 				{File: "config/prod.yaml", Msg: "禁止在 security.mode=user_facing 下开启 debug.pprof"},
+				{File: "config/prod.yaml", Msg: "allow_insecure_http"},
 				{File: "config/prod.yaml", Msg: "OIDC issuer"},
 				{File: "config/prod.yaml", Msg: "OIDC jwks_url"},
 				{File: "config/staging.yaml", Msg: "禁止 security.mode: disabled"},

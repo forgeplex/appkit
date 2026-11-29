@@ -678,6 +678,13 @@ func TestOIDCVerifierRejectsNonLoopbackHTTPJWKS(t *testing.T) {
 			},
 		},
 		{
+			name: "loopback-localhost-subdomain",
+			realm: OIDCRealm{
+				Issuer:   "http://dev.localhost:8081/",
+				Audience: "https://api.psp.example.com",
+			},
+		},
+		{
 			name: "https-public",
 			realm: OIDCRealm{
 				Issuer:   "https://sso.example.com/",
@@ -693,6 +700,28 @@ func TestOIDCVerifierRejectsNonLoopbackHTTPJWKS(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("reject/notlocalhost-lookalike", func(t *testing.T) {
+		if _, err := NewOIDCVerifier(OIDCVerifierOptions{Realms: []OIDCRealm{{
+			Issuer:   "http://notlocalhost:8081/",
+			Audience: "https://api.psp.example.com",
+		}}}); err == nil {
+			t.Fatal("expected error for lookalike host notlocalhost")
+		}
+	})
+
+	t.Run("accept/explicit-allow-insecure-http", func(t *testing.T) {
+		if _, err := NewOIDCVerifier(OIDCVerifierOptions{
+			AllowInsecureHTTP: true,
+			Realms: []OIDCRealm{{
+				Issuer:   "http://demo.sso.kiri.local/",
+				Audience: "https://api.psp.local",
+				JWKSURL:  "http://demo.sso.kiri.local:8081/.well-known/jwks.json",
+			}},
+		}); err != nil {
+			t.Fatalf("unexpected error with AllowInsecureHTTP: %v", err)
+		}
+	})
 }
 
 func TestOIDCStepUpAuthTimeAndChallengeEnforcement(t *testing.T) {
