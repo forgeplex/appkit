@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -16,8 +17,8 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/env"
-	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
+	yamlv3 "go.yaml.in/yaml/v3"
 
 	"github.com/forgeplex/appkit/apperr"
 )
@@ -53,14 +54,20 @@ func Load[T any](opts Options) (T, error) {
 
 	var loadErrs []error
 	for _, path := range opts.Files {
-		err := k.Load(file.Provider(path), yaml.Parser())
-		if err == nil {
+		raw, err := loadExpandedYAML(path)
+		if err != nil {
+			if opts.Optional && errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			loadErrs = append(loadErrs, fmt.Errorf("配置文件 %s: %w", path, err))
 			continue
 		}
-		if opts.Optional && errors.Is(err, fs.ErrNotExist) {
+		if len(raw) == 0 {
 			continue
 		}
-		loadErrs = append(loadErrs, fmt.Errorf("配置文件 %s: %w", path, err))
+		if err := k.Load(bytesProvider(raw), yaml.Parser()); err != nil {
+			loadErrs = append(loadErrs, fmt.Errorf("配置文件 %s: %w", path, err))
+		}
 	}
 	if len(loadErrs) > 0 {
 		return zero, apperr.InvalidArgument("加载配置文件失败").WithCause(errors.Join(loadErrs...))
@@ -168,4 +175,208 @@ func keyPath(ns string) string {
 		return rest
 	}
 	return ns
+}
+
+type bytesProvider []byte
+
+func (p bytesProvider) ReadBytes() ([]byte, error) {
+	return p, nil
+}
+
+func (p bytesProvider) Read() (map[string]any, error) {
+	return nil, errors.New("config: bytesProvider only supports ReadBytes")
+}
+
+// loadExpandedYAML 读取 YAML 文件，在 AST 层仅对字符串标量展开 ${VAR} 占位符后重新编码。
+// 注释、已展开后的值内容、以及不带花括号的 $ 字面量（如 bcrypt hash）均不会被二次展开或注入。
+func loadExpandedYAML(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil, nil
+	}
+	var doc yamlv3.Node
+	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Kind == 0 {
+		return nil, nil
+	}
+	if err := expandYAMLNode(&doc); err != nil {
+		return nil, err
+	}
+	return yamlv3.Marshal(&doc)
+}
+
+func expandYAMLNode(n *yamlv3.Node) error {
+	if n == nil {
+		return nil
+	}
+	if n.Kind == yamlv3.ScalarNode && n.Tag == "!!str" && strings.Contains(n.Value, "$") {
+		orig := n.Value
+		expanded, err := expandEnvString(orig)
+		if err != nil {
+			return fmt.Errorf("第 %d 行环境变量展开失败: %w", n.Line, err)
+		}
+		if n.Style == 0 && isSingleBracedExpr(orig) {
+			if expanded == "" {
+				n.Tag = "!!null"
+				n.Value = ""
+				return nil
+			}
+			// 让 YAML 对未加引号的单一占位符重新判定标量类型（bool/int/float/string），
+			// 同时保留安全转义，避免秘密含 `: ` 或 ` #` 时破坏 YAML 语法。
+			var probe yamlv3.Node
+			if yamlv3.Unmarshal([]byte(expanded), &probe) == nil &&
+				probe.Kind == yamlv3.DocumentNode && len(probe.Content) == 1 &&
+				probe.Content[0].Kind == yamlv3.ScalarNode &&
+				probe.Content[0].Tag != "!!null" {
+				n.Tag = probe.Content[0].Tag
+				n.Value = expanded
+				return nil
+			}
+		}
+		n.Tag = "!!str"
+		n.Value = expanded
+		return nil
+	}
+	for _, child := range n.Content {
+		if err := expandYAMLNode(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isSingleBracedExpr 判断 s 是否恰好由单个平衡的 ${...} 表达式构成。
+func isSingleBracedExpr(s string) bool {
+	if !strings.HasPrefix(s, "${") || !strings.HasSuffix(s, "}") {
+		return false
+	}
+	end, ok := findMatchingBrace(s, 2)
+	return ok && end == len(s)-1
+}
+
+// findMatchingBrace 从 "${" 之后的 start 索引扫描匹配的 "}" 索引（支持嵌套 ${...}）。
+func findMatchingBrace(s string, start int) (int, bool) {
+	depth := 1
+	for i := start; i < len(s); i++ {
+		if s[i] == '$' && i+1 < len(s) {
+			if s[i+1] == '{' {
+				depth++
+				i++
+				continue
+			}
+			if s[i+1] == '$' {
+				i++
+				continue
+			}
+		}
+		if s[i] == '}' {
+			depth--
+			if depth == 0 {
+				return i, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// expandEnvString 单遍展开字符串中的 $$ 与 ${...}，绝不重扫环境变量返回的值，
+// 也绝不展开不带花括号的 $VAR。支持：
+//   - ${VAR}
+//   - ${VAR:-default} / ${VAR-default}（default 支持嵌套 ${...}）
+//   - ${VAR:?err}     / ${VAR?err}
+func expandEnvString(s string) (string, error) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '$' && i+1 < len(s) {
+			switch s[i+1] {
+			case '$':
+				b.WriteByte('$')
+				i += 2
+				continue
+			case '{':
+				end, ok := findMatchingBrace(s, i+2)
+				if !ok {
+					return "", errors.New("存在未闭合的 ${...} 占位符")
+				}
+				val, err := evalBracedEnv(s[i+2 : end])
+				if err != nil {
+					return "", err
+				}
+				b.WriteString(val)
+				i = end + 1
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String(), nil
+}
+
+func evalBracedEnv(expr string) (string, error) {
+	if expr == "" {
+		return "", errors.New("空的环境变量占位符 ${}")
+	}
+	nameEnd := len(expr)
+	op := ""
+	for i := 0; i < len(expr); i++ {
+		c := expr[i]
+		if c == ':' && i+1 < len(expr) && (expr[i+1] == '-' || expr[i+1] == '?') {
+			nameEnd = i
+			op = expr[i : i+2]
+			break
+		}
+		if c == '-' || c == '?' {
+			nameEnd = i
+			op = expr[i : i+1]
+			break
+		}
+	}
+	name := strings.TrimSpace(expr[:nameEnd])
+	if name == "" {
+		return "", fmt.Errorf("环境变量占位符 ${%s} 缺少变量名", expr)
+	}
+	val, isSet := os.LookupEnv(name)
+	if op == "" {
+		return val, nil
+	}
+	arg := expr[nameEnd+len(op):]
+	switch op {
+	case ":-":
+		if val != "" {
+			return val, nil
+		}
+		return expandEnvString(arg)
+	case "-":
+		if isSet {
+			return val, nil
+		}
+		return expandEnvString(arg)
+	case ":?":
+		if val != "" {
+			return val, nil
+		}
+		msg, err := expandEnvString(arg)
+		if err != nil || strings.TrimSpace(msg) == "" {
+			msg = "环境变量未设置或为空"
+		}
+		return "", fmt.Errorf("环境变量 %s: %s", name, msg)
+	case "?":
+		if isSet {
+			return val, nil
+		}
+		msg, err := expandEnvString(arg)
+		if err != nil || strings.TrimSpace(msg) == "" {
+			msg = "环境变量未设置"
+		}
+		return "", fmt.Errorf("环境变量 %s: %s", name, msg)
+	default:
+		return "", fmt.Errorf("不支持的环境变量修饰符 %q", op)
+	}
 }

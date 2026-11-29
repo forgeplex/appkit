@@ -928,3 +928,62 @@ func TestPublisherIntegration(t *testing.T) {
 		t.Fatalf("回滚后 outbox 行数 = %d, want 1", n)
 	}
 }
+
+func TestRoutedPublisherAndRelayConcurrencyIntegration(t *testing.T) {
+	pool := dbtest.Pool(t)
+	sA := dbtest.Schema(t, pool, "outbox_ra", outbox.MigrationSQL)
+	sB := dbtest.Schema(t, pool, "outbox_rb", outbox.MigrationSQL)
+	schemas := map[string]string{"a": sA, "b": sB}
+
+	txr := pgtx.NewRouted(pool, func(ctx context.Context) (string, error) {
+		p := callctx.From(ctx).Partition
+		s, ok := schemas[p]
+		if !ok {
+			return "", apperr.InvalidArgument("unknown partition %q", p)
+		}
+		return s, nil
+	})
+	pub := outbox.NewRoutedPublisher(pool, func(ctx context.Context) (string, error) {
+		p := callctx.From(ctx).Partition
+		s, ok := schemas[p]
+		if !ok {
+			return "", apperr.InvalidArgument("unknown partition %q", p)
+		}
+		return s, nil
+	})
+
+	const totalPerPart = 12
+	for _, part := range []string{"a", "b"} {
+		ctx := callctx.With(context.Background(), callctx.Meta{Partition: part})
+		if err := txr.Do(ctx, func(txctx context.Context) error {
+			for i := range totalPerPart {
+				if err := pub.Publish(txctx, appkit.Event{
+					Topic:   "routed.evt.v1",
+					Payload: []byte(fmt.Sprintf(`{"n":%d}`, i)),
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("publish partition %s: %v", part, err)
+		}
+	}
+
+	bus := outbox.NewDirectBus()
+	var delivered atomic.Int64
+	bus.Subscribe("routed.evt.v1", func(context.Context, appkit.Event) error {
+		delivered.Add(1)
+		return nil
+	})
+	relayA := outbox.NewRelay(pool, sA, bus, outbox.WithBatchSize(3), outbox.WithConcurrency(3), outbox.WithInterval(10*time.Millisecond), outbox.WithDeleteOnPublish(true))
+	relayB := outbox.NewRelay(pool, sB, bus, outbox.WithBatchSize(3), outbox.WithConcurrency(2), outbox.WithInterval(10*time.Millisecond))
+	startRelay(t, relayA)
+	startRelay(t, relayB)
+
+	waitFor(t, 5*time.Second, "concurrent relays deliver all routed events", func() bool {
+		return delivered.Load() == totalPerPart*2 &&
+			countRows(t, pool, `SELECT count(*) FROM `+sA+`.outbox`) == 0 &&
+			countRows(t, pool, `SELECT count(*) FROM `+sB+`.outbox WHERE published_at IS NOT NULL`) == totalPerPart
+	})
+}

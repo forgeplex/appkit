@@ -980,3 +980,62 @@ func TestRunInjectsLoggerIntoHealth(t *testing.T) {
 		t.Fatal("关停超时")
 	}
 }
+
+func TestResolveOptionalAndErrNotProvided(t *testing.T) {
+	t.Run("not provided returns false nil", func(t *testing.T) {
+		reg := newRegistry()
+		reg.current = "invoice"
+		v, ok, err := ResolveOptional[greeter](reg)
+		if ok || err != nil || v != nil {
+			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", v, ok, err)
+		}
+		_, directErr := Resolve[greeter](reg)
+		if !errors.Is(directErr, ErrNotProvided) {
+			t.Fatalf("direct Resolve err = %v, want errors.Is ErrNotProvided", directErr)
+		}
+	})
+
+	t.Run("local provide returns true", func(t *testing.T) {
+		reg := newRegistry()
+		ProvideValue[greeter](reg, localGreeter{from: "local"})
+		v, ok, err := ResolveOptional[greeter](reg)
+		if err != nil || !ok || v.Greet() != "hello from local" {
+			t.Fatalf("got (%v, %v, %v)", v, ok, err)
+		}
+	})
+
+	t.Run("remote fallback returns true", func(t *testing.T) {
+		app := New(nil, Remote(func(*Registry) (greeter, error) {
+			return localGreeter{from: "remote"}, nil
+		}))
+		if err := app.register(app.modules); err != nil {
+			t.Fatal(err)
+		}
+		v, ok, err := ResolveOptional[greeter](app.reg)
+		if err != nil || !ok || v.Greet() != "hello from remote" {
+			t.Fatalf("got (%v, %v, %v)", v, ok, err)
+		}
+	})
+
+	t.Run("constructor error is not swallowed", func(t *testing.T) {
+		reg := newRegistry()
+		boom := errors.New("boom")
+		Provide(reg, func(*Registry) (greeter, error) { return nil, boom })
+		v, ok, err := ResolveOptional[greeter](reg)
+		if ok || !errors.Is(err, boom) || v != nil {
+			t.Fatalf("got (%v, %v, %v), want wrapping %v", v, ok, err, boom)
+		}
+	})
+
+	t.Run("missing transitive dependency inside constructor is not swallowed", func(t *testing.T) {
+		reg := newRegistry()
+		Provide(reg, func(r *Registry) (svcA, error) {
+			_, err := Resolve[svcB](r)
+			return nil, err
+		})
+		v, ok, err := ResolveOptional[svcA](reg)
+		if ok || !errors.Is(err, ErrNotProvided) || v != nil {
+			t.Fatalf("got (%v, %v, %v), want transitive ErrNotProvided error", v, ok, err)
+		}
+	})
+}

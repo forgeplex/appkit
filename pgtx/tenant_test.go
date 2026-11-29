@@ -681,3 +681,77 @@ func TestNewRoutedTenant(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyTenantRLSPartitionedTables(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	schema := fmt.Sprintf("pgtx_part_%d", time.Now().UnixNano())
+	role := fmt.Sprintf("pgtx_part_app_%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schema))
+	})
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s NOLOGIN`, role)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(`DROP ROLE IF EXISTS %s`, role))
+	})
+
+	if _, err := pool.Exec(ctx, pgtx.TenantScopeSQL(schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, pgtx.EnsurePartitionRLSSQL(schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %s.events (
+			id text NOT NULL,
+			tenant_id text NOT NULL,
+			occurred_at timestamptz NOT NULL,
+			PRIMARY KEY (id, occurred_at)
+		) PARTITION BY RANGE (occurred_at)`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s; GRANT ALL ON ALL TABLES IN SCHEMA %s TO %s`, schema, role, schema, role)); err != nil {
+		t.Fatal(err)
+	}
+
+	verifyAsRole := func() error {
+		return pool.AcquireFunc(ctx, func(c *pgxpool.Conn) error {
+			defer func() { _, _ = c.Exec(context.Background(), "RESET ROLE") }()
+			if _, err := c.Exec(ctx, "SET ROLE "+role); err != nil {
+				return err
+			}
+			return pgtx.VerifyTenantRLS(ctx, c, schema)
+		})
+	}
+
+	// Partitioned parent without RLS fails even with zero child partitions.
+	if err := verifyAsRole(); err == nil || !strings.Contains(err.Error(), "events") {
+		t.Fatalf("expected partitioned parent missing RLS to fail, got %v", err)
+	}
+
+	// Apply RLS to parent, then add child partition without RLS -> child fails.
+	if _, err := pool.Exec(ctx, pgtx.TenantPolicySQL(schema, "events")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %s.events_p20261129 PARTITION OF %s.events
+		FOR VALUES FROM ('2026-11-29T00:00:00Z') TO ('2026-11-30T00:00:00Z')`, schema, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAsRole(); err == nil || !strings.Contains(err.Error(), "events_p20261129") {
+		t.Fatalf("expected child partition missing RLS to fail, got %v", err)
+	}
+
+	// Apply RLS to child partition via appkit_apply_tenant_rls -> passes!
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`SELECT %s.appkit_apply_tenant_rls('%s.events_p20261129'::regclass)`, schema, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAsRole(); err != nil {
+		t.Fatalf("expected partitioned parent + child with RLS to pass, got %v", err)
+	}
+}

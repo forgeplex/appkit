@@ -118,3 +118,44 @@ func count(t *testing.T, pool *pgxpool.Pool, schema string) int {
 	}
 	return n
 }
+
+func TestRoutedRecorderIntegration(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.Pool(t)
+	sA := dbtest.Schema(t, pool, "audit_ra", audit.MigrationSQL)
+	sB := dbtest.Schema(t, pool, "audit_rb", audit.MigrationSQL)
+	type partKey struct{}
+	schemas := map[string]string{"a": sA, "b": sB}
+
+	rec := audit.NewRoutedRecorder(pool, func(c context.Context) (string, error) {
+		p, _ := c.Value(partKey{}).(string)
+		s, ok := schemas[p]
+		if !ok {
+			return "", apperr.InvalidArgument("unknown partition %q", p)
+		}
+		return s, nil
+	})
+	txr := pgtx.New(pool)
+	for _, p := range []string{"a", "b"} {
+		c := context.WithValue(ctx, partKey{}, p)
+		if err := txr.Do(c, func(txctx context.Context) error {
+			return rec.Record(txctx, audit.Entry{
+				Actor: "actor-1", Action: "create", Entity: "order", EntityID: p,
+			})
+		}); err != nil {
+			t.Fatalf("partition %s record: %v", p, err)
+		}
+	}
+	if got := count(t, pool, sA); got != 1 {
+		t.Fatalf("schema A count = %d, want 1", got)
+	}
+	if got := count(t, pool, sB); got != 1 {
+		t.Fatalf("schema B count = %d, want 1", got)
+	}
+	// Unknown partition fails cleanly.
+	if err := txr.Do(ctx, func(txctx context.Context) error {
+		return rec.Record(txctx, audit.Entry{Actor: "a", Action: "b", Entity: "c"})
+	}); !apperr.Is(err, apperr.CodeInvalidArgument) {
+		t.Fatalf("unknown partition err = %v, want InvalidArgument", err)
+	}
+}

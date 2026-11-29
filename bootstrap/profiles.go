@@ -54,6 +54,7 @@ type ProfileDeps struct {
 	Log          *slog.Logger
 	Base         Base
 	Pool         *pgxpool.Pool
+	LockPool     *pgxpool.Pool
 	Bus          EventBus
 	Config       config.Options
 	Capabilities Capabilities
@@ -64,6 +65,7 @@ type ProfileDeps struct {
 type ProfileOptions struct {
 	Service                string
 	EnvPrefix              string
+	DisableEnvOverride     bool
 	DefaultAddr            string
 	ConfigFile             string
 	Target                 string
@@ -87,6 +89,7 @@ type Core struct {
 	securityMode appkit.SecurityMode
 	telemetry    *telemetry.Telemetry
 	pool         *pgxpool.Pool
+	lockPool     *pgxpool.Pool
 	used         bool
 	starting     bool
 	closed       bool
@@ -158,9 +161,13 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 	if options.Target == "" {
 		options.Target = "all"
 	}
+	envPrefix := cmp.Or(options.EnvPrefix, strings.ToUpper(options.Service))
+	if options.DisableEnvOverride {
+		envPrefix = ""
+	}
 	copts := config.Options{
 		Files:     []string{options.ConfigFile},
-		EnvPrefix: cmp.Or(options.EnvPrefix, strings.ToUpper(options.Service)),
+		EnvPrefix: envPrefix,
 		Optional:  true,
 	}
 	base, err := config.Load[Base](copts)
@@ -191,13 +198,9 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 			return nil, fmt.Errorf("%s: security.oidc 配置无效: %w", options.Service, err)
 		}
 	}
-	if options.Capabilities.BusinessHTTP && securityConfig.Security.Service != nil {
-		if security.ServiceVerifier != nil {
-			return nil, fmt.Errorf("%s: security.service 与 SecurityOptions.ServiceVerifier 不能同时配置", options.Service)
-		}
-		security.ServiceVerifier, err = securityConfig.Security.Service.verifier()
-		if err != nil {
-			return nil, fmt.Errorf("%s: security.service 配置无效: %w", options.Service, err)
+	if options.Capabilities.BusinessHTTP {
+		if err := applyDeclarativeServiceSecurity(options.Service, securityConfig.Security.Service, &security); err != nil {
+			return nil, err
 		}
 	}
 	options.Security = security
@@ -224,16 +227,33 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 	}
 	core.addCleanup("Telemetry", tel.Shutdown)
 	if options.Capabilities.PostgreSQL {
-		pool, err := pgtx.NewPool(ctx, base.Database.URL, options.PoolOptions...)
+		poolOpts, optErr := poolOptionsFromDatabase(base.Database, options.PoolOptions)
+		if optErr != nil {
+			return nil, errors.Join(fmt.Errorf("%s: database 配置无效: %w", options.Service, optErr), core.closeResources(context.Background()))
+		}
+		pool, err := pgtx.NewPool(ctx, base.Database.URL, poolOpts...)
 		if err != nil {
 			safeErr := redactedProfileError{message: "PostgreSQL 初始化失败", cause: err}
 			return nil, errors.Join(fmt.Errorf("%s: PostgreSQL 初始化失败；检查 database.url 与数据库可达性: %w", options.Service, safeErr), core.closeResources(context.Background()))
 		}
 		core.pool = pool
+		core.lockPool = pool
 		core.addCleanup("PostgreSQL", func(context.Context) error {
 			pool.Close()
 			return nil
 		})
+		if directDSN := strings.TrimSpace(base.Database.DirectURL); directDSN != "" {
+			dp, derr := pgtx.NewPool(ctx, directDSN, pgtx.WithMaxConns(4))
+			if derr != nil {
+				safeErr := redactedProfileError{message: "PostgreSQL 直连池初始化失败", cause: derr}
+				return nil, errors.Join(fmt.Errorf("%s: PostgreSQL 直连池（database.direct_url）初始化失败: %w", options.Service, safeErr), core.closeResources(context.Background()))
+			}
+			core.lockPool = dp
+			core.addCleanup("PostgreSQLDirect", func(context.Context) error {
+				dp.Close()
+				return nil
+			})
+		}
 	}
 	var bus EventBus
 	if options.Capabilities.Bus {
@@ -248,11 +268,11 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 
 	profileBase := base
 	if !options.Capabilities.PostgreSQL {
-		profileBase.Database.URL = ""
+		profileBase.Database = Database{}
 	}
 	capabilities := options.Capabilities
 	core.deps = ProfileDeps{
-		Log: tel.Logger, Base: profileBase, Pool: core.pool, Bus: bus,
+		Log: tel.Logger, Base: profileBase, Pool: core.pool, LockPool: core.lockPool, Bus: bus,
 		Config: copts, Capabilities: capabilities,
 	}
 	return core, nil
@@ -335,7 +355,7 @@ func (c *Core) Start(ctx context.Context) (*RunningProfile, error) {
 		appOptions = append(appOptions, appkit.Bus(nil))
 	}
 	if c.options.Capabilities.Migrations {
-		appOptions = append(appOptions, appkit.Migrator(pgmigrate.Runner(c.pool)))
+		appOptions = append(appOptions, appkit.Migrator(pgmigrate.Runner(c.lockPool)))
 	} else {
 		appOptions = append(appOptions, appkit.DisableMigrations())
 	}

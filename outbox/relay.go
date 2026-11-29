@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -71,6 +72,25 @@ func WithMaxAttempts(n int) RelayOption {
 	}
 }
 
+// WithDeleteOnPublish 配置事件成功投递后直接从 outbox 表删除（而非仅更新 published_at），
+// 防止高频业务域的 outbox 表积压大量已投递历史行导致表膨胀与索引写放大。
+func WithDeleteOnPublish(enabled bool) RelayOption {
+	return func(r *Relay) {
+		r.deleteOnPublish = enabled
+	}
+}
+
+// WithConcurrency 设置同一 Relay 实例内部的并发轮询 worker 数（默认 1）。
+// 多个 worker 共享 FOR UPDATE SKIP LOCKED + claim_token fencing，互不重投。
+// 非正值忽略。
+func WithConcurrency(n int) RelayOption {
+	return func(r *Relay) {
+		if n > 0 {
+			r.concurrency = n
+		}
+	}
+}
+
 // Relay 把 {schema}.outbox 中待投递的事件投递到 Bus 并标记 published_at，
 // 采用 claim/lease 两段式（详见包注释）。claim 短事务内的 FOR UPDATE SKIP
 // LOCKED 加 claimed_until 租约保证多副本（水平扩容或滚动发布重叠期）互不
@@ -93,14 +113,16 @@ func WithMaxAttempts(n int) RelayOption {
 //		}
 //	})
 type Relay struct {
-	pool        *pgxpool.Pool
-	schema      string
-	bus         Bus
-	batch       int
-	interval    time.Duration
-	lease       time.Duration
-	maxAttempts int
-	log         *slog.Logger
+	pool            *pgxpool.Pool
+	schema          string
+	bus             Bus
+	batch           int
+	interval        time.Duration
+	lease           time.Duration
+	maxAttempts     int
+	concurrency     int
+	deleteOnPublish bool
+	log             *slog.Logger
 
 	claimSelectSQL string
 	claimMarkSQL   string
@@ -122,6 +144,7 @@ func NewRelay(pool *pgxpool.Pool, schema string, bus Bus, opts ...RelayOption) *
 		interval:    DefaultInterval,
 		lease:       DefaultLease,
 		maxAttempts: DefaultMaxAttempts,
+		concurrency: 1,
 		log:         slog.Default(),
 		// 时长参数一律以毫秒整数传入，避免依赖驱动的 interval 编码。
 		claimSelectSQL: fmt.Sprintf(
@@ -165,6 +188,11 @@ func NewRelay(pool *pgxpool.Pool, schema string, bus Bus, opts ...RelayOption) *
 	for _, o := range opts {
 		o(r)
 	}
+	if r.deleteOnPublish {
+		r.publishedSQL = fmt.Sprintf(
+			`DELETE FROM %s.outbox WHERE id = ANY($1) AND published_at IS NULL AND failed_at IS NULL AND claim_token = $2`,
+			ident(schema))
+	}
 	return r
 }
 
@@ -176,6 +204,23 @@ func (r *Relay) Run(ctx context.Context) error {
 	// 跑着 relay 的多个副本会各报一份同一张表的读数（这是 gauge 观测共享状态的
 	// 固有形态），看板按实例取 max 而不是 sum。
 	defer metrics.ObserveOutboxBacklog(r.schema, r.backlog)()
+	workers := r.concurrency
+	if workers <= 1 {
+		return r.runLoop(ctx)
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			_ = r.runLoop(ctx)
+		}()
+	}
+	wg.Wait()
+	return nil
+}
+
+func (r *Relay) runLoop(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
 			return nil

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,6 +48,38 @@ func WithAfterConnect(fn func(context.Context, *pgx.Conn) error) PoolOption {
 // WithMaxConns 设置连接池上限。按 DESIGN §8，连接池按数据库共享而非按模块独占。
 func WithMaxConns(n int32) PoolOption {
 	return func(c *pgxpool.Config) { c.MaxConns = n }
+}
+
+// WithQueryExecMode 设置连接的默认 SQL 执行模式（如 PgBouncer transaction pooling
+// 下通常需要 pgx.QueryExecModeSimpleProtocol 或 pgx.QueryExecModeExec）。
+func WithQueryExecMode(mode pgx.QueryExecMode) PoolOption {
+	return func(c *pgxpool.Config) {
+		if mode != 0 {
+			c.ConnConfig.DefaultQueryExecMode = mode
+		}
+	}
+}
+
+// ParseQueryExecMode 把配置字符串解析为 pgx.QueryExecMode。
+// 空字符串返回 (0, nil) 表示沿用 pgx 默认；其余支持 simple_protocol、exec、
+// describe_exec、cache_statement、cache_describe（不区分大小写）。
+func ParseQueryExecMode(raw string) (pgx.QueryExecMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return 0, nil
+	case "simple_protocol":
+		return pgx.QueryExecModeSimpleProtocol, nil
+	case "exec":
+		return pgx.QueryExecModeExec, nil
+	case "describe_exec":
+		return pgx.QueryExecModeDescribeExec, nil
+	case "cache_statement":
+		return pgx.QueryExecModeCacheStatement, nil
+	case "cache_describe":
+		return pgx.QueryExecModeCacheDescribe, nil
+	default:
+		return 0, fmt.Errorf("pgtx: 未知 query_exec_mode %q（允许 simple_protocol|exec|describe_exec|cache_statement|cache_describe）", raw)
+	}
 }
 
 // NewPool 解析 DSN、应用选项并建池，随即 Ping 一次——配置错误与数据库不可达
@@ -235,26 +268,29 @@ func (t *Transactor) deriveScope(ctx context.Context) (transactionScope, error) 
 	return s, nil
 }
 
-// applyScope installs the already checked, transaction-local state. Values are
-// parameters; only the validated schema identifier is interpolated.
+// applyScope installs the already checked, transaction-local state in at most
+// one round-trip. Values are passed as query parameters.
 func applyScope(ctx context.Context, ptx pgx.Tx, s transactionScope) error {
+	var exprs []string
+	var args []any
 	if s.routed {
-		if _, err := ptx.Exec(ctx, "SET LOCAL search_path TO "+pgx.Identifier{s.schema}.Sanitize()); err != nil {
-			return fmt.Errorf("pgtx: 设置 search_path: %w", err)
+		args = append(args, s.schema)
+		exprs = append(exprs, fmt.Sprintf("set_config('search_path', $%d, true)", len(args)))
+	}
+	if s.tenant {
+		if s.tenantID != "" {
+			args = append(args, s.tenantID)
+			exprs = append(exprs, fmt.Sprintf("set_config('%s', $%d, true)", tenantGUC, len(args)))
+		}
+		if s.readAll {
+			exprs = append(exprs, "set_config('"+tenantScopeGUC+"', 'all', true)")
 		}
 	}
-	if !s.tenant {
+	if len(exprs) == 0 {
 		return nil
 	}
-	if s.tenantID != "" {
-		if _, err := ptx.Exec(ctx, "SELECT set_config('"+tenantGUC+"', $1, true)", s.tenantID); err != nil {
-			return fmt.Errorf("pgtx: 设置租户 GUC: %w", err)
-		}
-	}
-	if s.readAll {
-		if _, err := ptx.Exec(ctx, "SELECT set_config('"+tenantScopeGUC+"', 'all', true)"); err != nil {
-			return fmt.Errorf("pgtx: 设置读全部租户 GUC: %w", err)
-		}
+	if _, err := ptx.Exec(ctx, "SELECT "+strings.Join(exprs, ", "), args...); err != nil {
+		return fmt.Errorf("pgtx: 设置事务作用域: %w", err)
 	}
 	return nil
 }

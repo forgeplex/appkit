@@ -51,6 +51,7 @@ jobs:
       - name: 预热完整 Go module cache
         run: |
           go mod download all
+          (cd natsbus && go mod download all)
           go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0 version
 
       # Makefile 是框架自检的唯一事实源；该入口要求一次性数据库并运行 race 测试。
@@ -61,6 +62,7 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code go.mod go.sum
+          (cd natsbus && go mod tidy && git diff --exit-code go.mod go.sum)
 
       # 0.x 阶段允许按需清理旧兼容面；apidiff 作为非阻断变更报告输出，供发版与升级审查。
       - name: API 变更报告（apidiff vs 最新 tag，0.x 非阻断）

@@ -2,6 +2,7 @@ package appkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -12,6 +13,9 @@ import (
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/health"
 )
+
+// ErrNotProvided 表示请求的依赖既没有本地 Provide 绑定，也没有 Remote 兜底绑定。
+var ErrNotProvided = errors.New("appkit: 依赖未注册")
 
 // Registry 收集模块对系统的全部贡献。Register 阶段只声明，装配阶段统一解析。
 type Registry struct {
@@ -256,14 +260,31 @@ func ProvideContract[T any](reg *Registry, ctor func(*Registry) (T, error), wrap
 }
 
 // Resolve 取 T 的实现：先找本地 Provide，找不到再落到 Remote 绑定；
-// 都没有则报错并列出需要它的模块。循环依赖在这里被检测并报出完整路径。
+// 都没有则返回包装 ErrNotProvided 的错误并列出需要它的模块。循环依赖在这里被检测并报出完整路径。
 func Resolve[T any](reg *Registry) (T, error) {
 	var zero T
 	v, err := reg.resolve(bindingKey{typ: typeOf[T]()})
 	if err != nil {
 		return zero, err
 	}
+	if v == nil {
+		return zero, nil
+	}
 	return v.(T), nil
+}
+
+// ResolveOptional 尝试解析可选依赖 T：若 T 未注册（既无本地 Provide 也无 Remote 绑定），
+// 返回 (zero, false, nil)；若已注册，则构造并返回 (v, true, nil)，或原样透传构造/传递依赖/循环错误。
+func ResolveOptional[T any](reg *Registry) (T, bool, error) {
+	var zero T
+	v, ok, err := reg.resolveOptional(bindingKey{typ: typeOf[T]()})
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	if v == nil {
+		return zero, true, nil
+	}
+	return v.(T), true, nil
 }
 
 // MustResolve 是 Resolve 的 panic 版本，供 Setup 回调内使用
@@ -276,16 +297,32 @@ func MustResolve[T any](reg *Registry) T {
 	return v
 }
 
-func (r *Registry) resolve(key bindingKey) (any, error) {
+func (r *Registry) lookup(key bindingKey) (*binding, bool) {
 	b, ok := r.bindings[key]
 	if !ok {
 		b, ok = r.remotes[key]
 	}
+	return b, ok
+}
+
+func (r *Registry) resolveOptional(key bindingKey) (any, bool, error) {
+	if _, ok := r.lookup(key); !ok {
+		return nil, false, nil
+	}
+	v, err := r.resolve(key)
+	if err != nil {
+		return nil, false, err
+	}
+	return v, true, nil
+}
+
+func (r *Registry) resolve(key bindingKey) (any, error) {
+	b, ok := r.lookup(key)
 	if !ok {
 		if key.name != "" {
-			return nil, fmt.Errorf("appkit: 没有 %s 的实现（模块 %q 需要它）：未注册匹配的 ProvideNamed 或 RemoteNamed 绑定（不会回退到无名绑定）", key, r.current)
+			return nil, fmt.Errorf("%w: 没有 %s 的实现（模块 %q 需要它）：未注册匹配的 ProvideNamed 或 RemoteNamed 绑定（不会回退到无名绑定）", ErrNotProvided, key, r.current)
 		}
-		return nil, fmt.Errorf("appkit: 没有 %s 的实现（模块 %q 需要它）：目标模块不在 -target 集内且未注册 Remote 绑定", key, r.current)
+		return nil, fmt.Errorf("%w: 没有 %s 的实现（模块 %q 需要它）：目标模块不在 -target 集内且未注册 Remote 绑定", ErrNotProvided, key, r.current)
 	}
 	if b.resolved {
 		return b.value, nil

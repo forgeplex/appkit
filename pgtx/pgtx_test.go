@@ -112,6 +112,35 @@ func TestDoForeignHandleErrors(t *testing.T) {
 	}
 }
 
+func TestParseQueryExecModeAndOption(t *testing.T) {
+	t.Parallel()
+	cases := map[string]pgx.QueryExecMode{
+		"":                0,
+		"simple_protocol": pgx.QueryExecModeSimpleProtocol,
+		"EXEC":            pgx.QueryExecModeExec,
+		"describe_exec":   pgx.QueryExecModeDescribeExec,
+		"cache_statement": pgx.QueryExecModeCacheStatement,
+		"cache_describe":  pgx.QueryExecModeCacheDescribe,
+	}
+	for raw, want := range cases {
+		got, err := pgtx.ParseQueryExecMode(raw)
+		if err != nil || got != want {
+			t.Fatalf("ParseQueryExecMode(%q) = (%v, %v), want (%v, nil)", raw, got, err, want)
+		}
+	}
+	if _, err := pgtx.ParseQueryExecMode("bogus"); err == nil {
+		t.Fatal("expected invalid query_exec_mode to fail")
+	}
+	cfg, err := pgxpool.ParseConfig("postgres://u:p@127.0.0.1:5432/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgtx.WithQueryExecMode(pgx.QueryExecModeSimpleProtocol)(cfg)
+	if cfg.ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("DefaultQueryExecMode = %v", cfg.ConnConfig.DefaultQueryExecMode)
+	}
+}
+
 // sqlcBatchDBTX 复刻 sqlc（v1.30）在包内存在任一批处理注解时生成的 DBTX
 // 形状——SendBatch 会被加进整包共享的接口。pgtx.DB 必须仍赋值得进去，
 // 否则带批处理的域仓库里 pgtx.From 的返回值进不了 sqlc.New（issue #2）。
