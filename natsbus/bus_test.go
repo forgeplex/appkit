@@ -57,6 +57,12 @@ func TestStreamRoutesDefaultAndCustomStreams(t *testing.T) {
 	if byName[DefaultStreamName].Subjects[0] != "appkit.events.>" || byName[DefaultStreamName].Retention != jetstream.LimitsPolicy {
 		t.Fatalf("unexpected default stream config: %+v", byName[DefaultStreamName])
 	}
+	if got := byName["APP_SETTLEMENT"].Subjects[0]; got != "appkit.events_stream.app_settlement.>" {
+		t.Fatalf("APP_SETTLEMENT subject = %q, want appkit.events_stream.app_settlement.>", got)
+	}
+	if err := validateStreamConfigs(cfgs); err != nil {
+		t.Fatalf("default routed stream configs should be disjoint: %v", err)
+	}
 	if byName["APP_SETTLEMENT"].Retention != jetstream.WorkQueuePolicy || byName["APP_SETTLEMENT"].MaxAge != 24*time.Hour {
 		t.Fatalf("unexpected APP_SETTLEMENT config: %+v", byName["APP_SETTLEMENT"])
 	}
@@ -104,6 +110,25 @@ func TestSanitizeDurableAndBackoff(t *testing.T) {
 	}
 	if d := computeBackoff(500*time.Millisecond, 5*time.Second, 10); d != 5*time.Second {
 		t.Fatalf("backoff(10) = %v, want 5s cap", d)
+	}
+}
+
+func TestValidateStreamConfigsRejectsOverlap(t *testing.T) {
+	overlapBus := New(Options{
+		URL:           "nats://localhost:4222",
+		ConsumerGroup: "overlap",
+		StreamRoutes: map[string]StreamSpec{
+			"audit.": {
+				Name:          "APP_AUDIT",
+				SubjectPrefix: "appkit.events.audit.",
+			},
+		},
+	})
+	if err := validateStreamConfigs(overlapBus.streamConfigs()); err == nil {
+		t.Fatal("expected validateStreamConfigs to reject overlapping custom SubjectPrefix")
+	}
+	if err := overlapBus.Connect(context.Background()); err == nil {
+		t.Fatal("expected Connect to fail fast on overlapping custom SubjectPrefix")
 	}
 }
 

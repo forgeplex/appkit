@@ -189,6 +189,9 @@ func buildResolvedRoutes(baseSubjectPrefix string, raw map[string]StreamSpec) []
 	if len(raw) == 0 {
 		return nil
 	}
+	// Strip the trailing dot before appending "_stream." (e.g. "appkit.events_stream.")
+	// so routed streams use a distinct second token from "<base>>" ("appkit.events.>")
+	// and never overlap or double-deliver in JetStream.
 	routedBase := strings.TrimSuffix(baseSubjectPrefix, ".") + "_stream."
 	out := make([]resolvedRoute, 0, len(raw))
 	for rawPrefix, spec := range raw {
@@ -294,6 +297,30 @@ func (b *Bus) streamConfigs() []jetstream.StreamConfig {
 	return configs
 }
 
+func validateStreamConfigs(configs []jetstream.StreamConfig) error {
+	type entry struct {
+		stream  string
+		pattern string
+		prefix  string
+	}
+	var seen []entry
+	for _, cfg := range configs {
+		for _, subj := range cfg.Subjects {
+			prefix := strings.TrimSuffix(subj, ">")
+			for _, prev := range seen {
+				if prev.stream == cfg.Name {
+					continue
+				}
+				if prefix == prev.prefix || strings.HasPrefix(prefix, prev.prefix) || strings.HasPrefix(prev.prefix, prefix) {
+					return fmt.Errorf("natsbus: stream %s subject %q overlaps stream %s subject %q", cfg.Name, subj, prev.stream, prev.pattern)
+				}
+			}
+			seen = append(seen, entry{stream: cfg.Name, pattern: subj, prefix: prefix})
+		}
+	}
+	return nil
+}
+
 // Subscribe registers a local handler for topic within this process's consumer group.
 func (b *Bus) Subscribe(topic string, h appkit.EventHandler) {
 	if strings.TrimSpace(topic) == "" || h == nil {
@@ -326,6 +353,11 @@ func (b *Bus) Connect(ctx context.Context) error {
 	}
 	b.stateMu.Unlock()
 
+	streamCfgs := b.streamConfigs()
+	if err := validateStreamConfigs(streamCfgs); err != nil {
+		return err
+	}
+
 	nc, err := nats.Connect(
 		b.opts.URL,
 		nats.Name("appkit-"+b.opts.ConsumerGroup),
@@ -341,7 +373,7 @@ func (b *Bus) Connect(ctx context.Context) error {
 		return fmt.Errorf("natsbus: init jetstream: %w", err)
 	}
 
-	for _, streamCfg := range b.streamConfigs() {
+	for _, streamCfg := range streamCfgs {
 		if _, err := js.CreateOrUpdateStream(ctx, streamCfg); err != nil {
 			nc.Close()
 			return fmt.Errorf("natsbus: ensure stream %s: %w", streamCfg.Name, err)
