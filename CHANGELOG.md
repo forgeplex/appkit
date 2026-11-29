@@ -2,6 +2,15 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.13.1（2026-11-29）
+
+v0.13.1: OIDC 验签支持 RFC 6761 *.localhost 回环子域与开发环境显式 HTTP JWKS
+
+- **OIDC 本地多租户与容器内联调支持**：
+  - `authn.NewOIDCVerifier` 与 `internal/archcheck.CheckConfigs` 的 loopback 判断支持 RFC 6761 `*.localhost` 子域（如 `http://dev.localhost:8081/.well-known/jwks.json`），同时继续拒绝伪装主机名（如 `notlocalhost`）
+  - `authn.OIDCVerifierOptions` 新增显式 opt-in 字段 `AllowInsecureHTTP`，`bootstrap` 声明式配置 `security.oidc` 新增 `allow_insecure_http`（仅 `env=dev` 允许，非 `dev` 环境由 `bootstrap` 启动期校验与 `archcheck` 静态检查双重拒绝），方便本地 Kiri / Docker Compose 容器内直接拉取明文 JWKS，无需额外部署自签代理
+- **兼容性**：纯加法变更，相对 `v0.13.0` 公开 API 零 incompatible，非 `dev` 环境默认安全策略不变
+
 ## v0.13.0（2026-11-29）
 
 v0.13.0: 沉淀多域运行时增强、PG 分区管理、审计归档与独立 NATS 总线子模块
