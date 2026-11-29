@@ -47,6 +47,21 @@ type ServiceDelegation struct {
 // detached principal snapshot; changing it cannot change the verified identity.
 type ServiceDelegationPolicy func(context.Context, appkit.ServicePrincipal, ServiceDelegation) error
 
+// ServiceDelegationAuthorizer is the comparable interface counterpart to
+// ServiceDelegationPolicy for structs (such as bootstrap.SecurityOptions) that
+// preserve Go comparability across releases.
+type ServiceDelegationAuthorizer interface {
+	AuthorizeDelegation(context.Context, appkit.ServicePrincipal, ServiceDelegation) error
+}
+
+// ServiceDelegationAuthorizerFunc adapts a function to ServiceDelegationAuthorizer.
+type ServiceDelegationAuthorizerFunc func(context.Context, appkit.ServicePrincipal, ServiceDelegation) error
+
+// AuthorizeDelegation invokes f.
+func (f ServiceDelegationAuthorizerFunc) AuthorizeDelegation(ctx context.Context, p appkit.ServicePrincipal, scope ServiceDelegation) error {
+	return f(ctx, p, scope)
+}
+
 // ServiceIssuer is a static trust entry. Keys are selected by the exact iss+kid
 // pair; Subjects is a nonempty allowlist. Neither token-provided URLs nor dynamic
 // key lookup are supported. Keep old and new kids during a deliberate rotation.

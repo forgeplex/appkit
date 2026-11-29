@@ -353,3 +353,99 @@ func TestMustLoad(t *testing.T) {
 		config.MustLoad[appConfig](config.Options{Files: []string{filepath.Join(t.TempDir(), "no.yaml")}})
 	})
 }
+
+func TestLoad_YAMLEnvInterpolation(t *testing.T) {
+	type yamlEnvConfig struct {
+		Addr       string        `koanf:"addr"`
+		Debug      bool          `koanf:"debug"`
+		Port       int           `koanf:"port"`
+		ZeroInt    int           `koanf:"zero_int"`
+		Interval   time.Duration `koanf:"interval"`
+		ZeroDur    time.Duration `koanf:"zero_dur"`
+		Secret     string        `koanf:"secret"`
+		Hash       string        `koanf:"hash"`
+		Dollar     string        `koanf:"dollar"`
+		EmptySet   string        `koanf:"empty_set"`
+		Nested     string        `koanf:"nested"`
+		Mixed      string        `koanf:"mixed"`
+		Unquoted   string        `koanf:"unquoted_special"`
+		CommentRef string        `koanf:"comment_ref"`
+	}
+
+	t.Setenv("CFG_HOST", "127.0.0.1")
+	t.Setenv("CFG_DEBUG", "true")
+	t.Setenv("CFG_PORT", "9091")
+	t.Setenv("CFG_SECRET", "pa$$:word #notcomment\nline2")
+	t.Setenv("CFG_EMPTY", "")
+	t.Setenv("CFG_NESTED_B", "from-b")
+	t.Setenv("CFG_EXACT_ENV", "value-${SHOULD_NOT_REEXPAND}")
+
+	yamlText := `
+# 注释里的 ${CFG_MUST_FAIL:?comment must be ignored}
+addr: ${CFG_HOST:-0.0.0.0}:${CFG_PORT}
+debug: ${CFG_DEBUG:-false}
+port: ${CFG_PORT:-8080}
+zero_int: ${CFG_UNSET_INT:-}
+interval: ${CFG_INTERVAL:-5m}
+zero_dur: ${CFG_UNSET_DUR:-}
+secret: "${CFG_SECRET}"
+hash: "$2a$10$abcdef$UNSET_VAR"
+dollar: "price=$$100"
+empty_set: "${CFG_EMPTY-fallback}"
+nested: "${CFG_UNSET_A:-${CFG_NESTED_B:-c}}"
+mixed: "${CFG_EXACT_ENV}"
+unquoted_special: ${CFG_SECRET}
+comment_ref: ok # ${CFG_MISSING_REQUIRED:?ignored inline comment}
+`
+	files := writeFiles(t, []string{yamlText})
+	got, err := config.Load[yamlEnvConfig](config.Options{Files: files})
+	if err != nil {
+		t.Fatalf("Load() 失败: %v", err)
+	}
+	if got.Addr != "127.0.0.1:9091" {
+		t.Errorf("Addr = %q, want 127.0.0.1:9091", got.Addr)
+	}
+	if !got.Debug || got.Port != 9091 || got.ZeroInt != 0 {
+		t.Errorf("Debug=%v Port=%d ZeroInt=%d", got.Debug, got.Port, got.ZeroInt)
+	}
+	if got.Interval != 5*time.Minute || got.ZeroDur != 0 {
+		t.Errorf("Interval=%v ZeroDur=%v", got.Interval, got.ZeroDur)
+	}
+	if got.Secret != "pa$$:word #notcomment\nline2" || got.Unquoted != "pa$$:word #notcomment\nline2" {
+		t.Errorf("Secret=%q Unquoted=%q", got.Secret, got.Unquoted)
+	}
+	if got.Hash != "$2a$10$abcdef$UNSET_VAR" {
+		t.Errorf("Hash = %q", got.Hash)
+	}
+	if got.Dollar != "price=$100" {
+		t.Errorf("Dollar = %q", got.Dollar)
+	}
+	if got.EmptySet != "" {
+		t.Errorf("EmptySet = %q, want empty (since CFG_EMPTY is set)", got.EmptySet)
+	}
+	if got.Nested != "from-b" {
+		t.Errorf("Nested = %q, want from-b", got.Nested)
+	}
+	if got.Mixed != "value-${SHOULD_NOT_REEXPAND}" {
+		t.Errorf("Mixed = %q (must not re-expand env value)", got.Mixed)
+	}
+	if got.CommentRef != "ok" {
+		t.Errorf("CommentRef = %q", got.CommentRef)
+	}
+}
+
+func TestLoad_YAMLEnvRequiredError(t *testing.T) {
+	files := writeFiles(t, []string{"secret: ${MISSING_REQUIRED_KEY:?missing master key}\n"})
+	_, err := config.Load[map[string]any](config.Options{Files: files})
+	if err == nil || !strings.Contains(err.Error(), "MISSING_REQUIRED_KEY") || !strings.Contains(err.Error(), "missing master key") {
+		t.Fatalf("期望报错包含变量名与提示，实际 %v", err)
+	}
+}
+
+func TestLoad_YAMLUnclosedBraceError(t *testing.T) {
+	files := writeFiles(t, []string{"addr: ${UNCLOSED\n"})
+	_, err := config.Load[map[string]any](config.Options{Files: files})
+	if err == nil {
+		t.Fatal("期望未闭合占位符报错")
+	}
+}

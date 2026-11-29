@@ -19,6 +19,11 @@ import (
 
 var validSchema = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
+// Sink 是审计写通道的统一抽象（事务内 PG、异步总线、或 noop）。
+type Sink interface {
+	Record(ctx context.Context, e Entry) error
+}
+
 // MigrationSQL 返回审计表 DDL（幂等），域 repo 把它并入自己的基础迁移。
 func MigrationSQL(schema string) string {
 	if !validSchema.MatchString(schema) {
@@ -72,6 +77,8 @@ type Recorder struct {
 	schema string
 }
 
+var _ Sink = (*Recorder)(nil)
+
 func NewRecorder(pool *pgxpool.Pool, schema string) *Recorder {
 	if !validSchema.MatchString(schema) {
 		panic(fmt.Sprintf("audit: 非法 schema 名 %q", schema))
@@ -82,6 +89,50 @@ func NewRecorder(pool *pgxpool.Pool, schema string) *Recorder {
 // Record 在当前事务内写入一条审计。必须在事务内调用——审计脱离业务事务
 // 就失去了"与事实同生共死"的意义。
 func (r *Recorder) Record(ctx context.Context, e Entry) error {
+	return recordToSchema(ctx, r.pool, r.schema, e)
+}
+
+type schemaRouter struct {
+	fn func(context.Context) (string, error)
+}
+
+// RoutedRecorder 是分区域（P+T）服务的事务内审计记录器：每次 Record 通过
+// route 从 ctx 解析分区 schema，并在同一事务内写入 {schema}.audit_log。
+type RoutedRecorder struct {
+	pool  *pgxpool.Pool
+	route *schemaRouter
+}
+
+var _ Sink = (*RoutedRecorder)(nil)
+
+// NewRoutedRecorder 构造分区域审计记录器。route 为 nil 时 panic。
+func NewRoutedRecorder(pool *pgxpool.Pool, route func(context.Context) (string, error)) *RoutedRecorder {
+	if route == nil {
+		panic("audit: NewRoutedRecorder 的 route 为 nil——固定 schema 请用 NewRecorder")
+	}
+	return &RoutedRecorder{pool: pool, route: &schemaRouter{fn: route}}
+}
+
+// Record 解析目标分区 schema 并在当前事务内写入一条审计。
+func (r *RoutedRecorder) Record(ctx context.Context, e Entry) error {
+	if !tx.HasTx(ctx) {
+		return apperr.New(apperr.CodeTxBoundary, 500,
+			"审计必须与业务写在同一事务内（在 tx.Do 中调用 Record）")
+	}
+	if r == nil || r.route == nil || r.route.fn == nil {
+		return apperr.InvalidArgument("audit: RoutedRecorder 未初始化")
+	}
+	schema, err := r.route.fn(ctx)
+	if err != nil {
+		return err
+	}
+	if !validSchema.MatchString(schema) {
+		return apperr.InvalidArgument("audit: 非法 schema 名 %q", schema)
+	}
+	return recordToSchema(ctx, r.pool, schema, e)
+}
+
+func recordToSchema(ctx context.Context, pool *pgxpool.Pool, schema string, e Entry) error {
 	if !tx.HasTx(ctx) {
 		return apperr.New(apperr.CodeTxBoundary, 500,
 			"审计必须与业务写在同一事务内（在 tx.Do 中调用 Record）")
@@ -102,9 +153,9 @@ func (r *Recorder) Record(ctx context.Context, e Entry) error {
 		return fmt.Errorf("audit: 序列化 meta: %w", err)
 	}
 
-	db := pgtx.From(ctx, r.pool)
+	db := pgtx.From(ctx, pool)
 	_, err = db.Exec(ctx,
-		`INSERT INTO "`+r.schema+`".audit_log (actor, action, entity, entity_id, before, after, meta)
+		`INSERT INTO "`+schema+`".audit_log (actor, action, entity, entity_id, before, after, meta)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		e.Actor, e.Action, e.Entity, e.EntityID, before, after, meta)
 	if err != nil {

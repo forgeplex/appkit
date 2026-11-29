@@ -68,6 +68,23 @@ func ResolveNamed[T any](reg *Registry, name string) (T, error) {
 	return v.(T), nil
 }
 
+// ResolveOptionalNamed 尝试解析具名可选依赖 (T, name)：若 name 非法返回错误；
+// 若未注册返回 (zero, false, nil)；若已注册则构造并返回或透传构造错误。
+func ResolveOptionalNamed[T any](reg *Registry, name string) (T, bool, error) {
+	var zero T
+	if err := validateBindingName(name); err != nil {
+		return zero, false, err
+	}
+	v, ok, err := reg.resolveOptional(bindingKey{typ: typeOf[T](), name: name})
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	if v == nil {
+		return zero, true, nil
+	}
+	return v.(T), true, nil
+}
+
 // MustResolveNamed 是 ResolveNamed 的 panic 版本，供 Setup 回调内使用。
 func MustResolveNamed[T any](reg *Registry, name string) T {
 	v, err := ResolveNamed[T](reg, name)

@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,5 +113,29 @@ func TestDeliverRestoresCallMeta(t *testing.T) {
 	want := callctx.Meta{RequestID: "r1", TenantID: "acme"}
 	if got != want {
 		t.Fatalf("消费侧拿到的元数据不符: %+v", got)
+	}
+}
+
+func TestRelayWithDeleteOnPublishOption(t *testing.T) {
+	t.Parallel()
+	rDefault := NewRelay(nil, "transfer_demo", nil)
+	if rDefault.deleteOnPublish {
+		t.Fatal("default deleteOnPublish should be false")
+	}
+	if !strings.HasPrefix(rDefault.publishedSQL, "UPDATE ") {
+		t.Fatalf("default publishedSQL = %q, want UPDATE", rDefault.publishedSQL)
+	}
+
+	rDelete := NewRelay(nil, "transfer_demo", nil, WithDeleteOnPublish(true))
+	if !rDelete.deleteOnPublish {
+		t.Fatal("deleteOnPublish should be true")
+	}
+	if !strings.HasPrefix(rDelete.publishedSQL, `DELETE FROM "transfer_demo".outbox`) {
+		t.Fatalf("deleteOnPublish publishedSQL = %q, want DELETE FROM \"transfer_demo\".outbox", rDelete.publishedSQL)
+	}
+
+	rConc := NewRelay(nil, "transfer_demo", nil, WithConcurrency(4), WithConcurrency(0), WithConcurrency(-2))
+	if rConc.concurrency != 4 {
+		t.Fatalf("concurrency = %d, want 4", rConc.concurrency)
 	}
 }

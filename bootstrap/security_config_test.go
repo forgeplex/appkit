@@ -185,3 +185,90 @@ security:
 		t.Fatalf("ambiguous verifier accepted: %v", err)
 	}
 }
+
+func TestPartitionDelegationsAndDynamicAuthorizer(t *testing.T) {
+	cfg, key := serviceConfigFixture(t)
+	cfg.PartitionDelegations = []servicePartitionDelegationRule{
+		{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", Partitions: []string{"br", "id"}},
+	}
+	v, err := cfg.verifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := authn.NewServiceSigner(authn.ServiceSignerOptions{
+		Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", KeyID: "key.1", Key: key,
+		AuthorizeDelegation: func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for _, tc := range []struct {
+		scope authn.ServiceDelegation
+		want  int
+	}{
+		{authn.ServiceDelegation{Partition: "br", TenantID: "merchant-1"}, http.StatusNoContent},
+		{authn.ServiceDelegation{Partition: "id", TenantID: "merchant-2"}, http.StatusNoContent},
+		{authn.ServiceDelegation{Partition: "br"}, http.StatusNoContent},
+		{authn.ServiceDelegation{Partition: "us", TenantID: "merchant-1"}, http.StatusUnauthorized},
+		{authn.ServiceDelegation{Partition: "br", TenantID: "merchant-1", MerchantID: "m1"}, http.StatusUnauthorized},
+		{authn.ServiceDelegation{TenantID: "merchant-1"}, http.StatusUnauthorized},
+	} {
+		raw, err := signer.Sign(t.Context(), cfg.Audience, tc.scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/internal", nil)
+		r.Header.Set(authn.HeaderServiceAuthorization, "Bearer "+raw)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("scope=%+v status=%d want=%d", tc.scope, w.Code, tc.want)
+		}
+	}
+
+	// Dynamic authorizer overrides declarative rules when rules are absent, and rejects conflicts.
+	badCfg := cfg
+	if _, err := badCfg.verifierWithPolicy(func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil }); err == nil {
+		t.Fatal("expected conflict between declarative partition_delegations and dynamic authorizer")
+	}
+	dynCfg, dynKey := serviceConfigFixture(t)
+	dynSigner, err := authn.NewServiceSigner(authn.ServiceSignerOptions{
+		Issuer: dynCfg.Issuers[0].Issuer, Subject: "gateway", KeyID: "key.1", Key: dynKey,
+		AuthorizeDelegation: func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec := SecurityOptions{
+		ServiceDelegationAuthorizer: authn.ServiceDelegationAuthorizerFunc(func(_ context.Context, _ appkit.ServicePrincipal, scope authn.ServiceDelegation) error {
+			if scope.Partition == "dyn" {
+				return nil
+			}
+			return errors.New("denied")
+		}),
+	}
+	if err := applyDeclarativeServiceSecurity("test", &dynCfg, &sec); err != nil {
+		t.Fatal(err)
+	}
+	if sec.ServiceVerifier == nil {
+		t.Fatal("expected ServiceVerifier constructed via ServiceDelegationAuthorizer")
+	}
+	hDyn := sec.ServiceVerifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	rawOK, _ := dynSigner.Sign(t.Context(), dynCfg.Audience, authn.ServiceDelegation{Partition: "dyn", TenantID: "t1"})
+	rOK := httptest.NewRequest(http.MethodGet, "/internal", nil)
+	rOK.Header.Set(authn.HeaderServiceAuthorization, "Bearer "+rawOK)
+	wOK := httptest.NewRecorder()
+	hDyn.ServeHTTP(wOK, rOK)
+	if wOK.Code != http.StatusNoContent {
+		t.Fatalf("dynamic authorizer status=%d want=204", wOK.Code)
+	}
+	rawDeny, _ := dynSigner.Sign(t.Context(), dynCfg.Audience, authn.ServiceDelegation{Partition: "other"})
+	rDeny := httptest.NewRequest(http.MethodGet, "/internal", nil)
+	rDeny.Header.Set(authn.HeaderServiceAuthorization, "Bearer "+rawDeny)
+	wDeny := httptest.NewRecorder()
+	hDyn.ServeHTTP(wDeny, rDeny)
+	if wDeny.Code != http.StatusUnauthorized {
+		t.Fatalf("dynamic authorizer denied status=%d want=401", wDeny.Code)
+	}
+}

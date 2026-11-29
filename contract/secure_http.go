@@ -60,23 +60,31 @@ func (f ServiceCredentialProviderFunc) ServiceCredential(ctx context.Context, sc
 // credentials or silently dropping a caller's integrity trailer. The supplied
 // client/transport configuration is copied. Redirects
 // are always refused; a supplied CheckRedirect callback is not used.
+//
+// AllowInsecureHTTP opts in to plaintext http:// base URLs for trusted in-cluster
+// or service-mesh internal networks. Even with AllowInsecureHTTP set, origin
+// binding, redirect refusal, trailer refusal, context firewalling, and service
+// JWT injection remain strictly enforced.
 type SecureClientOptions struct {
-	Audience    string
-	Credentials ServiceCredentialProvider
-	HTTPClient  *http.Client
+	Audience          string
+	Credentials       ServiceCredentialProvider
+	HTTPClient        *http.Client
+	AllowInsecureHTTP bool
 }
 
-// NewSecureHTTPClient constructs an HTTPS-only client bound to base's origin.
-// Use it through a generated NewSecureClient so contract.Call also supplies the
-// transaction guard, timeout and error normalization. Configuration and provider
-// code are trusted application code, not a sandbox. Do not mutate the returned
-// client's fields to replace its security transport or redirect policy.
+// NewSecureHTTPClient constructs an origin-bound authenticated client for base.
+// By default only HTTPS origins are permitted; set AllowInsecureHTTP for trusted
+// internal cluster HTTP endpoints. Use it through a generated NewSecureClient so
+// contract.Call also supplies the transaction guard, timeout and error normalization.
+// Configuration and provider code are trusted application code, not a sandbox.
+// Do not mutate the returned client's fields to replace its security transport or
+// redirect policy.
 func NewSecureHTTPClient(base string, opts SecureClientOptions) (*http.Client, error) {
 	u, err := url.Parse(base)
 	if err != nil || u == nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, apperr.InvalidArgument("secure contract base must be an HTTPS URL without query, fragment or credentials")
 	}
-	origin, err := secureOrigin(u)
+	scheme, origin, err := secureOrigin(u, opts.AllowInsecureHTTP)
 	if err != nil {
 		return nil, err
 	}
@@ -108,28 +116,30 @@ func NewSecureHTTPClient(base string, opts SecureClientOptions) (*http.Client, e
 	if transport.Protocols != nil && transport.Protocols.UnencryptedHTTP2() {
 		return nil, apperr.InvalidArgument("secure contract client forbids unencrypted HTTP/2")
 	}
-	if transport.TLSClientConfig == nil {
-		transport.TLSClientConfig = &tls.Config{}
+	if scheme == "https" {
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		config := transport.TLSClientConfig
+		if config.InsecureSkipVerify || config.KeyLogWriter != nil {
+			return nil, apperr.InvalidArgument("secure contract client requires TLS verification without key logging")
+		}
+		if (config.MinVersion != 0 && config.MinVersion < tls.VersionTLS12) ||
+			(config.MaxVersion != 0 && config.MaxVersion < tls.VersionTLS12) {
+			return nil, apperr.InvalidArgument("secure contract client requires TLS 1.2 or newer")
+		}
+		if config.ServerName != "" && !strings.EqualFold(config.ServerName, u.Hostname()) {
+			return nil, apperr.InvalidArgument("secure contract TLS server name must match the origin")
+		}
+		config.ServerName = u.Hostname()
+		if config.MinVersion == 0 {
+			config.MinVersion = tls.VersionTLS12
+		}
+		if config.RootCAs != nil {
+			config.RootCAs = config.RootCAs.Clone()
+		}
 	}
-	config := transport.TLSClientConfig
-	if config.InsecureSkipVerify || config.KeyLogWriter != nil {
-		return nil, apperr.InvalidArgument("secure contract client requires TLS verification without key logging")
-	}
-	if (config.MinVersion != 0 && config.MinVersion < tls.VersionTLS12) ||
-		(config.MaxVersion != 0 && config.MaxVersion < tls.VersionTLS12) {
-		return nil, apperr.InvalidArgument("secure contract client requires TLS 1.2 or newer")
-	}
-	if config.ServerName != "" && !strings.EqualFold(config.ServerName, u.Hostname()) {
-		return nil, apperr.InvalidArgument("secure contract TLS server name must match the origin")
-	}
-	config.ServerName = u.Hostname()
-	if config.MinVersion == 0 {
-		config.MinVersion = tls.VersionTLS12
-	}
-	if config.RootCAs != nil {
-		config.RootCAs = config.RootCAs.Clone()
-	}
-	hc.Transport = outbound.InstrumentTransport(&serviceTransport{base: transport, origin: origin, audience: opts.Audience, provider: opts.Credentials})
+	hc.Transport = outbound.InstrumentTransport(&serviceTransport{base: transport, scheme: scheme, origin: origin, audience: opts.Audience, provider: opts.Credentials})
 	hc.CheckRedirect = func(request *http.Request, _ []*http.Request) error {
 		outboundstate.RefuseRedirect(request)
 		return apperr.PermissionDenied("secure contract redirects are forbidden")
@@ -149,23 +159,37 @@ func nilProvider(provider ServiceCredentialProvider) bool {
 	return false
 }
 
-func secureOrigin(u *url.URL) (string, error) {
-	if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.Fragment != "" {
-		return "", apperr.InvalidArgument("secure contract requests require an HTTPS origin without credentials")
+func secureOrigin(u *url.URL, allowHTTP bool) (string, string, error) {
+	if u == nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.Fragment != "" {
+		return "", "", apperr.InvalidArgument("secure contract requests require an HTTPS origin without credentials")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	var defaultPort string
+	switch scheme {
+	case "https":
+		defaultPort = "443"
+	case "http":
+		if !allowHTTP {
+			return "", "", apperr.InvalidArgument("secure contract requests require an HTTPS origin without credentials")
+		}
+		defaultPort = "80"
+	default:
+		return "", "", apperr.InvalidArgument("secure contract requests require an HTTPS origin without credentials")
 	}
 	port := u.Port()
 	if port == "" {
-		port = "443"
+		port = defaultPort
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {
-		return "", apperr.InvalidArgument("secure contract origin has an invalid port")
+		return "", "", apperr.InvalidArgument("secure contract origin has an invalid port")
 	}
-	return net.JoinHostPort(strings.ToLower(u.Hostname()), strconv.Itoa(n)), nil
+	return scheme, net.JoinHostPort(strings.ToLower(u.Hostname()), strconv.Itoa(n)), nil
 }
 
 type serviceTransport struct {
 	base     *http.Transport
+	scheme   string
 	origin   string
 	audience string
 	provider ServiceCredentialProvider
@@ -189,12 +213,12 @@ func (t *serviceTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			return nil, apperr.InvalidArgument("secure contract requests must not declare trailers")
 		}
 	}
-	origin, err := secureOrigin(req.URL)
-	if err != nil || origin != t.origin {
+	scheme, origin, err := secureOrigin(req.URL, t.scheme == "http")
+	if err != nil || scheme != t.scheme || origin != t.origin {
 		return nil, apperr.PermissionDenied("secure contract request origin does not match its binding")
 	}
 	if req.Host != "" {
-		hostOrigin, err := secureOrigin(&url.URL{Scheme: "https", Host: req.Host})
+		_, hostOrigin, err := secureOrigin(&url.URL{Scheme: t.scheme, Host: req.Host}, t.scheme == "http")
 		if err != nil || hostOrigin != t.origin {
 			return nil, apperr.PermissionDenied("secure contract Host does not match its binding")
 		}

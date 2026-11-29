@@ -3,9 +3,6 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
@@ -24,11 +21,12 @@ import (
 // Only public keys are accepted. Private credentials belong to the caller, not
 // the receiving service's verifier configuration.
 type serviceVerifierConfig struct {
-	Audience    string                  `koanf:"audience"`
-	MaxTTL      time.Duration           `koanf:"max_ttl"`
-	ClockSkew   time.Duration           `koanf:"clock_skew"`
-	Issuers     []serviceIssuerConfig   `koanf:"issuers"`
-	Delegations []serviceDelegationRule `koanf:"delegations"`
+	Audience             string                           `koanf:"audience"`
+	MaxTTL               time.Duration                    `koanf:"max_ttl"`
+	ClockSkew            time.Duration                    `koanf:"clock_skew"`
+	Issuers              []serviceIssuerConfig            `koanf:"issuers"`
+	Delegations          []serviceDelegationRule          `koanf:"delegations"`
+	PartitionDelegations []servicePartitionDelegationRule `koanf:"partition_delegations"`
 }
 
 type serviceIssuerConfig struct {
@@ -50,7 +48,33 @@ type serviceDelegationRule struct {
 	Partition  string `koanf:"partition"`
 }
 
+type servicePartitionDelegationRule struct {
+	Issuer     string   `koanf:"issuer"`
+	Subject    string   `koanf:"subject"`
+	Partitions []string `koanf:"partitions"`
+}
+
+type partitionDelegationKey struct {
+	Issuer    string
+	Subject   string
+	Partition string
+}
+
+func validDelegationScopeIdent(id string) error {
+	if len(id) > 256 || !utf8.ValidString(id) || strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return errors.New("delegation rule contains an invalid scope identifier")
+	}
+	if strings.ContainsAny(id, "*?[]") {
+		return errors.New("delegation rules are exact tuples, not wildcard patterns")
+	}
+	return nil
+}
+
 func (c serviceVerifierConfig) verifier() (*authn.ServiceVerifier, error) {
+	return c.verifierWithPolicy(nil)
+}
+
+func (c serviceVerifierConfig) verifierWithPolicy(overridePolicy authn.ServiceDelegationPolicy) (*authn.ServiceVerifier, error) {
 	issuers := make(map[string]authn.ServiceIssuer, len(c.Issuers))
 	for _, issuer := range c.Issuers {
 		if _, exists := issuers[issuer.Issuer]; exists {
@@ -69,6 +93,14 @@ func (c serviceVerifierConfig) verifier() (*authn.ServiceVerifier, error) {
 		}
 		issuers[issuer.Issuer] = authn.ServiceIssuer{Keys: keys, Subjects: issuer.Subjects}
 	}
+	if overridePolicy != nil {
+		if len(c.Delegations) > 0 || len(c.PartitionDelegations) > 0 {
+			return nil, errors.New("declarative delegations cannot be combined with SecurityOptions.ServiceDelegationAuthorizer")
+		}
+		return authn.NewServiceVerifier(authn.ServiceVerifierOptions{
+			Audience: c.Audience, Issuers: issuers, MaxTTL: c.MaxTTL, ClockSkew: c.ClockSkew, AuthorizeDelegation: overridePolicy,
+		})
+	}
 	allowed := make(map[serviceDelegationRule]struct{}, len(c.Delegations))
 	for _, rule := range c.Delegations {
 		issuer, ok := issuers[rule.Issuer]
@@ -76,11 +108,8 @@ func (c serviceVerifierConfig) verifier() (*authn.ServiceVerifier, error) {
 			return nil, errors.New("delegation rule must name a configured issuer and subject")
 		}
 		for _, id := range []string{rule.TenantID, rule.MerchantID, rule.Partition} {
-			if len(id) > 256 || !utf8.ValidString(id) || strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-				return nil, errors.New("delegation rule contains an invalid scope identifier")
-			}
-			if strings.ContainsAny(id, "*?[]") {
-				return nil, errors.New("delegation rules are exact tuples, not wildcard patterns")
+			if err := validDelegationScopeIdent(id); err != nil {
+				return nil, err
 			}
 		}
 		if rule.TenantID == "" && rule.MerchantID == "" && rule.Partition == "" {
@@ -91,6 +120,29 @@ func (c serviceVerifierConfig) verifier() (*authn.ServiceVerifier, error) {
 		}
 		allowed[rule] = struct{}{}
 	}
+	allowedPartitions := make(map[partitionDelegationKey]struct{})
+	for _, rule := range c.PartitionDelegations {
+		issuer, ok := issuers[rule.Issuer]
+		if !ok || !slices.Contains(issuer.Subjects, rule.Subject) {
+			return nil, errors.New("partition delegation rule must name a configured issuer and subject")
+		}
+		if len(rule.Partitions) == 0 {
+			return nil, errors.New("partition delegation rule requires at least one partition")
+		}
+		for _, part := range rule.Partitions {
+			if part == "" {
+				return nil, errors.New("partition delegation rule partition must not be empty")
+			}
+			if err := validDelegationScopeIdent(part); err != nil {
+				return nil, err
+			}
+			k := partitionDelegationKey{Issuer: rule.Issuer, Subject: rule.Subject, Partition: part}
+			if _, exists := allowedPartitions[k]; exists {
+				return nil, errors.New("duplicate partition delegation rule")
+			}
+			allowedPartitions[k] = struct{}{}
+		}
+	}
 	policy := func(ctx context.Context, p appkit.ServicePrincipal, scope authn.ServiceDelegation) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -98,10 +150,15 @@ func (c serviceVerifierConfig) verifier() (*authn.ServiceVerifier, error) {
 		if scope == (authn.ServiceDelegation{}) {
 			return nil
 		}
-		if _, ok := allowed[serviceDelegationRule{Issuer: p.Issuer, Subject: p.Subject, TenantID: scope.TenantID, MerchantID: scope.MerchantID, Partition: scope.Partition}]; !ok {
-			return errors.New("service delegation is not in the recipient allowlist")
+		if _, ok := allowed[serviceDelegationRule{Issuer: p.Issuer, Subject: p.Subject, TenantID: scope.TenantID, MerchantID: scope.MerchantID, Partition: scope.Partition}]; ok {
+			return nil
 		}
-		return nil
+		if scope.MerchantID == "" && scope.Partition != "" {
+			if _, ok := allowedPartitions[partitionDelegationKey{Issuer: p.Issuer, Subject: p.Subject, Partition: scope.Partition}]; ok {
+				return nil
+			}
+		}
+		return errors.New("service delegation is not in the recipient allowlist")
 	}
 	return authn.NewServiceVerifier(authn.ServiceVerifierOptions{
 		Audience: c.Audience, Issuers: issuers, MaxTTL: c.MaxTTL, ClockSkew: c.ClockSkew, AuthorizeDelegation: policy,
@@ -109,26 +166,7 @@ func (c serviceVerifierConfig) verifier() (*authn.ServiceVerifier, error) {
 }
 
 func servicePublicKey(raw string) (ed25519.PublicKey, error) {
-	raw = strings.TrimSpace(raw)
-	if block, rest := pem.Decode([]byte(raw)); block != nil {
-		if !strings.HasPrefix(raw, "-----BEGIN PUBLIC KEY-----") || block.Type != "PUBLIC KEY" || len(strings.TrimSpace(string(rest))) != 0 || len(block.Headers) != 0 {
-			return nil, errors.New("service public_key must be one PKIX PUBLIC KEY PEM block")
-		}
-		key, err := x509.ParsePKIXPublicKey(block.Bytes)
-		if err != nil {
-			return nil, errors.New("service public_key is not valid PKIX")
-		}
-		pub, ok := key.(ed25519.PublicKey)
-		if !ok || len(pub) != ed25519.PublicKeySize {
-			return nil, errors.New("service public_key must be Ed25519")
-		}
-		return pub, nil
-	}
-	pub, err := base64.StdEncoding.Strict().DecodeString(raw)
-	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return nil, errors.New("service public_key must be base64 Ed25519 or PKIX PUBLIC KEY PEM")
-	}
-	return ed25519.PublicKey(pub), nil
+	return authn.ParseServicePublicKey(raw)
 }
 
 // oidcVerifierConfig 描述声明式的安全用户身份配置（security.oidc），

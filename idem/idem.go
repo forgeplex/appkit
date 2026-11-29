@@ -24,6 +24,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,6 +34,8 @@ import (
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/internal/cleanup"
 )
+
+var schemaRe = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 const (
 	// HeaderKey 是客户端声明幂等键的请求头；缺失时中间件直接放行。
@@ -298,6 +302,8 @@ var (
 		"请求体超过幂等中间件允许的上限")
 	errKeyPartInvalid = apperr.New(apperr.CodeInvalidArgument, http.StatusBadRequest,
 		"幂等键或作用域含控制字符（HTTP 头值不允许，RFC 7230）")
+	errKeyRequired = apperr.New(apperr.CodeInvalidArgument, http.StatusBadRequest,
+		"缺少必填请求头 Idempotency-Key")
 )
 
 // Option 调整 Middleware 的行为。
@@ -314,11 +320,29 @@ type mwConfig struct {
 type injectedOptions struct {
 	canonicalizer Canonicalizer
 	keyScope      KeyScope
+	required      bool
+	storeTTL      time.Duration
 }
 
 // WithMaxRequestBytes 调整带幂等键请求的请求体上限（默认 DefaultMaxRequestBytes）。
 func WithMaxRequestBytes(n int64) Option {
 	return func(c *mwConfig) { c.maxRequestBytes = n }
+}
+
+// WithRequired 要求请求必须携带非空 Idempotency-Key 头；缺失时直接返回 400。
+// 适用于不允许无幂等键重试的强写入口（如支付下单/退款）。
+func WithRequired() Option {
+	return func(c *mwConfig) { c.inject().required = true }
+}
+
+// WithStoreTTL 为 RoutedMiddleware 动态构造的各分区 Store 指定 in_progress 接管 TTL。
+// 非正值忽略（默认 DefaultTTL）。
+func WithStoreTTL(ttl time.Duration) Option {
+	return func(c *mwConfig) {
+		if ttl > 0 {
+			c.inject().storeTTL = ttl
+		}
+	}
 }
 
 // Canonicalizer 把请求体规范化为幂等指纹的输入材料。默认恒等（原始字节），
@@ -411,7 +435,8 @@ var nonReplayableHeader = map[string]bool{
 }
 
 // Middleware 返回幂等中间件，置于 Recover 之内、业务 handler 之外
-// （DESIGN §6 的链位）。无 Idempotency-Key 头的请求直接放行。
+// （DESIGN §6 的链位）。默认无 Idempotency-Key 头的请求直接放行；
+// 传入 WithRequired() 时缺失该头直接返回 400。
 func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handler) http.Handler {
 	cfg := mwConfig{
 		maxRequestBytes: DefaultMaxRequestBytes,
@@ -424,6 +449,10 @@ func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handle
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := r.Header.Get(HeaderKey)
 			if key == "" {
+				if cfg.injected != nil && cfg.injected.required {
+					apperr.WriteProblem(w, errKeyRequired)
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -518,6 +547,83 @@ func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handle
 				log.Error("idem: 存储响应失败（fencing 拒绝或数据库错误），本次响应不会被回放",
 					"key", key, "err", err)
 			}
+		})
+	}
+}
+
+// RoutedMiddleware 返回面向分区域（P+T）服务的 HTTP 幂等中间件：
+// 按请求上下文通过 route 解析分区 schema，并在首次命中时惰性构造并缓存该
+// 分区的 Store + Middleware。缺 Idempotency-Key 且未启用 WithRequired 时直接
+// 放行而不触发 route；WithRequired 时在路由前拒绝缺头请求。
+func RoutedMiddleware(pool *pgxpool.Pool, route func(context.Context) (string, error), log *slog.Logger, opts ...Option) func(http.Handler) http.Handler {
+	if pool == nil {
+		panic("idem: RoutedMiddleware 的 pool 不能为 nil")
+	}
+	if route == nil {
+		panic("idem: RoutedMiddleware 的 route 不能为 nil")
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	cfg := mwConfig{
+		maxRequestBytes: DefaultMaxRequestBytes,
+		injected:        &injectedOptions{canonicalizer: identityCanonicalizer},
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	required := cfg.injected != nil && cfg.injected.required
+	var storeTTL time.Duration
+	if cfg.injected != nil {
+		storeTTL = cfg.injected.storeTTL
+	}
+
+	var (
+		mu       sync.RWMutex
+		bySchema = make(map[string]func(http.Handler) http.Handler)
+	)
+	getOrCreate := func(schema string) func(http.Handler) http.Handler {
+		mu.RLock()
+		mw, ok := bySchema[schema]
+		mu.RUnlock()
+		if ok {
+			return mw
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if mw, ok = bySchema[schema]; ok {
+			return mw
+		}
+		store := NewStore(pool, schema)
+		if storeTTL > 0 {
+			store.WithTTL(storeTTL)
+		}
+		mw = Middleware(store, log, opts...)
+		bySchema[schema] = mw
+		return mw
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(HeaderKey) == "" {
+				if required {
+					apperr.WriteProblem(w, errKeyRequired)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			schema, err := route(r.Context())
+			if err != nil {
+				rejectInjectedErr(w, err, "幂等分区路由失败")
+				return
+			}
+			if !schemaRe.MatchString(schema) {
+				apperr.WriteProblem(w, apperr.New(apperr.CodeInvalidArgument, http.StatusBadRequest,
+					fmt.Sprintf("幂等分区 schema %q 不合法", schema)))
+				return
+			}
+			getOrCreate(schema)(next).ServeHTTP(w, r)
 		})
 	}
 }

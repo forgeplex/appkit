@@ -196,3 +196,38 @@ func NewPublisher(pool *pgxpool.Pool, schema string) *Publisher {
 func (p *Publisher) Publish(ctx context.Context, evt appkit.Event) error {
 	return Publish(ctx, pgtx.From(ctx, p.pool), p.schema, evt)
 }
+
+type schemaRouter struct {
+	fn func(context.Context) (string, error)
+}
+
+// RoutedPublisher 是面向分区域（P+T）业务层的事件发布器：每次 Publish 通过
+// route 从 ctx 解析目标分区 schema，再在同一事务内写入该分区的 outbox 表。
+// 与 pgtx.NewRoutedTenant 对齐——业务包依然只依赖单方法接口，不感知分区路由。
+type RoutedPublisher struct {
+	pool  *pgxpool.Pool
+	route *schemaRouter
+}
+
+// NewRoutedPublisher 构造分区域事件发布器。route 为 nil 时 panic。
+func NewRoutedPublisher(pool *pgxpool.Pool, route func(context.Context) (string, error)) *RoutedPublisher {
+	if route == nil {
+		panic("outbox: NewRoutedPublisher 的 route 为 nil——固定 schema 请用 NewPublisher")
+	}
+	return &RoutedPublisher{pool: pool, route: &schemaRouter{fn: route}}
+}
+
+// Publish 解析目标分区 schema 并在当前事务内写入 {schema}.outbox。
+func (p *RoutedPublisher) Publish(ctx context.Context, evt appkit.Event) error {
+	if p == nil || p.route == nil || p.route.fn == nil {
+		return apperr.InvalidArgument("outbox: RoutedPublisher 未初始化")
+	}
+	schema, err := p.route.fn(ctx)
+	if err != nil {
+		return err
+	}
+	if schema == "" {
+		return apperr.InvalidArgument("outbox: 分区路由返回空 schema")
+	}
+	return Publish(ctx, pgtx.From(ctx, p.pool), schema, evt)
+}

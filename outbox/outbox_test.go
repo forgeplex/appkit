@@ -3,6 +3,7 @@ package outbox_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -271,5 +272,25 @@ func TestPublishLeavesCallerMetaUntouched(t *testing.T) {
 	}
 	if len(mine) != 1 {
 		t.Fatalf("调用方的 meta 被就地改了: %v", mine)
+	}
+}
+
+func TestRoutedPublisherValidation(t *testing.T) {
+	t.Parallel()
+	if !panics(func() { outbox.NewRoutedPublisher(nil, nil) }) {
+		t.Fatal("NewRoutedPublisher(nil, nil) must panic")
+	}
+	wantErr := errors.New("unknown partition")
+	rpErr := outbox.NewRoutedPublisher(nil, func(context.Context) (string, error) {
+		return "", wantErr
+	})
+	if err := rpErr.Publish(context.Background(), appkit.Event{Topic: "t"}); !errors.Is(err, wantErr) {
+		t.Fatalf("got %v, want %v", err, wantErr)
+	}
+	rpEmpty := outbox.NewRoutedPublisher(nil, func(context.Context) (string, error) {
+		return "", nil
+	})
+	if err := rpEmpty.Publish(context.Background(), appkit.Event{Topic: "t"}); !apperr.Is(err, apperr.CodeInvalidArgument) {
+		t.Fatalf("empty schema got %v, want InvalidArgument", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/config"
@@ -313,5 +314,45 @@ func TestMinimalAndMigrateAreMutuallyExclusive(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "-minimal 与 -migrate 不能同时使用") {
 		t.Fatalf("冲突模式应 fail-fast，实际 %v", err)
+	}
+}
+
+func TestDisableEnvOverrideRequiresConfigFileValues(t *testing.T) {
+	t.Setenv("BPDISABLEENV_ENV", "prod")
+	t.Setenv("BPDISABLEENV_SECURITY__MODE", "user_facing")
+	t.Setenv("BPDISABLEENV_DATABASE__URL", "postgres://should-be-ignored")
+	cfgFile := filepath.Join(t.TempDir(), "empty.yaml")
+	if err := os.WriteFile(cfgFile, []byte("addr: ':8080'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Run(context.Background(), Options{
+		Service:            "bpdisableenv",
+		DisableEnvOverride: true,
+		Modules:            func(Deps) ([]appkit.Module, error) { return nil, nil },
+	}, RunOptions{ConfigFile: cfgFile})
+	if err == nil || !strings.Contains(err.Error(), "请在配置文件的 security.mode 配置") || strings.Contains(err.Error(), "BPDISABLEENV_SECURITY__MODE") {
+		t.Fatalf("DisableEnvOverride=true 时应忽略环境变量并提示配置文件，实际 %v", err)
+	}
+}
+
+func TestPoolOptionsFromDatabaseAndValidation(t *testing.T) {
+	if _, err := poolOptionsFromDatabase(Database{QueryExecMode: "bad_mode"}, nil); err == nil {
+		t.Fatal("expected invalid query_exec_mode error")
+	}
+	opts, err := poolOptionsFromDatabase(Database{MaxConns: 12, QueryExecMode: "simple_protocol"}, []pgtx.PoolOption{
+		pgtx.WithMaxConns(32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig("postgres://u:p@127.0.0.1:5432/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range opts {
+		o(cfg)
+	}
+	if cfg.MaxConns != 32 || cfg.ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("MaxConns=%d QueryExecMode=%v", cfg.MaxConns, cfg.ConnConfig.DefaultQueryExecMode)
 	}
 }
