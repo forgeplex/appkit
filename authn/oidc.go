@@ -68,6 +68,9 @@ type OIDCVerifierOptions struct {
 	ClockSkew  time.Duration
 	// StepUpACRs 列举可视为已通过 MFA step-up 的 acr 取值（除 amr 含 "mfa" 外）。
 	StepUpACRs []string
+	// AllowInsecureHTTP 显式放行非 loopback 的明文 http:// JWKS 地址（仅用于本地
+	// 容器/集群内网联调，如 Kiri/Docker Compose；生产环境严禁开启）。
+	AllowInsecureHTTP bool
 	// now 仅供单测注入时钟。
 	now func() time.Time
 }
@@ -193,7 +196,7 @@ func NewOIDCVerifier(o OIDCVerifierOptions) (*OIDCVerifier, error) {
 			switch parsed.Scheme {
 			case "https":
 			case "http":
-				if !isLoopbackJWKSHost(parsed.Hostname()) {
+				if !o.AllowInsecureHTTP && !isLoopbackJWKSHost(parsed.Hostname()) {
 					return nil, fmt.Errorf("authn: OIDC Realm %q jwks_url %q 必须使用 https（非 loopback 禁止明文 http）", iss, jwksURL)
 				}
 			default:
@@ -388,7 +391,8 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, st
 }
 
 func isLoopbackJWKSHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
 		return true
 	}
 	host, _, _ = strings.Cut(host, "%")

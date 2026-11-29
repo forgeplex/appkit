@@ -173,11 +173,12 @@ func servicePublicKey(raw string) (ed25519.PublicKey, error) {
 // 面向 forgeplex/sso 多 Realm JWKS 验签。列表结构避免 koanf 把 issuer URL
 // 里的点号拆成嵌套路径。
 type oidcVerifierConfig struct {
-	CacheTTL   time.Duration     `koanf:"cache_ttl"`
-	MinRefresh time.Duration     `koanf:"min_refresh"`
-	ClockSkew  time.Duration     `koanf:"clock_skew"`
-	StepUpACRs []string          `koanf:"step_up_acrs"`
-	Realms     []oidcRealmConfig `koanf:"realms"`
+	CacheTTL          time.Duration     `koanf:"cache_ttl"`
+	MinRefresh        time.Duration     `koanf:"min_refresh"`
+	ClockSkew         time.Duration     `koanf:"clock_skew"`
+	StepUpACRs        []string          `koanf:"step_up_acrs"`
+	AllowInsecureHTTP bool              `koanf:"allow_insecure_http"`
+	Realms            []oidcRealmConfig `koanf:"realms"`
 }
 
 type oidcRealmConfig struct {
@@ -189,6 +190,9 @@ type oidcRealmConfig struct {
 }
 
 func (c oidcVerifierConfig) verifier(env string) (*authn.OIDCVerifier, error) {
+	if env != "dev" && c.AllowInsecureHTTP {
+		return nil, fmt.Errorf("非 dev 环境（env=%s）下禁止开启 security.oidc.allow_insecure_http", env)
+	}
 	realms := make([]authn.OIDCRealm, 0, len(c.Realms))
 	for _, r := range c.Realms {
 		if env != "dev" {
@@ -210,10 +214,11 @@ func (c oidcVerifierConfig) verifier(env string) (*authn.OIDCVerifier, error) {
 		})
 	}
 	return authn.NewOIDCVerifier(authn.OIDCVerifierOptions{
-		Realms:     realms,
-		CacheTTL:   c.CacheTTL,
-		MinRefresh: c.MinRefresh,
-		ClockSkew:  c.ClockSkew,
-		StepUpACRs: c.StepUpACRs,
+		Realms:            realms,
+		CacheTTL:          c.CacheTTL,
+		MinRefresh:        c.MinRefresh,
+		ClockSkew:         c.ClockSkew,
+		StepUpACRs:        c.StepUpACRs,
+		AllowInsecureHTTP: c.AllowInsecureHTTP,
 	})
 }

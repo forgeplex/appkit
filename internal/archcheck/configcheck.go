@@ -21,7 +21,8 @@ type configCheckDoc struct {
 	Security struct {
 		Mode string `yaml:"mode"`
 		OIDC struct {
-			Realms []struct {
+			AllowInsecureHTTP bool `yaml:"allow_insecure_http"`
+			Realms            []struct {
 				Issuer  string `yaml:"issuer"`
 				JWKSURL string `yaml:"jwks_url"`
 			} `yaml:"realms"`
@@ -92,6 +93,12 @@ func CheckConfigs(dir string) ([]Violation, error) {
 				Msg:  "非 dev 配置禁止在 security.mode=user_facing 下开启 debug.pprof",
 			})
 		}
+		if doc.Security.OIDC.AllowInsecureHTTP {
+			vs = append(vs, Violation{
+				File: rel,
+				Msg:  "非 dev 配置禁止开启 security.oidc.allow_insecure_http",
+			})
+		}
 		for _, r := range doc.Security.OIDC.Realms {
 			if isNonLoopbackHTTP(r.Issuer) {
 				vs = append(vs, Violation{
@@ -115,8 +122,8 @@ func isNonLoopbackHTTP(raw string) bool {
 	if err != nil || !strings.EqualFold(u.Scheme, "http") {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" {
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return false
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
