@@ -7,6 +7,7 @@ package appkit
 
 import (
 	"context"
+	"time"
 )
 
 // Module 是业务域接入框架的唯一契约。
@@ -65,6 +66,26 @@ func (m funcModule) Register(reg *Registry) error { return m.register(reg) }
 // 逐条 Subscribe；有消费者却未注入 Bus 会在启动期报错。
 type Subscriber interface {
 	Subscribe(topic string, h EventHandler)
+}
+
+// ConsumerOptions 配置独立命名消费者的隔离并发与重试预算。
+// 仅表达与具体消息中间件无关的语义（NATS JetStream、Kafka、DirectBus 各自映射到对应机制）。
+type ConsumerOptions struct {
+	// Concurrency 为该消费组的最大并发处理数；<= 0 时沿用总线默认值。
+	Concurrency int
+	// MaxRetries 为单条消息的最大投递次数（含首次）；<= 0 时沿用总线默认值。
+	MaxRetries int
+	// AckTimeout 为单条消息的处理确认超时；<= 0 时沿用总线默认值。
+	AckTimeout time.Duration
+}
+
+// NamedSubscriber 是支持按消费组名称隔离订阅的可选接口。
+// 同一进程内不同 name 的消费者拥有独立的消费进度、并发池与失败重试隔离
+// （NATS 映射为独立 Durable，Kafka 映射为独立 ConsumerGroup）。
+// 未实现该接口的 Subscriber 在装配阶段自动回退到 Subscribe。
+type NamedSubscriber interface {
+	Subscriber
+	SubscribeNamed(name, topic string, h EventHandler, opts ConsumerOptions)
 }
 
 // ManagedSubscriber 是需要由 App 托管生命周期的持久化消息总线可选接口。

@@ -278,7 +278,12 @@ func (a *App) subscribeConsumers() error {
 		return fmt.Errorf("appkit: 登记了 %d 个事件消费者（如模块 %q 的 topic %q）但未通过 appkit.Bus 注入订阅端",
 			len(a.reg.consumers), c.Module, c.Topic)
 	}
+	namedBus, hasNamed := a.cfg.bus.(NamedSubscriber)
 	for _, c := range a.reg.consumers {
+		if c.Name != "" && hasNamed {
+			namedBus.SubscribeNamed(c.Name, c.Topic, c.Handler, c.Options)
+			continue
+		}
 		a.cfg.bus.Subscribe(c.Topic, c.Handler)
 	}
 	return nil

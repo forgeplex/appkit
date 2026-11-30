@@ -121,8 +121,10 @@ type MigrationSet struct {
 
 // ConsumerReg 是一个模块声明的事件消费者。
 type ConsumerReg struct {
+	Name    string
 	Topic   string
 	Handler EventHandler
+	Options ConsumerOptions
 	Module  string
 }
 
@@ -163,6 +165,42 @@ func (r *Registry) Migrations(schema string, fsys fs.FS) {
 // Register 与 Setup 阶段都可登记——框架在全部 Setup 之后统一订阅到 Bus。
 func (r *Registry) Consumer(topic string, h EventHandler) {
 	r.consumers = append(r.consumers, ConsumerReg{Topic: topic, Handler: h, Module: r.current})
+}
+
+// NamedConsumer 声明一个独立命名消费组的事件消费者。
+// 同一进程内不同 name 的消费者拥有独立的消费进度、并发池与失败隔离
+// （NATS 映射为独立 Durable，Kafka 映射为独立 ConsumerGroup）。
+func (r *Registry) NamedConsumer(name, topic string, h EventHandler, opts ...ConsumerOptions) {
+	name = strings.TrimSpace(name)
+	topic = strings.TrimSpace(topic)
+	if name == "" {
+		panic("appkit: NamedConsumer 的 name 不能为空")
+	}
+	if topic == "" {
+		panic(fmt.Sprintf("appkit: NamedConsumer(%q) 的 topic 不能为空", name))
+	}
+	if h == nil {
+		panic(fmt.Sprintf("appkit: NamedConsumer(%q, %q) 的 handler 不能为 nil", name, topic))
+	}
+	var merged ConsumerOptions
+	for _, o := range opts {
+		if o.Concurrency > 0 {
+			merged.Concurrency = o.Concurrency
+		}
+		if o.MaxRetries > 0 {
+			merged.MaxRetries = o.MaxRetries
+		}
+		if o.AckTimeout > 0 {
+			merged.AckTimeout = o.AckTimeout
+		}
+	}
+	r.consumers = append(r.consumers, ConsumerReg{
+		Name:    name,
+		Topic:   topic,
+		Handler: h,
+		Options: merged,
+		Module:  r.current,
+	})
 }
 
 // Health 注册一个就绪检查：任一检查失败时 /readyz 返回 503。
