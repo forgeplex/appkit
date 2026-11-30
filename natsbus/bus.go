@@ -5,6 +5,7 @@
 package natsbus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,22 +52,58 @@ type StreamSpec struct {
 	DupWindow       time.Duration
 }
 
+// DeadLetterRecord describes a message that was permanently rejected or exhausted
+// its delivery budget on a NATS JetStream consumer.
+type DeadLetterRecord struct {
+	ConsumerGroup string
+	ConsumerName  string
+	Stream        string
+	Subject       string
+	Event         appkit.Event
+	Attempts      int
+	Reason        string
+	Err           error
+}
+
 // Options configures a NATS JetStream-backed EventBus.
 type Options struct {
-	URL           string
-	ConsumerGroup string
-	StreamName    string
-	SubjectPrefix string
-	StreamRoutes  map[string]StreamSpec
-	Concurrency   int
-	BatchSize     int
-	AckWait       time.Duration
-	MaxDeliver    int
-	MaxAge        time.Duration
-	DupWindow     time.Duration
-	BaseBackoff   time.Duration
-	MaxBackoff    time.Duration
-	Log           *slog.Logger
+	URL              string
+	ConsumerGroup    string
+	StreamName       string
+	SubjectPrefix    string
+	StreamRoutes     map[string]StreamSpec
+	Concurrency      int
+	BatchSize        int
+	AckWait          time.Duration
+	MaxDeliver       int
+	MaxAge           time.Duration
+	DupWindow        time.Duration
+	BaseBackoff      time.Duration
+	MaxBackoff       time.Duration
+	DeadLetterPrefix string
+	OnDeadLetter     func(ctx context.Context, rec DeadLetterRecord)
+	Log              *slog.Logger
+}
+
+type deadLetterEnvelope struct {
+	ConsumerGroup string            `json:"consumer_group"`
+	ConsumerName  string            `json:"consumer_name,omitempty"`
+	Stream        string            `json:"stream,omitempty"`
+	Subject       string            `json:"subject,omitempty"`
+	EventID       string            `json:"event_id"`
+	Topic         string            `json:"topic"`
+	Payload       json.RawMessage   `json:"payload"`
+	Meta          map[string]string `json:"meta,omitempty"`
+	Attempts      int               `json:"attempts"`
+	Reason        string            `json:"reason"`
+	Error         string            `json:"error,omitempty"`
+	DeadLetterAt  time.Time         `json:"dead_letter_at"`
+}
+
+type namedConsumerGroup struct {
+	name string
+	opts appkit.ConsumerOptions
+	subs map[string][]appkit.EventHandler
 }
 
 type wireEnvelope struct {
@@ -99,8 +136,9 @@ type Bus struct {
 	maxBackoff    time.Duration
 	log           *slog.Logger
 
-	subsMu sync.RWMutex
-	subs   map[string][]appkit.EventHandler
+	subsMu    sync.RWMutex
+	subs      map[string][]appkit.EventHandler
+	namedSubs map[string]*namedConsumerGroup
 
 	stateMu     sync.Mutex
 	nc          *nats.Conn
@@ -115,6 +153,7 @@ type Bus struct {
 var (
 	_ outbox.Bus               = (*Bus)(nil)
 	_ appkit.Subscriber        = (*Bus)(nil)
+	_ appkit.NamedSubscriber   = (*Bus)(nil)
 	_ appkit.ManagedSubscriber = (*Bus)(nil)
 )
 
@@ -182,6 +221,7 @@ func New(opts Options) *Bus {
 		maxBackoff:    maxBackoff,
 		log:           log,
 		subs:          make(map[string][]appkit.EventHandler),
+		namedSubs:     make(map[string]*namedConsumerGroup),
 	}
 }
 
@@ -331,6 +371,46 @@ func (b *Bus) Subscribe(topic string, h appkit.EventHandler) {
 	b.subs[topic] = append(b.subs[topic], h)
 }
 
+// SubscribeNamed registers a handler under an isolated named consumer group.
+// Each distinct name gets its own JetStream durable consumer, concurrency pool,
+// ack timeout, and max delivery budget so slow or failing channels never block others.
+func (b *Bus) SubscribeNamed(name, topic string, h appkit.EventHandler, opts appkit.ConsumerOptions) {
+	name = strings.TrimSpace(name)
+	topic = strings.TrimSpace(topic)
+	if name == "" || topic == "" || h == nil {
+		return
+	}
+	b.subsMu.Lock()
+	defer b.subsMu.Unlock()
+	grp, ok := b.namedSubs[name]
+	if !ok {
+		grp = &namedConsumerGroup{
+			name: name,
+			opts: opts,
+			subs: make(map[string][]appkit.EventHandler),
+		}
+		b.namedSubs[name] = grp
+	} else {
+		if opts.Concurrency > 0 {
+			grp.opts.Concurrency = opts.Concurrency
+		}
+		if opts.MaxRetries > 0 {
+			grp.opts.MaxRetries = opts.MaxRetries
+		}
+		if opts.AckTimeout > 0 {
+			grp.opts.AckTimeout = opts.AckTimeout
+		}
+	}
+	grp.subs[topic] = append(grp.subs[topic], h)
+}
+
+func (b *Bus) durableNameFor(consumerName string) string {
+	if strings.TrimSpace(consumerName) == "" {
+		return sanitizeDurable(b.opts.ConsumerGroup)
+	}
+	return sanitizeDurable(b.opts.ConsumerGroup + "_" + strings.TrimSpace(consumerName))
+}
+
 func (b *Bus) subjectForTopic(topic string) string {
 	trimmed := strings.TrimSpace(topic)
 	_, prefix := b.routeForTopic(trimmed)
@@ -434,17 +514,65 @@ func (b *Bus) Publish(ctx context.Context, evt appkit.Event) error {
 	return nil
 }
 
+type consumerPlan struct {
+	consumerName string
+	durable      string
+	concurrency  int
+	maxDeliver   int
+	ackWait      time.Duration
+	handlers     map[string][]appkit.EventHandler
+}
+
+func (b *Bus) buildConsumerPlans() []consumerPlan {
+	b.subsMu.RLock()
+	defer b.subsMu.RUnlock()
+
+	var plans []consumerPlan
+	if len(b.subs) > 0 {
+		copied := make(map[string][]appkit.EventHandler, len(b.subs))
+		for topic, hs := range b.subs {
+			copied[topic] = slices.Clone(hs)
+		}
+		plans = append(plans, consumerPlan{
+			consumerName: "",
+			durable:      b.durableNameFor(""),
+			concurrency:  b.concurrency,
+			maxDeliver:   b.maxDeliver,
+			ackWait:      b.ackWait,
+			handlers:     copied,
+		})
+	}
+
+	names := make([]string, 0, len(b.namedSubs))
+	for name := range b.namedSubs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		grp := b.namedSubs[name]
+		if grp == nil || len(grp.subs) == 0 {
+			continue
+		}
+		copied := make(map[string][]appkit.EventHandler, len(grp.subs))
+		for topic, hs := range grp.subs {
+			copied[topic] = slices.Clone(hs)
+		}
+		plans = append(plans, consumerPlan{
+			consumerName: name,
+			durable:      b.durableNameFor(name),
+			concurrency:  cmp.Or(grp.opts.Concurrency, b.concurrency),
+			maxDeliver:   cmp.Or(grp.opts.MaxRetries, b.maxDeliver),
+			ackWait:      cmp.Or(grp.opts.AckTimeout, b.ackWait),
+			handlers:     copied,
+		})
+	}
+	return plans
+}
+
 // Run starts durable JetStream consumption for all locally subscribed topics until ctx is cancelled.
 func (b *Bus) Run(ctx context.Context) error {
-	b.subsMu.RLock()
-	topics := make([]string, 0, len(b.subs))
-	for topic := range b.subs {
-		topics = append(topics, topic)
-	}
-	b.subsMu.RUnlock()
-	slices.Sort(topics)
-
-	if len(topics) == 0 {
+	plans := b.buildConsumerPlans()
+	if len(plans) == 0 {
 		<-ctx.Done()
 		return nil
 	}
@@ -456,67 +584,78 @@ func (b *Bus) Run(ctx context.Context) error {
 		return errors.New("natsbus: bus not connected")
 	}
 
-	streamSubjects := b.groupTopicsByStream(topics)
-	streamNames := make([]string, 0, len(streamSubjects))
-	for streamName := range streamSubjects {
-		streamNames = append(streamNames, streamName)
+	var ccs []jetstream.ConsumeContext
+	stopAll := func() {
+		for _, cc := range ccs {
+			cc.Stop()
+		}
 	}
-	slices.Sort(streamNames)
 
-	durable := sanitizeDurable(b.opts.ConsumerGroup)
-	maxPending := max(b.concurrency*4, b.batchSize*2)
-	sem := make(chan struct{}, b.concurrency)
-
-	ccs := make([]jetstream.ConsumeContext, 0, len(streamNames))
-	for _, streamName := range streamNames {
-		filterSubjects := streamSubjects[streamName]
-		cons, err := js.CreateOrUpdateConsumer(ctx, streamName, jetstream.ConsumerConfig{
-			Durable:        durable,
-			AckPolicy:      jetstream.AckExplicitPolicy,
-			AckWait:        b.ackWait,
-			MaxDeliver:     b.maxDeliver,
-			FilterSubjects: filterSubjects,
-			ReplayPolicy:   jetstream.ReplayInstantPolicy,
-			MaxAckPending:  maxPending,
-		})
-		if err != nil {
-			for _, cc := range ccs {
-				cc.Stop()
-			}
-			return fmt.Errorf("natsbus: create consumer %s on %s: %w", durable, streamName, err)
+	for _, plan := range plans {
+		topics := make([]string, 0, len(plan.handlers))
+		for topic := range plan.handlers {
+			topics = append(topics, topic)
 		}
+		slices.Sort(topics)
 
-		cc, err := cons.Consume(func(msg jetstream.Msg) {
-			if b.isDraining() || ctx.Err() != nil {
-				_ = msg.Nak()
-				return
+		streamSubjects := b.groupTopicsByStream(topics)
+		streamNames := make([]string, 0, len(streamSubjects))
+		for streamName := range streamSubjects {
+			streamNames = append(streamNames, streamName)
+		}
+		slices.Sort(streamNames)
+
+		maxPending := max(plan.concurrency*4, b.batchSize*2)
+		sem := make(chan struct{}, plan.concurrency)
+		p := plan
+
+		for _, streamName := range streamNames {
+			filterSubjects := streamSubjects[streamName]
+			sn := streamName
+			cons, err := js.CreateOrUpdateConsumer(ctx, sn, jetstream.ConsumerConfig{
+				Durable:        p.durable,
+				AckPolicy:      jetstream.AckExplicitPolicy,
+				AckWait:        p.ackWait,
+				MaxDeliver:     p.maxDeliver,
+				FilterSubjects: filterSubjects,
+				ReplayPolicy:   jetstream.ReplayInstantPolicy,
+				MaxAckPending:  maxPending,
+			})
+			if err != nil {
+				stopAll()
+				return fmt.Errorf("natsbus: create consumer %s on %s: %w", p.durable, sn, err)
 			}
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				_ = msg.Nak()
-				return
-			}
-			if !b.acquireInFlight() {
-				<-sem
-				_ = msg.Nak()
-				return
-			}
-			go func(m jetstream.Msg) {
-				defer func() {
+
+			cc, err := cons.Consume(func(msg jetstream.Msg) {
+				if b.isDraining() || ctx.Err() != nil {
+					_ = msg.Nak()
+					return
+				}
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					_ = msg.Nak()
+					return
+				}
+				if !b.acquireInFlight() {
 					<-sem
-					b.inFlightWG.Done()
-				}()
-				b.handleMsg(ctx, m)
-			}(msg)
-		}, jetstream.PullMaxMessages(maxPending))
-		if err != nil {
-			for _, prev := range ccs {
-				prev.Stop()
+					_ = msg.Nak()
+					return
+				}
+				go func(m jetstream.Msg) {
+					defer func() {
+						<-sem
+						b.inFlightWG.Done()
+					}()
+					b.handleMsgForPlan(ctx, sn, p, m)
+				}(msg)
+			}, jetstream.PullMaxMessages(maxPending))
+			if err != nil {
+				stopAll()
+				return fmt.Errorf("natsbus: consume %s on %s: %w", p.durable, sn, err)
 			}
-			return fmt.Errorf("natsbus: consume %s on %s: %w", durable, streamName, err)
+			ccs = append(ccs, cc)
 		}
-		ccs = append(ccs, cc)
 	}
 
 	b.stateMu.Lock()
@@ -524,9 +663,7 @@ func (b *Bus) Run(ctx context.Context) error {
 	b.stateMu.Unlock()
 
 	<-ctx.Done()
-	for _, cc := range ccs {
-		cc.Stop()
-	}
+	stopAll()
 	return nil
 }
 
@@ -548,10 +685,19 @@ func (b *Bus) topicFromSubject(subject string) string {
 	return strings.TrimPrefix(subject, b.subjectPrefix)
 }
 
-func (b *Bus) handleMsg(ctx context.Context, msg jetstream.Msg) {
+func (b *Bus) handleMsgForPlan(ctx context.Context, streamName string, plan consumerPlan, msg jetstream.Msg) {
 	var env wireEnvelope
 	if err := json.Unmarshal(msg.Data(), &env); err != nil {
 		b.log.Error("natsbus: invalid envelope JSON, terminating message", "subject", msg.Subject(), "err", err)
+		b.emitDeadLetter(ctx, DeadLetterRecord{
+			ConsumerGroup: b.opts.ConsumerGroup,
+			ConsumerName:  plan.consumerName,
+			Stream:        streamName,
+			Subject:       msg.Subject(),
+			Attempts:      1,
+			Reason:        "invalid_envelope_json",
+			Err:           err,
+		})
 		_ = msg.TermWithReason("invalid envelope JSON")
 		return
 	}
@@ -560,9 +706,7 @@ func (b *Bus) handleMsg(ctx context.Context, msg jetstream.Msg) {
 		topic = b.topicFromSubject(msg.Subject())
 	}
 
-	b.subsMu.RLock()
-	handlers := slices.Clone(b.subs[topic])
-	b.subsMu.RUnlock()
+	handlers := plan.handlers[topic]
 	if len(handlers) == 0 {
 		_ = msg.Ack()
 		return
@@ -582,9 +726,44 @@ func (b *Bus) handleMsg(ctx context.Context, msg jetstream.Msg) {
 			if meta, merr := msg.Metadata(); merr == nil && meta.NumDelivered > 0 {
 				attempt = int(meta.NumDelivered)
 			}
+			if outbox.IsPermanent(err) {
+				b.log.Error("natsbus: permanent handler error, terminating message",
+					"group", b.opts.ConsumerGroup, "consumer", plan.consumerName,
+					"topic", topic, "event_id", evt.ID, "attempt", attempt, "err", err)
+				b.emitDeadLetter(evtCtx, DeadLetterRecord{
+					ConsumerGroup: b.opts.ConsumerGroup,
+					ConsumerName:  plan.consumerName,
+					Stream:        streamName,
+					Subject:       msg.Subject(),
+					Event:         evt,
+					Attempts:      attempt,
+					Reason:        "permanent_error",
+					Err:           err,
+				})
+				_ = msg.TermWithReason("permanent error: " + err.Error())
+				return
+			}
+			if plan.maxDeliver > 0 && attempt >= plan.maxDeliver {
+				b.log.Error("natsbus: max deliveries exhausted, dead-lettering message",
+					"group", b.opts.ConsumerGroup, "consumer", plan.consumerName,
+					"topic", topic, "event_id", evt.ID, "attempts", attempt, "err", err)
+				b.emitDeadLetter(evtCtx, DeadLetterRecord{
+					ConsumerGroup: b.opts.ConsumerGroup,
+					ConsumerName:  plan.consumerName,
+					Stream:        streamName,
+					Subject:       msg.Subject(),
+					Event:         evt,
+					Attempts:      attempt,
+					Reason:        "max_deliveries_exhausted",
+					Err:           err,
+				})
+				_ = msg.TermWithReason("max deliveries exhausted")
+				return
+			}
 			delay := computeBackoff(b.baseBackoff, b.maxBackoff, attempt-1)
 			b.log.Warn("natsbus: handler error, scheduling retry",
-				"group", b.opts.ConsumerGroup, "topic", topic, "event_id", evt.ID,
+				"group", b.opts.ConsumerGroup, "consumer", plan.consumerName,
+				"topic", topic, "event_id", evt.ID,
 				"attempt", attempt, "delay", delay, "err", err)
 			_ = msg.NakWithDelay(delay)
 			return
@@ -592,6 +771,44 @@ func (b *Bus) handleMsg(ctx context.Context, msg jetstream.Msg) {
 	}
 	if err := msg.Ack(); err != nil {
 		b.log.Warn("natsbus: ack failed", "topic", topic, "event_id", evt.ID, "err", err)
+	}
+}
+
+func (b *Bus) emitDeadLetter(ctx context.Context, rec DeadLetterRecord) {
+	if prefix := strings.TrimSpace(b.opts.DeadLetterPrefix); prefix != "" {
+		if !strings.HasSuffix(prefix, ".") {
+			prefix += "."
+		}
+		b.stateMu.Lock()
+		nc := b.nc
+		b.stateMu.Unlock()
+		if nc != nil && nc.IsConnected() {
+			env := deadLetterEnvelope{
+				ConsumerGroup: rec.ConsumerGroup,
+				ConsumerName:  rec.ConsumerName,
+				Stream:        rec.Stream,
+				Subject:       rec.Subject,
+				EventID:       rec.Event.ID,
+				Topic:         rec.Event.Topic,
+				Payload:       rec.Event.Payload,
+				Meta:          rec.Event.Meta,
+				Attempts:      rec.Attempts,
+				Reason:        rec.Reason,
+				DeadLetterAt:  time.Now().UTC(),
+			}
+			if rec.Err != nil {
+				env.Error = rec.Err.Error()
+			}
+			if raw, err := json.Marshal(env); err == nil {
+				dlqSubject := prefix + cmp.Or(strings.TrimSpace(rec.Event.Topic), "unknown")
+				if pubErr := nc.Publish(dlqSubject, raw); pubErr != nil {
+					b.log.Warn("natsbus: publish dead letter failed", "subject", dlqSubject, "err", pubErr)
+				}
+			}
+		}
+	}
+	if b.opts.OnDeadLetter != nil {
+		b.opts.OnDeadLetter(ctx, rec)
 	}
 }
 

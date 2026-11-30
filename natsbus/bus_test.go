@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/outbox"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -205,5 +207,97 @@ func TestNATSBusLiveRoundTripAndRetry(t *testing.T) {
 	cancelRun()
 	if err := <-runErrCh; err != nil {
 		t.Fatalf("Run error: %v", err)
+	}
+}
+
+type fakeJSMsg struct {
+	subject      string
+	data         []byte
+	numDelivered uint64
+
+	acked      bool
+	naked      bool
+	nakDelay   time.Duration
+	termed     bool
+	termReason string
+}
+
+func (m *fakeJSMsg) Metadata() (*jetstream.MsgMetadata, error) {
+	return &jetstream.MsgMetadata{NumDelivered: m.numDelivered}, nil
+}
+func (m *fakeJSMsg) Data() []byte                       { return m.data }
+func (m *fakeJSMsg) Headers() nats.Header               { return nil }
+func (m *fakeJSMsg) Subject() string                    { return m.subject }
+func (m *fakeJSMsg) Reply() string                      { return "" }
+func (m *fakeJSMsg) Ack() error                         { m.acked = true; return nil }
+func (m *fakeJSMsg) DoubleAck(context.Context) error    { m.acked = true; return nil }
+func (m *fakeJSMsg) Nak() error                         { m.naked = true; return nil }
+func (m *fakeJSMsg) NakWithDelay(d time.Duration) error { m.naked = true; m.nakDelay = d; return nil }
+func (m *fakeJSMsg) InProgress() error                  { return nil }
+func (m *fakeJSMsg) Term() error                        { m.termed = true; return nil }
+func (m *fakeJSMsg) TermWithReason(reason string) error {
+	m.termed = true
+	m.termReason = reason
+	return nil
+}
+
+func TestNamedConsumersBuildIsolatedPlansAndDeadLetter(t *testing.T) {
+	var dlqRecs []DeadLetterRecord
+	bus := New(Options{
+		URL:           "nats://localhost:4222",
+		ConsumerGroup: "ops",
+		Concurrency:   8,
+		MaxDeliver:    5,
+		AckWait:       30 * time.Second,
+		OnDeadLetter: func(_ context.Context, rec DeadLetterRecord) {
+			dlqRecs = append(dlqRecs, rec)
+		},
+	})
+	bus.Subscribe("ops.legacy.v1", func(context.Context, appkit.Event) error { return nil })
+	bus.SubscribeNamed("alert-email", "ops.alert.dispatch.email.v1", func(context.Context, appkit.Event) error {
+		return outbox.Permanent(errors.New("invalid email recipient"))
+	}, appkit.ConsumerOptions{Concurrency: 2, MaxRetries: 3, AckTimeout: 10 * time.Second})
+	bus.SubscribeNamed("alert-telegram", "ops.alert.dispatch.telegram.v1", func(context.Context, appkit.Event) error {
+		return errors.New("telegram 429 rate limited")
+	}, appkit.ConsumerOptions{Concurrency: 4, MaxRetries: 2})
+
+	plans := bus.buildConsumerPlans()
+	if len(plans) != 3 {
+		t.Fatalf("expected 3 isolated consumer plans, got %d", len(plans))
+	}
+	if plans[0].durable != "ops" || plans[0].concurrency != 8 {
+		t.Fatalf("unexpected default plan: %+v", plans[0])
+	}
+	if plans[1].durable != "ops_alert-email" || plans[1].concurrency != 2 || plans[1].maxDeliver != 3 || plans[1].ackWait != 10*time.Second {
+		t.Fatalf("unexpected email plan: %+v", plans[1])
+	}
+	if plans[2].durable != "ops_alert-telegram" || plans[2].concurrency != 4 || plans[2].maxDeliver != 2 {
+		t.Fatalf("unexpected telegram plan: %+v", plans[2])
+	}
+
+	// 1) Permanent error on attempt 1 terminates immediately and emits DLQ.
+	emailRaw, _ := json.Marshal(wireEnvelope{ID: "e-perm", Topic: "ops.alert.dispatch.email.v1", Payload: json.RawMessage(`{}`)})
+	emailMsg := &fakeJSMsg{subject: "appkit.events.ops.alert.dispatch.email.v1", data: emailRaw, numDelivered: 1}
+	bus.handleMsgForPlan(context.Background(), DefaultStreamName, plans[1], emailMsg)
+	if !emailMsg.termed || emailMsg.naked {
+		t.Fatalf("expected permanent error to Term immediately, got termed=%v naked=%v", emailMsg.termed, emailMsg.naked)
+	}
+	if len(dlqRecs) != 1 || dlqRecs[0].Reason != "permanent_error" || dlqRecs[0].ConsumerName != "alert-email" {
+		t.Fatalf("unexpected DLQ records after permanent error: %+v", dlqRecs)
+	}
+
+	// 2) Transient error below maxDeliver schedules NakWithDelay without DLQ.
+	tgRaw, _ := json.Marshal(wireEnvelope{ID: "e-tg", Topic: "ops.alert.dispatch.telegram.v1", Payload: json.RawMessage(`{}`)})
+	tgMsg1 := &fakeJSMsg{subject: "appkit.events.ops.alert.dispatch.telegram.v1", data: tgRaw, numDelivered: 1}
+	bus.handleMsgForPlan(context.Background(), DefaultStreamName, plans[2], tgMsg1)
+	if !tgMsg1.naked || tgMsg1.termed || len(dlqRecs) != 1 {
+		t.Fatalf("expected transient attempt 1 to NakWithDelay without DLQ, got naked=%v termed=%v dlq=%d", tgMsg1.naked, tgMsg1.termed, len(dlqRecs))
+	}
+
+	// 3) Transient error on final attempt (attempt == maxDeliver) emits DLQ and Terms.
+	tgMsg2 := &fakeJSMsg{subject: "appkit.events.ops.alert.dispatch.telegram.v1", data: tgRaw, numDelivered: 2}
+	bus.handleMsgForPlan(context.Background(), DefaultStreamName, plans[2], tgMsg2)
+	if !tgMsg2.termed || len(dlqRecs) != 2 || dlqRecs[1].Reason != "max_deliveries_exhausted" || dlqRecs[1].ConsumerName != "alert-telegram" {
+		t.Fatalf("expected exhausted attempt 2 to Term+DLQ, got termed=%v dlq=%+v", tgMsg2.termed, dlqRecs)
 	}
 }
