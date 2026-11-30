@@ -2,6 +2,15 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.14.0（2026-11-30）
+
+v0.14.0：KMS 信封加密与轮换 + Broker 无关的命名消费者隔离与死信机制
+
+- **kms**：新增可插拔信封加密与零停机密钥轮换支持（#127）。
+- **根包（appkit）**：新增 `ConsumerOptions`、`NamedSubscriber` 与 `Registry.NamedConsumer`，支持同进程内按消费组名隔离并发、重试与消费进度（NATS 映射独立 Durable，Kafka 映射独立 ConsumerGroup），未实现 `NamedSubscriber` 的总线自动回退 `Subscribe`。
+- **outbox**：新增 `Permanent(err)` / `IsPermanent(err)` 不可重试错误标记、`MetaEventKey` / `WithEventKey` 分区保序键约定，以及 `DirectBus.SubscribeNamed` 与 `SetDeadLetterHandler`。
+- **natsbus**：按 `NamedConsumer` 创建独立 JetStream Durable（`<ConsumerGroup>_<name>`）与独立并发信号量；遇到 `Permanent` 错误或耗尽 `MaxDeliver` 时自动 `Term` 并写入 `DeadLetterPrefix` / 触发 `OnDeadLetter` 回调。
+
 ## v0.13.1（2026-11-29）
 
 v0.13.1: OIDC 验签支持 RFC 6761 *.localhost 回环子域与开发环境显式 HTTP JWKS
