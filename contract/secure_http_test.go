@@ -104,7 +104,7 @@ func TestSecureHTTPRejectsUnsafeConfiguration(t *testing.T) {
 
 func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 	type secretKey struct{}
-	meta := callctx.Meta{RequestID: "request-1", Partition: "partition-1", TenantID: "tenant-1", Caller: "previous-hop"}
+	meta := callctx.Meta{RequestID: "request-1", TenantID: "tenant-1", Caller: "previous-hop"}
 	var traceID trace.TraceID
 	traceID[0] = 1
 	var spanID trace.SpanID
@@ -120,7 +120,7 @@ func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 		if got := r.Header.Get(contract.HeaderServiceAuthorization); got != "Bearer token-"+strconv.FormatInt(n, 10) {
 			t.Errorf("service token = %q", got)
 		}
-		for _, name := range []string{"Authorization", "X-Step-Up", "Cookie", "Proxy-Authorization", "X-Tenant-Id", "X-Partition", "X-Caller", "X-Merchant-Id"} {
+		for _, name := range []string{"Authorization", "X-Step-Up", "Cookie", "Proxy-Authorization", "X-Tenant-Id", "X-Caller", "X-Merchant-Id"} {
 			if value := r.Header.Get(name); value != "" {
 				t.Errorf("unexpected unsigned identity %s=%q", name, value)
 			}
@@ -141,7 +141,7 @@ func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 	}))
 	defer srv.Close()
 	provider := contract.ServiceCredentialProviderFunc(func(ctx context.Context, scope contract.ServiceScope) (contract.ServiceCredential, error) {
-		if ctx.Value(secretKey{}) != nil || scope != (contract.ServiceScope{Audience: "target", Partition: meta.Partition, TenantID: meta.TenantID}) {
+		if ctx.Value(secretKey{}) != nil || scope != (contract.ServiceScope{Audience: "target", TenantID: meta.TenantID}) {
 			t.Errorf("provider bypassed firewall or trusted headers: scope=%+v secret=%v", scope, ctx.Value(secretKey{}))
 		}
 		return contract.ServiceCredential{Token: "token-" + strconv.FormatInt(calls.Add(1), 10), ExpiresAt: time.Now().Add(time.Minute)}, nil
@@ -160,7 +160,7 @@ func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 	// Noncanonical keys must be scrubbed as well as ordinary Header.Set values.
 	req.Header = http.Header{"authorization": {"Bearer user-secret"}, "Authorization": {"Bearer other-secret"},
 		"Cookie": {"session=secret"}, "X-Step-Up": {"user-step-up-proof"}, "Proxy-Authorization": {"secret"}, "X-Service-Authorization": {"stale-token"},
-		"X-Partition": {"forged-partition"}, "X-Tenant-Id": {"forged-tenant"}, "X-Merchant-Id": {"forged-merchant"},
+		"X-Tenant-Id": {"forged-tenant"}, "X-Merchant-Id": {"forged-merchant"},
 		"X-Caller": {"forged-caller"}, "X-Request-Id": {"forged-request"},
 		"Traceparent": {"forged-traceparent"}, "Tracestate": {"forged=tracestate"}, "Baggage": {"user=secret"}}
 	before := req.Header.Clone()
@@ -436,7 +436,6 @@ func TestSecureHTTPAllowInsecureHTTPClusterMode(t *testing.T) {
 
 	ctx := callctx.With(t.Context(), callctx.Meta{
 		RequestID: "req-123",
-		Partition: "demo",
 		TenantID:  "t-1",
 		Caller:    "untrusted-caller",
 	})

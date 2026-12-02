@@ -35,7 +35,6 @@ const (
 type ArchiveRecord struct {
 	ID         string          `json:"id"`
 	Topic      string          `json:"topic"`
-	Partition  string          `json:"partition,omitempty"`
 	TenantID   string          `json:"tenant_id,omitempty"`
 	Actor      string          `json:"actor,omitempty"`
 	Action     string          `json:"action,omitempty"`
@@ -61,21 +60,20 @@ func ArchiveMigrationSQL(schema string) string {
 	qSchema := `"` + schema + `"`
 	return fmt.Sprintf(`
 CREATE TABLE IF NOT EXISTS %s.%s (
-    id            text        NOT NULL,
-    topic         text        NOT NULL,
-    partition_key text        NOT NULL DEFAULT '',
-    tenant_id     text        NOT NULL DEFAULT '',
-    actor         text        NOT NULL DEFAULT '',
-    action        text        NOT NULL DEFAULT '',
-    entity        text        NOT NULL DEFAULT '',
-    entity_id     text        NOT NULL DEFAULT '',
-    payload       jsonb       NOT NULL,
-    occurred_at   timestamptz NOT NULL,
-    archived_at   timestamptz NOT NULL DEFAULT now(),
+    id          text        NOT NULL,
+    topic       text        NOT NULL,
+    tenant_id   text        NOT NULL DEFAULT '',
+    actor       text        NOT NULL DEFAULT '',
+    action      text        NOT NULL DEFAULT '',
+    entity      text        NOT NULL DEFAULT '',
+    entity_id   text        NOT NULL DEFAULT '',
+    payload     jsonb       NOT NULL,
+    occurred_at timestamptz NOT NULL,
+    archived_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (id, occurred_at)
 ) PARTITION BY RANGE (occurred_at);
-CREATE INDEX IF NOT EXISTS audit_archive_events_part_tenant_idx
-    ON %s.%s (partition_key, tenant_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS audit_archive_events_tenant_idx
+    ON %s.%s (tenant_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS audit_archive_events_entity_idx
     ON %s.%s (entity, entity_id, occurred_at DESC);
 COMMENT ON TABLE %s.%s IS '异步审计归档：按日 RANGE 分区存储来自事件总线的审计流水。';
@@ -206,7 +204,6 @@ func (s *PGArchiveSink) WriteBatch(ctx context.Context, records []ArchiveRecord)
 	seen := make(map[string]struct{}, 4)
 	ids := make([]string, len(records))
 	topics := make([]string, len(records))
-	parts := make([]string, len(records))
 	tenants := make([]string, len(records))
 	actors := make([]string, len(records))
 	actions := make([]string, len(records))
@@ -237,7 +234,6 @@ func (s *PGArchiveSink) WriteBatch(ctx context.Context, records []ArchiveRecord)
 		}
 		ids[i] = id
 		topics[i] = r.Topic
-		parts[i] = r.Partition
 		tenants[i] = r.TenantID
 		actors[i] = r.Actor
 		actions[i] = r.Action
@@ -252,17 +248,17 @@ func (s *PGArchiveSink) WriteBatch(ctx context.Context, records []ArchiveRecord)
 	}
 
 	insertSQL := fmt.Sprintf(`
-INSERT INTO "%s".%s (id, topic, partition_key, tenant_id, actor, action, entity, entity_id, payload, occurred_at, archived_at)
-SELECT t.id, t.topic, t.partition_key, t.tenant_id, t.actor, t.action, t.entity, t.entity_id, t.payload::jsonb, t.occurred_at, t.archived_at
+INSERT INTO "%s".%s (id, topic, tenant_id, actor, action, entity, entity_id, payload, occurred_at, archived_at)
+SELECT t.id, t.topic, t.tenant_id, t.actor, t.action, t.entity, t.entity_id, t.payload::jsonb, t.occurred_at, t.archived_at
 FROM UNNEST(
-	$1::text[], $2::text[], $3::text[], $4::text[],
-	$5::text[], $6::text[], $7::text[], $8::text[],
-	$9::text[], $10::timestamptz[], $11::timestamptz[]
-) AS t(id, topic, partition_key, tenant_id, actor, action, entity, entity_id, payload, occurred_at, archived_at)
+	$1::text[], $2::text[], $3::text[],
+	$4::text[], $5::text[], $6::text[], $7::text[],
+	$8::text[], $9::timestamptz[], $10::timestamptz[]
+) AS t(id, topic, tenant_id, actor, action, entity, entity_id, payload, occurred_at, archived_at)
 ON CONFLICT (id, occurred_at) DO NOTHING`, s.schema, defaultArchiveTable)
 
 	if _, err := s.pool.Exec(ctx, insertSQL,
-		ids, topics, parts, tenants, actors, actions, entities, entityIDs, payloads, occurredAts, archivedAts); err != nil {
+		ids, topics, tenants, actors, actions, entities, entityIDs, payloads, occurredAts, archivedAts); err != nil {
 		return fmt.Errorf("audit: archive write batch: %w", err)
 	}
 	return nil
@@ -552,9 +548,6 @@ func NewArchiveHandler(batcher *Batcher, now func() time.Time) appkit.EventHandl
 			if !decoded.At.IsZero() {
 				ts = decoded.At.UTC()
 			}
-			if callMeta.Partition == "" {
-				callMeta.Partition = decoded.Partition
-			}
 			if callMeta.TenantID == "" {
 				callMeta.TenantID = decoded.TenantID
 			}
@@ -566,7 +559,6 @@ func NewArchiveHandler(batcher *Batcher, now func() time.Time) appkit.EventHandl
 		rec := ArchiveRecord{
 			ID:         id,
 			Topic:      evt.Topic,
-			Partition:  callMeta.Partition,
 			TenantID:   callMeta.TenantID,
 			Actor:      decoded.Actor,
 			Action:     decoded.Action,

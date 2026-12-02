@@ -1,7 +1,7 @@
 package cli
 
 // Unadopted repositories keep the shared-CI opt-in notice. Once adopted,
-// partitioned repositories reconstruct and check the logical template normally.
+// domain repositories reconstruct and check the schema docs normally.
 
 import (
 	"os"
@@ -10,36 +10,36 @@ import (
 	"testing"
 )
 
-func writePartitionedRepo(t *testing.T) string {
+func writeDomainRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	yml := "version: 1\ndomain: rbac\nmodule: github.com/forgeplex/rbac\npartitioned: true\n"
+	yml := "version: 1\ndomain: rbac\nmodule: github.com/forgeplex/rbac\n"
 	if err := os.WriteFile(filepath.Join(dir, ".appkit.yml"), []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
 }
 
-func TestSchemaCheckSkipsUnadoptedPartitioned(t *testing.T) {
+func TestSchemaCheckSkipsUnadopted(t *testing.T) {
 	t.Setenv("TEST_DATABASE_URL", "")
-	dir := writePartitionedRepo(t)
+	dir := writeDomainRepo(t)
 	if err := runSchema([]string{"-dir", dir, "-check"}); err != nil {
-		t.Fatalf("未启用的分区域域 schema -check 应跳过，得到: %v", err)
+		t.Fatalf("未启用的域 schema -check 应跳过，得到: %v", err)
 	}
 }
 
-func TestSchemaPartitionedRequiresDSN(t *testing.T) {
+func TestSchemaRequiresDSN(t *testing.T) {
 	t.Setenv("TEST_DATABASE_URL", "")
-	dir := writePartitionedRepo(t)
+	dir := writeDomainRepo(t)
 	err := runSchema([]string{"-dir", dir})
 	if err == nil || !strings.Contains(err.Error(), "连接串") {
-		t.Fatalf("分区域域现在支持生成，但应要求连接串，得到: %v", err)
+		t.Fatalf("生成 schema 文档应要求连接串，得到: %v", err)
 	}
 }
 
-func TestSchemaAdoptedPartitionedIsNotSkipped(t *testing.T) {
+func TestSchemaAdoptedIsNotSkipped(t *testing.T) {
 	t.Setenv("TEST_DATABASE_URL", "")
-	dir := writePartitionedRepo(t)
+	dir := writeDomainRepo(t)
 	if err := os.MkdirAll(filepath.Join(dir, "db"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -48,45 +48,44 @@ func TestSchemaAdoptedPartitionedIsNotSkipped(t *testing.T) {
 	}
 	err := runSchema([]string{"-dir", dir, "-check"})
 	if err == nil || !strings.Contains(err.Error(), "连接串") {
-		t.Fatalf("已启用的分区文档不能跳过，应继续检查并要求 DSN: %v", err)
+		t.Fatalf("已启用的 schema 文档不能跳过，应继续检查并要求 DSN: %v", err)
 	}
 }
 
 func TestSchemaModeAndArguments(t *testing.T) {
 	t.Setenv("TEST_DATABASE_URL", "")
-	dir := writePartitionedRepo(t)
+	dir := writeDomainRepo(t)
 	for _, flags := range [][]string{
-		{"-mode", "unknown"}, {"-mode", "schema"}, {"-timeout", "0"}, {"extra"},
+		{"-mode", "unknown"}, {"-mode", "logical-template"}, {"-timeout", "0"}, {"extra"},
 	} {
 		if err := runSchema(append([]string{"-dir", dir, "-check"}, flags...)); err == nil {
 			t.Errorf("invalid arguments accepted: %v", flags)
 		}
 	}
-	if err := runSchema([]string{"-dir", dir, "-check", "-mode", "logical-template"}); err != nil {
+	if err := runSchema([]string{"-dir", dir, "-check", "-mode", "schema"}); err != nil {
 		t.Fatalf("explicit matching mode should reach unadopted notice: %v", err)
 	}
 }
 
-func TestSchemaPartitionedGenerateAndCheckPostgres(t *testing.T) {
+func TestSchemaGenerateAndCheckPostgres(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL 未设置")
 	}
-	dir := writePartitionedRepo(t)
+	dir := writeDomainRepo(t)
 	migrationDir := filepath.Join(dir, "db", "migrations")
 	if err := os.MkdirAll(migrationDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(migrationDir, "0001.sql"), []byte("CREATE TABLE probe (id bigint PRIMARY KEY); COMMENT ON TABLE probe IS 'fixture';"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(migrationDir, "0001.sql"), []byte("CREATE TABLE rbac.probe (id bigint PRIMARY KEY); COMMENT ON TABLE rbac.probe IS 'fixture';"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-dir", dir, "-dsn", dsn, "-mode", "logical-template"}
+	args := []string{"-dir", dir, "-dsn", dsn, "-mode", "schema"}
 	if err := runSchema(args); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "db", "SCHEMA.md"))
-	if err != nil || !strings.Contains(string(data), "logical-template") {
-		t.Fatalf("missing logical-template mode: %v", err)
+	if _, err := os.ReadFile(filepath.Join(dir, "db", "SCHEMA.md")); err != nil {
+		t.Fatalf("missing SCHEMA.md: %v", err)
 	}
 	if err := runSchema(append(args, "-check")); err != nil {
 		t.Fatal(err)
@@ -95,6 +94,6 @@ func TestSchemaPartitionedGenerateAndCheckPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := runSchema(append(args, "-check")); err == nil {
-		t.Fatal("adopted partitioned drift silently skipped")
+		t.Fatal("adopted drift silently skipped")
 	}
 }

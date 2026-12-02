@@ -148,7 +148,7 @@ if err := schema.ValidateUpdate(initial, routedRefs); err != nil { // 可首次�
 
 生产调用路径应是：
 
-1. 验证调用身份与操作权限，取得可信 tenant/partition scope。
+1. 验证调用身份与操作权限，取得可信 tenant scope。
 2. 校验 refs 结构与对应资源规则。
 3. 通过商户、渠道域的窄契约，校验或解析账户→商户、渠道→渠道组，确保在允许的 scope 内。
 4. 在 order 自己的事务内写订单、refs 和 outbox 事件；更新还要进行并发控制。
@@ -157,7 +157,7 @@ if err := schema.ValidateUpdate(initial, routedRefs); err != nil { // 可首次�
 这些调用在 order 事务外进行，遵守 `contract.Call` 事务边界。
 如果需要“账户冻结与订单创建严格互斥”，必须额外设计授权/预留协议或重审域边界；先查询后写入不提供跨域原子性。
 
-`refs` 不会进入 `callctx`，不会改变 Actor/Principal、TenantID 或 Partition，也不沿外部 ID 自动执行 RLS。
+`refs` 不会进入 `callctx`，不会改变 Actor/Principal 或 TenantID，也不沿外部 ID 自动执行 RLS。
 `merchant_id` 只有在产品明确把商户作为租户时才可能与 TenantID 代表同一对象；仍须由可信业务规则保证一致，
 不能用请求体的商户 ID 覆盖认证所得 tenant。JSONB 查询始终需要原本的租户隔离与权限控制。
 

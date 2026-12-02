@@ -1,5 +1,5 @@
 // Package callctxwrite 禁止在 HTTP transport 层（internal/http）直接调用 callctx.With
-// 覆写请求上下文中的身份元数据（TenantID / Partition / Caller）。
+// 覆写请求上下文中的身份元数据（TenantID / Caller）。
 //
 // 认证请求的身份元数据只能由组合根挂接的 authn 中间件从已验签令牌重建；
 // 若管理面用例确需代目标租户执行操作，应在完成权限码校验后的业务层中显式处理。

@@ -136,7 +136,6 @@ appkit/                          # module github.com/forgeplex/appkit
 │                                #   —— 零驱动依赖，业务包只 import 这个
 ├── pgtx/                        # tx 的 pgx 实现：tx 藏 ctx、DBTX 取用（有 tx 用 tx 无则 pool）
 │                                #   由框架装配注入，业务代码永不 import；
-│                                #   分区路由（NewRouted，SET LOCAL search_path）与
 │                                #   租户下沉（NewTenant，事务级 GUC + RLS）也在这——见 §5.5
 ├── outbox/                      # 同事务 Publish 落表、relay(SKIP LOCKED 轮询)、
 │                                #   inbox 消费去重；Bus 接口可插拔：
@@ -151,8 +150,7 @@ appkit/                          # module github.com/forgeplex/appkit
 │                                #   （由 appkit sync 物化进各 repo，CI 做 drift check）
 ├── ci/                          # GitHub Actions reusable workflows（域 repo 一行 uses:）
 ├── cmd/appkit/                  # CLI：
-│                                #   new domain <name>   生成域 repo 骨架（-partitioned 分区
-│                                #                       形态 / -tenant 租户形态，见 §5.5）
+│                                #   new domain <name>   生成域 repo 骨架（-tenant 租户形态，见 §5.5）
 │                                #   new system <name>   生成组合 repo 骨架
 │                                #   sync                物化/刷新 lint 配置与 CI 引用
 │                                #   dev                 go work init/use 全部子 repo
@@ -466,7 +464,7 @@ HTTP 面先回答「这个进程信任哪种主体」，才能谈权限。`App.R
 
 除 `disabled` 外，框架把 `identityBoundary` 强制放在用户可配中间件的
 最外层。每个入站请求先清空 ctx 里预置的 `Actor` / `ServicePrincipal`、
-`callctx` 的 Partition / TenantID / Caller，再删除 unsigned `X-Partition` / `X-Tenant-Id` / `X-Caller` /
+`callctx` 的 TenantID / Caller，再删除 unsigned `X-Tenant-Id` / `X-Caller` /
 `X-Merchant-Id`；只保留不授权的 request id。边界内的验证中间件才能从
 签名凭证重建主体与委托范围。`HTTPServer` Option 也不能替换这条根
 handler：构建服务器后框架会强制恢复它。
@@ -531,7 +529,7 @@ InternalService guard。`disabled` 下它无 guard，只用于 bootstrap `env=de
 | 其余 | 放行 |
 
 **验签（authn 包，机制件）**：`authn.NewOIDCVerifier(opts)` 解析 OIDC Bearer
-访问令牌（多 Realm JWKS 验签、iss/aud/exp 校验与可选 `Partition` 映射），
+访问令牌（多 Realm JWKS 验签与 iss/aud/exp 校验），
 全部过验后注入 Actor。无 Authorization 头原样放行（判公开与否是
 `Mount*` guard 的职责——只有 Public 是合法匿名状态）；**有头但验不过
 必须 401**：坏凭证是攻击不是匿名，静默降级会掩盖问题。内建 `/healthz` /
@@ -539,9 +537,10 @@ InternalService guard。`disabled` 下它无 guard，只用于 bootstrap `env=de
 就绪状态。依赖方向单向：authn → 根包，组合根经 `security.oidc` 或
 `SecurityOptions.UserVerifier` 挂链，根包不 import authn。
 
-多分区同进程时由 `OIDCVerifier` 按可信签发方/配置映射 `Partition`，将分区键焊进
-`callctx.Meta.Partition`——与租户同一信任模型，令牌说了算。旧版自签 Ed25519
-用户验签入口（`authn.Middleware` / `authn.MultiIssuer`）已移除，用户面统一走 OIDC。
+需要旧版签名公钥迁移或多 IdP 过渡时，`OIDCVerifier` 支持配置多个 Realm；
+物理/平台级数据隔离由独立部署实例承担，框架不在同进程内按分区切 schema。
+旧版自签 Ed25519 用户验签入口（`authn.Middleware` / `authn.MultiIssuer`）
+已移除，用户面统一走 OIDC。
 
 **claims 布局 = 提供方契约**（照此签发即可写出第二个提供方、平替 rbac）：
 
@@ -575,24 +574,17 @@ Require 验**策略**（该码是否标了 Challenge、证明是否新鲜）。�
   unsigned 头与 ctx，authn 再从已验令牌 tid 焊入 callctx）与**存储层强制**
   （RLS，漏 WHERE 从泄漏变成查不到行/写入被拒）。
 
-四种形态，`appkit new domain` 一次选定：
+两种形态，`appkit new domain` 一次选定：
 
 | 形态 | 生成 flag | 隔离方式 | 适用 |
 |---|---|---|---|
-| plain | （默认） | 单租户域，无隔离需求 | 域本身就是独占的 |
+| plain | （默认） | 单域独占 schema，无行级多租户 | 域本身就是独占的 |
 | tenant | `-tenant` | 单 schema，行级（RLS） | 租户共享同一份数据模型，量级单库可容 |
-| partitioned | `-partitioned` | schema 级（每分区一套 schema） | 强隔离/合规要求，或单 schema 撑不住量级 |
-| partitioned + tenant | `-partitioned -tenant` | 两层：每分区一套 schema，分区内行级 | 「运营平台 + 多商户、每个平台一套数据」：分区 = 平台（部署期决定，加一个要重启），行 = 商户；运营是分区内 `tenant_id = platform` 的普通行，看全部商户走读全部模式 |
 
-两个维度在 `callctx` 里是两个字段：`Meta.Partition`（分区键，`pgtx.NewRouted`
-/ `NewRoutedTenant` 的路由函数读它）与 `Meta.TenantID`（业务租户，GUC 与 RLS
-读它）。曾经共用 TenantID 一个字段——rbac 的分区键 `demo` 经事件 meta 传播、
-被 email 域当业务租户查渠道，验证码邮件死信——是拆开的直接原因。分区键的
-可信来源与租户同构：`authn.OIDCVerifier` 按已验令牌配置焊入，X-Partition 头只在
-内部东西向存活。
+如需按运营方/环境物理隔离数据，通过独立部署实例 + 独立数据库（而非同进程内的
+SaaS schema partition）承担，域代码保持单 schema 简单模型。
 
-tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实源；partitioned +
-tenant 用无前缀的 `TenantScopeSQLBare` / `TenantPolicySQLBare`，逐分区校验）：
+tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实源）：
 
 1. **身份焊接**（信任边界 + authn）：最外层先删除 `X-Tenant-Id`、
    清空 ctx 的 TenantID；验过的令牌 `tid` 再焊入 callctx。无 `tid`
@@ -630,8 +622,7 @@ tenant 用无前缀的 `TenantScopeSQLBare` / `TenantPolicySQLBare`，逐分区�
 （策略被删/FORCE 被摘，漂移检查跟着变红），未 ENABLE 的「装饰态」点名
 而非装作没有。
 
-partitioned 与 tenant 不组合：schema 隔离已经足够，叠加行级只会得到两套
-都要维护的机制。逃生舱不进 API：跨租户批处理逐租户 `callctx.With` + Do；
+逃生舱不进 API：跨租户批处理逐租户 `callctx.With` + Do；
 迁移内跨租户回填在同一文件里先回填后挂 policy（DDL 顺序自控）。
 
 ## 6. 请求完整路径（以"记一笔账"POST 为例）
@@ -683,20 +674,16 @@ partitioned 与 tenant 不组合：schema 隔离已经足够，叠加行级只�
 | OS Signal 不被多个层重复拥有 | `App.Run` 与 `bootstrap.Runner.Run` 是进程入口；`App.Start` / `Core.Start` / `Core.Execute` 不注册框架 Signal Handler | ▲ API 路径 + 子进程测试级；应用仍可自行安装 handler，必须避免与框架入口叠加 |
 | Core 资源按依赖逆序关闭 | `Core` LIFO cleanup stack：可选资源先关、Telemetry 最后 flush；一项失败不跳过后续 hook，错误通过 `errors.Join` 保留 | ▲ 运行时 + 测试级；只保证注册入 Core 栈的资源，外部资源要显式纳入生命周期 |
 | 严格模式没有未分类根路由 | 裸 `(*Registry).Mount` 已移除，只提供 `MountPublic`/`MountAuthenticated`/`MountPermission`/`MountInternalService`，全部 Setup 后、listen 前校验模式矩阵并包上用户/权限/服务 guard | ★ 编译器级（无未分类挂点）+ ▲ 运行时守卫（模式矩阵） |
-| 网络身份输入不继承为可信 ctx | 严格模式的 `identityBoundary` 强制在可配 Middleware 最外层，清 Actor/ServicePrincipal/partition/tenant/caller 及四个 unsigned 头；`HTTPServer` Option 之后强制恢复根 handler | ▲ 运行时信任边界：中间件顺序和 Handler Option 不能把边界挪掉，但边界内的受信 Middleware 若重新信头仍可自伤 |
+| 网络身份输入不继承为可信 ctx | 严格模式的 `identityBoundary` 强制在可配 Middleware 最外层，清 Actor/ServicePrincipal/tenant/caller 及三个 unsigned 头；`HTTPServer` Option 之后强制恢复根 handler | ▲ 运行时信任边界：中间件顺序和 Handler Option 不能把边界挪掉，但边界内的受信 Middleware 若重新信头仍可自伤 |
 | 服务身份验证 | `authn.ServiceVerifier` 验证固定类型的短期服务 JWT，静态 iss+kid+sub、单一 aud、exp/iat；非空委托默认拒绝；bootstrap 先验配置 | ▲ 运行时 + 装配级：策略/公钥配置属于受信组合根；不提供任意 wiring 沙箱 |
 | 安全远程契约 | 仅生成 `NewSecureClient` / `NewSecureClientV2`（旧未认证 `NewClient` 已移除），强制凭证 provider 与 HTTPS、绑定 origin、禁止重定向/弱 TLS、清除上游凭证 | ★ 编译器/生成级 + ▲ 出站守卫 |
 | pprof 不暴露在用户面 | `user_facing + Pprof` 启动拒绝；internal/mixed 的每个 pprof handler 包 InternalService guard；disabled 仅作 bootstrap `env=dev` / 直接 App 测试 | ▲ 运行时：内部模式还须配置有效服务验签器 |
 | 规则集不被改松 | `appkit check` 内联 `ruleset.Check`（配置缺失同样算漂移），不再只靠 CI 那一步 | ▲ 本地+CI 级 |
 | 已应用的迁移不可变 | 历史表存内容 sha256，启动期逐个比对，不符即 `MIGRATION_DRIFT` 拒绝启动；`.gitattributes` 钉 `*.sql eol=lf` 消除跨平台误报 | ★ 运行时级，启动即暴露 |
-| 分区域域的 schema 由调用方确定 | 迁移/查询无前缀 + 事务级 `SET LOCAL search_path`（`pgtx.NewRouted` 按 `callctx.Meta.Partition` 查组合根注入的映射）；查询必须经 `tx.Do`，事务外落默认 search_path 即「表不存在」报错 | ★ 运行时级：路由失败（查无分区）即回滚 422，无法静默落到错误分区 |
-| 分区键与业务租户不共用一个字段 | `callctx.Meta.Partition` 与 `Meta.TenantID` 各自一个字段、各自的头与事件 meta 键；分区路由只读前者、RLS 只读后者。此前共用 TenantID 的判例：rbac 分区经事件 meta 被 email 当业务租户查询 | ▲ 具名字段降低误用；两者仍是 string，编译器不保证业务赋值正确，存量域须迁移并做回归 |
-| 分区域域的 SQL 无前缀纪律 | `partitioned: true` 时 archcheck 前缀规则翻转（任何 schema 前缀违规，无 DB 即拦）；sqlc 编译器兜底——带前缀与无前缀两个世界各自封闭，混写双向都是编译错误 | ▲ CI 级 + ★ 编译器级 |
-| 租户域跨租户泄漏 | RLS（ENABLE+FORCE+隔离策略+读全部策略，`pgtx.TenantPolicySQL`）+ 事务级 GUC（`pgtx.NewTenant` / `NewRoutedTenant` 的 Do）；Setup 期 `pgtx.VerifyTenantRLS` 校验完整性（缺任一件/角色 superuser 或 BYPASSRLS 即拒启，点名表并附修复 SQL） | ★ 运行时级：漏写 WHERE 只会查不到行/写入被拒，且缺件启动即暴露 |
+| 租户域跨租户泄漏 | RLS（ENABLE+FORCE+隔离策略+读全部策略，`pgtx.TenantPolicySQL`）+ 事务级 GUC（`pgtx.NewTenant` 的 Do）；Setup 期 `pgtx.VerifyTenantRLS` 校验完整性（缺任一件/角色 superuser 或 BYPASSRLS 即拒启，点名表并附修复 SQL） | ★ 运行时级：漏写 WHERE 只会查不到行/写入被拒，且缺件启动即暴露 |
 | 跨租户读只能是显式、只读、不传播 | `tx.WithReadAllTenants` 是进程内 ctx 标记（不进 callctx：防火墙剥掉、事件不带）；落成第二个 GUC `app.tenant_scope`，与租户值那条通道（令牌 tid）分离；策略只对 SELECT 放开，写入的 WITH CHECK 不变；标记须在最外层 Do 之前打，嵌套内切换报错 | ★ 存储级：写全部模式不存在；「谁能打标记」归 `reg.Require` 跨租户码 + 用例纪律（约定级） |
-| 分区与租户身份只能来自已验证凭证 | 严格 HTTP 边界先清除 ctx partition/tenant 与 unsigned 头；OIDCVerifier 从已验令牌重建 Actor/Tenant/Partition，ServiceVerifier 从授权后的签名委托重建范围 | ▲ 中间件级：标准 bootstrap 可执行；自写受信 Middleware 仍可错误地授予权限 |
+| 租户身份只能来自已验证凭证 | 严格 HTTP 边界先清除 ctx tenant 与 unsigned 头；OIDCVerifier 从已验令牌重建 Actor/Tenant，ServiceVerifier 从授权后的签名委托重建范围 | ▲ 中间件级：标准 bootstrap 可执行；自写受信 Middleware 仍可错误地授予权限 |
 | 嵌套事务不改变外层隔离范围 | `pgtx.Do` 绑定 tenant 模式、tenant ID、read-all、实际 schema 与具体事务句柄，内层重绑或无法验证的 raw pgx.Tx 在 savepoint 前拒绝 | ★ 运行时守卫：同范围嵌套保留，错误可由外层处理；不是阻止受信代码直接执行 SET LOCAL 的 SQL 沙箱 |
-| schema 文档支持分区域域 | `partitioned: true` 自动生成 logical-template：无前缀迁移在代表 schema 回放一次，全部文档显式标记；分区＋tenant 的 RLS 同步呈现 | ▲ 工具/CI 级；只证明逻辑模板，未枚举或检查运行中分区；未启用文档的仓库仍 notice 放行 |
 | 没人跑迁移不可能 | 登记了迁移却既无 `Migrator` 又无 `SkipMigrations()` → 启动报错；`-migrate` 无 `database.url` 亦报错 | ★ 装配级 fail-fast |
 | 独立 sqlc 快照不与迁移脱节 | 脚手架分发独立 schema 工具，在随机临时库回放迁移并读取 catalog，生成 `db/schema.sql` 与来源锁；采用后普通测试检查摘要，带测试 DSN 时重放逐字比对 | ▲ 生成/CI 级：默认仍读取 migrations；仅离线哈希不证明数据库一致。快照仅支持一个 PostgreSQL SQL 项，不支持的结构失败；不是 SQL 沙箱或部署备份 |
 | schema 文档不与迁移脱节 | `appkit schema` 把 `db/migrations` 应用到一次性临时库（复用生产的迁移 runner）再读回 `pg_catalog`；在固定数据库环境、可复现迁移下生成确定性文档，不承诺跨 PostgreSQL/扩展/模板库或随机 SQL 的绝对纯函数。CI 一步 `-check` 比对，缺文件/被手改/删表后的残留都算漂移。渲染不了的特性（原生分区表、生成列、继承…）点名报错；RLS 如实渲染（策略被删/FORCE 被摘即漂移） | ▲ CI 级，**有个洞**：`db/SCHEMA.md` 与 `db/schema/` 都不存在时打条 `::notice` 后放行；从不启用的仓库永远不被检查，跑过一次 `make schema` 就永久转严。新增检查随 appkit release + sync 显式进入下游，不会由 main 突然扩散。 |
@@ -713,7 +700,7 @@ partitioned 与 tenant 不组合：schema 隔离已经足够，叠加行级只�
 | 出站 HTTP 也带上 `callctx` 白名单 | `callctx.Transport` 装进 `http.Client` 一次即可（不必逐调用点写 `Inject`）；`apptest.Conform` 填了 `Binding.SeenMeta` 就当场验请求头 | ▲ API 设计级 + 测试级：漏点从「每个调用点」收敛到「一处装配」，且验得到。但两者都得自己接——不填 `SeenMeta` 就仍是口头承诺 |
 | 端点权限绑定 ⊆ 已声明码 | Registry 收集绑定（Register/Setup 期都可能产生，模块内部 mux 在 Setup 装配），全部 Setup 之后、监听之前统一校验，拼错的码点名（模块、码）报错 | ★ 装配期硬失败 |
 | 权限判定语义统一（集合包含 + step-up 新鲜度） | `MountPermission` / `reg.Require` 共用唯一判定实现，401/403/STEP_UP 矩阵在框架；业务域不再各写一份会漂移的判定 | ★ API 设计级 |
-| 验签只在 authn 一处、模块不自解凭证 | 组合根挂链 + `appkit-lint` 的 `authheader` 拦截生产代码直接从 `http.Header` 读取 `Authorization`/`X-Step-Up`/`X-Tenant-Id`/`X-Partition`/`X-Caller`/`X-Actor-*` 常量头名 | ▲ CI 级 + 装配级：常量头名读取静态拦住，动态拼头名仍可绕过（非沙箱） |
+| 验签只在 authn 一处、模块不自解凭证 | 组合根挂链 + `appkit-lint` 的 `authheader` 拦截生产代码直接从 `http.Header` 读取 `Authorization`/`X-Step-Up`/`X-Tenant-Id`/`X-Caller`/`X-Actor-*` 常量头名 | ▲ CI 级 + 装配级：常量头名读取静态拦住，动态拼头名仍可绕过（非沙箱） |
 | 列表端点分页形态统一（limit 解析/游标编码/响应信封） | `page` 包：`Parse` 值域校验（畸形 422，不静默裁剪）+ 游标不透明编解码（JSON→base64url）+ `List` 信封 + `Trim` 的 limit+1 多取一行技巧；机制归框架，排序键与 keyset SQL 归域 | 约定级：用不用在域，自写手翻页无机检——形态统一靠采纳与 review |
 | 可选资源引用有统一值格式与结构规则 | `refs.Values` 私有 map + 防御性复制 + 严格平面 JSON；`refs.Schema` 校验声明键、格式、必填与完整快照更新；契约生成器 opt-in `refs` 类型输出 Values 与 OpenAPI 对象 | ▲ API/生成级：采用 Values 的 JSON 入口强制值格式；资源 Schema 必须由业务显式调用，绕过校验的原生存储写入不受保护。不强加 BaseModel 或业务列 |
 | 引用不等于身份，不隐含跨域归属与并发保证 | refs 不进 callctx/claims；Target 只是类型语义；归属与授权经业务契约验证，持久化须版本检查或等效原子约束 | ▲ 边界设计级 + 用例纪律：框架不自动证明目标存在、父子关系、跨域一致性或 Schema 版本兼容；见 [REFS.md](REFS.md) |
@@ -733,39 +720,20 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
   不生成 SQL、不保证索引或访问权限。需要 JSONB 时，迁移、参数化查询、热点
   原生列/表达式索引仍由资源自己的存储适配器维护；本轮没有 Scanner/Valuer、
   自动 DDL 或查询编译器。完整用法和边界见 [REFS.md](REFS.md)。
-- **每域一或多个 Postgres schema**（单体单库多 schema；拆分后可平移为多库），独立迁移历史表；
-  连接池按数据库共享而非按模块独占（防连接数爆炸）。默认形态是每域恰好一个
-  （schema 名 = 域名）；「多个」只以分区域域这一种受控形态出现，见下条。
-- **分区域域（`appkit new domain <name> -partitioned`）**：一套代码、N 份数据分区，
-  schema 由调用方确定。场景是 psp 的商户/运营/代理商三套独立用户体系共用一份
-  rbac 域代码但数据要强隔离——体系 A 的查询根本看不到体系 B 的表，漏过滤的失败
-  形态是「表不存在」而不是「数据泄露」。机制三件套：① 分区映射（分区键 →
-  schema）**定义在组合根自己的配置文件**（koanf 原生支持 `map[string]string`），
-  由组合根读取后经 `module.Options.Schemas` 注入——框架不暗读全局配置；②
-  `pgtx.NewRouted` 每次 `Do` 开启事务后按 `callctx.Meta.Partition` 解析分区并
-  `SET LOCAL search_path`（事务结束自动还原，连接归还池时不带走）；③ 迁移与
-  查询全部无 schema 前缀，同一份无前缀 FS 经 `reg.Migrations` 注册到每个分区，
-  pgmigrate 应用前同样 `SET LOCAL` 并自动建 schema——**新分区 = 组合根映射加一条
-  + 重启，零代码零手写 SQL**。硬纪律：分区域的查询必须经 `tx.Do`——事务外
-  `pgtx.From` 落在默认 search_path 上，无前缀表不存在即报错（失败响亮，绝不
-  静默读写错误分区）。带前缀世界与无前缀世界各自封闭：混写形态在 sqlc 编译
-  与 `appkit check` 双向都是硬错误，跨域访问的静态保证从 archcheck 前缀扫描
-  **转移**为 sqlc 编译解析，强度不降级。`appkit schema` 对该形态生成明确标记的
-  logical-template，仅检查迁移定义的逻辑模型，不枚举组合根的运行时分区，见 §7。
-- **租户域（`appkit new domain <name> -tenant`）**：行级隔离，机制与边界见
-  §5.5。选型对照：租户共享同一份数据模型、量级单库可容 → tenant；强隔离/
-  合规或单 schema 撑不住量级 → partitioned；平台级物理隔离 + 平台内多商户
-  → 两个 flag 同给（`pgtx.NewRoutedTenant`，租户 DDL 用无前缀形态，逐分区
-  校验）；域本身独占 → 默认。形态一次选定。
+- **每域一个 Postgres schema**（单体单库多 schema；拆分后可平移为多库），独立迁移历史表；
+  连接池按数据库共享而非按模块独占（防连接数爆炸）。每域恰好一个 schema
+  （schema 名 = 域名），域代码、迁移与查询统一使用固定 schema 前缀。
+- **租户域（`appkit new domain <name> -tenant`）**：单 schema 行级隔离，机制与边界见
+  §5.5。选型对照：租户共享同一份数据模型、量级单库可容 → `-tenant`；域本身独占 → 默认；
+  需要按运营方/平台做物理隔离 → 独立部署实例与独立数据库。形态一次选定。
 - **迁移的施加时机是部署决策**：默认随进程启动（多副本经 advisory lock 串行，安全但
   N 个副本同时改 schema）；规模上来后改为 initContainer/Job 里跑 `<svc> -migrate`
   （只应用迁移即退出，不监听端口），服务副本再以 `appkit.SkipMigrations()` 起来。
   两条路径用的是同一份模块声明，不存在"迁移清单和服务清单不是同一份"的漂移。
   已应用的迁移内容不可变（sha256 守卫），改结构一律新增文件。
 - **outbox/inbox/幂等/审计表每 schema 一套**，由脚手架的首个 migration 生成。
-  已应用迁移不可改；框架后续结构变更由 `outbox.MigrationSQLUpgrade` /
-  `MigrationSQLBareUpgrade`、`idem.MigrationSQLUpgrade` /
-  `MigrationSQLBareUpgrade` 输出到新的版本迁移。
+  已应用迁移不可改；框架后续结构变更由 `outbox.MigrationSQLUpgrade` 和
+  `idem.MigrationSQLUpgrade` 输出到新的版本迁移。
 - **relay 投递语义**：claim/lease 两段式（短事务租约后释放连接再投递，杜绝
   hold-and-wait 连接池死锁）；每次 claim 带 `claim_token` fencing，成功/失败/释放
   收尾都必须匹配当前 token，旧 owner 接管后不能污染新 owner；至少一次投递 + inbox 按 (consumer, event_id) 去重；

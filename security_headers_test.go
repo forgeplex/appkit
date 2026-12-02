@@ -14,13 +14,11 @@ import (
 func TestUntrustedIdentitySnapshotIsIsolatedAndNotPropagated(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header["x-tenant-id"] = []string{"tenant-a", "tenant-b"}
-	req.Header.Set(callctx.HeaderPartition, "partition-a")
 	req.Header.Set(callctx.HeaderCaller, "gateway")
 	req.Header.Set("X-Merchant-Id", "merchant-a")
 	req.Header.Set("Authorization", "Bearer secret-not-in-snapshot")
 	want := http.Header{
 		"X-Tenant-Id":   {"tenant-a", "tenant-b"},
-		"X-Partition":   {"partition-a"},
 		"X-Caller":      {"gateway"},
 		"X-Merchant-Id": {"merchant-a"},
 	}

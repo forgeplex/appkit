@@ -82,9 +82,6 @@ func swapTemplate(files []fileSpec, from, to string) []fileSpec {
 // baseMigrationSQL 拼接 outbox/inbox、idempotency_keys、audit_log 的建表语句。
 // schema 本身由 pgmigrate 在应用迁移前创建。
 func baseMigrationSQL(o Options) string {
-	if o.Partitioned {
-		return baseMigrationSQLPartitioned(o)
-	}
 	var b strings.Builder
 	b.WriteString("-- 0001_appkit_base.sql —— appkit 基础设施表（outbox/inbox/幂等/审计），每 schema 一套（DESIGN §8）。\n")
 	b.WriteString("-- 本文件由 appkit new 调用库函数生成（库函数是 DDL 唯一事实源）。\n")
@@ -108,15 +105,10 @@ func baseMigrationSQL(o Options) string {
 
 // tenantDemoSQL 是租户域的样例业务表迁移：tenant_id 列 + 租户打头索引 +
 // RLS 策略（pgtx.TenantPolicySQL）。整张表可删，写法要照抄——这是
-// 「每个域的租户实现长得一样」的落点。分区 + 行级的形态全文无前缀
-// （落位由分区路由），策略用 TenantPolicySQLBare。
+// 「每个域的租户实现长得一样」的落点。
 func tenantDemoSQL(o Options) string {
 	table := fmt.Sprintf("%q.notes", o.Name)
 	policy := pgtx.TenantPolicySQL(o.Name, "notes")
-	if o.Partitioned {
-		table = "notes"
-		policy = pgtx.TenantPolicySQLBare("notes")
-	}
 	var b strings.Builder
 	b.WriteString("-- 0002_demo_notes.sql —— 租户业务表的样例（可删；建真表时照抄这里的形态）。\n")
 	b.WriteString("-- 三件必做的事：\n")
@@ -128,9 +120,6 @@ func tenantDemoSQL(o Options) string {
 	b.WriteString("--    是静默泄漏；读全部策略只在用例显式 tx.WithReadAllTenants 时放开 SELECT。\n")
 	b.WriteString("--    启动期 pgtx.VerifyTenantRLS 会校验：有 tenant_id 列却没挂全策略的表\n")
 	b.WriteString("--    会让服务拒绝启动（见 internal/module/module.go 的 Setup）。\n")
-	if o.Partitioned {
-		b.WriteString("-- 分区 + 行级形态：本文件与全部迁移一样不带 schema 前缀，落位由分区路由。\n")
-	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "CREATE TABLE %s (\n", table)
 	b.WriteString("    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n")
@@ -141,29 +130,5 @@ func tenantDemoSQL(o Options) string {
 	fmt.Fprintf(&b, "CREATE INDEX notes_tenant_idx ON %s (tenant_id, created_at);\n", table)
 	fmt.Fprintf(&b, "COMMENT ON TABLE %s IS '样例租户表——删除我之前，先照抄我的形态';\n\n", table)
 	b.WriteString(policy)
-	return b.String()
-}
-
-// baseMigrationSQLPartitioned 是分区域域的基础迁移：全文件无 schema 前缀，
-// 落位由 pgmigrate 按分区经 SET LOCAL search_path 决定。不能写
-// CREATE SCHEMA——每个分区的 schema 名不同（组合根注入的映射决定），schema
-// 由 pgmigrate 应用时创建；不写前缀也让 sqlc 的静态分析与无前缀查询自洽。
-func baseMigrationSQLPartitioned(o Options) string {
-	var b strings.Builder
-	b.WriteString("-- 0001_appkit_base.sql —— appkit 基础设施表（outbox/inbox/幂等/审计），每分区一套（DESIGN §8）。\n")
-	b.WriteString("-- 分区域域：本文件全无前缀，落位由 pgmigrate 按分区经 search_path 决定；\n")
-	b.WriteString("-- 新分区 = 组合根的分区映射加一条 + 重启，迁移自动建 schema——本文件勿手写任何 schema 名或建 schema 语句。\n")
-	b.WriteString("-- 本文件由 appkit new 调用库函数生成（库函数是 DDL 唯一事实源）。\n")
-	b.WriteString("-- 已应用迁移不可改；已有域的框架升级请另建版本迁移，嵌入 outbox.MigrationSQLBareUpgrade / idem.MigrationSQLBareUpgrade 的输出。\n\n")
-	b.WriteString(outbox.MigrationSQLBare())
-	b.WriteString("\n")
-	b.WriteString(idem.MigrationSQLBare())
-	b.WriteString("\n")
-	b.WriteString(audit.MigrationSQLBare())
-	if o.Tenant {
-		// 分区内的租户策略函数：每个分区 schema 一份（无前缀，随 search_path 落位）。
-		b.WriteString("\n")
-		b.WriteString(pgtx.TenantScopeSQLBare())
-	}
 	return b.String()
 }

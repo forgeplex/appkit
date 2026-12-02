@@ -37,13 +37,10 @@ func TestAgentSchemaCLIRealDatabaseOfflineApply(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 	root := agentDomain(t)
-	if err := os.WriteFile(filepath.Join(root, ".appkit.yml"), []byte("version: 1\ndomain: sample\nmodule: example.com/sample\npartitioned: true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(filepath.Join(root, "db/migrations"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "db/migrations/0001.sql"), []byte("CREATE TABLE orders (id bigint PRIMARY KEY);"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "db/migrations/0001.sql"), []byte("CREATE TABLE sample.orders (id bigint PRIMARY KEY);"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var out, diagnostics bytes.Buffer
@@ -81,7 +78,7 @@ func TestAgentSchemaCLIRealDatabaseOfflineApply(t *testing.T) {
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, "db/SCHEMA.md"))
-	if err != nil || !strings.Contains(string(data), "logical-template") {
-		t.Fatalf("missing logical template: %v", err)
+	if err != nil || !strings.Contains(string(data), "orders") {
+		t.Fatalf("missing schema docs: %v", err)
 	}
 }

@@ -79,7 +79,7 @@ func TestCachingServiceCredentialProviderAndSecureHTTP(t *testing.T) {
 		TTL:     time.Minute,
 		AuthorizeDelegation: func(ctx context.Context, _ appkit.ServicePrincipal, scope authn.ServiceDelegation) error {
 			signCalls.Add(1)
-			if scope.Partition == "forbidden" {
+			if scope.TenantID == "forbidden" {
 				return context.Canceled
 			}
 			return nil
@@ -112,7 +112,7 @@ func TestCachingServiceCredentialProviderAndSecureHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	scopeA := contract.ServiceScope{Audience: "psp", Partition: "br", TenantID: "t1"}
+	scopeA := contract.ServiceScope{Audience: "psp", TenantID: "t1"}
 	c1, err := prov.ServiceCredential(t.Context(), scopeA)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestCachingServiceCredentialProviderAndSecureHTTP(t *testing.T) {
 	}
 
 	// Different tenant gets a distinct token.
-	scopeB := contract.ServiceScope{Audience: "psp", Partition: "br", TenantID: "t2"}
+	scopeB := contract.ServiceScope{Audience: "psp", TenantID: "t2"}
 	if _, err := prov.ServiceCredential(t.Context(), scopeB); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestCachingServiceCredentialProviderAndSecureHTTP(t *testing.T) {
 	srv := httptest.NewServer(verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := appkit.ServicePrincipalFrom(r.Context())
 		meta := callctx.From(r.Context())
-		if !ok || p.Subject != "bff" || meta.Partition != "br" || meta.TenantID != "t1" {
+		if !ok || p.Subject != "bff" || meta.TenantID != "t1" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -187,7 +187,7 @@ func TestCachingServiceCredentialProviderAndSecureHTTP(t *testing.T) {
 	}
 	defer hc.CloseIdleConnections()
 
-	reqCtx := callctx.With(t.Context(), callctx.Meta{Partition: "br", TenantID: "t1"})
+	reqCtx := callctx.With(t.Context(), callctx.Meta{TenantID: "t1"})
 	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL, nil)
 	resp, err := hc.Do(req)
 	if err != nil {

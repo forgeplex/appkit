@@ -32,13 +32,6 @@ func MigrationSQL(schema string) string {
 	return migrationSQLFor(`"` + schema + `".`)
 }
 
-// MigrationSQLBare 返回无 schema 前缀的审计表 DDL，供分区域域
-// （appkit new domain -partitioned）的迁移使用：目标 schema 由 pgmigrate
-// 在应用时经 SET LOCAL search_path 落位。两版的列定义必须保持一致。
-func MigrationSQLBare() string {
-	return migrationSQLFor("")
-}
-
 func migrationSQLFor(prefix string) string {
 	return `
 CREATE TABLE IF NOT EXISTS ` + prefix + `audit_log (
@@ -90,46 +83,6 @@ func NewRecorder(pool *pgxpool.Pool, schema string) *Recorder {
 // 就失去了"与事实同生共死"的意义。
 func (r *Recorder) Record(ctx context.Context, e Entry) error {
 	return recordToSchema(ctx, r.pool, r.schema, e)
-}
-
-type schemaRouter struct {
-	fn func(context.Context) (string, error)
-}
-
-// RoutedRecorder 是分区域（P+T）服务的事务内审计记录器：每次 Record 通过
-// route 从 ctx 解析分区 schema，并在同一事务内写入 {schema}.audit_log。
-type RoutedRecorder struct {
-	pool  *pgxpool.Pool
-	route *schemaRouter
-}
-
-var _ Sink = (*RoutedRecorder)(nil)
-
-// NewRoutedRecorder 构造分区域审计记录器。route 为 nil 时 panic。
-func NewRoutedRecorder(pool *pgxpool.Pool, route func(context.Context) (string, error)) *RoutedRecorder {
-	if route == nil {
-		panic("audit: NewRoutedRecorder 的 route 为 nil——固定 schema 请用 NewRecorder")
-	}
-	return &RoutedRecorder{pool: pool, route: &schemaRouter{fn: route}}
-}
-
-// Record 解析目标分区 schema 并在当前事务内写入一条审计。
-func (r *RoutedRecorder) Record(ctx context.Context, e Entry) error {
-	if !tx.HasTx(ctx) {
-		return apperr.New(apperr.CodeTxBoundary, 500,
-			"审计必须与业务写在同一事务内（在 tx.Do 中调用 Record）")
-	}
-	if r == nil || r.route == nil || r.route.fn == nil {
-		return apperr.InvalidArgument("audit: RoutedRecorder 未初始化")
-	}
-	schema, err := r.route.fn(ctx)
-	if err != nil {
-		return err
-	}
-	if !validSchema.MatchString(schema) {
-		return apperr.InvalidArgument("audit: 非法 schema 名 %q", schema)
-	}
-	return recordToSchema(ctx, r.pool, schema, e)
 }
 
 func recordToSchema(ctx context.Context, pool *pgxpool.Pool, schema string, e Entry) error {

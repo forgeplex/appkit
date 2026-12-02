@@ -76,7 +76,7 @@ type untrustedIdentityHeadersKey struct{}
 
 // UntrustedIdentityHeadersFrom 返回严格 HTTP 边界剥离的原始身份头副本。
 // 这些值始终不可信，只供服务验签器拒绝 header 与签名声明冲突，绝不能据此
-// 授予身份或租户权限。只保存 partition/tenant/caller/merchant，既不包含
+// 授予身份或租户权限。只保存 tenant/caller/merchant，既不包含
 // 凭证，也不穿过 contract 的 ctx 防火墙。返回值可修改，不会改变边界快照。
 func UntrustedIdentityHeadersFrom(ctx context.Context) http.Header {
 	h, _ := ctx.Value(untrustedIdentityHeadersKey{}).(http.Header)
@@ -192,7 +192,7 @@ func identityBoundary(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		untrusted := make(http.Header)
 		for name, values := range req.Header {
-			for _, identity := range []string{callctx.HeaderPartition, callctx.HeaderTenantID, callctx.HeaderCaller, "X-Merchant-Id"} {
+			for _, identity := range []string{callctx.HeaderTenantID, callctx.HeaderCaller, "X-Merchant-Id"} {
 				if strings.EqualFold(name, identity) {
 					key := http.CanonicalHeaderKey(identity)
 					untrusted[key] = append(untrusted[key], values...)
@@ -200,7 +200,6 @@ func identityBoundary(next http.Handler) http.Handler {
 			}
 		}
 		meta := callctx.From(req.Context())
-		meta.Partition = ""
 		meta.TenantID = ""
 		meta.Caller = ""
 		ctx := context.WithValue(callctx.With(req.Context(), meta), untrustedIdentityHeadersKey{}, untrusted)

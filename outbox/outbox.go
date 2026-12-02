@@ -107,23 +107,6 @@ COMMENT ON COLUMN %soutbox.claim_token IS 'relay claim 的 fencing 令牌；收�
 `, ident(schema)+".", ident(schema)+".")
 }
 
-// MigrationSQLBare 返回无 schema 前缀的 outbox/inbox DDL，供分区域域
-// （appkit new domain -partitioned）的迁移使用：目标 schema 由 pgmigrate
-// 在应用时经 SET LOCAL search_path 落位（见 pgmigrate包文档）。带前缀版
-// 是单 schema 域的事实源；两版的列定义必须保持一致。
-func MigrationSQLBare() string {
-	return fmt.Sprintf(migrationTemplate, "")
-}
-
-// MigrationSQLBareUpgrade 是 MigrationSQLUpgrade 的分区域版本：目标表由
-// pgmigrate 当前 search_path 决定。已有分区域域也必须新增迁移文件，而不能改已应用的
-// 基础迁移。
-func MigrationSQLBareUpgrade() string {
-	return `ALTER TABLE outbox ADD COLUMN IF NOT EXISTS claim_token uuid;
-COMMENT ON COLUMN outbox.claim_token IS 'relay claim 的 fencing 令牌；收尾更新必须匹配当前 owner。';
-`
-}
-
 // errNoTx：Publish 的运行时守卫。与 contract 的「事务内禁跨模块调用」互为镜像：
 // 事件落表必须在业务事务内，同码便于两类边界违规统一告警。
 var errNoTx = apperr.New(apperr.CodeTxBoundary, http.StatusInternalServerError,
@@ -195,39 +178,4 @@ func NewPublisher(pool *pgxpool.Pool, schema string) *Publisher {
 // 否则返回 TX_BOUNDARY 错误——语义与包级 Publish 完全一致。
 func (p *Publisher) Publish(ctx context.Context, evt appkit.Event) error {
 	return Publish(ctx, pgtx.From(ctx, p.pool), p.schema, evt)
-}
-
-type schemaRouter struct {
-	fn func(context.Context) (string, error)
-}
-
-// RoutedPublisher 是面向分区域（P+T）业务层的事件发布器：每次 Publish 通过
-// route 从 ctx 解析目标分区 schema，再在同一事务内写入该分区的 outbox 表。
-// 与 pgtx.NewRoutedTenant 对齐——业务包依然只依赖单方法接口，不感知分区路由。
-type RoutedPublisher struct {
-	pool  *pgxpool.Pool
-	route *schemaRouter
-}
-
-// NewRoutedPublisher 构造分区域事件发布器。route 为 nil 时 panic。
-func NewRoutedPublisher(pool *pgxpool.Pool, route func(context.Context) (string, error)) *RoutedPublisher {
-	if route == nil {
-		panic("outbox: NewRoutedPublisher 的 route 为 nil——固定 schema 请用 NewPublisher")
-	}
-	return &RoutedPublisher{pool: pool, route: &schemaRouter{fn: route}}
-}
-
-// Publish 解析目标分区 schema 并在当前事务内写入 {schema}.outbox。
-func (p *RoutedPublisher) Publish(ctx context.Context, evt appkit.Event) error {
-	if p == nil || p.route == nil || p.route.fn == nil {
-		return apperr.InvalidArgument("outbox: RoutedPublisher 未初始化")
-	}
-	schema, err := p.route.fn(ctx)
-	if err != nil {
-		return err
-	}
-	if schema == "" {
-		return apperr.InvalidArgument("outbox: 分区路由返回空 schema")
-	}
-	return Publish(ctx, pgtx.From(ctx, p.pool), schema, evt)
 }

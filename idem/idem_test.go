@@ -74,17 +74,11 @@ func TestMigrationSQL(t *testing.T) {
 
 func TestMigrationSQLUpgrade(t *testing.T) {
 	t.Parallel()
-	for name, sql := range map[string]string{
-		"schema": MigrationSQLUpgrade("ledger"),
-		"bare":   MigrationSQLBareUpgrade(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(sql, "DROP CONSTRAINT IF EXISTS idempotency_keys_state_check") ||
-				!strings.Contains(sql, "ADD CONSTRAINT idempotency_keys_state_check") ||
-				!strings.Contains(sql, "'executed'") {
-				t.Fatalf("升级 DDL 未放开 executed 终态:\n%s", sql)
-			}
-		})
+	sql := MigrationSQLUpgrade("ledger")
+	if !strings.Contains(sql, "DROP CONSTRAINT IF EXISTS idempotency_keys_state_check") ||
+		!strings.Contains(sql, "ADD CONSTRAINT idempotency_keys_state_check") ||
+		!strings.Contains(sql, "'executed'") {
+		t.Fatalf("升级 DDL 未放开 executed 终态:\n%s", sql)
 	}
 }
 
@@ -982,62 +976,5 @@ func TestWithRequiredRejectsMissingKey(t *testing.T) {
 	}
 	if runs.Load() != 0 {
 		t.Fatalf("handler must not execute when key is required and missing")
-	}
-}
-
-func TestRoutedMiddlewareIntegration(t *testing.T) {
-	pool := dbtest.Pool(t)
-	sA := dbtest.Schema(t, pool, "idem_ra", MigrationSQL)
-	sB := dbtest.Schema(t, pool, "idem_rb", MigrationSQL)
-	type partKey struct{}
-	schemas := map[string]string{"a": sA, "b": sB}
-
-	var runs atomic.Int32
-	h := RoutedMiddleware(pool, func(ctx context.Context) (string, error) {
-		p, _ := ctx.Value(partKey{}).(string)
-		s, ok := schemas[p]
-		if !ok {
-			return "", apperr.InvalidArgument("unknown partition %q", p)
-		}
-		return s, nil
-	}, slog.New(slog.DiscardHandler), WithStoreTTL(5*time.Second))(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			n := runs.Add(1)
-			w.WriteHeader(http.StatusCreated)
-			_, _ = fmt.Fprintf(w, "run-%d", n)
-		}))
-
-	// Missing key passes through without invoking route.
-	recNoKey := httptest.NewRecorder()
-	h.ServeHTTP(recNoKey, httptest.NewRequest(http.MethodPost, "/intents", strings.NewReader(`{}`)))
-	if recNoKey.Code != http.StatusCreated {
-		t.Fatalf("no key status = %d, want 201", recNoKey.Code)
-	}
-
-	doPart := func(part, key string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/intents", strings.NewReader(`{"amt":"10"}`))
-		req.Header.Set(HeaderKey, key)
-		req = req.WithContext(context.WithValue(req.Context(), partKey{}, part))
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		return rec
-	}
-
-	// Same key in partition a vs partition b are isolated by schema.
-	rA1 := doPart("a", "k1")
-	rB1 := doPart("b", "k1")
-	if rA1.Code != http.StatusCreated || rB1.Code != http.StatusCreated || rA1.Header().Get(HeaderReplayed) != "" || rB1.Header().Get(HeaderReplayed) != "" {
-		t.Fatalf("cross-partition unexpected replay: A=%d/%q B=%d/%q", rA1.Code, rA1.Header().Get(HeaderReplayed), rB1.Code, rB1.Header().Get(HeaderReplayed))
-	}
-	rA2 := doPart("a", "k1")
-	if rA2.Code != http.StatusCreated || rA2.Header().Get(HeaderReplayed) != "true" || rA2.Body.String() != rA1.Body.String() {
-		t.Fatalf("partition a replay failed: code=%d replayed=%q body=%q", rA2.Code, rA2.Header().Get(HeaderReplayed), rA2.Body.String())
-	}
-	rBad := doPart("unknown", "k1")
-	if rBad.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("unknown partition status = %d, want 422", rBad.Code)
-	}
-	if runs.Load() != 3 {
-		t.Fatalf("runs = %d, want 3", runs.Load())
 	}
 }

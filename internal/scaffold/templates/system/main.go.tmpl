@@ -40,7 +40,7 @@ func main() {
 		// endpoint 必须为 HTTPS；secureOptions 是 contract.SecureClientOptions，
 		// 显式提供 Audience 与授权后签发短期服务 JWT 的 Credentials。
 		// 接收端配置 security.service，契约入口使用 MountInternalService。
-		// 用户 Authorization 不自动转发，TenantID/Partition 由签名委托重建。
+		// 用户 Authorization 不自动转发，TenantID 由签名委托重建。
 		//
 		// 拆分部署换 NATS/Kafka 总线时（同一接口，业务代码不改）：
 		// NewBus: func() bootstrap.EventBus { return natsbus.New(...) },

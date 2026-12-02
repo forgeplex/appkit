@@ -118,9 +118,8 @@ appkit new domain clients  -dir clients
 | `.gitattributes` | 钉 `*.sql eol=lf`（迁移校验和跨平台一致）+ 折叠生成物 | 别动（`appkit sync` 维护） |
 
 `0001_appkit_base.sql` 已应用后不可编辑。若升级 AppKit 需要框架表结构变化，
-在域仓库新增版本迁移，分别嵌入 `outbox.MigrationSQLUpgrade(schema)` /
-`outbox.MigrationSQLBareUpgrade()` 和 `idem.MigrationSQLUpgrade(schema)` /
-`idem.MigrationSQLBareUpgrade()` 的输出；新生成的域则直接得到最新版基础 DDL。
+在域仓库新增版本迁移，分别嵌入 `outbox.MigrationSQLUpgrade(schema)` 和
+`idem.MigrationSQLUpgrade(schema)` 的输出；新生成的域则直接得到最新版基础 DDL。
 
 **三类代码是分开的，这是刻意的**：框架在 module cache 里（0444 只读，改不到）；
 框架生成的公共代码（lint/CI 配置、sqlc 产物、基础迁移）带生成头且由 `appkit check`
@@ -149,53 +148,7 @@ make check && make lint && make test   # = CI 跑的那几条
 
 违规不是靠自觉发现的：`appkit check` 和物化的 lint 在本地与 CI 都会拦下来。
 
-### 3.1 变体：分区域域（一套代码、N 份数据分区）
-
-当**同一套域代码要服务几套互相独立的用户体系**时（psp 的商户/运营/代理商共用
-一份 rbac 域代码就是原型），用 `-partitioned` 生成分区域域：
-
-```sh
-appkit new domain rbac -partitioned -dir rbac
-```
-
-与普通域的三点不同：
-
-1. **schema 由调用方确定**。迁移与查询全部**不带 schema 前缀**；每次 `tx.Do`
-   开启事务后按调用方的分区键（`callctx.Meta.Partition`）`SET LOCAL search_path`
-   路由到对应分区。分区键的来源与租户同构：认证请求由 `authn.OIDCVerifier`
-   按已验令牌配置焊入（`Partition`）。严格 HTTP 模式会在最外层
-   清除 `X-Partition` / `X-Tenant-Id` 及预置的分区/租户，必须由已验证凭证
-   重建，不能只凭东西向头信任身份。事件 meta 可以携带分区，但消费者须
-   保证消息来自可信链路。它与 `Meta.TenantID`（业务租户）是两个字段——分区
-   决定落哪个 schema，租户决定看哪些行，别混。漏过滤的失败形态是「表不
-   存在」，而不是「看到了别家的数据」。
-2. **分区映射由组合根注入**，定义放组合根自己的配置文件：
-
-   ```yaml
-   # psp 的 config/dev.yaml（koanf 原生支持 map[string]string）
-   rbac:
-     schemas: { merchant: rbac_merchant, ops: rbac_ops, agent: rbac_agent }
-   ```
-
-   ```go
-   cfg, err := config.Load[pspConfig](d.Config)   // psp 组合根
-   rbac.Module(rbac.Options{Log: d.Log, Pool: d.Pool, Bus: d.Bus,
-       Schemas: cfg.Rbac.Schemas})
-   ```
-
-   **新分区 = 映射加一条 + 重启**：迁移自动建出新 schema 并应用同一份无前缀
-   DDL，零代码零手写 SQL。
-3. **查询必须经 `tx.Do`**（业务包用例的标准形态本来就是）——事务外 `pgtx.From`
-   落在默认 search_path 上，无前缀表不存在即报错。这是响亮失败的安全网，
-   但纪律本身不例外。
-
-`make schema` 对该形态生成明确标记的逻辑模板（logical-template）：在代表 schema
-回放一次无前缀迁移，不枚举运行中的分区；`COMMENT ON TABLE` 仍应写进迁移。
-跨域调用的静态保证
-不降级：带前缀与无前缀两个世界各自封闭，混写在 sqlc 编译与 `appkit check`
-双向都是硬错误（DESIGN §8）。
-
-### 3.2 变体：租户域（单 schema、行级隔离）
+### 3.1 变体：租户域（单 schema、行级隔离）
 
 当**多个租户共享同一份数据模型**、量级单库可容时（大多数 SaaS 的订单/文档/
 配置类域），用 `-tenant` 生成租户域：
@@ -268,31 +221,9 @@ schema 文档支持本形态：RLS 如实渲染进 `db/schema/<表>.sql`，策�
 FORCE 被摘，CI 漂移检查跟着变红。租户模型本身（层级、生命周期、目录表）
 是业务语义，归各域与 rbac/identity——框架只管「身份从哪来、存储怎么隔」。
 
-### 3.3 变体：分区 + 行级（每个平台一套 schema，平台内多商户）
-
-「N 个运营平台、每个平台下 M 个商户、平台之间数据各自独立」——两个 flag
-同给：
-
-```sh
-appkit new domain order -partitioned -tenant -dir order
-```
-
-分区 = 平台（schema 级，`Meta.Partition` 路由），行 = 商户（`tenant_id` + RLS，
-`Meta.TenantID`）。装配用 `pgtx.NewRoutedTenant(pool, route)`：每次 `Do` 先
-`SET LOCAL search_path` 到分区，再落租户 GUC；迁移全无前缀，租户 DDL 用
-`pgtx.TenantScopeSQLBare` / `TenantPolicySQLBare`（生成物已就位）；Setup 期
-逐分区 `VerifyTenantRLS`。运营人员是分区内 `tenant_id = platform` 的普通
-用户，看本平台全部商户走 §3.2 的读全部模式——「全部」的边界是 schema，
-平台 a 的运营在任何模式下都碰不到平台 b 的表。
-
-判据只有一条：**平台是部署期决定的**（分区映射是组合根配置，加一个要
-重启）。平台要运行时入驻、数量无上界的系统不该用这个形态，那是单 schema
-两级租户模型的活（层级路径列），本框架暂未提供。
-
-四种形态怎么选：域本身就是独占的 → 默认；租户共模型、量级可容 → `-tenant`；
-强隔离/合规要求或单 schema 撑不住 → `-partitioned`（§3.1）；平台级物理隔离
-+ 平台内多商户 → 两个同给（§3.3）。一次选定。
-多个租户域 + 分区域的 rbac 怎么拼成「运营平台 + 多商户」的完整系统
+两种形态怎么选：域本身就是独占的 → 默认；租户共模型、量级可容 → `-tenant`。
+需要跨平台/跨实体物理隔离时，通过独立部署实例与独立数据库承担，不再在同一进程内用
+SaaS schema partition 路由。多个 `-tenant` 域怎么拼成「运营平台 + 多商户」的完整系统
 （租户身份分层、跨租户管理、组合根拆分），见进阶教程
 [TENANTS.md](TENANTS.md)。
 
@@ -400,7 +331,7 @@ idemMW := idem.Middleware(idem.NewStore(m.opts.Pool, Schema), m.opts.Log,
 		return []byte(m.Amount().String()), nil // "80"/"80.00" 都是 "80"
 	}),
 	idem.WithKeyScope(func(r *http.Request, _ string) (string, error) {
-		// 租户身份唯一来源：callctx（authn 已从令牌 tid 焊入；租户域见 §3.2）。
+		// 租户身份唯一来源：callctx（authn 已从令牌 tid 焊入；租户域见 §3.1）。
 		// 别信请求头自报的租户——认证请求里它已被令牌覆盖/清零。
 		return callctx.From(r.Context()).TenantID, nil
 	}),
@@ -508,13 +439,8 @@ COMMENT ON COLUMN identity.credentials.secret IS '密文，明文永不落库。
 
 还没启用的仓库（`db/SCHEMA.md` 与 `db/schema/` 都不存在）CI 只打一条提示后放行；
 跑过一次 `make schema` 并提交产出，这个仓库就永久转严。
-
-`partitioned: true` 的域同样支持，但产物明确标为 `logical-template`：无前缀迁移
-在代表 schema（domain 名）回放一次，表示每个分区应有的逻辑模型，不枚举或检查
-运行中的分区。`-partitioned -tenant` 的 RLS 也包含在模板中。这与 PostgreSQL
-原生分区表是两回事；直接命令可用 `-mode logical-template` 断言模式，`-timeout 2m`
-控制回放期限。需要先审查再改文件时，使用 `appkit plan schema -allow-temp-db`，
-流程与可信 SQL/临时库权限边界见 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)。
+需要先审查再改文件时，使用 `appkit plan schema -allow-temp-db`，`-timeout 2m`
+控制回放期限；流程与可信 SQL/临时库权限边界见 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)。
 
 启用之后，缺 `COMMENT ON TABLE` 的业务表有两处会被点名：生成文档里的 ⚠ 缺说明，
 以及 CI 里 `appkit schema -check` 逐表打的 `::warning` 注解（GitHub 摘要与 PR
@@ -946,8 +872,6 @@ DTO 中的终态。共享一致性套件 `streamtest.VerifyServer` 覆盖 Local/
   `reg.Consumer(identityv1.TopicUserCreated, outbox.InboxWithTransactor(pool, txr, "authn", "authn", handler))`
   ——inbox 按 (consumer, event_id) 去重，handler 的嵌套 `txr.Do` 使用 savepoint，
   占位与业务写同事务；普通域也可用兼容入口 `outbox.Inbox`。
-  分区域域使用 `pgtx.NewRouted` / `NewRoutedTenant` 时传空 schema（`""`），让
-  事务级 `search_path` 同时决定 inbox 与业务表所在分区；传固定 schema 会直接 panic。
 
 ### 给契约加一条一致性测试（`apptest`）
 
@@ -1332,7 +1256,7 @@ bootstrap 的 `internal_service` / `mixed` 需要有效服务验签器。上述 
 ### 附：跨服务的 request id 是怎么串起来的
 
 `contract` 的 ctx 防火墙会剥掉 ctx 里的一切值（进程内调用不该比跨网络调用能多传
-东西），但 `callctx.Meta` 的四个字段例外——request id、partition、tenant id、caller。
+东西），但 `callctx.Meta` 的三个字段例外——request id、tenant id、caller。
 它们在已建立信任的边界内这样流转：
 
 - HTTP 入站：严格模式只保留用于追踪的 request id；unsigned tenant/caller
@@ -1346,7 +1270,7 @@ bootstrap 的 `internal_service` / `mixed` 需要有效服务验签器。上述 
 失效形态不存在。`caller` 参数填**自己**的服务名；但它与 tenant header
 只是传播候选，不是身份证明。严格入站不直接信它们。生产服务调用使用
 `NewSecureClient`，经显式 provider 签发短期服务 JWT；只有 request id 明文传播，
-caller/租户/分区由接收端 ServiceVerifier 从授权后的签名声明重建。
+caller 和租户由接收端 ServiceVerifier 从授权后的签名声明重建。
 配置示例与限制见 [服务认证](SERVICE_AUTH.md)。
 
 非契约型的 HTTP 出站调用可使用 `outbound` 包复用连接、TLS 校验、取消、脱敏
@@ -1441,8 +1365,8 @@ seen := func() callctx.Meta { return spy.Last() }
 
 上面是无认证的契约传输单测。真实签名绑定使用 `NewSecureClient`，并可改用
 `apptest.ConformWithMeta(t, bindings, cases, meta)` 给每次调用设置合法的业务
-TenantID/Partition 与非空 RequestID；凭证 provider 和接收端须独立授权这些值。
-该入口同时检查分区传播，不要求用户 Actor 穿越契约边界。
+TenantID 与非空 RequestID；凭证 provider 和接收端须独立授权这些值。
+不要求用户 Actor 穿越契约边界。
 
 两处容易踩的：它**不比 `Caller`**——出站 client 本就应该把它改写成自己的服务名，
 跨形态不一致恰恰是对的；它只跑在**声明了 `Idempotent` 且期望成功**的用例上——
@@ -1573,8 +1497,8 @@ reg.MountInternalService("POST /internal/reconcile", reconcileHandler)
 `reg.Mount` 属未分类路由，启动当场失败。
 
 严格模式还在**所有可配中间件的最外层**放一道身份信任边界。它先清空
-ctx 里预置的 `Actor` / `ServicePrincipal` 以及 `callctx` 的 partition/tenant/caller，
-再删掉未签名的 `X-Partition` / `X-Tenant-Id` / `X-Caller` / `X-Merchant-Id`。Request ID
+ctx 里预置的 `Actor` / `ServicePrincipal` 以及 `callctx` 的 tenant/caller，
+再删掉未签名的 `X-Tenant-Id` / `X-Caller` / `X-Merchant-Id`。Request ID
 只用于追踪，会保留。边界内的验签中间件才能从凭证重建可信主体和租户范围；
 调整中间件顺序也无法把这道边界挪到内层。组合根自己配的 Middleware
 仍是受信代码：它可以注入验过的 principal，也能因错写而短路路由守卫；
@@ -1632,7 +1556,6 @@ security:
     realms:
       - issuer: https://idp.example.com
         audience: psp-api
-        # partition: a # 多分区同进程时按需设置，将分区键焊进 callctx
 ```
 
 手写 `appkit.New` 时同时注入 OIDC 验签中间件与安全模式：
@@ -1674,15 +1597,15 @@ step-up 令牌），重试时放进 `X-Step-Up` 头；框架验它的签名、is
   完成，框架判定永远是集合包含；
 - **step-up 令牌**（`X-Step-Up`）：JWT / EdDSA；`iss`、`sub`（与访问令牌
   一致）、`exp`、`purpose="step-up"`、`iat`；
-- **密钥与 iss**：由 OIDC IdP JWKS 提供，组合根在 `security.oidc.realms[]` 配置 `issuer`、
-  `audience` 与可选分区映射（`partition`）。
+- **密钥与 iss**：由 OIDC IdP JWKS 提供，组合根在 `security.oidc.realms[]` 配置 `issuer`
+  和 `audience`。
 
 两个注意：权限是令牌快照，变更（授/撤）在令牌过期后才生效——需要即时
 生效的码，提供方把对应令牌的 `exp` 签短一点；拆分部署时每个服务**自己**
 挂验签中间件（凭证都在请求头上，本就该各自验），Actor 不跨契约调用传播。
 
 **租户身份也在这条链上**：最外层边界先清空 header 与 ctx tenant，
-验签过后 `tid` 才进 Actor 并焊进 `callctx`——租户域（§3.2）靠它下沉到
+验签过后 `tid` 才进 Actor 并焊进 `callctx`——租户域（§3.1）靠它下沉到
 存储层做 RLS。所以业务代码取租户永远 `callctx.From(ctx).TenantID`，
 读 `X-Tenant-Id` 永远是伪造面。
 
@@ -1763,7 +1686,7 @@ keyset 恒定代价、翻到哪都稳。offset 只在小表的后台管理页可
 | 域 A 调域 B | 合约接口 + `Resolve`，事务外调用 | 直接 require B 仓库（check/编译失败）；事务内调用（运行时守卫报 TX_BOUNDARY） |
 | 跨域取数据做报表 | 订阅事件构建本域读模型 | 跨 schema JOIN（check 拒绝 SQL） |
 | 发领域事件 | 用例事务内 `pub.Publish` | 事务外发（守卫拒绝）；直连 broker（业务包 import 不到） |
-| 处理外域事件 | `reg.Consumer` + `outbox.InboxWithTransactor(pool, txr, schema, ...)` 包裹（普通域 schema 必填；routed 域传空 schema；普通域也可用 `Inbox` 兼容入口） | 裸 handler（重复投递=重复执行）；把 raw `pgx.Tx` 手工塞 ctx（绕过 pgtx 作用域校验） |
+| 处理外域事件 | `reg.Consumer` + `outbox.InboxWithTransactor(pool, txr, schema, ...)` 包裹（`Inbox` 兼容入口仍可用） | 裸 handler（重复投递=重复执行）；把 raw `pgx.Tx` 手工塞 ctx（绕过 pgtx 作用域校验） |
 | 写 SQL | `db/queries/*.sql` + sqlc | handler/service 里拼 SQL（depguard 拦 pgx import） |
 | 表示金额 | `decimal.Decimal`（存储/运算，sqlc 全局 override NUMERIC）+ `money.Money`（需币种绑定时，领域层）+ JSON 边界字符串（入站用 `money.ParseCanonical`） | float64、裸 decimal 上 JSON 面（都在 appkit-lint 里，make lint 与 CI 都跑） |
 | 返回错误 | 合约错误码（`apperr.Is(err, identityv1.CodeXxx)` 单体/微服务行为一致） | 字符串比对、裸 errors.New 跨层 |
@@ -1774,8 +1697,8 @@ keyset 恒定代价、翻到哪都稳。offset 只在小表的后台管理页可
 | 改数据库结构 | 新增 `000N_xxx.sql`（建表同一文件里写 `COMMENT ON TABLE`）+ `make schema` | 改已应用的迁移文件（启动报 MIGRATION_DRIFT）；手改 `db/schema/`（CI 报漂移） |
 | 搞清楚现有表长什么样 | 读 `db/SCHEMA.md` / `db/schema/<表>.sql` | 翻整条迁移历史在脑子里重放 |
 | 加业务指标 | `otel.Meter("你的域名")` 自建 | 往框架指标上加标签（基数无界） |
-| 传 request id / 分区 / 租户 | 用 `callctx.Meta`；严格 HTTP 入站仅保留 request id，partition/tenant/caller 必须由已验凭证重建 | 把 unsigned `X-Partition` / `X-Tenant-Id` / `X-Caller` 当身份（最外层边界删除） |
-| 多租户的数据隔离 | 生成时选形态：`-tenant`（RLS 行级）/ `-partitioned`（schema 级，§3.1）/ 两个同给（平台一套 schema + 平台内商户分行，§3.3）；建租户表照抄 0002 样例；跨租户读用 `tx.WithReadAllTenants`（只放开 SELECT） | 手写 `WHERE tenant_id = ...` 满代码（漏一条就是静默泄漏）；业务代码信任 unsigned 身份头；靠 BYPASSRLS 角色或「缺 GUC = 看全部」给运营开口子 |
+| 传 request id / 租户 | 用 `callctx.Meta`；严格 HTTP 入站仅保留 request id，tenant/caller 必须由已验凭证重建 | 把 unsigned `X-Tenant-Id` / `X-Caller` 当身份（最外层边界删除） |
+| 多租户的数据隔离 | 生成时选形态：`-tenant`（RLS 行级，§3.1）；需物理隔离用多实例部署；建租户表照抄 0002 样例；跨租户读用 `tx.WithReadAllTenants`（只放开 SELECT） | 手写 `WHERE tenant_id = ...` 满代码（漏一条就是静默泄漏）；业务代码信任 unsigned 身份头；靠 BYPASSRLS 角色或「缺 GUC = 看全部」给运营开口子 |
 | 列表端点 | `page.Parse` + `page.Decode[T]` + keyset SQL + `page.Trim` + `page.List` 信封（排序键必加 id 兜住同刻并列） | 自发明游标格式/自解析 limit（一个仓库很快两三种格式并存）；OFFSET 深翻页（线性变慢 + 页间漂移） |
 | 确认拆分部署不会变行为 | 提供方域仓库里写一条 `apptest.Conform`（local + remote 两个绑定） | 只测本地实现（远程那条路径第一次跑就是在生产） |
 
@@ -1930,11 +1853,11 @@ catalog verifier 负责 managed scope 的 missing/unexpected
 API，可在仍依赖 v0.9.2 的域中运行，不需要 pg_dump。
 
 ```sh
-# 在域仓库中；分区域加 -partitioned，固定 schema 域不加
-go run ./internal/postgres/schematool -domain invoice -partitioned
+# 在域仓库中
+go run ./internal/postgres/schematool -domain invoice
 # 首次生成后，先将 sqlc.yaml 唯一 PostgreSQL schema 输入改为 db/schema.sql
-go run ./internal/postgres/schematool -domain invoice -partitioned -check-source
-go run ./internal/postgres/schematool -domain invoice -partitioned -check
+go run ./internal/postgres/schematool -domain invoice -check-source
+go run ./internal/postgres/schematool -domain invoice -check
 ```
 
 生成与 `-check` 需要 `TEST_DATABASE_URL` 指向测试服务器，并有 CREATEDB 权限。
@@ -1952,8 +1875,7 @@ go run ./internal/postgres/schematool -domain invoice -partitioned -check
 显式生成仅在首次无快照/lock 时允许从单个 `db/migrations` 输入起步；生成后须先
 切换 sqlc 配置再运行后续命令。`-check`、`-check-source` 与采用后的普通测试共用
 sqlc 配置校验；配置改回迁移、多输入或非 PostgreSQL 会在连接数据库前失败。
-分区域使用 sqlc 默认的 `public` 作为编译期代表 schema，不改变 prefixless 运行时
-查询或路由。普通测试校验源/快照哈希，带 TEST_DATABASE_URL 的测试还会重放数据库
+普通测试校验源/快照哈希，带 TEST_DATABASE_URL 的测试还会重放数据库
 逐字比对；仅修改哈希并不能通过数据库验收。删除一半产物不能关闭检查。
 
 已应用到需保留数据库的迁移继续只追加。开发期仅在明确授权且不需要旧库升级
@@ -1969,7 +1891,7 @@ schema 文档使用 `appkit plan schema -allow-temp-db`：临时库执行需显�
 `appkit contract-check -base <yaml> -candidate <yaml>` 检查 AppKit 契约模型的保守兼容规则；
 真实跨项目复用/升级与 PostgreSQL 验收入口见 [FRAMEWORK_ACCEPTANCE.md](FRAMEWORK_ACCEPTANCE.md)。
 同一契约需要多份实现时使用 `ProvideContractNamed` / `ResolveNamed` / `RemoteNamed`，
-保持实例名与 tenant / partition / merchant 身份分离。
+保持实例名与 tenant / merchant 身份分离。
 
 同一类型需要注册多个扩展实现（例如 Provider/Channel Factory）时，使用独立的
 Contribution 集合，而不是将 `ProvideNamed` 当作枚举 API：
@@ -2033,7 +1955,7 @@ merchant、merchant account、channel group、channel 四个具名引用，另�
 
 契约 YAML 的显式 `type: refs` 生成 `refs.Values`，不强制所有 DTO 带 refs。
 JSONB 存储适配、组合查询 SQL、索引迁移和真实归属契约仍由域实现，本轮不自动提供；
-引用筛选也不替代可信 tenant / partition 与 RLS。该新增能力不在已发布的 v0.9.1 中。
+引用筛选也不替代可信 tenant 与 RLS。该新增能力不在已发布的 v0.9.1 中。
 
 在 AppKit 仓库根目录可以直接验证：
 

@@ -22,7 +22,7 @@
 
 - 运行时：根包（Module/Registry/Run）、`contract`、`config`、`apperr`、
   `health`、`telemetry`、`httpserver`、`authn`、`tx`/`pgtx`（含租户
-  RLS 机制件与分区路由）、`pgmigrate`、`outbox`、`idem`、`money`、`audit`
+  RLS 机制件）、`pgmigrate`、`outbox`、`idem`、`money`、`audit`
 - 工具链：`cmd/appkit` + `internal/cli`（薄壳）+ `internal/{scaffold,archcheck,gen,doctor}`
 - 规则分发：`ruleset`（golangci/arch-lint/CI 模板，appkit sync 物化到各仓库）
   ——appkit 只生产、自己不消费，golden 测试只锁「模板文本没变」，锁不住

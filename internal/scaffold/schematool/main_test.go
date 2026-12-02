@@ -56,13 +56,13 @@ func verifyRepositorySnapshot(ctx context.Context, dir, dsn string) (bool, error
 	if !adopted {
 		return false, nil
 	}
-	// checkSource validates the lock's domain and partitioned mode against the
+	// checkSource validates the lock's domain against the
 	// same public config parser used by the CLI, not values trusted from the lock.
-	if err := checkSource(dir, cfg.Domain, cfg.Partitioned); err != nil {
+	if err := checkSource(dir, cfg.Domain); err != nil {
 		return true, err
 	}
 	if dsn != "" {
-		if err := generate(ctx, dir, cfg.Domain, cfg.Partitioned, dsn, true); err != nil {
+		if err := generate(ctx, dir, cfg.Domain, dsn, true); err != nil {
 			return true, err
 		}
 	}
@@ -88,13 +88,12 @@ func TestCommandArguments(t *testing.T) {
 	// Offline verification must not attempt a connection even when the ambient
 	// test URL cannot be parsed; callers can use this gate without PostgreSQL.
 	t.Setenv("TEST_DATABASE_URL", "postgres://hidden-secret@%zz/invalid")
-	if err := command([]string{"-dir", dir, "-domain", "demo", "-partitioned", "-check-source"}); err != nil {
+	if err := command([]string{"-dir", dir, "-domain", "demo", "-check-source"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"-dir", dir, "-domain", "other", "-partitioned", "-check-source"},
-		{"-dir", dir, "-domain", "demo", "-check-source"},
-		{"-dir", dir, "-domain", "demo", "-partitioned"},
+		{"-dir", dir, "-domain", "other", "-check-source"},
+		{"-dir", dir, "-domain", "demo"},
 	} {
 		err := command(args)
 		if err == nil || strings.Contains(err.Error(), "hidden-secret") {
@@ -128,7 +127,7 @@ func TestCommandRejectsInvalidSnapshotSQLCBeforeDatabase(t *testing.T) {
 				if want == nil {
 					t.Fatal("fixture must fail strict SQLC validation")
 				}
-				args := []string{"-dir", dir, "-domain", "demo", "-partitioned"}
+				args := []string{"-dir", dir, "-domain", "demo"}
 				if mode != "generate" {
 					args = append(args, mode)
 				}
@@ -155,7 +154,7 @@ func TestCommandSQLCBootstrap(t *testing.T) {
 					if artifact != "" {
 						writeSchemaTestFile(t, dir, artifact, "existing artifact")
 					}
-					args := []string{"-dir", dir, "-domain", "demo", "-partitioned"}
+					args := []string{"-dir", dir, "-domain", "demo"}
 					if mode != "generate" {
 						args = append(args, mode)
 					}
@@ -194,7 +193,7 @@ func TestUnadoptedRepositoryTestsSkipButGenerationValidatesSQLC(t *testing.T) {
 				t.Fatalf("unadopted repository tests must skip: adopted=%v, err=%v", adopted, err)
 			}
 			want := requireSnapshotSQLC([]byte(config))
-			if err := command([]string{"-dir", dir, "-domain", "demo", "-partitioned"}); err == nil || err.Error() != want.Error() {
+			if err := command([]string{"-dir", dir, "-domain", "demo"}); err == nil || err.Error() != want.Error() {
 				t.Fatalf("explicit generation must reject unsupported input before database access: got %v, want %v", err, want)
 			}
 		})
@@ -302,9 +301,6 @@ func TestCheckSourceDetectsDrift(t *testing.T) {
 		"domain changed": func(t *testing.T, dir string) {
 			updateTestManifest(t, dir, func(lock *manifest) { lock.Domain = "other" })
 		},
-		"partition changed": func(t *testing.T, dir string) {
-			updateTestManifest(t, dir, func(lock *manifest) { lock.Partitioned = false })
-		},
 		"source removed from lock": func(t *testing.T, dir string) {
 			updateTestManifest(t, dir, func(lock *manifest) { delete(lock.Sources, "go.mod") })
 		},
@@ -316,11 +312,11 @@ func TestCheckSourceDetectsDrift(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := schemaToolFixture(t)
 			writeOfflineSnapshot(t, dir)
-			if err := checkSource(dir, "demo", true); err != nil {
+			if err := checkSource(dir, "demo"); err != nil {
 				t.Fatalf("clean fixture: %v", err)
 			}
 			mutate(t, dir)
-			err := checkSource(dir, "demo", true)
+			err := checkSource(dir, "demo")
 			if err == nil || strings.Contains(err.Error(), "private-value") {
 				t.Fatalf("expected source drift without contents, got %v", err)
 			}
@@ -330,7 +326,7 @@ func TestCheckSourceDetectsDrift(t *testing.T) {
 		dir := schemaToolFixture(t)
 		writeOfflineSnapshot(t, dir)
 		writeSchemaTestFile(t, dir, "internal/postgres/schematool/main_test.go", "package main\n")
-		if err := checkSource(dir, "demo", true); err != nil {
+		if err := checkSource(dir, "demo"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -353,7 +349,7 @@ func TestRepositorySymlinksRejected(t *testing.T) {
 			if err := os.Symlink(target, original); err != nil {
 				t.Fatal(err)
 			}
-			if err := checkSource(dir, "demo", true); err == nil {
+			if err := checkSource(dir, "demo"); err == nil {
 				t.Fatal("repository-controlled symlink was followed")
 			}
 		})
@@ -432,9 +428,6 @@ func TestRepositorySnapshotAdoption(t *testing.T) {
 		}, true, true},
 		{"lock disagrees with config", func(t *testing.T, dir string) {
 			updateTestManifest(t, dir, func(lock *manifest) { lock.Domain = "other" })
-		}, true, true},
-		{"mode disagrees with config", func(t *testing.T, dir string) {
-			updateTestManifest(t, dir, func(lock *manifest) { lock.Partitioned = false })
 		}, true, true},
 	}
 	for _, tt := range tests {
@@ -602,7 +595,7 @@ func TestGenerateProtectsOutputsAndReplays(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	dir := schemaToolFixture(t)
-	if err := generate(ctx, dir, "demo", true, dsn, false); err != nil {
+	if err := generate(ctx, dir, "demo", dsn, false); err != nil {
 		t.Fatal(err)
 	}
 	original := map[string][]byte{
@@ -620,7 +613,7 @@ func TestGenerateProtectsOutputsAndReplays(t *testing.T) {
 				snapshotPath: readSchemaTestFile(t, dir, snapshotPath),
 				lockPath:     readSchemaTestFile(t, dir, lockPath),
 			}
-			err := generate(ctx, dir, "demo", true, dsn, false)
+			err := generate(ctx, dir, "demo", dsn, false)
 			if err == nil || !strings.Contains(err.Error(), "unowned") {
 				t.Fatalf("handwritten file was not refused: %v", err)
 			}
@@ -637,7 +630,7 @@ func TestGenerateProtectsOutputsAndReplays(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { removeSchemaTestFile(t, dir, path) })
-			if err := generate(ctx, dir, "demo", true, dsn, false); err == nil {
+			if err := generate(ctx, dir, "demo", dsn, false); err == nil {
 				t.Fatal("output symlink was followed")
 			}
 			if got := string(readSchemaTestFile(t, victimDir, "victim")); got != "must not be overwritten\n" {
@@ -654,7 +647,7 @@ func TestGenerateProtectsOutputsAndReplays(t *testing.T) {
 		restoreSchemaOutputs(t, dir, original)
 		writeSchemaTestFile(t, dir, snapshotPath, string(original[snapshotPath])+"CREATE TABLE invented (id integer);\n")
 		updateTestManifest(t, dir, func(lock *manifest) { lock.Snapshot = digest(readSchemaTestFile(t, dir, snapshotPath)) })
-		if err := checkSource(dir, "demo", true); err != nil {
+		if err := checkSource(dir, "demo"); err != nil {
 			t.Fatalf("offline hashes should match the explicitly forged fixture: %v", err)
 		}
 		before := map[string][]byte{
@@ -672,7 +665,7 @@ func schemaToolFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for path, body := range map[string]string{
-		".appkit.yml":                             "version: 1\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\npartitioned: true\n",
+		".appkit.yml":                             "version: 1\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\n",
 		"go.mod":                                  "module github.com/forgeplex/demo\n\ngo 1.26.0\n",
 		"go.sum":                                  "",
 		"sqlc.yaml":                               "version: '2'\nsql:\n  - engine: postgresql\n    schema: db/schema.sql\n    queries: db/queries\n",
@@ -694,7 +687,7 @@ func writeOfflineSnapshot(t *testing.T, dir string) {
 	}
 	snapshot := snapshotHeader + "CREATE TABLE widgets (id integer PRIMARY KEY, name text NOT NULL);\n"
 	writeSchemaTestFile(t, dir, snapshotPath, snapshot)
-	writeTestManifest(t, dir, manifest{Format: 1, Domain: "demo", Partitioned: true, Sources: hashes, Snapshot: digest([]byte(snapshot))})
+	writeTestManifest(t, dir, manifest{Format: 1, Domain: "demo", Sources: hashes, Snapshot: digest([]byte(snapshot))})
 }
 
 func updateTestManifest(t *testing.T, dir string, update func(*manifest)) {

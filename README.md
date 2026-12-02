@@ -47,7 +47,7 @@ go run github.com/forgeplex/appkit/cmd/appkit help
 | `appkit dev` | go.work 多仓本地联调（幂等） |
 | `appkit sync [--check]` | 物化/校验 lint 配置与 CI 引用（漂移即 CI 失败） |
 | `appkit check` | 架构检查：域间依赖铁律、import 方向矩阵、SQL 跨 schema、迁移编号 |
-| `appkit schema [-check]` | 从迁移派生 schema 文档；分区域生成 logical-template；需要临时数据库 |
+| `appkit schema [-check]` | 从迁移派生 schema 文档；需要临时数据库 |
 | `appkit gen events\|errors\|wrap` | 从 yaml 生成事件/错误码；从接口生成 contract.Call 拦截 wrapper |
 | `appkit gen contract [-check]` | 从契约 YAML 生成五份产物，或只读检查生成漂移 |
 | `appkit plan sync\|contract\|events\|errors\|wrap\|new` | 输出带输入/输出前置条件的规范 JSON 文件变更计划，不写目标 |

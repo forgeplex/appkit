@@ -18,8 +18,6 @@ func TestRenderScaffoldParityAndReadOnly(t *testing.T) {
 	}{
 		{"domain", Options{Name: "sample"}, RenderDomain, Domain},
 		{"tenant", Options{Name: "sample", Tenant: true}, RenderDomain, Domain},
-		{"partitioned", Options{Name: "sample", Partitioned: true}, RenderDomain, Domain},
-		{"partitioned tenant", Options{Name: "sample", Partitioned: true, Tenant: true}, RenderDomain, Domain},
 		{"system", Options{Name: "sample"}, RenderSystem, System},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

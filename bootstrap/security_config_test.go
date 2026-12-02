@@ -103,7 +103,7 @@ func TestServiceConfigurationRejectsInvalidTrustAndScope(t *testing.T) {
 
 func TestConfiguredDelegationMatchesExactTuple(t *testing.T) {
 	cfg, key := serviceConfigFixture(t)
-	cfg.Delegations = []serviceDelegationRule{{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant-a", MerchantID: "merchant-a", Partition: "eu"}}
+	cfg.Delegations = []serviceDelegationRule{{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant-a", MerchantID: "merchant-a"}}
 	v, err := cfg.verifier()
 	if err != nil {
 		t.Fatal(err)
@@ -122,10 +122,10 @@ func TestConfiguredDelegationMatchesExactTuple(t *testing.T) {
 		want  int
 	}{
 		{authn.ServiceDelegation{}, http.StatusNoContent},
-		{authn.ServiceDelegation{TenantID: "tenant-a", MerchantID: "merchant-a", Partition: "eu"}, http.StatusNoContent},
-		{authn.ServiceDelegation{TenantID: "tenant-b", MerchantID: "merchant-a", Partition: "eu"}, http.StatusUnauthorized},
-		{authn.ServiceDelegation{TenantID: "tenant-a", Partition: "eu"}, http.StatusUnauthorized},
-		{authn.ServiceDelegation{TenantID: "tenant-a", MerchantID: "merchant-a", Partition: "us"}, http.StatusUnauthorized},
+		{authn.ServiceDelegation{TenantID: "tenant-a", MerchantID: "merchant-a"}, http.StatusNoContent},
+		{authn.ServiceDelegation{TenantID: "tenant-b", MerchantID: "merchant-a"}, http.StatusUnauthorized},
+		{authn.ServiceDelegation{TenantID: "tenant-a"}, http.StatusUnauthorized},
+		{authn.ServiceDelegation{TenantID: "tenant-a", MerchantID: "merchant-b"}, http.StatusUnauthorized},
 	} {
 		raw, err := signer.Sign(t.Context(), cfg.Audience, tc.scope)
 		if err != nil {
@@ -161,7 +161,6 @@ security:
       - issuer: https://issuer.example.test
         subject: gateway
         tenant_id: tenant-a
-        partition: eu
 `, cfg.Issuers[0].Keys[0].PublicKey)
 	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
@@ -186,51 +185,16 @@ security:
 	}
 }
 
-func TestPartitionDelegationsAndDynamicAuthorizer(t *testing.T) {
-	cfg, key := serviceConfigFixture(t)
-	cfg.PartitionDelegations = []servicePartitionDelegationRule{
-		{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", Partitions: []string{"br", "id"}},
-	}
-	v, err := cfg.verifier()
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := authn.NewServiceSigner(authn.ServiceSignerOptions{
-		Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", KeyID: "key.1", Key: key,
-		AuthorizeDelegation: func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	for _, tc := range []struct {
-		scope authn.ServiceDelegation
-		want  int
-	}{
-		{authn.ServiceDelegation{Partition: "br", TenantID: "merchant-1"}, http.StatusNoContent},
-		{authn.ServiceDelegation{Partition: "id", TenantID: "merchant-2"}, http.StatusNoContent},
-		{authn.ServiceDelegation{Partition: "br"}, http.StatusNoContent},
-		{authn.ServiceDelegation{Partition: "us", TenantID: "merchant-1"}, http.StatusUnauthorized},
-		{authn.ServiceDelegation{Partition: "br", TenantID: "merchant-1", MerchantID: "m1"}, http.StatusUnauthorized},
-		{authn.ServiceDelegation{TenantID: "merchant-1"}, http.StatusUnauthorized},
-	} {
-		raw, err := signer.Sign(t.Context(), cfg.Audience, tc.scope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest(http.MethodGet, "/internal", nil)
-		r.Header.Set(authn.HeaderServiceAuthorization, "Bearer "+raw)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != tc.want {
-			t.Fatalf("scope=%+v status=%d want=%d", tc.scope, w.Code, tc.want)
-		}
+func TestDynamicServiceDelegationAuthorizer(t *testing.T) {
+	cfg, _ := serviceConfigFixture(t)
+	cfg.Delegations = []serviceDelegationRule{
+		{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", TenantID: "merchant-1"},
 	}
 
 	// Dynamic authorizer overrides declarative rules when rules are absent, and rejects conflicts.
 	badCfg := cfg
 	if _, err := badCfg.verifierWithPolicy(func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil }); err == nil {
-		t.Fatal("expected conflict between declarative partition_delegations and dynamic authorizer")
+		t.Fatal("expected conflict between declarative delegations and dynamic authorizer")
 	}
 	dynCfg, dynKey := serviceConfigFixture(t)
 	dynSigner, err := authn.NewServiceSigner(authn.ServiceSignerOptions{
@@ -242,7 +206,7 @@ func TestPartitionDelegationsAndDynamicAuthorizer(t *testing.T) {
 	}
 	sec := SecurityOptions{
 		ServiceDelegationAuthorizer: authn.ServiceDelegationAuthorizerFunc(func(_ context.Context, _ appkit.ServicePrincipal, scope authn.ServiceDelegation) error {
-			if scope.Partition == "dyn" {
+			if scope.TenantID == "dyn-tenant" {
 				return nil
 			}
 			return errors.New("denied")
@@ -255,7 +219,7 @@ func TestPartitionDelegationsAndDynamicAuthorizer(t *testing.T) {
 		t.Fatal("expected ServiceVerifier constructed via ServiceDelegationAuthorizer")
 	}
 	hDyn := sec.ServiceVerifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	rawOK, _ := dynSigner.Sign(t.Context(), dynCfg.Audience, authn.ServiceDelegation{Partition: "dyn", TenantID: "t1"})
+	rawOK, _ := dynSigner.Sign(t.Context(), dynCfg.Audience, authn.ServiceDelegation{TenantID: "dyn-tenant"})
 	rOK := httptest.NewRequest(http.MethodGet, "/internal", nil)
 	rOK.Header.Set(authn.HeaderServiceAuthorization, "Bearer "+rawOK)
 	wOK := httptest.NewRecorder()
@@ -263,7 +227,7 @@ func TestPartitionDelegationsAndDynamicAuthorizer(t *testing.T) {
 	if wOK.Code != http.StatusNoContent {
 		t.Fatalf("dynamic authorizer status=%d want=204", wOK.Code)
 	}
-	rawDeny, _ := dynSigner.Sign(t.Context(), dynCfg.Audience, authn.ServiceDelegation{Partition: "other"})
+	rawDeny, _ := dynSigner.Sign(t.Context(), dynCfg.Audience, authn.ServiceDelegation{TenantID: "other"})
 	rDeny := httptest.NewRequest(http.MethodGet, "/internal", nil)
 	rDeny.Header.Set(authn.HeaderServiceAuthorization, "Bearer "+rawDeny)
 	wDeny := httptest.NewRecorder()

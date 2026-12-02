@@ -29,18 +29,16 @@ func TestSchemaToolScaffoldDatabaseAdoption(t *testing.T) {
 	}
 	env := schemaAdoptionEnv()
 	for _, mode := range []struct {
-		name                string
-		tenant, partitioned bool
+		name   string
+		tenant bool
 	}{
 		{name: "plain"},
 		{name: "tenant", tenant: true},
-		{name: "partitioned", partitioned: true},
-		{name: "both", tenant: true, partitioned: true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			name := "schemaprobe" + mode.name
 			dir := filepath.Join(t.TempDir(), name)
-			if err := Domain(Options{Name: name, Module: "example.com/" + name, Dir: dir, AppkitVersion: "v0.9.2", WorkflowRef: "b6d2b12dd1d3f37e3d9eee06b903e4968be8a708", Tenant: mode.tenant, Partitioned: mode.partitioned}, nil); err != nil {
+			if err := Domain(Options{Name: name, Module: "example.com/" + name, Dir: dir, AppkitVersion: "v0.9.2", WorkflowRef: "b6d2b12dd1d3f37e3d9eee06b903e4968be8a708", Tenant: mode.tenant}, nil); err != nil {
 				t.Fatal(err)
 			}
 			original := schemaAdoptionModule(t, dir)
@@ -54,9 +52,6 @@ func TestSchemaToolScaffoldDatabaseAdoption(t *testing.T) {
 			assertSchemaAdoptionTestAction(t, initial, "skip")
 
 			generate := []string{"run", "./internal/postgres/schematool", "-domain", name}
-			if mode.partitioned {
-				generate = append(generate, "-partitioned")
-			}
 			runSchemaAdoptionCommand(t, goCommand, dir, env, generate...)
 			for _, path := range []string{"db/schema.sql", "db/schema.lock.json"} {
 				if info, err := os.Stat(filepath.Join(dir, path)); err != nil || info.Size() == 0 {

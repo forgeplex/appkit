@@ -117,15 +117,13 @@ func TestOIDCVerifierMultiRealmAndJWKS(t *testing.T) {
 			{
 				Issuer:     "https://demo.sso.example.com/",
 				Audience:   "https://api.psp.example.com",
-				Partition:  "demo",
 				JWKSURL:    jwksA.URL,
 				RequireOrg: true,
 			},
 			{
-				Issuer:    "https://beta.sso.example.com/",
-				Audience:  "https://api.psp.example.com",
-				Partition: "beta",
-				JWKSURL:   jwksB.URL,
+				Issuer:   "https://beta.sso.example.com/",
+				Audience: "https://api.psp.example.com",
+				JWKSURL:  jwksB.URL,
 			},
 		},
 		HTTPClient: jwksA.Client(),
@@ -162,31 +160,31 @@ func TestOIDCVerifierMultiRealmAndJWKS(t *testing.T) {
 		"exp":         now.Add(15 * time.Minute).Unix(),
 	})
 
-	actorA, partA, err := v.Verify(t.Context(), tokA)
+	actorA, err := v.Verify(t.Context(), tokA)
 	if err != nil {
 		t.Fatalf("verify realm A: %v", err)
 	}
-	if partA != "demo" || actorA.UserID != "user-a" || actorA.TenantID != "org-demo-1" ||
+	if actorA.UserID != "user-a" || actorA.TenantID != "org-demo-1" ||
 		!slices.Equal(actorA.Perms, []string{"files:download", "ledger:read"}) ||
 		!actorA.StepUpAt.Equal(time.Unix(authTime, 0)) {
-		t.Fatalf("unexpected actor A: %+v part=%q", actorA, partA)
+		t.Fatalf("unexpected actor A: %+v", actorA)
 	}
 	// Second verification hits JWKS cache.
-	if _, _, err := v.Verify(t.Context(), tokA); err != nil {
+	if _, err := v.Verify(t.Context(), tokA); err != nil {
 		t.Fatalf("cached verify realm A: %v", err)
 	}
 	if got := fetches.Load(); got != 1 {
 		t.Fatalf("JWKS fetched %d times, want 1", got)
 	}
 
-	actorB, partB, err := v.Verify(t.Context(), tokB)
+	actorB, err := v.Verify(t.Context(), tokB)
 	if err != nil {
 		t.Fatalf("verify realm B: %v", err)
 	}
-	if partB != "beta" || actorB.UserID != "user-b" || actorB.TenantID != "org-beta-1" ||
+	if actorB.UserID != "user-b" || actorB.TenantID != "org-beta-1" ||
 		!slices.Equal(actorB.Perms, []string{"webhook:read"}) ||
 		!actorB.StepUpAt.Equal(time.Unix(authTime, 0)) {
-		t.Fatalf("unexpected actor B: %+v part=%q", actorB, partB)
+		t.Fatalf("unexpected actor B: %+v", actorB)
 	}
 
 	// Key rotation: unknown kid triggers refresh after MinRefresh.
@@ -199,11 +197,11 @@ func TestOIDCVerifierMultiRealmAndJWKS(t *testing.T) {
 		"exp":    now.Add(15 * time.Minute).Unix(),
 	})
 	// Immediately throttled before MinRefresh passes.
-	if _, _, err := v.Verify(t.Context(), tokARotated); err == nil {
+	if _, err := v.Verify(t.Context(), tokARotated); err == nil {
 		t.Fatal("expected throttled refresh for unknown kid within MinRefresh")
 	}
 	now = now.Add(15 * time.Second)
-	if _, _, err := v.Verify(t.Context(), tokARotated); err != nil {
+	if _, err := v.Verify(t.Context(), tokARotated); err != nil {
 		t.Fatalf("verify rotated key after MinRefresh: %v", err)
 	}
 	if got := fetches.Load(); got != 2 {
@@ -225,7 +223,6 @@ func TestOIDCVerifierRejections(t *testing.T) {
 		Realms: []OIDCRealm{{
 			Issuer:     "https://demo.sso.example.com/",
 			Audience:   "https://api.psp.example.com",
-			Partition:  "demo",
 			StaticKeys: map[string]crypto.PublicKey{"k1": &ecKey.PublicKey},
 			RequireOrg: true,
 		}},
@@ -278,7 +275,7 @@ func TestOIDCVerifierRejections(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := v.Verify(t.Context(), tc.raw); err == nil {
+			if _, err := v.Verify(t.Context(), tc.raw); err == nil {
 				t.Fatalf("case %s should have been rejected", tc.name)
 			}
 		})
@@ -294,7 +291,6 @@ func TestOIDCMiddlewareBehavior(t *testing.T) {
 		Realms: []OIDCRealm{{
 			Issuer:     "https://demo.sso.example.com/",
 			Audience:   "https://api.psp.example.com",
-			Partition:  "demo",
 			StaticKeys: map[string]crypto.PublicKey{"k-ed": pub},
 		}},
 	})
@@ -350,7 +346,7 @@ func TestOIDCMiddlewareBehavior(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+raw)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent || !hasActor || gotActor.UserID != "user-1" || gotMeta.Partition != "demo" || gotMeta.TenantID != "org-1" {
+	if rec.Code != http.StatusNoContent || !hasActor || gotActor.UserID != "user-1" || gotMeta.TenantID != "org-1" {
 		t.Fatalf("valid token: code=%d hasActor=%v actor=%+v meta=%+v", rec.Code, hasActor, gotActor, gotMeta)
 	}
 }
@@ -372,7 +368,6 @@ func TestStrictAppMultiRealmIdentityIntegration(t *testing.T) {
 			"aud":         audience,
 			"org_id":      orgID,
 			"permissions": perms,
-			"partition":   "forged-signed-claim",
 			"exp":         time.Now().Add(time.Hour).Unix(),
 		})
 	}
@@ -381,8 +376,8 @@ func TestStrictAppMultiRealmIdentityIntegration(t *testing.T) {
 	beta := token(keyB, "https://b.sso.example.com/", "user-b", "shared-tenant", nil)
 	verifier, err := NewOIDCVerifier(OIDCVerifierOptions{
 		Realms: []OIDCRealm{
-			{Issuer: "https://a.sso.example.com/", Audience: audience, Partition: "partition-a", StaticKeys: map[string]crypto.PublicKey{"k1": &keyA.PublicKey}},
-			{Issuer: "https://b.sso.example.com/", Audience: audience, Partition: "partition-b", StaticKeys: map[string]crypto.PublicKey{"k1": &keyB.PublicKey}},
+			{Issuer: "https://a.sso.example.com/", Audience: audience, StaticKeys: map[string]crypto.PublicKey{"k1": &keyA.PublicKey}},
+			{Issuer: "https://b.sso.example.com/", Audience: audience, StaticKeys: map[string]crypto.PublicKey{"k1": &keyB.PublicKey}},
 			{Issuer: "https://flat.sso.example.com/", Audience: audience, StaticKeys: map[string]crypto.PublicKey{"k1": &keyA.PublicKey}},
 		},
 	})
@@ -396,29 +391,29 @@ func TestStrictAppMultiRealmIdentityIntegration(t *testing.T) {
 			t.Cleanup(transport.CloseIdleConnections)
 			client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
 			cases := []struct {
-				name, path, bearer, subject, tenant, partition string
-				perms                                          []string
-				status                                         int
+				name, path, bearer, subject, tenant string
+				perms                               []string
+				status                              int
 			}{
-				{"realm-a", "/private", alpha, "user-a", "shared-tenant", "partition-a", readPerms, 200},
-				{"realm-b", "/private", beta, "user-b", "shared-tenant", "partition-b", nil, 200},
-				{"no-partition", "/private", token(keyA, "https://flat.sso.example.com/", "user-flat", "", nil), "user-flat", "", "", nil, 200},
-				{"no-tenant", "/private", token(keyA, "https://a.sso.example.com/", "user-a", "", nil), "user-a", "", "partition-a", nil, 200},
-				{"anonymous-public", "/public", "", "", "", "", nil, 200},
-				{"authenticated-public", "/public", alpha, "user-a", "shared-tenant", "partition-a", readPerms, 200},
-				{"anonymous-private", "/private", "", "", "", "", nil, 401},
-				{"anonymous-permission", "/permission", "", "", "", "", nil, 401},
-				{"permitted", "/permission", alpha, "user-a", "shared-tenant", "partition-a", readPerms, 200},
-				{"denied", "/permission", beta, "", "", "", nil, 403},
-				{"wrong-key-for-realm", "/private", token(keyA, "https://b.sso.example.com/", "forged", "forged", readPerms), "", "", "", nil, 401},
-				{"unknown-realm", "/private", token(keyA, "https://unknown.sso.example.com/", "forged", "forged", readPerms), "", "", "", nil, 401},
-				{"invalid-public-credential", "/public", "malformed", "", "", "", nil, 401},
+				{"realm-a", "/private", alpha, "user-a", "shared-tenant", readPerms, 200},
+				{"realm-b", "/private", beta, "user-b", "shared-tenant", nil, 200},
+				{"flat-realm", "/private", token(keyA, "https://flat.sso.example.com/", "user-flat", "", nil), "user-flat", "", nil, 200},
+				{"no-tenant", "/private", token(keyA, "https://a.sso.example.com/", "user-a", "", nil), "user-a", "", nil, 200},
+				{"anonymous-public", "/public", "", "", "", nil, 200},
+				{"authenticated-public", "/public", alpha, "user-a", "shared-tenant", readPerms, 200},
+				{"anonymous-private", "/private", "", "", "", nil, 401},
+				{"anonymous-permission", "/permission", "", "", "", nil, 401},
+				{"permitted", "/permission", alpha, "user-a", "shared-tenant", readPerms, 200},
+				{"denied", "/permission", beta, "", "", nil, 403},
+				{"wrong-key-for-realm", "/private", token(keyA, "https://b.sso.example.com/", "forged", "forged", readPerms), "", "", nil, 401},
+				{"unknown-realm", "/private", token(keyA, "https://unknown.sso.example.com/", "forged", "forged", readPerms), "", "", nil, 401},
+				{"invalid-public-credential", "/public", "malformed", "", "", nil, 401},
 			}
 			if mode == appkit.SecurityMixed {
 				cases = append(cases, struct {
-					name, path, bearer, subject, tenant, partition string
-					perms                                          []string
-					status                                         int
+					name, path, bearer, subject, tenant string
+					perms                               []string
+					status                              int
 				}{name: "user-cannot-be-service", path: "/internal", bearer: alpha, status: 401})
 			}
 			for _, tc := range cases {
@@ -427,7 +422,7 @@ func TestStrictAppMultiRealmIdentityIntegration(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					callctx.Inject(callctx.Meta{RequestID: "trace-wire", Partition: "forged-wire-partition", TenantID: "forged-wire-tenant", Caller: "forged-wire-caller"}, req.Header.Set)
+					callctx.Inject(callctx.Meta{RequestID: "trace-wire", TenantID: "forged-wire-tenant", Caller: "forged-wire-caller"}, req.Header.Set)
 					req.Header.Set("X-Merchant-Id", "forged-wire-merchant")
 					if tc.bearer != "" {
 						req.Header.Set("Authorization", "Bearer "+tc.bearer)
@@ -455,7 +450,7 @@ func TestStrictAppMultiRealmIdentityIntegration(t *testing.T) {
 					if err := json.Unmarshal(data, &got); err != nil {
 						t.Fatal(err)
 					}
-					if got.Meta != (callctx.Meta{RequestID: "trace-wire", Partition: tc.partition, TenantID: tc.tenant}) ||
+					if got.Meta != (callctx.Meta{RequestID: "trace-wire", TenantID: tc.tenant}) ||
 						got.HasActor != (tc.subject != "") || got.Actor.UserID != tc.subject || got.Actor.TenantID != tc.tenant ||
 						!slices.Equal(got.Actor.Perms, tc.perms) || got.HasService {
 						t.Fatalf("identity not rebuilt solely from verified input: %+v", got)
@@ -474,7 +469,6 @@ func TestOIDCVerifierSnapshotAndCrossTokenRejection(t *testing.T) {
 	realms := []OIDCRealm{{
 		Issuer:     "services",
 		Audience:   "ledger",
-		Partition:  "p",
 		StaticKeys: map[string]crypto.PublicKey{"k-ed": pub, "k1": pub},
 	}}
 	u, err := NewOIDCVerifier(OIDCVerifierOptions{Realms: realms})
@@ -484,16 +478,12 @@ func TestOIDCVerifierSnapshotAndCrossTokenRejection(t *testing.T) {
 	called := false
 	h := u.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
-		if callctx.From(r.Context()).Partition != "p" {
-			t.Error("issuer partition changed after construction")
-		}
 	}))
 	userClaims := jwt.MapClaims{"iss": "services", "sub": "user", "aud": "ledger", "exp": time.Now().Add(time.Hour).Unix()}
 	user := oidcSign(t, key, userClaims)
 	for i := range pub {
 		pub[i]++
 	}
-	realms[0].Partition = "attacker"
 	for _, tc := range []struct {
 		name, raw string
 		status    int
@@ -518,7 +508,7 @@ func TestOIDCVerifierSnapshotAndCrossTokenRejection(t *testing.T) {
 
 func TestOIDCServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 	v, signer, pub, key := serviceFixture(t, allowServiceScope)
-	scope := ServiceDelegation{TenantID: "tenant", Partition: "p", MerchantID: "merchant"}
+	scope := ServiceDelegation{TenantID: "tenant", MerchantID: "merchant"}
 	raw, err := signer.Sign(t.Context(), "ledger", scope)
 	if err != nil {
 		t.Fatal(err)
@@ -527,7 +517,6 @@ func TestOIDCServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 	uv, err := NewOIDCVerifier(OIDCVerifierOptions{Realms: []OIDCRealm{{
 		Issuer:     "services",
 		Audience:   "ledger",
-		Partition:  "p",
 		StaticKeys: map[string]crypto.PublicKey{"k-ed": pub, "k1": pub},
 	}}})
 	if err != nil {
@@ -557,10 +546,9 @@ func TestOIDCServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 			}{
 				{name: "service-only", service: raw, want: 200},
 				{name: "mixed", service: raw, user: user, want: 200},
-				{name: "unsigned-match", service: raw, head: http.Header{"X-Caller": {"orders"}, "X-Tenant-Id": {"tenant"}, "X-Partition": {"p"}, "X-Merchant-Id": {"merchant"}}, want: 200},
+				{name: "unsigned-match", service: raw, head: http.Header{"X-Caller": {"orders"}, "X-Tenant-Id": {"tenant"}, "X-Merchant-Id": {"merchant"}}, want: 200},
 				{name: "caller-conflict", service: raw, head: http.Header{"X-Caller": {"forged"}}, want: 401},
 				{name: "tenant-conflict", service: raw, head: http.Header{"X-Tenant-Id": {"forged"}}, want: 401},
-				{name: "partition-conflict", service: raw, head: http.Header{"X-Partition": {"forged"}}, want: 401},
 				{name: "merchant-conflict", service: raw, head: http.Header{"X-Merchant-Id": {"forged"}}, want: 401},
 				{name: "duplicate-hint", service: raw, head: http.Header{"X-Caller": {"orders", "orders"}}, want: 401},
 				{name: "user-as-service", service: user, want: 401},
@@ -584,12 +572,12 @@ func TestOIDCServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 					if rec.Code != tc.want || called != (tc.want == 200) {
 						t.Fatalf("status=%d called=%v body=%s", rec.Code, called, rec.Body)
 					}
-					if tc.want == 200 && (meta.Caller != "orders" || meta.TenantID != "tenant" || meta.Partition != "p" || hasActor != (tc.user != "") || p.Subject != "orders") {
+					if tc.want == 200 && (meta.Caller != "orders" || meta.TenantID != "tenant" || hasActor != (tc.user != "") || p.Subject != "orders") {
 						t.Fatalf("scope/principal mismatch: %+v %+v actor=%v", meta, p, hasActor)
 					}
 				})
 			}
-			for _, badScope := range []ServiceDelegation{{}, {TenantID: "other", Partition: "p"}, {TenantID: "tenant"}, {TenantID: "tenant", Partition: "other"}} {
+			for _, badScope := range []ServiceDelegation{{}, {TenantID: "other"}} {
 				token, _ := signer.Sign(t.Context(), "ledger", badScope)
 				req := httptest.NewRequest(http.MethodGet, "/x", nil)
 				req.Header.Set("Authorization", "Bearer "+user)
@@ -734,7 +722,6 @@ func TestOIDCStepUpAuthTimeAndChallengeEnforcement(t *testing.T) {
 		Realms: []OIDCRealm{{
 			Issuer:     "https://demo.sso.example.com/",
 			Audience:   "https://api.psp.example.com",
-			Partition:  "demo",
 			StaticKeys: map[string]crypto.PublicKey{"k-ed": pub},
 		}},
 		ClockSkew: 5 * time.Second,
@@ -760,13 +747,13 @@ func TestOIDCStepUpAuthTimeAndChallengeEnforcement(t *testing.T) {
 		return oidcSign(t, priv, claims)
 	}
 
-	if _, _, err := vUnit.Verify(t.Context(), signAuthTime(fixedNow, fixedNow.Add(10*time.Second).Unix(), []string{"mfa"})); err == nil {
+	if _, err := vUnit.Verify(t.Context(), signAuthTime(fixedNow, fixedNow.Add(10*time.Second).Unix(), []string{"mfa"})); err == nil {
 		t.Fatal("expected future auth_time beyond skew to be rejected")
 	}
-	if _, _, err := vUnit.Verify(t.Context(), signAuthTime(fixedNow, 0, []string{"mfa"})); err == nil {
+	if _, err := vUnit.Verify(t.Context(), signAuthTime(fixedNow, 0, []string{"mfa"})); err == nil {
 		t.Fatal("expected non-positive auth_time to be rejected")
 	}
-	actorSkew, _, err := vUnit.Verify(t.Context(), signAuthTime(fixedNow, fixedNow.Add(3*time.Second).Unix(), []string{"mfa"}))
+	actorSkew, err := vUnit.Verify(t.Context(), signAuthTime(fixedNow, fixedNow.Add(3*time.Second).Unix(), []string{"mfa"}))
 	if err != nil {
 		t.Fatalf("auth_time within skew rejected: %v", err)
 	}
@@ -779,7 +766,6 @@ func TestOIDCStepUpAuthTimeAndChallengeEnforcement(t *testing.T) {
 		Realms: []OIDCRealm{{
 			Issuer:     "https://demo.sso.example.com/",
 			Audience:   "https://api.psp.example.com",
-			Partition:  "demo",
 			StaticKeys: map[string]crypto.PublicKey{"k-ed": pub},
 		}},
 		ClockSkew: 5 * time.Second,

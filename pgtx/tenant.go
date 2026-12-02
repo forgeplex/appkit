@@ -41,13 +41,6 @@ func TenantScopeSQL(schema string) string {
 	return tenantScopeSQL(quoteIdent(schema) + ".")
 }
 
-// TenantScopeSQLBare 是 TenantScopeSQL 的无前缀形态，给「分区 + 行级」
-// 双层隔离的域用（NewRoutedTenant）：函数建在每个分区 schema 里，落位由
-// 迁移期的 search_path 决定，与分区域域的基础迁移同一纪律。
-func TenantScopeSQLBare() string {
-	return tenantScopeSQL("")
-}
-
 func tenantScopeSQL(prefix string) string {
 	var b strings.Builder
 	b.WriteString("-- 租户上下文函数：RLS 策略据此取当前租户与读全部模式（appkit pgtx.TenantScopeSQL 生成）。\n")
@@ -89,23 +82,11 @@ func TenantPolicySQL(schema, table string) string {
 	return tenantPolicySQL(quoteIdent(schema)+".", quoteIdent(table))
 }
 
-// TenantPolicySQLBare 是 TenantPolicySQL 的无前缀形态（配 TenantScopeSQLBare
-// 与 NewRoutedTenant）：表名与函数名都不带 schema，由迁移期的 search_path
-// 落位到当前分区。
-func TenantPolicySQLBare(table string) string {
-	return tenantPolicySQL("", quoteIdent(table))
-}
-
 // EnsurePartitionRLSSQL 生成 `appkit_apply_tenant_rls(target_table regclass)` 函数，
 // 供动态建分区（如 PG 18 日分区子表）复用框架单一事实源策略名与上下文函数，
 // 不必在业务迁移里硬编码 `tenant_isolation` / `appkit_current_tenant()`。
 func EnsurePartitionRLSSQL(schema string) string {
 	return ensurePartitionRLSSQL(quoteIdent(schema) + ".")
-}
-
-// EnsurePartitionRLSSQLBare 是 EnsurePartitionRLSSQL 的无前缀形态，供分区域域使用。
-func EnsurePartitionRLSSQLBare() string {
-	return ensurePartitionRLSSQL("")
 }
 
 func ensurePartitionRLSSQL(prefix string) string {
@@ -172,7 +153,6 @@ func quoteIdent(name string) string {
 //
 // 基础设施表（outbox/idem/audit）没有 tenant_id 列，天然不在校验视野。
 // 一个租户表都没有时是 no-op——刚生成还没写业务表的域不受角色约束打搅。
-// 「分区 + 行级」的域对每个分区 schema 各调一次。
 func VerifyTenantRLS(ctx context.Context, db DB, schema string) error {
 	if !schemaRe.MatchString(schema) {
 		return fmt.Errorf("pgtx: VerifyTenantRLS 的 schema 名 %q 不合法", schema)
