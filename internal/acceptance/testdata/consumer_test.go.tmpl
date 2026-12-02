@@ -70,8 +70,7 @@ func TestReusedModule(t *testing.T) {
 					HTTPClient: server.Client(),
 					Credentials: contract.ServiceCredentialProviderFunc(func(ctx context.Context, scope contract.ServiceScope) (contract.ServiceCredential, error) {
 						raw, err := signer.Sign(ctx, scope.Audience, authn.ServiceDelegation{
-							TenantID:  scope.TenantID,
-							Partition: scope.Partition,
+							TenantID: scope.TenantID,
 						})
 						if err != nil { return contract.ServiceCredential{}, err }
 						return contract.ServiceCredential{Token: raw, ExpiresAt: time.Now().Add(time.Minute)}, nil
@@ -112,7 +111,7 @@ func TestReusedModule(t *testing.T) {
 				}),
 			)
 			start(t, app, ready)
-			meta := callctx.Meta{RequestID: "request-" + project, Partition: "partition-a", TenantID: "tenant-b", Caller: project}
+			meta := callctx.Meta{RequestID: "request-" + project, TenantID: "tenant-b", Caller: project}
 			ctx := callctx.With(context.WithValue(context.Background(), reusable.SecretKey{}, "private"), meta)
 			ctx = tx.WithReadAllTenants(ctx)
 			reply, err := selected.Echo(ctx, sample.EchoRequest{Payload: "hello"})
@@ -120,7 +119,7 @@ func TestReusedModule(t *testing.T) {
 			if reply.Message != selectedName + ":hello" || reply.Revision != wantRevision {
 				t.Fatalf("wrong instance/upgrade: %+v; want %s revision %d", reply, selectedName, wantRevision)
 			}
-			if reply.RequestID != meta.RequestID || reply.Partition != meta.Partition || reply.TenantID != meta.TenantID || reply.Caller != project {
+			if reply.RequestID != meta.RequestID || reply.TenantID != meta.TenantID || reply.Caller != project {
 				t.Fatalf("context whitelist lost: %+v", reply)
 			}
 			if reply.Forbidden || !reply.HasDeadline { t.Fatalf("boundary guard missing: %+v", reply) }

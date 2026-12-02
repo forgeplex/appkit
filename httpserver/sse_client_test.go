@@ -213,7 +213,7 @@ func TestSSEClientBudgetsCoverHandshakeAndStream(t *testing.T) {
 func TestSSEClientProviderFirewallAndRequestLimit(t *testing.T) {
 	type privateKey struct{}
 	var calls atomic.Int64
-	ctx := callctx.With(context.WithValue(context.Background(), privateKey{}, "private"), callctx.Meta{TenantID: "tenant", Partition: "p", RequestID: "request"})
+	ctx := callctx.With(context.WithValue(context.Background(), privateKey{}, "private"), callctx.Meta{TenantID: "tenant", RequestID: "request"})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(callctx.HeaderRequestID) != "request" {
 			t.Error("whitelisted request metadata was lost")
@@ -224,7 +224,7 @@ func TestSSEClientProviderFirewallAndRequestLimit(t *testing.T) {
 	secure := sseSecureOptions(server)
 	secure.Credentials = contract.ServiceCredentialProviderFunc(func(ctx context.Context, scope contract.ServiceScope) (contract.ServiceCredential, error) {
 		calls.Add(1)
-		if ctx.Value(privateKey{}) != nil || scope.TenantID != "tenant" || scope.Partition != "p" || scope.Audience != "sse-test" {
+		if ctx.Value(privateKey{}) != nil || scope.TenantID != "tenant" || scope.Audience != "sse-test" {
 			t.Errorf("provider firewall failed: %+v", scope)
 		}
 		return contract.ServiceCredential{Token: "token", ExpiresAt: time.Now().Add(time.Minute)}, nil

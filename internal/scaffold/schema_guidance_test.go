@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// Guidance is part of the generated agent interface: both partitioned domain
-// variants must advertise the supported logical template, not a runtime scan.
+// Guidance is part of the generated agent interface.
 // Build and run the real CLI against every scaffold shape as well; parser-only
 // checks cannot prove that generated repositories compile or pass appkit check.
 func TestSchemaGuidanceScaffoldMatrix(t *testing.T) {
@@ -25,20 +24,17 @@ func TestSchemaGuidanceScaffoldMatrix(t *testing.T) {
 		runSchemaGuidanceCommand(t, appkitRoot(t), "off", "go", "build", "-buildvcs=false", "-o", cliBinary, "./cmd/appkit")
 	}
 	for _, tc := range []struct {
-		name        string
-		tenant      bool
-		partitioned bool
-		system      bool
+		name   string
+		tenant bool
+		system bool
 	}{
 		{name: "ordinary"},
 		{name: "tenant", tenant: true},
-		{name: "partitioned", partitioned: true},
-		{name: "partitioned-tenant", tenant: true, partitioned: true},
 		{name: "system", system: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "sample")
-			opts := Options{Name: "sample", Dir: dir, AppkitVersion: "(devel)", Tenant: tc.tenant, Partitioned: tc.partitioned}
+			opts := Options{Name: "sample", Dir: dir, AppkitVersion: "(devel)", Tenant: tc.tenant}
 			generate := Domain
 			if tc.system {
 				generate = System
@@ -48,15 +44,10 @@ func TestSchemaGuidanceScaffoldMatrix(t *testing.T) {
 			}
 			for _, name := range []string{".appkit.yml", "README.md", "AGENTS.md"} {
 				content := readFile(t, dir, name)
-				for _, stale := range []string{"schema 暂不支持", "schema 文档暂不支持", "make schema` 不适用本形态"} {
+				for _, stale := range []string{"schema 暂不支持", "schema 文档暂不支持", "make schema` 不适用本形态", "logical-template"} {
 					if strings.Contains(content, stale) {
 						t.Errorf("%s contains stale schema guidance %q", name, stale)
 					}
-				}
-				if tc.partitioned {
-					mustContain(t, name, content, "logical-template", "未枚举或检查运行时分区")
-				} else if strings.Contains(content, "logical-template") {
-					t.Errorf("%s advertises partitioned mode on a nonpartitioned scaffold", name)
 				}
 				if !tc.system && name != ".appkit.yml" {
 					mustContain(t, name, content, "make schema", "db/SCHEMA.md", "db/schema/", "COMMENT ON TABLE")
@@ -82,10 +73,6 @@ func TestSchemaGuidanceScaffoldMatrix(t *testing.T) {
 				mustContain(t, "internal/module/module.go", readFile(t, dir, "internal/module/module.go"),
 					"reg.Permissions(sample.PermissionCatalog()...)", "reg.MountPermission(")
 				mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "security.mode", "reg.MountAuthenticated", "reg.MountInternalService")
-				if tc.partitioned {
-					mustContain(t, "internal/module/module.go", readFile(t, dir, "internal/module/module.go"),
-						"callctx.From(ctx).Partition", "unsigned X-Partition", "已验证 principal")
-				}
 			}
 			if !testing.Short() {
 				dir, workFile := writeGoWork(t, dir)

@@ -204,16 +204,15 @@ func TestExpandedGeneratorPlanRejectsSymlinks(t *testing.T) {
 
 func TestExpandedNewPlanMatrixParityReplay(t *testing.T) {
 	for _, tc := range []struct {
-		name, kind          string
-		tenant, partitioned bool
+		name, kind string
+		tenant     bool
 	}{
-		{"domain", "domain", false, false}, {"tenant", "domain", true, false},
-		{"partitioned", "domain", false, true}, {"both", "domain", true, true},
-		{"system", "system", false, false},
+		{"domain", "domain", false}, {"tenant", "domain", true},
+		{"system", "system", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, root := context.Background(), t.TempDir()
-			opts := scaffold.Options{Name: "sample", Module: "example.com/sample", AppkitVersion: "v0.7.3", WorkflowRef: testWorkflowRef, Tenant: tc.tenant, Partitioned: tc.partitioned, Dir: filepath.Join(t.TempDir(), "ignored")}
+			opts := scaffold.Options{Name: "sample", Module: "example.com/sample", AppkitVersion: "v0.7.3", WorkflowRef: testWorkflowRef, Tenant: tc.tenant, Dir: filepath.Join(t.TempDir(), "ignored")}
 			put(t, root, "handwritten.txt", "unchanged")
 			before := expandedTree(t, root)
 			plan, err := New(ctx, root, "repos/sample", tc.kind, opts)
@@ -321,7 +320,6 @@ func TestExpandedNewPlanValidation(t *testing.T) {
 		{"new", "unknown", scaffold.Options{Name: "sample"}},
 		{"new", "domain", scaffold.Options{Name: "Bad-Name", WorkflowRef: testWorkflowRef}},
 		{"new", "system", scaffold.Options{Name: "sample", Tenant: true}},
-		{"new", "system", scaffold.Options{Name: "sample", Partitioned: true}},
 	} {
 		if _, err := New(context.Background(), root, tc.target, tc.kind, tc.opts); err == nil {
 			t.Fatalf("invalid scaffold accepted: %+v", tc)

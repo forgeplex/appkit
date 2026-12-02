@@ -17,7 +17,7 @@ import (
 //	reg.MountInternalService("/", greetapi.NewHTTPHandler(greetapi.WrapService(impl, 0)))
 //
 // 生产必须配置严格 App 服务认证链并分类挂载；本 handler 只做编解码，
-// 不验凭证。裸 handler 的 unsigned tenant/partition/caller 头不构成授权。
+// 不验凭证。裸 handler 的 unsigned tenant/caller 头不构成授权。
 func NewHTTPHandler(svc Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /greet", func(w http.ResponseWriter, r *http.Request) {

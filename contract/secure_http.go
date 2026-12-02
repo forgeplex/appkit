@@ -23,12 +23,11 @@ const HeaderServiceAuthorization = "X-Service-Authorization"
 
 // ServiceScope is an explicit delegation request, not proof of authorization.
 // The provider must authorize its audience and every nonempty scope before
-// signing. Tenant and partition originate in the contract context whitelist;
+// signing. Tenant originates in the contract context whitelist;
 // user actors, merchant IDs and incoming HTTP credentials are not forwarded.
 type ServiceScope struct {
-	Audience  string
-	Partition string
-	TenantID  string
+	Audience string
+	TenantID string
 }
 
 // ServiceCredential contains a bare service JWT and its actual signed expiry.
@@ -229,7 +228,7 @@ func (t *serviceTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	meta := callctx.From(ctx)
 	credential, err := t.provider.ServiceCredential(ctx, ServiceScope{
-		Audience: t.audience, Partition: meta.Partition, TenantID: meta.TenantID,
+		Audience: t.audience, TenantID: meta.TenantID,
 	})
 	if ctx.Err() != nil {
 		return nil, apperr.Unavailable(ctx.Err())
@@ -254,7 +253,7 @@ func (t *serviceTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	for name := range cloned.Header {
 		switch strings.ToLower(name) {
 		case "authorization", "proxy-authorization", "cookie", "x-service-authorization", "x-step-up",
-			"x-partition", "x-tenant-id", "x-caller", "x-merchant-id", "x-request-id",
+			"x-tenant-id", "x-caller", "x-merchant-id", "x-request-id",
 			"traceparent", "tracestate", "baggage":
 			delete(cloned.Header, name)
 		}

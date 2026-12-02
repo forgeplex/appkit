@@ -30,7 +30,6 @@ func testOIDCVerifier(t *testing.T) (*authn.OIDCVerifier, ed25519.PrivateKey) {
 		Realms: []authn.OIDCRealm{{
 			Issuer:     "https://demo.sso.example.com/",
 			Audience:   "https://api.example.com",
-			Partition:  "demo",
 			StaticKeys: map[string]crypto.PublicKey{"k1": pub},
 		}},
 	})
@@ -101,10 +100,8 @@ security:
     realms:
       - issuer: https://demo.sso.example.com/
         audience: https://api.example.com
-        partition: demo
       - issuer: https://beta.sso.example.com/
         audience: https://api.example.com
-        partition: beta
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +164,7 @@ func TestRunWithSecurityServesOIDCRequests(t *testing.T) {
 				reg.MountAuthenticated("GET /me", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					actor, ok := appkit.ActorFrom(r.Context())
 					meta := callctx.From(r.Context())
-					if !ok || actor.UserID != "u-1" || meta.Partition != "demo" || meta.TenantID != "org-1" {
+					if !ok || actor.UserID != "u-1" || meta.TenantID != "org-1" {
 						http.Error(w, "unexpected identity", http.StatusInternalServerError)
 						return
 					}
@@ -259,7 +256,6 @@ security:
     realms:
       - issuer: https://demo.sso.example.com/
         audience: https://api.example.com
-        partition: demo
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +295,7 @@ security:
 		register: func(reg *appkit.Registry) error {
 			reg.MountAuthenticated("GET /core-me", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				actor, ok := appkit.ActorFrom(r.Context())
-				if !ok || actor.UserID != "core-user" || callctx.From(r.Context()).Partition != "demo" {
+				if !ok || actor.UserID != "core-user" || callctx.From(r.Context()).TenantID != "org-core" {
 					http.Error(w, "missing identity", http.StatusInternalServerError)
 					return
 				}
@@ -357,7 +353,6 @@ security:
     realms:
       - issuer: http://127.0.0.1:8081/
         audience: https://api.example.com
-        partition: demo
 `
 		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
 			t.Fatal(err)
@@ -397,7 +392,6 @@ security:
     realms:
       - issuer: http://demo.sso.kiri.local/
         audience: https://api.psp.local
-        partition: demo
         jwks_url: http://demo.sso.kiri.local:8081/.well-known/jwks.json
 `
 		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
@@ -422,7 +416,6 @@ security:
     realms:
       - issuer: https://demo.auth.day/
         audience: https://api.psp.example.com
-        partition: demo
 `
 		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
 			t.Fatal(err)

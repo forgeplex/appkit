@@ -3,7 +3,6 @@ package outbox_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -106,15 +105,9 @@ func TestMigrationSQL(t *testing.T) {
 
 func TestMigrationSQLUpgrade(t *testing.T) {
 	t.Parallel()
-	for name, sql := range map[string]string{
-		"schema": outbox.MigrationSQLUpgrade("ledger"),
-		"bare":   outbox.MigrationSQLBareUpgrade(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(sql, "ADD COLUMN IF NOT EXISTS claim_token uuid") {
-				t.Fatalf("升级 DDL 未添加 relay fencing token:\n%s", sql)
-			}
-		})
+	sql := outbox.MigrationSQLUpgrade("ledger")
+	if !strings.Contains(sql, "ADD COLUMN IF NOT EXISTS claim_token uuid") {
+		t.Fatalf("升级 DDL 未添加 relay fencing token:\n%s", sql)
 	}
 }
 
@@ -190,24 +183,7 @@ func TestInboxRejectsEmptyConsumer(t *testing.T) {
 
 func TestInboxTransactorSchemaMode(t *testing.T) {
 	t.Parallel()
-	routed := pgtx.NewRouted(nil, func(context.Context) (string, error) { return "partition_a", nil })
-	if !routed.IsRouted() {
-		t.Fatal("NewRouted transactor 应报告 routed 模式")
-	}
-	if panics(func() {
-		outbox.InboxWithTransactor(nil, routed, "partition_a", "c", nil)
-	}) == false {
-		t.Fatal("routed Inbox 传固定 schema 应 panic，避免去重与业务落在不同分区")
-	}
-	if panics(func() {
-		outbox.InboxWithTransactor(nil, routed, "", "c", nil)
-	}) {
-		t.Fatal("routed Inbox 传空 schema 应使用 search_path，不应 panic")
-	}
 	plain := pgtx.New(nil)
-	if plain.IsRouted() {
-		t.Fatal("New transactor 不应报告 routed 模式")
-	}
 	if panics(func() {
 		outbox.InboxWithTransactor(nil, plain, "", "c", nil)
 	}) == false {
@@ -272,25 +248,5 @@ func TestPublishLeavesCallerMetaUntouched(t *testing.T) {
 	}
 	if len(mine) != 1 {
 		t.Fatalf("调用方的 meta 被就地改了: %v", mine)
-	}
-}
-
-func TestRoutedPublisherValidation(t *testing.T) {
-	t.Parallel()
-	if !panics(func() { outbox.NewRoutedPublisher(nil, nil) }) {
-		t.Fatal("NewRoutedPublisher(nil, nil) must panic")
-	}
-	wantErr := errors.New("unknown partition")
-	rpErr := outbox.NewRoutedPublisher(nil, func(context.Context) (string, error) {
-		return "", wantErr
-	})
-	if err := rpErr.Publish(context.Background(), appkit.Event{Topic: "t"}); !errors.Is(err, wantErr) {
-		t.Fatalf("got %v, want %v", err, wantErr)
-	}
-	rpEmpty := outbox.NewRoutedPublisher(nil, func(context.Context) (string, error) {
-		return "", nil
-	})
-	if err := rpEmpty.Publish(context.Background(), appkit.Event{Topic: "t"}); !apperr.Is(err, apperr.CodeInvalidArgument) {
-		t.Fatalf("empty schema got %v, want InvalidArgument", err)
 	}
 }

@@ -53,15 +53,13 @@ func TestAgentExpandedGeneratorRoutes(t *testing.T) {
 
 func TestAgentExpandedNewRoutes(t *testing.T) {
 	for _, tc := range []struct {
-		name, kind          string
-		tenant, partitioned bool
-		flags               []string
+		name, kind string
+		tenant     bool
+		flags      []string
 	}{
-		{"domain", "domain", false, false, nil},
-		{"tenant", "domain", true, false, []string{"-tenant"}},
-		{"partitioned", "domain", false, true, []string{"-partitioned"}},
-		{"both", "domain", true, true, []string{"-partitioned", "-tenant"}},
-		{"system", "system", false, false, nil},
+		{"domain", "domain", false, nil},
+		{"tenant", "domain", true, []string{"-tenant"}},
+		{"system", "system", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -71,7 +69,7 @@ func TestAgentExpandedNewRoutes(t *testing.T) {
 				t.Fatalf("new plan route wrote target: %v %v", entries, err)
 			}
 			expandedCLIApplyReplay(t, root, encoded, plan)
-			opts := scaffold.Options{Name: "sample", Module: "example.com/sample", AppkitVersion: Version(), WorkflowRef: agentWorkflowRef, Tenant: tc.tenant, Partitioned: tc.partitioned}
+			opts := scaffold.Options{Name: "sample", Module: "example.com/sample", AppkitVersion: Version(), WorkflowRef: agentWorkflowRef, Tenant: tc.tenant}
 			var expected map[string][]byte
 			var err error
 			if tc.kind == "domain" {
@@ -114,7 +112,6 @@ func TestAgentExpandedRouteFailuresAreJSON(t *testing.T) {
 	root := t.TempDir()
 	for _, args := range [][]string{
 		{"new", "system", "sample", "-dir", root, "-target", "new", "-tenant"},
-		{"new", "system", "sample", "-dir", root, "-target", "new", "-partitioned"},
 		{"new", "domain", "sample", "-dir", root, "-target", "../escape"},
 	} {
 		var out, diagnostics bytes.Buffer

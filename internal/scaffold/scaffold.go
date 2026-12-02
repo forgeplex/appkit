@@ -40,15 +40,9 @@ type Options struct {
 	// ruleset 从 AppkitVersion 的来源解析。纯 RenderDomain 必须显式传入，
 	// 不会执行外部 git/go 命令；RenderSystem 不消费 workflow ref。
 	WorkflowRef string
-	// Partitioned 生成「分区域域」形态（仅 domain）：一套代码、N 份数据分区，
-	// 迁移与查询全部无 schema 前缀，落位由组合根注入的分区映射（分区键 → schema）
-	// 经事务级 search_path 路由确定。分区映射的定义放组合根自己的配置文件。
-	Partitioned bool
 	// Tenant 生成「租户域」形态（仅 domain）：行级隔离——业务表带 tenant_id
 	// 列并挂 RLS 策略（pgtx.TenantPolicySQL），每次事务把租户身份落成事务级
-	// GUC（pgtx.NewTenant）。与 Partitioned 同给即「分区 + 行级」双层：每个
-	// 分区一套 schema，分区内再按 tenant_id 分行（pgtx.NewRoutedTenant，
-	// 租户 DDL 用无前缀形态）。
+	// GUC（pgtx.NewTenant）。
 	Tenant bool
 }
 
@@ -92,7 +86,6 @@ type tmplData struct {
 	Module        string // github.com/forgeplex/ledger
 	AppkitVersion string // v1.2.3；Devel 时模板不引用
 	Devel         bool   // appkit 无发布版本（源码构建）：go.mod 不 require appkit
-	Partitioned   bool   // 分区域域：迁移/查询无前缀，落位经 search_path 路由
 	Tenant        bool   // 租户域：业务表挂 RLS，租户身份经事务级 GUC 下沉到存储
 	EnvPrefix     string // 环境变量前缀（LEDGERD / PSP）
 	PgxVersion    string // 生成 go.mod 里 pgx 的版本（跟随 appkit 自身依赖）
@@ -109,7 +102,6 @@ func newData(o Options, envPrefix string) tmplData {
 		AppkitVersion: o.AppkitVersion,
 		EnvPrefix:     envPrefix,
 		PgxVersion:    pgxVersion(),
-		Partitioned:   o.Partitioned,
 		Tenant:        o.Tenant,
 
 		GolangciVersion: ruleset.GolangciLintVersion,

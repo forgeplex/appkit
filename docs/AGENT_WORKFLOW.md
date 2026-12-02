@@ -9,7 +9,7 @@ mkit 保留为设计与机制参考，不再作为需要同步建设的第二套
 
 框架基线不迁移或实现 RBAC、订单、ledger、email、notification 等业务。
 经额外确认修复的 email/RBAC 测试夹具见验收记录；未改变业务逻辑或部署配置。
-既有 tenant / partition 机制保持独立，业务 merchant_id 不加入通用实例标识。
+既有 tenant 机制保持独立，业务 merchant_id 不加入通用实例标识。
 
 ## 同一契约的多个实例
 
@@ -33,7 +33,7 @@ primary, err := appkit.ResolveNamed[string](reg, "primary")
 
 这是实例选择 API，不是消费方 binding manifest，也不自动实例化同一 Module 多次。
 `Module.Name()`、数据库 schema、路由挂载和后台任务名字仍须由组合根正确区分。
-名字不是 tenant、partition、merchant 或授权边界。具体安全隔离见 TENANTS.md。
+名字不是 tenant、merchant 或授权边界。具体安全隔离见 TENANTS.md。
 
 ## 先计划，再应用
 
@@ -103,7 +103,7 @@ go run ./cmd/appkit plan wrap -dir "$task_workspace" -in service.gen.go \
   -target wrap.gen.go -iface Service -system greet > "$task_plan_dir/wrap.json"
 go run ./cmd/appkit apply -dir "$task_workspace" -plan "$task_plan_dir/wrap.json"
 go run ./cmd/appkit plan new domain demo -dir "$task_workspace" \
-  -target demo -tenant -partitioned > "$task_plan_dir/new.json"
+  -target demo -tenant > "$task_plan_dir/new.json"
 go run ./cmd/appkit apply -dir "$task_workspace" -plan "$task_plan_dir/new.json"
 go run ./cmd/appkit plan new system demosystem -dir "$task_workspace" \
   -target demosystem > "$task_plan_dir/system.json"
@@ -124,7 +124,7 @@ apply 前后新增的无关文件不属于计划目标，框架不会删除它�
 无关文件变化不阻断应用；`snapshotDigest` 是所选文件集摘要，不是整个仓库摘要。
 带目录 guard 的 schema 计划还绑定指定目录的完整递归成员清单。
 
-### Schema 文档计划与分区逻辑模板
+### Schema 文档计划
 
 在域仓库中，使用一个**可丢弃的本地 PostgreSQL 实例**，连接用户需有建库权限：
 
@@ -152,11 +152,8 @@ appkit schema -dir . -check
 已有空目录保留。任何旧输出缺标准生成头都会在连接 DB 前拒绝规划，避免覆盖或
 清理手写文件；请先将手写内容移到生成目录之外。
 
-`partitioned: true` 自动选择 **logical-template**：将无前缀迁移在代表 schema
-（配置中的 domain）回放一次，所有产物明确标记为逻辑模板，不枚举、不检查实际
-运行中的分区。分区加 tenant 的 RLS/策略也如实呈现。普通域保持原有文档格式。
-直接 `appkit schema` 支持 `-mode auto|schema|logical-template` 作为配置一致性断言；
-已启用的分区域 `-check` 会严格检查，尚未启用仍保留清晰的 notice。
+直接 `appkit schema` 支持 `-mode auto|schema` 作为配置一致性断言；
+尚未启用的仓库 `-check` 仍保留清晰的 notice。
 
 schema 的输入与已有输出累计最多 8 MiB，计划写入载荷另有 8 MiB 限制。
 应在迁移可复现的 PostgreSQL 版本、扩展与模板库环境中规划；含随机/外部状态的

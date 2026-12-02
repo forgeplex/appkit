@@ -15,7 +15,7 @@ var _ func(*testing.T, []Binding[echoService], []Case[echoService]) = Conform[ec
 func TestConformWithDomainValidMetadata(t *testing.T) {
 	spy := &metaSpy{inner: localEcho{}}
 	srv := newEchoServer(t, spy)
-	meta := callctx.Meta{RequestID: "test-request", Partition: "eu", TenantID: "b7777777-1111-4111-8111-111111111111", Caller: "gateway"}
+	meta := callctx.Meta{RequestID: "test-request", TenantID: "b7777777-1111-4111-8111-111111111111", Caller: "gateway"}
 	cases := []Case[echoService]{{Name: "echo", Do: func(ctx context.Context, svc echoService) (any, error) {
 		if got := callctx.From(ctx); got != meta {
 			t.Errorf("all calls must carry domain-valid metadata: got=%+v want=%+v", got, meta)
@@ -26,20 +26,20 @@ func TestConformWithDomainValidMetadata(t *testing.T) {
 		{Name: "local", Service: wrappedEcho{inner: spy}, SeenMeta: spy.Last},
 		{Name: "remote", Service: remoteEcho{base: srv.URL, client: &http.Client{Transport: callctx.Transport{Caller: "gateway"}}}, SeenMeta: spy.Last},
 	}, cases, meta)
-	if got := spy.Last(); got.Partition != "eu" || got.TenantID != meta.TenantID {
+	if got := spy.Last(); got.TenantID != meta.TenantID {
 		t.Fatalf("custom metadata did not reach implementation: %+v", got)
 	}
 }
 
-func TestMetaDiffDetectsPartitionLossAndIgnoresHopCaller(t *testing.T) {
-	want := callctx.Meta{RequestID: "trace", Partition: "eu", TenantID: "tenant", Caller: "upstream"}
+func TestMetaDiffDetectsTenantLossAndIgnoresHopCaller(t *testing.T) {
+	want := callctx.Meta{RequestID: "trace", TenantID: "tenant", Caller: "upstream"}
 	got := want
 	got.Caller = "gateway"
 	if msg := metaDiff("remote", want, got); msg != "" {
 		t.Fatal(msg)
 	}
-	got.Partition = ""
+	got.TenantID = ""
 	if msg := metaDiff("remote", want, got); msg == "" {
-		t.Fatal("partition loss must fail the propagation check")
+		t.Fatal("tenant loss must fail the propagation check")
 	}
 }

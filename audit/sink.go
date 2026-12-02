@@ -53,16 +53,15 @@ func WithNow(now func() time.Time) BusSinkOption {
 }
 
 type busEventPayload struct {
-	At        time.Time `json:"at"`
-	Partition string    `json:"partition,omitempty"`
-	TenantID  string    `json:"tenant_id,omitempty"`
-	Actor     string    `json:"actor"`
-	Action    string    `json:"action"`
-	Entity    string    `json:"entity"`
-	EntityID  string    `json:"entity_id,omitempty"`
-	Before    any       `json:"before,omitempty"`
-	After     any       `json:"after,omitempty"`
-	Meta      any       `json:"meta,omitempty"`
+	At       time.Time `json:"at"`
+	TenantID string    `json:"tenant_id,omitempty"`
+	Actor    string    `json:"actor"`
+	Action   string    `json:"action"`
+	Entity   string    `json:"entity"`
+	EntityID string    `json:"entity_id,omitempty"`
+	Before   any       `json:"before,omitempty"`
+	After    any       `json:"after,omitempty"`
+	Meta     any       `json:"meta,omitempty"`
 }
 
 // BusSink publishes audit entries as asynchronous appkit.Event records via an
@@ -100,16 +99,15 @@ func (s *BusSink) Record(ctx context.Context, e Entry) error {
 	}
 	callMeta := callctx.From(ctx)
 	payload, err := json.Marshal(busEventPayload{
-		At:        s.now().UTC(),
-		Partition: callMeta.Partition,
-		TenantID:  callMeta.TenantID,
-		Actor:     e.Actor,
-		Action:    e.Action,
-		Entity:    e.Entity,
-		EntityID:  e.EntityID,
-		Before:    e.Before,
-		After:     e.After,
-		Meta:      e.Meta,
+		At:       s.now().UTC(),
+		TenantID: callMeta.TenantID,
+		Actor:    e.Actor,
+		Action:   e.Action,
+		Entity:   e.Entity,
+		EntityID: e.EntityID,
+		Before:   e.Before,
+		After:    e.After,
+		Meta:     e.Meta,
 	})
 	if err != nil {
 		return fmt.Errorf("audit: 序列化事件载荷: %w", err)

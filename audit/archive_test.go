@@ -43,7 +43,7 @@ func TestNoopAndBusSink(t *testing.T) {
 		t.Fatalf("missing fields err = %v, want InvalidArgument", err)
 	}
 
-	ctx := callctx.With(context.Background(), callctx.Meta{Partition: "br", TenantID: "t1", RequestID: "req-1"})
+	ctx := callctx.With(context.Background(), callctx.Meta{TenantID: "t1", RequestID: "req-1"})
 	if err := sink.Record(ctx, audit.Entry{
 		Actor:    "svc",
 		Action:   "risk.check",
@@ -60,7 +60,7 @@ func TestNoopAndBusSink(t *testing.T) {
 	if evt.Topic != "custom.audit.v1" || evt.ID == "" {
 		t.Fatalf("unexpected event: %+v", evt)
 	}
-	if meta := callctx.FromMap(evt.Meta); meta.Partition != "br" || meta.TenantID != "t1" || meta.RequestID != "req-1" {
+	if meta := callctx.FromMap(evt.Meta); meta.TenantID != "t1" || meta.RequestID != "req-1" {
 		t.Fatalf("unexpected callctx meta: %+v", meta)
 	}
 }
@@ -83,7 +83,7 @@ func TestFileArchiveSinkAndBatcherHandler(t *testing.T) {
 
 	pub := &capturePublisher{}
 	busSink := audit.NewBusSink(pub, audit.WithNow(func() time.Time { return fixed }))
-	callCtx := callctx.With(context.Background(), callctx.Meta{Partition: "demo", TenantID: "m1"})
+	callCtx := callctx.With(context.Background(), callctx.Meta{TenantID: "m1"})
 	for i := range 3 {
 		if err := busSink.Record(callCtx, audit.Entry{
 			Actor: "u1", Action: "act", Entity: "ent", EntityID: fmt.Sprintf("e-%d", i),
@@ -117,7 +117,7 @@ func TestFileArchiveSinkAndBatcherHandler(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Partition != "demo" || rec.TenantID != "m1" || rec.Actor != "u1" || rec.EntityID != "e-0" {
+	if rec.TenantID != "m1" || rec.Actor != "u1" || rec.EntityID != "e-0" {
 		t.Fatalf("unexpected decoded archive record: %+v", rec)
 	}
 }
@@ -144,17 +144,17 @@ func TestPGArchiveSinkIntegration(t *testing.T) {
 
 	records := []audit.ArchiveRecord{
 		{
-			ID: "r1", Topic: "audit.event.v1", Partition: "br", TenantID: "t1",
+			ID: "r1", Topic: "audit.event.v1", TenantID: "t1",
 			Actor: "u1", Action: "pay", Entity: "intent", EntityID: "i1",
 			Payload: []byte(`{"ok":true}`), OccurredAt: fixed, ArchivedAt: fixed,
 		},
 		{
-			ID: "r1", Topic: "audit.event.v1", Partition: "br", TenantID: "t1",
+			ID: "r1", Topic: "audit.event.v1", TenantID: "t1",
 			Actor: "u1", Action: "pay", Entity: "intent", EntityID: "i1",
 			Payload: []byte(`{"ok":true}`), OccurredAt: fixed, ArchivedAt: fixed,
 		},
 		{
-			ID: "r2", Topic: "audit.event.v1", Partition: "id", TenantID: "t2",
+			ID: "r2", Topic: "audit.event.v1", TenantID: "t2",
 			Actor: "u2", Action: "refund", Entity: "refund", EntityID: "rf1",
 			Payload: []byte(`{"ok":false}`), OccurredAt: fixed.Add(48 * time.Hour), ArchivedAt: fixed,
 		},

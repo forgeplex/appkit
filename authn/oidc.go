@@ -40,15 +40,12 @@ const (
 var errUnknownOIDCRealm = errors.New("令牌 iss 不是已配置的 Realm")
 
 // OIDCRealm 描述一个受信任的 SSO Realm（如 forgeplex/sso 的单个身份域）。
-// 每个 Realm 拥有独立的 Issuer、Audience 与 JWKS（或静态测试公钥），并可映射
-// 到组合根内的一个数据分区（Partition）。
+// 每个 Realm 拥有独立的 Issuer、Audience 与 JWKS（或静态测试公钥）。
 type OIDCRealm struct {
 	// Issuer 是该 Realm 签发令牌的精确 iss（例如 "https://demo.sso.example.com/"）。
 	Issuer string
 	// Audience 是目标 Resource Server（API）的精确 aud 标识。
 	Audience string
-	// Partition 是该 Realm 绑定的可信数据分区键；非空时验签后焊进 callctx.Meta.Partition。
-	Partition string
 	// JWKSURL 是该 Realm 的 JWKS 公钥集合地址。StaticKeys 为空且未指定时默认取
 	// strings.TrimRight(Issuer, "/") + "/.well-known/jwks.json"。
 	JWKSURL string
@@ -94,7 +91,6 @@ type jwkEntry struct {
 type realmVerifier struct {
 	issuer     string
 	audience   string
-	partition  string
 	jwksURL    string
 	requireOrg bool
 	staticKeys map[string]jwkEntry
@@ -152,15 +148,11 @@ func NewOIDCVerifier(o OIDCVerifierOptions) (*OIDCVerifier, error) {
 	for _, r := range o.Realms {
 		iss := strings.TrimSpace(r.Issuer)
 		aud := strings.TrimSpace(r.Audience)
-		part := strings.TrimSpace(r.Partition)
 		if iss == "" || iss != r.Issuer {
 			return nil, errors.New("authn: OIDC Realm issuer 不能为空或含首尾空白")
 		}
 		if aud == "" || aud != r.Audience {
 			return nil, fmt.Errorf("authn: OIDC Realm %q audience 不能为空或含首尾空白", iss)
-		}
-		if part != r.Partition {
-			return nil, fmt.Errorf("authn: OIDC Realm %q partition 不能含首尾空白", iss)
 		}
 		if _, exists := realms[iss]; exists {
 			return nil, fmt.Errorf("authn: OIDC Realm issuer %q 重复配置", iss)
@@ -169,7 +161,6 @@ func NewOIDCVerifier(o OIDCVerifierOptions) (*OIDCVerifier, error) {
 		rv := &realmVerifier{
 			issuer:     iss,
 			audience:   aud,
-			partition:  part,
 			requireOrg: r.RequireOrg,
 		}
 		if len(r.StaticKeys) > 0 {
@@ -234,18 +225,6 @@ func (v *OIDCVerifier) Realms() int {
 	return len(v.realms)
 }
 
-// PartitionForIssuer 返回已配置 issuer 绑定的可信分区键。
-func (v *OIDCVerifier) PartitionForIssuer(issuer string) (string, bool) {
-	if v == nil {
-		return "", false
-	}
-	rv, ok := v.realms[issuer]
-	if !ok {
-		return "", false
-	}
-	return rv.partition, true
-}
-
 // Middleware 验签 Bearer 访问令牌并注入 appkit.Actor 与 callctx.Meta：
 //   - /healthz、/readyz 探针直接放行；
 //   - 无 Authorization 头（或非 Bearer）匿名放行，由路由守卫决定是否 401；
@@ -271,33 +250,30 @@ func (v *OIDCVerifier) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		actor, partition, err := v.Verify(r.Context(), raw)
+		actor, err := v.Verify(r.Context(), raw)
 		if err != nil {
 			writeInvalid(w, err)
 			return
 		}
 		if scope, ok := r.Context().Value(serviceScopeKey{}).(ServiceDelegation); ok &&
-			(scope.TenantID != actor.TenantID || scope.Partition != partition) {
+			scope.TenantID != actor.TenantID {
 			writeInvalid(w, errors.New("user and service identity scopes conflict"))
 			return
 		}
 		meta := callctx.From(r.Context())
 		meta.TenantID = actor.TenantID
-		if partition != "" {
-			meta.Partition = partition
-		}
 		ctx := callctx.With(appkit.WithActor(r.Context(), actor), meta)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// Verify 独立校验一枚 SSO 访问令牌，返回重建后的 appkit.Actor 与可信分区键。
-func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, string, error) {
+// Verify 独立校验一枚 SSO 访问令牌，返回重建后的 appkit.Actor。
+func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, error) {
 	if err := v.Validate(); err != nil {
-		return appkit.Actor{}, "", err
+		return appkit.Actor{}, err
 	}
 	if strings.TrimSpace(raw) == "" {
-		return appkit.Actor{}, "", errors.New("empty bearer token")
+		return appkit.Actor{}, errors.New("empty bearer token")
 	}
 	var claims oidcAccessClaims
 	var matched *realmVerifier
@@ -345,25 +321,25 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, st
 		return entry.key, nil
 	}, parseOpts...)
 	if err != nil {
-		return appkit.Actor{}, "", err
+		return appkit.Actor{}, err
 	}
 	if matched == nil {
-		return appkit.Actor{}, "", errUnknownOIDCRealm
+		return appkit.Actor{}, errUnknownOIDCRealm
 	}
 	if !slices.Contains(claims.Audience, matched.audience) {
-		return appkit.Actor{}, "", fmt.Errorf("token audience does not include %q", matched.audience)
+		return appkit.Actor{}, fmt.Errorf("token audience does not include %q", matched.audience)
 	}
 	if claims.Subject == "" {
-		return appkit.Actor{}, "", errEmptySubject
+		return appkit.Actor{}, errEmptySubject
 	}
 	if claims.Purpose != "" && claims.Purpose != "access" {
-		return appkit.Actor{}, "", errors.New("wrong user access token purpose")
+		return appkit.Actor{}, errors.New("wrong user access token purpose")
 	}
 	if isMachineGrant(claims.GrantType) {
-		return appkit.Actor{}, "", errors.New("machine client_credentials token cannot authenticate a user")
+		return appkit.Actor{}, errors.New("machine client_credentials token cannot authenticate a user")
 	}
 	if matched.requireOrg && claims.OrgID == "" {
-		return appkit.Actor{}, "", errors.New("token missing required org_id claim")
+		return appkit.Actor{}, errors.New("token missing required org_id claim")
 	}
 
 	actor := appkit.Actor{
@@ -374,11 +350,11 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, st
 	now := v.now()
 	if claims.AuthTime != nil {
 		if *claims.AuthTime <= 0 {
-			return appkit.Actor{}, "", errors.New("token auth_time must be positive")
+			return appkit.Actor{}, errors.New("token auth_time must be positive")
 		}
 		authTime := time.Unix(*claims.AuthTime, 0)
 		if authTime.After(now.Add(v.skew)) {
-			return appkit.Actor{}, "", errors.New("token auth_time cannot be in the future")
+			return appkit.Actor{}, errors.New("token auth_time cannot be in the future")
 		}
 		if v.isStepUp(claims.AMR, claims.ACR) {
 			if authTime.After(now) {
@@ -387,7 +363,7 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, st
 			actor.StepUpAt = authTime
 		}
 	}
-	return actor, matched.partition, nil
+	return actor, nil
 }
 
 func isLoopbackJWKSHost(host string) bool {

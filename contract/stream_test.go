@@ -238,7 +238,7 @@ func TestLocalStreamRejectsConcurrentSendAndRecv(t *testing.T) {
 
 func TestLocalStreamContextFirewallPreservesWhitelist(t *testing.T) {
 	type privateKey struct{}
-	meta := callctx.Meta{RequestID: "local-stream", Partition: "region-a", TenantID: "tenant-a", Caller: "gateway"}
+	meta := callctx.Meta{RequestID: "local-stream", TenantID: "tenant-a", Caller: "gateway"}
 	deadline := time.Now().Add(time.Minute)
 	outer, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()

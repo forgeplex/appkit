@@ -56,10 +56,10 @@ schema: check-tool-version dev-db
 # 切换后才能继续生成/检查；schema-check 在连接数据库前验证 sqlc 快照配置。
 # 与上面的 schema 文档生成不同；安装工具不改变默认 sqlc 输入。
 schema-sqlc:
-	$(GO) run ./internal/postgres/schematool -domain {{.Name}}{{if .Partitioned}} -partitioned{{end}}
+	$(GO) run ./internal/postgres/schematool -domain {{.Name}}
 
 schema-check:
-	$(GO) run ./internal/postgres/schematool -domain {{.Name}}{{if .Partitioned}} -partitioned{{end}} -check
+	$(GO) run ./internal/postgres/schematool -domain {{.Name}} -check
 
 # lint：golangci-lint（depguard 等）+ go-arch-lint（组件依赖矩阵）。
 # 配置由 appkit sync 物化，勿手改；版本与 CI 钉在同一个，本地绿 = CI 绿。

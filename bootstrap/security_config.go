@@ -21,12 +21,11 @@ import (
 // Only public keys are accepted. Private credentials belong to the caller, not
 // the receiving service's verifier configuration.
 type serviceVerifierConfig struct {
-	Audience             string                           `koanf:"audience"`
-	MaxTTL               time.Duration                    `koanf:"max_ttl"`
-	ClockSkew            time.Duration                    `koanf:"clock_skew"`
-	Issuers              []serviceIssuerConfig            `koanf:"issuers"`
-	Delegations          []serviceDelegationRule          `koanf:"delegations"`
-	PartitionDelegations []servicePartitionDelegationRule `koanf:"partition_delegations"`
+	Audience    string                  `koanf:"audience"`
+	MaxTTL      time.Duration           `koanf:"max_ttl"`
+	ClockSkew   time.Duration           `koanf:"clock_skew"`
+	Issuers     []serviceIssuerConfig   `koanf:"issuers"`
+	Delegations []serviceDelegationRule `koanf:"delegations"`
 }
 
 type serviceIssuerConfig struct {
@@ -45,19 +44,6 @@ type serviceDelegationRule struct {
 	Subject    string `koanf:"subject"`
 	TenantID   string `koanf:"tenant_id"`
 	MerchantID string `koanf:"merchant_id"`
-	Partition  string `koanf:"partition"`
-}
-
-type servicePartitionDelegationRule struct {
-	Issuer     string   `koanf:"issuer"`
-	Subject    string   `koanf:"subject"`
-	Partitions []string `koanf:"partitions"`
-}
-
-type partitionDelegationKey struct {
-	Issuer    string
-	Subject   string
-	Partition string
 }
 
 func validDelegationScopeIdent(id string) error {
@@ -94,7 +80,7 @@ func (c serviceVerifierConfig) verifierWithPolicy(overridePolicy authn.ServiceDe
 		issuers[issuer.Issuer] = authn.ServiceIssuer{Keys: keys, Subjects: issuer.Subjects}
 	}
 	if overridePolicy != nil {
-		if len(c.Delegations) > 0 || len(c.PartitionDelegations) > 0 {
+		if len(c.Delegations) > 0 {
 			return nil, errors.New("declarative delegations cannot be combined with SecurityOptions.ServiceDelegationAuthorizer")
 		}
 		return authn.NewServiceVerifier(authn.ServiceVerifierOptions{
@@ -107,41 +93,18 @@ func (c serviceVerifierConfig) verifierWithPolicy(overridePolicy authn.ServiceDe
 		if !ok || !slices.Contains(issuer.Subjects, rule.Subject) {
 			return nil, errors.New("delegation rule must name a configured issuer and subject")
 		}
-		for _, id := range []string{rule.TenantID, rule.MerchantID, rule.Partition} {
+		for _, id := range []string{rule.TenantID, rule.MerchantID} {
 			if err := validDelegationScopeIdent(id); err != nil {
 				return nil, err
 			}
 		}
-		if rule.TenantID == "" && rule.MerchantID == "" && rule.Partition == "" {
+		if rule.TenantID == "" && rule.MerchantID == "" {
 			return nil, errors.New("empty delegation rule is unnecessary; subjects already allow unscoped identity")
 		}
 		if _, exists := allowed[rule]; exists {
 			return nil, errors.New("duplicate delegation rule")
 		}
 		allowed[rule] = struct{}{}
-	}
-	allowedPartitions := make(map[partitionDelegationKey]struct{})
-	for _, rule := range c.PartitionDelegations {
-		issuer, ok := issuers[rule.Issuer]
-		if !ok || !slices.Contains(issuer.Subjects, rule.Subject) {
-			return nil, errors.New("partition delegation rule must name a configured issuer and subject")
-		}
-		if len(rule.Partitions) == 0 {
-			return nil, errors.New("partition delegation rule requires at least one partition")
-		}
-		for _, part := range rule.Partitions {
-			if part == "" {
-				return nil, errors.New("partition delegation rule partition must not be empty")
-			}
-			if err := validDelegationScopeIdent(part); err != nil {
-				return nil, err
-			}
-			k := partitionDelegationKey{Issuer: rule.Issuer, Subject: rule.Subject, Partition: part}
-			if _, exists := allowedPartitions[k]; exists {
-				return nil, errors.New("duplicate partition delegation rule")
-			}
-			allowedPartitions[k] = struct{}{}
-		}
 	}
 	policy := func(ctx context.Context, p appkit.ServicePrincipal, scope authn.ServiceDelegation) error {
 		if err := ctx.Err(); err != nil {
@@ -150,13 +113,8 @@ func (c serviceVerifierConfig) verifierWithPolicy(overridePolicy authn.ServiceDe
 		if scope == (authn.ServiceDelegation{}) {
 			return nil
 		}
-		if _, ok := allowed[serviceDelegationRule{Issuer: p.Issuer, Subject: p.Subject, TenantID: scope.TenantID, MerchantID: scope.MerchantID, Partition: scope.Partition}]; ok {
+		if _, ok := allowed[serviceDelegationRule{Issuer: p.Issuer, Subject: p.Subject, TenantID: scope.TenantID, MerchantID: scope.MerchantID}]; ok {
 			return nil
-		}
-		if scope.MerchantID == "" && scope.Partition != "" {
-			if _, ok := allowedPartitions[partitionDelegationKey{Issuer: p.Issuer, Subject: p.Subject, Partition: scope.Partition}]; ok {
-				return nil
-			}
 		}
 		return errors.New("service delegation is not in the recipient allowlist")
 	}
@@ -184,7 +142,6 @@ type oidcVerifierConfig struct {
 type oidcRealmConfig struct {
 	Issuer     string `koanf:"issuer"`
 	Audience   string `koanf:"audience"`
-	Partition  string `koanf:"partition"`
 	JWKSURL    string `koanf:"jwks_url"`
 	RequireOrg bool   `koanf:"require_org"`
 }
@@ -208,7 +165,6 @@ func (c oidcVerifierConfig) verifier(env string) (*authn.OIDCVerifier, error) {
 		realms = append(realms, authn.OIDCRealm{
 			Issuer:     r.Issuer,
 			Audience:   r.Audience,
-			Partition:  r.Partition,
 			JWKSURL:    r.JWKSURL,
 			RequireOrg: r.RequireOrg,
 		})

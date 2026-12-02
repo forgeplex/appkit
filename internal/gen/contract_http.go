@@ -48,7 +48,7 @@ func renderClient(doc *contractDoc) []byte {
 	b.WriteString(`// NewSecureClient 返回显式认证的 HTTPS 契约 client。Audience 与服务凭证
 // provider 必填；每次尝试取新凭证，拒绝过期凭证、不安全 transport 和重定向。
 // caller 由服务 JWT 的 subject 决定，不接受调用方伪造的 caller 或用户凭证。
-// Partition/TenantID 经 contract ctx 防火墙传给 provider，由其明确授权委托。
+// TenantID 经 contract ctx 防火墙传给 provider，由其明确授权委托。
 func NewSecureClient(base string, opts contract.SecureClientOptions) (*Client, error) {
 	hc, err := contract.NewSecureHTTPClient(base, opts)
 	if err != nil {
@@ -216,7 +216,7 @@ func renderServer(doc *contractDoc) []byte {
 	b.WriteString("// JSON decode，错误经 apperr.WriteProblem，成功 200 JSON。与 client.gen.go\n")
 	b.WriteString("// 由同一份 contract.yaml 生成，编解码约定只有一份。装配形态：\n//\n")
 	fmt.Fprintf(&b, "//\treg.MountInternalService(\"/\", %s.NewHTTPHandler(%s.WrapService(impl, 0)))\n", doc.Package, doc.Package)
-	b.WriteString("//\n// 生产必须配置严格 App 服务认证链并分类挂载；本 handler 只做编解码，\n// 不验凭证。裸 handler 的 unsigned tenant/partition/caller 头不构成授权。\n")
+	b.WriteString("//\n// 生产必须配置严格 App 服务认证链并分类挂载；本 handler 只做编解码，\n// 不验凭证。裸 handler 的 unsigned tenant/caller 头不构成授权。\n")
 	b.WriteString("func NewHTTPHandler(svc Service) http.Handler {\n\tmux := http.NewServeMux()\n")
 	for _, m := range doc.Methods {
 		fmt.Fprintf(&b, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", "POST "+m.Path)

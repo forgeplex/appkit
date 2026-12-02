@@ -1,9 +1,9 @@
 // Package authheader 禁止业务代码直接从 HTTP 请求头读取受框架保护的身份与凭证头。
 //
 // 在 appkit 信任模型中，验签与身份重建只在 authn/严格安全边界完成：
-// 用户身份应从 appkit.ActorFrom(ctx) 获取，租户与分区应从 callctx.From(ctx) 获取。
+// 用户身份应从 appkit.ActorFrom(ctx) 获取，租户应从 callctx.From(ctx) 获取。
 // 业务或 transport 代码直接读 Authorization / X-Step-Up / X-Tenant-Id /
-// X-Partition / X-Caller 等头会绕过验签或引入 unsigned 头伪造面（DESIGN §7）。
+// X-Caller 等头会绕过验签或引入 unsigned 头伪造面（DESIGN §7）。
 //
 // 默认只查非生成生产代码（_test.go 与生成文件不查），-tests=true 连测试一起查。
 // 确需读取的场景（如网关/鉴权提供方本身）可用 //appkit:ignore authheader -- <理由> 豁免。
@@ -25,7 +25,7 @@ import (
 // Analyzer 是 authheader 检查器。
 var Analyzer = &analysis.Analyzer{
 	Name: "authheader",
-	Doc:  "禁止直接从 http.Header 读取受保护的身份/凭证头（Authorization / X-Step-Up / X-Tenant-Id / X-Partition / X-Caller 等）；请改用 appkit.ActorFrom(ctx) 或 callctx.From(ctx)",
+	Doc:  "禁止直接从 http.Header 读取受保护的身份/凭证头（Authorization / X-Step-Up / X-Tenant-Id / X-Caller 等）；请改用 appkit.ActorFrom(ctx) 或 callctx.From(ctx)",
 	Run:  run,
 }
 
@@ -44,7 +44,6 @@ var protectedHeaders = map[string]bool{
 	"authorization": true,
 	"x-step-up":     true,
 	"x-tenant-id":   true,
-	"x-partition":   true,
 	"x-caller":      true,
 	"x-actor-id":    true,
 	"x-actor-type":  true,

@@ -26,7 +26,7 @@ type Client struct {
 // NewSecureClient 返回显式认证的 HTTPS 契约 client。Audience 与服务凭证
 // provider 必填；每次尝试取新凭证，拒绝过期凭证、不安全 transport 和重定向。
 // caller 由服务 JWT 的 subject 决定，不接受调用方伪造的 caller 或用户凭证。
-// Partition/TenantID 经 contract ctx 防火墙传给 provider，由其明确授权委托。
+// TenantID 经 contract ctx 防火墙传给 provider，由其明确授权委托。
 func NewSecureClient(base string, opts contract.SecureClientOptions) (*Client, error) {
 	hc, err := contract.NewSecureHTTPClient(base, opts)
 	if err != nil {

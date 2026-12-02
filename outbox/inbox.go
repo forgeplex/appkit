@@ -16,12 +16,9 @@ import (
 // pgtx DBTX，实际查询会落到 transactor 建立的当前 pgx.Tx。
 //
 // 事务由 pgtx.Do 建立而不是手工把 raw pgx.Tx 塞入 ctx：因此仍然保留 pgtx
-// v0.9.3 的私有 marker、事务句柄身份和 tenant/route/read-all 作用域校验。
+// v0.9.3 的私有 marker、事务句柄身份和 tenant/read-all 作用域校验。
 // next 收到的 ctx 携带该事务，业务层再次调用任意同作用域 Transactor.Do 会
 // 开 savepoint；next 失败或 panic 时 Inbox 占位与业务写一并回滚。
-// plain/tenant Transactor 要求 schema 非空并使用限定表名；routed/routed+tenant
-// Transactor 要求 schema 为空并使用无前缀 inbox，让 Do 设置的事务级 search_path
-// 决定当前分区。路由形态若传固定 schema 会 panic，避免去重表与业务表落在不同分区。
 func InboxWithTransactor(pool *pgxpool.Pool, transactor *pgtx.Transactor, schema, consumer string, next appkit.EventHandler) appkit.EventHandler {
 	if consumer == "" {
 		panic("outbox: Inbox 的 consumer 不能为空（去重按 (consumer, event_id)）")
@@ -29,18 +26,10 @@ func InboxWithTransactor(pool *pgxpool.Pool, transactor *pgtx.Transactor, schema
 	if transactor == nil {
 		panic("outbox: InboxWithTransactor 的 transactor 不能为空")
 	}
-	var insertSQL string
-	if transactor.IsRouted() {
-		if schema != "" {
-			panic("outbox: routed InboxWithTransactor 的 schema 必须为空（由 search_path 路由）")
-		}
-		insertSQL = `INSERT INTO inbox (consumer, event_id, topic) VALUES ($1, $2, $3) ON CONFLICT (consumer, event_id) DO NOTHING`
-	} else {
-		mustSchema(schema)
-		insertSQL = fmt.Sprintf(
-			`INSERT INTO %s.inbox (consumer, event_id, topic) VALUES ($1, $2, $3) ON CONFLICT (consumer, event_id) DO NOTHING`,
-			ident(schema))
-	}
+	mustSchema(schema)
+	insertSQL := fmt.Sprintf(
+		`INSERT INTO %s.inbox (consumer, event_id, topic) VALUES ($1, $2, $3) ON CONFLICT (consumer, event_id) DO NOTHING`,
+		ident(schema))
 
 	return func(ctx context.Context, evt appkit.Event) error {
 		if evt.ID == "" {

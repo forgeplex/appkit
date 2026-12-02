@@ -254,7 +254,7 @@ func Verify[Send, Receive any](
 		}
 
 		type privateKey struct{}
-		meta := callctx.Meta{RequestID: "streamtest", Partition: "region-a", TenantID: "test-tenant", Caller: "conformance-client"}
+		meta := callctx.Meta{RequestID: "streamtest", TenantID: "test-tenant", Caller: "conformance-client"}
 		deadline := time.Now().Add(time.Second)
 		outer, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()

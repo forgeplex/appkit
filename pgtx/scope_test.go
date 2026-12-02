@@ -109,20 +109,6 @@ func TestApplyScopeSingleRoundTrip(t *testing.T) {
 			wantCalls: 0,
 		},
 		{
-			name:      "routed only",
-			scope:     transactionScope{routed: true, schema: "p_br"},
-			wantCalls: 1,
-			wantSQL:   "SELECT set_config('search_path', $1, true)",
-			wantArgs:  []any{"p_br"},
-		},
-		{
-			name:      "routed non-tenant ignores readAll",
-			scope:     transactionScope{routed: true, schema: "p_br", tenant: false, readAll: true},
-			wantCalls: 1,
-			wantSQL:   "SELECT set_config('search_path', $1, true)",
-			wantArgs:  []any{"p_br"},
-		},
-		{
 			name:      "tenant only",
 			scope:     transactionScope{tenant: true, tenantID: "t1"},
 			wantCalls: 1,
@@ -136,32 +122,11 @@ func TestApplyScopeSingleRoundTrip(t *testing.T) {
 			wantSQL:   "SELECT set_config('app.tenant_scope', 'all', true)",
 		},
 		{
-			name:      "routed + tenant",
-			scope:     transactionScope{routed: true, schema: "p_br", tenant: true, tenantID: "t1"},
-			wantCalls: 1,
-			wantSQL:   "SELECT set_config('search_path', $1, true), set_config('app.tenant_id', $2, true)",
-			wantArgs:  []any{"p_br", "t1"},
-		},
-		{
-			name:      "routed + readAll",
-			scope:     transactionScope{routed: true, schema: "p_br", tenant: true, readAll: true},
-			wantCalls: 1,
-			wantSQL:   "SELECT set_config('search_path', $1, true), set_config('app.tenant_scope', 'all', true)",
-			wantArgs:  []any{"p_br"},
-		},
-		{
 			name:      "tenant + readAll",
 			scope:     transactionScope{tenant: true, tenantID: "t1", readAll: true},
 			wantCalls: 1,
 			wantSQL:   "SELECT set_config('app.tenant_id', $1, true), set_config('app.tenant_scope', 'all', true)",
 			wantArgs:  []any{"t1"},
-		},
-		{
-			name:      "routed + tenant + readAll",
-			scope:     transactionScope{routed: true, schema: "p_br", tenant: true, tenantID: "t1", readAll: true},
-			wantCalls: 1,
-			wantSQL:   "SELECT set_config('search_path', $1, true), set_config('app.tenant_id', $2, true), set_config('app.tenant_scope', 'all', true)",
-			wantArgs:  []any{"p_br", "t1"},
 		},
 	}
 
@@ -189,7 +154,7 @@ func TestApplyScopeSingleRoundTrip(t *testing.T) {
 	t.Run("propagates exec error", func(t *testing.T) {
 		boom := errors.New("db err")
 		rec := &recordingTx{err: boom}
-		err := applyScope(context.Background(), rec, transactionScope{routed: true, schema: "p_br", tenant: true, tenantID: "t1"})
+		err := applyScope(context.Background(), rec, transactionScope{tenant: true, tenantID: "t1"})
 		if !errors.Is(err, boom) {
 			t.Fatalf("err = %v, want wrapping %v", err, boom)
 		}

@@ -100,7 +100,7 @@ func schemaPlan(ctx context.Context, root, dsn string, introspect func(context.C
 			}
 		}
 		model, err := introspect(ctx, schemadoc.Options{
-			Dir: root, DSN: dsn, Schema: cfg.Domain, Partitioned: cfg.Partitioned,
+			Dir: root, DSN: dsn, Schema: cfg.Domain,
 			Migrations: newCapturedFS(migrationFiles, migrationDirs...),
 		})
 		if err != nil {

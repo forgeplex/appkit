@@ -201,7 +201,7 @@ func Run(ctx context.Context, o Options, r RunOptions) error {
 type SecurityOptions struct {
 	ServiceVerifier *authn.ServiceVerifier
 	// ServiceDelegationAuthorizer 可选：为声明式 security.service 注入动态委托授权回调
-	// （如按运行期分区/租户目录授权），与静态 delegations / partition_delegations 互斥。
+	// （如按运行期租户目录授权），与静态 delegations 互斥。
 	ServiceDelegationAuthorizer authn.ServiceDelegationAuthorizer
 	// UserVerifier 用于校验来自 forgeplex/sso 等多 Realm OIDC 提供方的用户访问令牌，
 	// 与声明式 security.oidc 互斥。

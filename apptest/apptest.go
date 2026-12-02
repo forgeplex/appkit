@@ -106,10 +106,10 @@ func Conform[S any](t *testing.T, bindings []Binding[S], cases []Case[S]) {
 }
 
 // ConformWithMeta runs the same boundary checks with explicit, domain-valid
-// metadata on every call. Use it for authenticated bindings whose tenant or
-// partition identifiers must match signed claims and request DTOs. RequestID
-// must be nonempty so loss of metadata cannot pass unnoticed. TenantID and
-// Partition may be empty for domains without those dimensions.
+// metadata on every call. Use it for authenticated bindings whose tenant
+// identifier must match signed claims and request DTOs. RequestID
+// must be nonempty so loss of metadata cannot pass unnoticed. TenantID may be
+// empty for domains without that dimension.
 //
 // The metadata is not proof of authorization: the remote credential provider
 // and recipient must authorize it independently. Caller may change per hop and
@@ -359,20 +359,20 @@ func checkMetaPropagationWith[S any](t *testing.T, bindings []Binding[S], c Case
 
 // metaDiff 比对服务端实际看到的白名单与注入的期望，不符时返回给人看的原因。
 //
-// 比 RequestID、Partition 与 TenantID：跨形态必须一模一样。**不比 Caller**
+// 比 RequestID 与 TenantID：跨形态必须一模一样。**不比 Caller**
 // ——它的语义是「谁调的我」，出站 client 本就应该改写成自己的服务名（见
 // callctx.Transport 的 Caller 字段），跨形态不一致恰恰是对的。拿它当断言会把正确
 // 接好的 client 判红，而一条会误报的规则很快就没人看了。
 func metaDiff(binding string, want, got callctx.Meta) string {
-	if got.RequestID == want.RequestID && got.Partition == want.Partition && got.TenantID == want.TenantID {
+	if got.RequestID == want.RequestID && got.TenantID == want.TenantID {
 		return ""
 	}
 	return fmt.Sprintf(
-		"[%s] 服务端看到的白名单 = {request_id:%q partition:%q tenant_id:%q}, want {%q %q %q}——"+
+		"[%s] 服务端看到的白名单 = {request_id:%q tenant_id:%q}, want {%q %q}——"+
 			"元数据没穿过这层绑定，出站传播与服务凭证是否正确授权了范围？"+
 			"（这种失效很安静：进程内绑定拿得到租户、远程拿不到，业务照跑，"+
 			"直到真拆分部署那天下游按租户选错了数据边界）",
-		binding, got.RequestID, got.Partition, got.TenantID, want.RequestID, want.Partition, want.TenantID)
+		binding, got.RequestID, got.TenantID, want.RequestID, want.TenantID)
 }
 
 // checkIdempotent 连调两次比对结果。只对显式声明幂等的用例做。

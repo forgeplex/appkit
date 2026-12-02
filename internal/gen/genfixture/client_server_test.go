@@ -24,8 +24,7 @@ func secureClientFor(t *testing.T, srv *httptest.Server, signer *authn.ServiceSi
 	if signer != nil {
 		creds = contract.ServiceCredentialProviderFunc(func(ctx context.Context, scope contract.ServiceScope) (contract.ServiceCredential, error) {
 			raw, err := signer.Sign(ctx, scope.Audience, authn.ServiceDelegation{
-				TenantID:  scope.TenantID,
-				Partition: scope.Partition,
+				TenantID: scope.TenantID,
 			})
 			if err != nil {
 				return contract.ServiceCredential{}, err

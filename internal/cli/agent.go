@@ -125,7 +125,7 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 	dir := flags.String("dir", ".", "工作区根目录")
 	timeout := flags.Duration("timeout", 30*time.Second, "等待工作区锁及执行的超时")
 	var input, target, planPath, expectedDigest, iface, system, module, dsn, workflowRef string
-	var tenant, partitioned, allowTempDB bool
+	var tenant, allowTempDB bool
 	if command == "plan" && (operation == "sync" || operation == "new") {
 		flags.StringVar(&workflowRef, "workflow-ref", "", "AppKit workflow 的完整 40 位 commit SHA（显式提供可离线规划）")
 	}
@@ -145,7 +145,6 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 		if operation == "new" {
 			flags.StringVar(&module, "module", "", "生成仓库 module path")
 			flags.BoolVar(&tenant, "tenant", false, "行级租户隔离（domain）")
-			flags.BoolVar(&partitioned, "partitioned", false, "schema 分区隔离（domain）")
 		}
 	}
 	if command == "apply" {
@@ -208,7 +207,7 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 			}
 			plan, err = agentplan.Wrap(ctx, *dir, input, target, iface, system)
 		case "new":
-			plan, err = agentplan.New(ctx, *dir, target, kind, scaffold.Options{Name: name, Module: module, AppkitVersion: Version(), WorkflowRef: workflowRef, Tenant: tenant, Partitioned: partitioned})
+			plan, err = agentplan.New(ctx, *dir, target, kind, scaffold.Options{Name: name, Module: module, AppkitVersion: Version(), WorkflowRef: workflowRef, Tenant: tenant})
 		}
 		if err != nil {
 			return err

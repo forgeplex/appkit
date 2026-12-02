@@ -98,7 +98,7 @@ type cachedServiceCredential struct {
 
 // CachingServiceCredentialProvider implements contract.ServiceCredentialProvider
 // by signing service JWTs via ServiceSigner and caching them per
-// (audience, partition, tenantID) tuple until before expiry.
+// (audience, tenantID) tuple until before expiry.
 type CachingServiceCredentialProvider struct {
 	signer       *ServiceSigner
 	cacheTTL     time.Duration
@@ -147,7 +147,7 @@ func (p *CachingServiceCredentialProvider) ServiceCredential(ctx context.Context
 	if p == nil || p.signer == nil {
 		return contract.ServiceCredential{}, errors.New("authn: nil CachingServiceCredentialProvider")
 	}
-	key := scope.Audience + "\x00" + scope.Partition + "\x00" + scope.TenantID
+	key := scope.Audience + "\x00" + scope.TenantID
 	now := p.now()
 
 	p.mu.RLock()
@@ -168,8 +168,7 @@ func (p *CachingServiceCredentialProvider) ServiceCredential(ctx context.Context
 	}
 
 	tok, exp, err := p.signer.SignWithExpiry(ctx, scope.Audience, ServiceDelegation{
-		Partition: scope.Partition,
-		TenantID:  scope.TenantID,
+		TenantID: scope.TenantID,
 	})
 	if err != nil {
 		return contract.ServiceCredential{}, err

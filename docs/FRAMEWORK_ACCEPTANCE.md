@@ -12,12 +12,12 @@
 | 边界语义 | 事务内禁调用、ctx 白名单/防火墙、协作式超时、错误规范化；race 标记传入子进程 |
 | 兼容升级 | 共享实现 v0.1.0→v0.1.1，以及可选字段/DTO 扩展后，两个消费项目 Go 源码保持不变并再次通过 |
 | 不兼容变更 | 删除 DTO、改变方法签名被模型检查器拒绝，两个消费构建图也出现指定的真实编译错误；修改 path/字段类型有独立拒绝断言 |
-| 数据库隔离 | PostgreSQL 真库测试覆盖 tenant RLS、显式只读跨租户、schema 分区、分区＋tenant、无租户普通域 |
+| 数据库隔离 | PostgreSQL 真库测试覆盖 tenant RLS、显式只读跨租户、无租户普通域 |
 | 数据库可靠性 | 真库测试覆盖 commit/rollback/savepoint/panic、迁移重放/并发/校验和、outbox/idem/audit/job 与 schema 文档 |
 | Agent 文件工作流 | sync、contract、events、errors、wrap、新 domain/system 的只读计划、规范序列化、apply、replay、冲突与路径拒绝 |
-| Schema 计划与文档 | 显式授权的 scratch-DB 规划、捕获迁移 fs.FS、输入/输出目录 guard、过时生成文件删除与手写文件拒绝、无 DB apply/replay；分区逻辑模板与 tenant RLS 真库验证 |
+| Schema 计划与文档 | 显式授权的 scratch-DB 规划、捕获迁移 fs.FS、输入/输出目录 guard、过时生成文件删除与手写文件拒绝、无 DB apply/replay；tenant RLS 真库验证 |
 | 现有业务项目兼容性 | `scripts/test-downstream-local.sh` 复制四个现有项目当前 Go/SQL 源码后替换框架依赖，编译并在独立 DB 执行 race 测试；既有失败单列，不计作通过 |
-| 脚手架 | 普通、tenant、partitioned、两者组合、system 五种产物实际编译；内存渲染与直接生成逐文件相同 |
+| 脚手架 | 普通、tenant、system 三种产物实际编译；内存渲染与直接生成逐文件相同 |
 | 框架兼容性 | 根 module 的 apidiff 对最新发布 tag 不得有 incompatible；运行默认行为变化单列升级要求，不能由签名兼容推断启动兼容 |
 | 工程门禁 | fmt、vet、build、全量测试、独立 lint module、真实规则检查器 E2E，不能把 skip 当通过 |
 
@@ -79,7 +79,7 @@ APPKIT_POSTGRES_BIN=/path/to/postgresql/bin \
 依赖；每个项目独立临时 DB。测试代码本身不是沙箱，项目新增外部调用测试后应先
 审查再执行。失败返回非零并保留副本与日志，不能通过忽略失败冒充兼容。
 
-## 2026-09-05 首轮实测记录（远端安全合并前）
+## 2026-09-05 首轮实测记录（历史快照；SaaS partition 已在后续版本移除）
 
 - PostgreSQL 18.6 的隔离实例上实际运行全仓 `make test-db`（含 race），通过。
 - schema 的 planner/CLI/introspection 单独执行 race 真库回归通过；覆盖 schema 及
@@ -164,7 +164,7 @@ RBAC 的 `internal/postgres` 包 18 项全部通过。
 迁移要求见 [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md)。本次没有替业务项目
 完成这些应用升级，更未上线或做生产数据迁移。
 
-## v0.9.1 服务身份与业务接入收尾（2026-09-05）
+## v0.9.1 服务身份与业务接入收尾（2026-09-05；历史快照）
 
 本轮范围经确认是**框架与业务接入代码、隔离验收、框架版本发布**，不部署，
 不连接或迁移现有业务数据库。上面的 v0.9.0 记录保留原时点结论，不代表本轮仍

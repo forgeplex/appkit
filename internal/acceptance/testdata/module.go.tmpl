@@ -41,7 +41,7 @@ func (s *Service) Echo(ctx context.Context, req sample.EchoRequest) (sample.Echo
 	_, deadline := ctx.Deadline()
 	return sample.EchoReply{
 		Message: s.Instance + ":" + req.Payload, Revision: Revision,
-		RequestID: meta.RequestID, Partition: meta.Partition, TenantID: meta.TenantID, Caller: meta.Caller,
+		RequestID: meta.RequestID, TenantID: meta.TenantID, Caller: meta.Caller,
 		Forbidden: ctx.Value(SecretKey{}) != nil || tx.ReadsAllTenants(ctx) || tx.HasTx(ctx),
 		HasDeadline: deadline,
 	}, nil

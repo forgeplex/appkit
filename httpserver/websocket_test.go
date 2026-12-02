@@ -995,7 +995,7 @@ func openSecureWebSocketStream(
 	trustedServiceContext := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope := <-scopes // The fixture models the verifier rebuilding trusted identity from the signed service credential.
 		meta := callctx.From(r.Context())
-		meta.Partition, meta.TenantID, meta.Caller = scope.Partition, scope.TenantID, "conformance-client"
+		meta.TenantID, meta.Caller = scope.TenantID, "conformance-client"
 		wsHandler.ServeHTTP(w, r.WithContext(callctx.With(r.Context(), meta)))
 	})
 	serverHandler := httpserver.RequestID()(httpserver.OTel()(trustedServiceContext))
@@ -1011,8 +1011,8 @@ func openSecureWebSocketStream(
 		Audience: "websocket-conformance",
 		Credentials: contract.ServiceCredentialProviderFunc(func(ctx context.Context, scope contract.ServiceScope) (contract.ServiceCredential, error) {
 			meta := callctx.From(ctx)
-			if scope.Partition != meta.Partition || scope.TenantID != meta.TenantID {
-				t.Errorf("credential scope = %+v, want partition/tenant from callctx %+v", scope, meta)
+			if scope.TenantID != meta.TenantID {
+				t.Errorf("credential scope = %+v, want tenant from callctx %+v", scope, meta)
 			}
 			scopes <- scope
 			return contract.ServiceCredential{Token: "conformance-token", ExpiresAt: time.Now().Add(time.Hour)}, nil

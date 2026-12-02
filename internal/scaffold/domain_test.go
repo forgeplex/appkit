@@ -272,98 +272,6 @@ func TestDomainCompiles(t *testing.T) {
 	buildGenerated(t, dir)
 }
 
-// TestDomainPartitionedScaffold 断言 -partitioned 形态：无前缀迁移、路由装配
-// （NewRouted + Schemas 注入 + 每分区 relay），且单形态的痕迹（CREATE SCHEMA、
-// const Schema、带前缀规则）不出现。
-func TestDomainPartitionedScaffold(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "rbac")
-	if err := Domain(Options{Name: "rbac", Dir: dir, AppkitVersion: "(devel)", Partitioned: true}, nil); err != nil {
-		t.Fatalf("Domain: %v", err)
-	}
-
-	assertRendered(t, dir)
-	assertGoParses(t, dir)
-	assertGofmt(t, dir)
-
-	t.Run("基础迁移无前缀", func(t *testing.T) {
-		sql := readFile(t, dir, "db/migrations/0001_appkit_base.sql")
-		mustContain(t, "0001_appkit_base.sql", sql,
-			`CREATE TABLE IF NOT EXISTS outbox`,
-			`CREATE TABLE IF NOT EXISTS inbox`,
-			`CREATE TABLE IF NOT EXISTS idempotency_keys`,
-			`CREATE TABLE IF NOT EXISTS audit_log`,
-			`COMMENT ON TABLE outbox IS '`,
-		)
-		// 分区域域不能写死 schema：CREATE SCHEMA 与任何 "rbac". 前缀都不许出现
-		// （schema 名是组合根注入的分区映射的知识，迁移文件里无从得知）。
-		if strings.Contains(sql, "CREATE SCHEMA") || strings.Contains(sql, `"rbac".`) {
-			t.Errorf("分区域域的基础迁移不得出现定死的 schema：\n%s", sql)
-		}
-	})
-
-	t.Run("路由装配", func(t *testing.T) {
-		mod := readFile(t, dir, "internal/module/module.go")
-		mustContain(t, "module.go", mod,
-			"Schemas map[string]string",
-			"pgtx.NewRouted(",
-			// 分区键走自己的字段，不再借用租户字段。
-			"callctx.From(ctx).Partition",
-			"routePartition(",
-			`apperr.InvalidArgument(`,
-			"outbox.Publish(ctx, pgtx.From(ctx, p.pool), schema, evt)",
-			`reg.Worker("outbox-relay/"+partition`,
-			"InboxWithTransactor(m.opts.Pool, txr, \"\",",
-			// 权限码是应用级目录，分区形态同样声明。
-			"reg.Permissions(rbac.PermissionCatalog()...)", "reg.MountPublic(", "reg.MountPermission(",
-		)
-		if strings.Contains(mod, "reg.Mount(") {
-			t.Fatal("分区域域不得生成未分类的 reg.Mount")
-		}
-		// 单形态的痕迹不得出现；分区键也不许再从租户字段取。
-		for _, gone := range []string{`Schema = "rbac"`, "pgtx.New(m.opts.Pool)", "outbox.NewPublisher(",
-			"callctx.From(ctx).TenantID", "pgtx.NewRoutedTenant("} {
-			if strings.Contains(mod, gone) {
-				t.Errorf("分区域域的 module.go 不应出现 %q", gone)
-			}
-		}
-	})
-
-	t.Run("main 注入演示分区映射", func(t *testing.T) {
-		mustContain(t, "main.go", readFile(t, dir, "cmd/rbacd/main.go"),
-			`Schemas: map[string]string{"tenant": "rbac_tenant"}`)
-	})
-
-	t.Run("SQL 前缀规则翻转", func(t *testing.T) {
-		mustContain(t, ".appkit.yml", readFile(t, dir, ".appkit.yml"), "partitioned: true")
-		mustContain(t, "example.sql", readFile(t, dir, "db/queries/example.sql"), "不带 schema 前缀")
-		mustContain(t, "sqlc.yaml", readFile(t, dir, "sqlc.yaml"), "无前缀")
-		mustContain(t, "store.go", readFile(t, dir, "internal/postgres/store.go"),
-			"必须在事务内", "search_path")
-	})
-
-	t.Run("AGENTS 与 README 翻转", func(t *testing.T) {
-		agents := readFile(t, dir, "AGENTS.md")
-		mustContain(t, "AGENTS.md", agents,
-			"分区域域", "SET LOCAL search_path", "不带 schema 前缀",
-			// 分区产物是逻辑模板，不枚举或检查运行时分区。
-			"make schema", "logical-template", "未枚举或检查运行时分区")
-		mustContain(t, "README.md", readFile(t, dir, "README.md"),
-			"-partitioned", "分区域域")
-	})
-}
-
-// TestDomainPartitionedCompiles 编译分区域域生成仓库（同 TestDomainCompiles）。
-func TestDomainPartitionedCompiles(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short 模式跳过编译")
-	}
-	dir := filepath.Join(t.TempDir(), "rbac")
-	if err := Domain(Options{Name: "rbac", Dir: dir, Partitioned: true}, nil); err != nil {
-		t.Fatalf("Domain: %v", err)
-	}
-	buildGenerated(t, dir)
-}
-
 // TestDomainTenantScaffold 断言 -tenant 形态：NewTenant 事务、Setup 期 RLS
 // 校验、0002 样例迁移（tenant_id + 三件套），且单形态的痕迹（裸 pgtx.New）
 // 不出现。
@@ -400,10 +308,8 @@ func TestDomainTenantScaffold(t *testing.T) {
 			t.Fatal("租户域不得生成未分类的 reg.Mount")
 		}
 		// 单形态的痕迹不得出现。
-		for _, gone := range []string{"pgtx.New(m.opts.Pool)", "pgtx.NewRouted("} {
-			if strings.Contains(mod, gone) {
-				t.Errorf("租户域的 module.go 不应出现 %q", gone)
-			}
+		if strings.Contains(mod, "pgtx.New(m.opts.Pool)") {
+			t.Errorf("租户域的 module.go 不应出现 %q", "pgtx.New(m.opts.Pool)")
 		}
 	})
 
@@ -439,87 +345,6 @@ func TestDomainTenantCompiles(t *testing.T) {
 	}
 	dir := filepath.Join(t.TempDir(), "crm")
 	if err := Domain(Options{Name: "crm", Dir: dir, Tenant: true}, nil); err != nil {
-		t.Fatalf("Domain: %v", err)
-	}
-	buildGenerated(t, dir)
-}
-
-// TestDomainPartitionedTenantScaffold 断言「分区 + 行级」双层形态：无前缀
-// 迁移里带策略函数与租户样例表（Bare 形态）、NewRoutedTenant 路由、逐分区
-// RLS 校验、跨租户码声明——单形态的痕迹（带前缀策略、NewTenant/NewRouted）
-// 不出现。
-func TestDomainPartitionedTenantScaffold(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "order")
-	if err := Domain(Options{Name: "order", Dir: dir, AppkitVersion: "(devel)",
-		Partitioned: true, Tenant: true}, nil); err != nil {
-		t.Fatalf("Domain: %v", err)
-	}
-
-	assertRendered(t, dir)
-	assertGoParses(t, dir)
-	assertGofmt(t, dir)
-
-	t.Run("迁移全无前缀且带策略", func(t *testing.T) {
-		base := readFile(t, dir, "db/migrations/0001_appkit_base.sql")
-		mustContain(t, "0001_appkit_base.sql", base,
-			`CREATE TABLE IF NOT EXISTS outbox`,
-			"CREATE OR REPLACE FUNCTION appkit_current_tenant()",
-			"CREATE OR REPLACE FUNCTION appkit_read_all_tenants()")
-		demo := readFile(t, dir, "db/migrations/0002_demo_notes.sql")
-		mustContain(t, "0002_demo_notes.sql", demo,
-			"CREATE TABLE notes (",
-			"tenant_id text NOT NULL",
-			"CREATE INDEX notes_tenant_idx ON notes (tenant_id, created_at)",
-			`ALTER TABLE "notes" FORCE ROW LEVEL SECURITY`,
-			`CREATE POLICY tenant_isolation ON "notes"`,
-			`CREATE POLICY tenant_isolation_read_all ON "notes" FOR SELECT`,
-			"USING (appkit_read_all_tenants())")
-		for _, f := range []string{base, demo} {
-			if strings.Contains(f, "CREATE SCHEMA") || strings.Contains(f, `"order".`) {
-				t.Errorf("双层形态的迁移不得出现定死的 schema：\n%s", f)
-			}
-		}
-	})
-
-	t.Run("双层装配", func(t *testing.T) {
-		mod := readFile(t, dir, "internal/module/module.go")
-		mustContain(t, "module.go", mod,
-			"Schemas map[string]string",
-			"pgtx.NewRoutedTenant(",
-			"callctx.From(ctx).Partition",
-			// 逐分区校验：每个 schema 各自要过。
-			"pgtx.VerifyTenantRLS(ctx, m.opts.Pool, schema)",
-			`reg.Worker("outbox-relay/"+partition`,
-			"InboxWithTransactor(m.opts.Pool, txr, \"\",",
-			"reg.Permissions(order.PermissionCatalog()...)", "tx.WithReadAllTenants",
-		)
-		mustContain(t, "permission.go", readFile(t, dir, "internal/order/permission.go"),
-			`PermRead = "order:read"`, `PermReadAll = "order:read_all"`, "tx.WithReadAllTenants", "只在本分区内")
-		for _, gone := range []string{"pgtx.NewTenant(", "pgtx.NewRouted(", "pgtx.New(m.opts.Pool)",
-			`Schema = "order"`, "callctx.From(ctx).TenantID"} {
-			if strings.Contains(mod, gone) {
-				t.Errorf("双层形态的 module.go 不应出现 %q", gone)
-			}
-		}
-	})
-
-	t.Run("规程与 README", func(t *testing.T) {
-		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
-			"分区域域", "每个分区内", "pgtx.TenantPolicySQLBare", "pgtx.NewRoutedTenant",
-			"tx.WithReadAllTenants", "只在本分区内")
-		mustContain(t, "README.md", readFile(t, dir, "README.md"),
-			"-partitioned -tenant", "每个分区内再按行隔离", "本分区全部租户")
-		mustContain(t, ".appkit.yml", readFile(t, dir, ".appkit.yml"), "partitioned: true")
-	})
-}
-
-// TestDomainPartitionedTenantCompiles 编译双层形态生成仓库（同 TestDomainCompiles）。
-func TestDomainPartitionedTenantCompiles(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short 模式跳过编译")
-	}
-	dir := filepath.Join(t.TempDir(), "order")
-	if err := Domain(Options{Name: "order", Dir: dir, Partitioned: true, Tenant: true}, nil); err != nil {
 		t.Fatalf("Domain: %v", err)
 	}
 	buildGenerated(t, dir)

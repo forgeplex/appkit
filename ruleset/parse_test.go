@@ -18,7 +18,6 @@ func TestParseAppConfigFileParity(t *testing.T) {
 		{"valid", validAppkitYML, ""},
 		{"explicit domain", "kind: domain\n" + validAppkitYML, ""},
 		{"optional contracts", "version: 1\ndomain: auth\nmodule: example.com/auth\n", ""},
-		{"partitioned", validAppkitYML + "partitioned: true\n", ""},
 		{"allowRequires", strings.Replace(validAppkitYML, "allowRequires: []", "allowRequires: [example.com/provider]", 1), ""},
 		{"empty", "", "EOF"},
 		{"malformed yaml", "version: [\n", "解析"},
