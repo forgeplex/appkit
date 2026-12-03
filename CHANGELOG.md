@@ -2,6 +2,25 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.15.0（2026-12-03）
+
+feat!: remove SaaS platform partition isolation in favor of single-schema + RLS
+
+- **`callctx` / `security` / `contract` / `apptest`**: Removed `Meta.Partition`, `HeaderPartition` (`X-Partition`), `KeyPartition`, `ServiceScope.Partition`, `"x-partition"` outbound header stripping, and `Partition` fields from `metaDiff`.
+- **`authn` / `bootstrap`**: Removed `OIDCRealm.Partition`, `(*OIDCVerifier).PartitionForIssuer`, `ServiceDelegation.Partition`, JWT `"partition"` claim, and `PartitionDelegations`; `(*OIDCVerifier).Verify` now returns `(appkit.Actor, error)` (retaining `Realms []OIDCRealm`).
+- **`pgtx`**: Removed `NewRouted`, `NewRoutedTenant`, `IsRouted`, dynamic `SET LOCAL search_path` routing, and bare DDL helpers (`TenantScopeSQLBare`, `TenantPolicySQLBare`, `EnsurePartitionRLSSQLBare`).
+- **`outbox` / `idem` / `audit`**: Removed `MigrationSQLBare*`, `RoutedPublisher`, `RoutedMiddleware`, `WithStoreTTL`, `RoutedRecorder`, `busEventPayload.Partition`, `ArchiveRecord.Partition`, and `audit_archive.events.partition_key`.
+- **Tooling / CLI / Scaffold / Checkers**: Removed `-partitioned`, `partitioned: true`, `logical-template` schema mode, `module_partitioned*.go.tmpl`, `authheader` `X-Partition` rule, and flipped `archcheck` SQL rules to enforce explicit `<domain>.` schema prefixes uniformly.
+
+- Row-level merchant isolation (`callctx.Meta.TenantID`, `pgtx.NewTenant`, `pgtx.VerifyTenantRLS`, `tx.WithReadAllTenants`, `TenantScopeSQL`, `TenantPolicySQL`, `-tenant` scaffold).
+- PostgreSQL native table partitioning (`pgpartition/`, `pgtx.EnsurePartitionRLSSQL(schema)`, daily `RANGE`-partitioned `audit.ArchiveMigrationSQL`, and `relispartition` catalog guards).
+- `natsbus` topic routing and `examples/refsorder`.
+
+1. Remove `partitioned: true` from `.appkit.yml` and replace `Options.Schemas` / `routePartition` with fixed `const Schema = "<domain>"`.
+2. Switch `pgtx.NewRoutedTenant` -> `pgtx.NewTenant` (and `NewRouted` -> `pgtx.New`), `outbox.NewRoutedPublisher` -> `outbox.NewPublisher(pool, Schema)`, `InboxWithTransactor(..., "", ...)` -> `InboxWithTransactor(..., Schema, ...)`.
+3. Qualify domain migrations (`CREATE SCHEMA IF NOT EXISTS "<domain>";` + `"<domain>".` DDL) and `db/queries/*.sql` with `<domain>.`, then re-run `sqlc generate`, `appkit schema-tool`, and `appkit sync`.
+4. Update `OIDCVerifier.Verify` callers for `(appkit.Actor, error)` and remove `ServiceDelegation.Partition` / `partition` config keys.
+
 ## v0.14.0（2026-11-30）
 
 v0.14.0：KMS 信封加密与轮换 + Broker 无关的命名消费者隔离与死信机制
