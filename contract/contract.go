@@ -24,6 +24,7 @@ package contract
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -113,6 +114,10 @@ func Call[T any](ctx context.Context, system, method string, timeout time.Durati
 // 让调用方在两种部署形态下拿到同一种可重试信号。
 func normalize(ctx context.Context, err error) *apperr.Error {
 	if ctx.Err() != nil {
+		var ae *apperr.Error
+		if errors.As(err, &ae) && ae.Code() == apperr.CodeUnavailable {
+			return ae
+		}
 		return apperr.Unavailable(err)
 	}
 	return apperr.From(err)
