@@ -84,8 +84,7 @@ func swapTemplate(files []fileSpec, from, to string) []fileSpec {
 func baseMigrationSQL(o Options) string {
 	var b strings.Builder
 	b.WriteString("-- 0001_appkit_base.sql —— appkit 基础设施表（outbox/inbox/幂等/审计），每 schema 一套（DESIGN §8）。\n")
-	b.WriteString("-- 本文件由 appkit new 调用库函数生成（库函数是 DDL 唯一事实源）。\n")
-	b.WriteString("-- 已应用迁移不可改；已有域的框架升级请另建版本迁移，嵌入 outbox.MigrationSQLUpgrade / idem.MigrationSQLUpgrade 的输出。\n\n")
+	b.WriteString("-- 本文件由 appkit new 调用库函数生成（库函数是 DDL 唯一事实源）。\n\n")
 	// pgmigrate 运行期本来会建 schema；这里再写一份是给 sqlc 的静态分析看的
 	// （sqlc 只读迁移文件，看不到运行期行为），幂等重复无害。
 	fmt.Fprintf(&b, "CREATE SCHEMA IF NOT EXISTS %q;\n\n", o.Name)

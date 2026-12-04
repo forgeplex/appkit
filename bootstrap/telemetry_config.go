@@ -36,9 +36,9 @@ func initTelemetry(ctx context.Context, options config.Options, service string, 
 		LogFormat:   format,
 	}
 	if runtimeConfig.Telemetry == nil {
-		// No AppKit telemetry block means this service has not migrated; keep the
-		// historical OTEL_EXPORTER_OTLP_ENDPOINT activation behavior.
-		return telemetry.Init(ctx, cfg)
+		// Missing telemetry block keeps OTLP exporters disabled even if
+		// OTEL_EXPORTER_OTLP_ENDPOINT is set in the environment.
+		return telemetry.InitWithExportConfig(ctx, cfg, telemetry.ExportConfig{})
 	}
 
 	configured := runtimeConfig.Telemetry

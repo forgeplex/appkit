@@ -462,7 +462,7 @@ HTTP 面先回答「这个进程信任哪种主体」，才能谈权限。`App.R
 之前，Registry 统一检查未分类路由与模式冲突。内建 `/healthz` 和
 `/readyz` 是框架自有的隐式 Public 路由。
 
-除 `disabled` 外，框架把 `identityBoundary` 强制放在用户可配中间件的
+框架统一把 `identityBoundary` 强制放在用户可配中间件的
 最外层。每个入站请求先清空 ctx 里预置的 `Actor` / `ServicePrincipal`、
 `callctx` 的 TenantID / Caller，再删除 unsigned `X-Tenant-Id` / `X-Caller` /
 `X-Merchant-Id`；只保留不授权的 request id。边界内的验证中间件才能从
@@ -674,7 +674,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | OS Signal 不被多个层重复拥有 | `App.Run` 与 `bootstrap.Runner.Run` 是进程入口；`App.Start` / `Core.Start` / `Core.Execute` 不注册框架 Signal Handler | ▲ API 路径 + 子进程测试级；应用仍可自行安装 handler，必须避免与框架入口叠加 |
 | Core 资源按依赖逆序关闭 | `Core` LIFO cleanup stack：可选资源先关、Telemetry 最后 flush；一项失败不跳过后续 hook，错误通过 `errors.Join` 保留 | ▲ 运行时 + 测试级；只保证注册入 Core 栈的资源，外部资源要显式纳入生命周期 |
 | 严格模式没有未分类根路由 | 裸 `(*Registry).Mount` 已移除，只提供 `MountPublic`/`MountAuthenticated`/`MountPermission`/`MountInternalService`，全部 Setup 后、listen 前校验模式矩阵并包上用户/权限/服务 guard | ★ 编译器级（无未分类挂点）+ ▲ 运行时守卫（模式矩阵） |
-| 网络身份输入不继承为可信 ctx | 严格模式的 `identityBoundary` 强制在可配 Middleware 最外层，清 Actor/ServicePrincipal/tenant/caller 及三个 unsigned 头；`HTTPServer` Option 之后强制恢复根 handler | ▲ 运行时信任边界：中间件顺序和 Handler Option 不能把边界挪掉，但边界内的受信 Middleware 若重新信头仍可自伤 |
+| 网络身份输入不继承为可信 ctx | 所有安全模式统一将 `identityBoundary` 强制在可配 Middleware 最外层，清 Actor/ServicePrincipal/tenant/caller 及三个 unsigned 头；`HTTPServer` Option 之后统一强制恢复根 handler | ▲ 运行时信任边界：中间件顺序和 Handler Option 不能把边界挪掉，但边界内的受信 Middleware 若重新信头仍可自伤 |
 | 服务身份验证 | `authn.ServiceVerifier` 验证固定类型的短期服务 JWT，静态 iss+kid+sub、单一 aud、exp/iat；非空委托默认拒绝；bootstrap 先验配置 | ▲ 运行时 + 装配级：策略/公钥配置属于受信组合根；不提供任意 wiring 沙箱 |
 | 安全远程契约 | 仅生成 `NewSecureClient` / `NewSecureClientV2`（旧未认证 `NewClient` 已移除），强制凭证 provider 与 HTTPS、绑定 origin、禁止重定向/弱 TLS、清除上游凭证 | ★ 编译器/生成级 + ▲ 出站守卫 |
 | pprof 不暴露在用户面 | `user_facing + Pprof` 启动拒绝；internal/mixed 的每个 pprof handler 包 InternalService guard；disabled 仅作 bootstrap `env=dev` / 直接 App 测试 | ▲ 运行时：内部模式还须配置有效服务验签器 |
@@ -732,8 +732,7 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
   两条路径用的是同一份模块声明，不存在"迁移清单和服务清单不是同一份"的漂移。
   已应用的迁移内容不可变（sha256 守卫），改结构一律新增文件。
 - **outbox/inbox/幂等/审计表每 schema 一套**，由脚手架的首个 migration 生成。
-  已应用迁移不可改；框架后续结构变更由 `outbox.MigrationSQLUpgrade` 和
-  `idem.MigrationSQLUpgrade` 输出到新的版本迁移。
+  已应用迁移不可改；若后续有框架结构变更，须在域仓库另起新的版本迁移文件。
 - **relay 投递语义**：claim/lease 两段式（短事务租约后释放连接再投递，杜绝
   hold-and-wait 连接池死锁）；每次 claim 带 `claim_token` fencing，成功/失败/释放
   收尾都必须匹配当前 token，旧 owner 接管后不能污染新 owner；至少一次投递 + inbox 按 (consumer, event_id) 去重；

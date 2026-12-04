@@ -76,6 +76,7 @@ func TestPlanDocumentRejectsNonCanonicalTamperedAndUnknownInput(t *testing.T) {
 		{"leading whitespace", append([]byte(" "), canonical...), ErrNonCanonicalPlan},
 		{"trailing value", append(slices.Clone(canonical), canonical...), ErrInvalidPlanDocument},
 		{"unknown field", bytes.Replace(canonical, []byte(`"kind":`), []byte(`"unknown":true,"kind":`), 1), ErrInvalidPlanDocument},
+		{"legacy v1alpha1 version", bytes.Replace(canonical, []byte(PlanAPIVersion), []byte("appkit.dev/workspace-plan/v1alpha1"), 1), ErrInvalidPlanDocument},
 		{"wrong version", bytes.Replace(canonical, []byte(PlanAPIVersion), []byte("appkit.dev/workspace-plan/v2"), 1), ErrInvalidPlanDocument},
 		{"payload tamper", bytes.Replace(canonical, []byte(`"contentBase64":"eA=="`), []byte(`"contentBase64":"eQ=="`), 1), ErrInvalidPlanDocument},
 		{"digest tamper", bytes.Replace(canonical, []byte(plan.Digest()), []byte("sha256:"+string(bytes.Repeat([]byte{'0'}, 64))), 1), ErrInvalidPlanDocument},

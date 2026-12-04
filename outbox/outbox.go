@@ -96,17 +96,6 @@ func MigrationSQL(schema string) string {
 	return fmt.Sprintf(migrationTemplate, ident(schema)+".")
 }
 
-// MigrationSQLUpgrade 返回已应用旧版基础迁移升级 outbox fencing 所需的 DDL。
-// 历史迁移不可改；已有域必须把本函数输出写入新的版本迁移，再与代码一起发布。
-// 语句可重复执行，schema 不合法时 panic。
-func MigrationSQLUpgrade(schema string) string {
-	mustSchema(schema)
-	return fmt.Sprintf(
-		`ALTER TABLE %soutbox ADD COLUMN IF NOT EXISTS claim_token uuid;
-COMMENT ON COLUMN %soutbox.claim_token IS 'relay claim 的 fencing 令牌；收尾更新必须匹配当前 owner。';
-`, ident(schema)+".", ident(schema)+".")
-}
-
 // errNoTx：Publish 的运行时守卫。与 contract 的「事务内禁跨模块调用」互为镜像：
 // 事件落表必须在业务事务内，同码便于两类边界违规统一告警。
 var errNoTx = apperr.New(apperr.CodeTxBoundary, http.StatusInternalServerError,

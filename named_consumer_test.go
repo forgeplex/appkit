@@ -2,6 +2,7 @@ package appkit_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func (b *spyPlainOnlyBus) Subscribe(topic string, _ appkit.EventHandler) {
 	b.topics = append(b.topics, topic)
 }
 
-func TestNamedConsumerSubscribesWithIsolationAndFallback(t *testing.T) {
+func TestNamedConsumerSubscribesWithIsolationAndRejectsPlainBus(t *testing.T) {
 	mod := appkit.ModuleFunc("alerts", func(reg *appkit.Registry) error {
 		reg.Consumer("legacy.event.v1", func(context.Context, appkit.Event) error { return nil })
 		reg.NamedConsumer("alert-email", "ops.alert.dispatch.email.v1",
@@ -78,18 +79,21 @@ func TestNamedConsumerSubscribesWithIsolationAndFallback(t *testing.T) {
 	}
 
 	plainBus := &spyPlainOnlyBus{}
-	appFallback := appkit.New(
+	appPlain := appkit.New(
 		[]appkit.Module{mod},
 		appkit.Security(appkit.SecurityDisabled),
 		appkit.Headless(),
 		appkit.Bus(plainBus),
 	)
-	running2, err := appFallback.Start(context.Background())
-	if err != nil {
-		t.Fatalf("Start with plain Subscriber fallback: %v", err)
+	running2, err := appPlain.Start(context.Background())
+	if err == nil {
+		_ = running2.Shutdown(context.Background())
+		t.Fatal("Start with plain Subscriber should fail fast for NamedConsumer")
 	}
-	_ = running2.Shutdown(context.Background())
-	if len(plainBus.topics) != 3 {
-		t.Fatalf("expected fallback to subscribe all 3 topics, got %+v", plainBus.topics)
+	if !strings.Contains(err.Error(), "NamedSubscriber") {
+		t.Fatalf("expected error mentioning NamedSubscriber, got: %v", err)
+	}
+	if len(plainBus.topics) != 1 || plainBus.topics[0] != "legacy.event.v1" {
+		t.Fatalf("expected only legacy plain consumer subscribed before failure, got %+v", plainBus.topics)
 	}
 }

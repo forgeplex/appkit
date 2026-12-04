@@ -111,14 +111,8 @@ func ensureSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 			return fmt.Errorf("创建 schema: %w", err)
 		}
 		if _, err := ptx.Exec(ctx, "CREATE TABLE IF NOT EXISTS "+historyTable(schema)+
-			" (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"); err != nil {
+			" (version text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"); err != nil {
 			return fmt.Errorf("创建迁移历史表: %w", err)
-		}
-		// checksum 列是后加的：老库补列，历史行留 NULL（内容未知），
-		// 由 applyFile 首次遇到时回填。升级 appkit 不需要人工干预。
-		if _, err := ptx.Exec(ctx, "ALTER TABLE "+historyTable(schema)+
-			" ADD COLUMN IF NOT EXISTS checksum text"); err != nil {
-			return fmt.Errorf("补齐迁移历史表 checksum 列: %w", err)
 		}
 		// 历史表是本框架唯一不经迁移文件建出来的表，说明也就只能落在这里。
 		// 语句幂等，每次启动重设一遍等价于不变。
@@ -145,13 +139,13 @@ func applyFile(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, schema, name
 	sum := checksum(body)
 	return inLockedTx(ctx, pool, schema, func(ptx pgx.Tx) error {
 		// 已应用检查必须在锁内：并发副本在锁上排队，后到者在此看到先到者的记录。
-		var prev *string // NULL = 旧版本 appkit 写入的行，内容未知
+		var prev string
 		err := ptx.QueryRow(ctx,
 			"SELECT checksum FROM "+historyTable(schema)+" WHERE version = $1", name,
 		).Scan(&prev)
 		switch {
 		case err == nil:
-			return verifyChecksum(ctx, ptx, schema, name, sum, prev)
+			return verifyChecksum(schema, name, sum, prev)
 		case errors.Is(err, pgx.ErrNoRows): // 未应用，往下执行
 		default:
 			return fmt.Errorf("查询已应用版本: %w", err)
@@ -178,17 +172,8 @@ func applyFile(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, schema, name
 //
 // 改动已应用的迁移不会让库跟着变——只会让库与代码静默分叉，且通常到生产
 // 才暴露。这里在启动期拦住：唯一正确的改法是新增一个迁移文件。
-// prev 为 NULL 表示该行由旧版本 appkit 写入，无从追溯，回填当前值。
-func verifyChecksum(ctx context.Context, ptx pgx.Tx, schema, name, sum string, prev *string) error {
-	if prev == nil {
-		if _, err := ptx.Exec(ctx,
-			"UPDATE "+historyTable(schema)+" SET checksum = $1 WHERE version = $2",
-			sum, name); err != nil {
-			return fmt.Errorf("回填 checksum: %w", err)
-		}
-		return nil
-	}
-	if *prev == sum {
+func verifyChecksum(schema, name, sum, prev string) error {
+	if prev == sum {
 		return nil
 	}
 	// 修复方法写进 message 而不是只放 details：这个错误只在启动期出现，
@@ -197,9 +182,9 @@ func verifyChecksum(ctx context.Context, ptx pgx.Tx, schema, name, sum string, p
 		"已应用的迁移 %s 内容被改动（库中 %s，文件 %s）。要改结构请新增迁移文件；"+
 			"确认本次改动不影响 schema（如仅改注释）可执行："+
 			"UPDATE %s SET checksum = '%s' WHERE version = '%s';",
-		name, short(*prev), short(sum), historyTable(schema), sum, name)).
+		name, short(prev), short(sum), historyTable(schema), sum, name)).
 		WithDetail("version", name).
-		WithDetail("applied_checksum", *prev).
+		WithDetail("applied_checksum", prev).
 		WithDetail("file_checksum", sum)
 }
 

@@ -1,7 +1,6 @@
 // Package telemetry 统一初始化三信号：slog 日志、OpenTelemetry trace 与 metric。
 //
-// 日志始终可用。Init 为兼容旧服务，仍由 OTEL_EXPORTER_OTLP_ENDPOINT 门控
-// trace/metric；Bootstrap 对显式 YAML 配置使用 InitWithExportConfig。
+// 日志始终可用。trace/metric exporter 由调用方经 ExportConfig 显式启用；
 // 未启用 exporter 时全局 provider 保持默认 noop——本地开发无 collector 也零成本。
 // Telemetry.Shutdown 应作为最后一个 OnStop 注册，保证其余关停钩子产生的
 // span/metric 也能被 flush。
@@ -31,8 +30,8 @@ import (
 	"github.com/forgeplex/appkit/internal/metrics"
 )
 
-// envEndpoint 在旧兼容路径中是 OTLP HTTP exporter 的开关；显式 ExportConfig
-// 则把它作为地址覆盖，signal 专属变量仍由 exporter 按标准语义优先解析。
+// envEndpoint 仅在信号显式启用（Enabled=true）时作为 OTLP endpoint 环境变量覆盖，
+// signal 专属变量仍由 exporter 按标准语义优先解析；绝不会打开 Enabled=false 的信号。
 const envEndpoint = "OTEL_EXPORTER_OTLP_ENDPOINT"
 
 const (
@@ -67,23 +66,13 @@ type ExportConfig struct {
 	Metrics OTLPExportConfig
 }
 
-// Telemetry 持有初始化产物。字段在 Init 返回后不再变更，可并发使用。
+// Telemetry 持有初始化产物。字段在 InitWithExportConfig 返回后不再变更，可并发使用。
 type Telemetry struct {
 	// Logger 输出到 stdout；ctx 携带有效 span 时自动附加 trace_id/span_id。
 	Logger *slog.Logger
 
 	traces  *sdktrace.TracerProvider
 	metrics *sdkmetric.MeterProvider
-}
-
-// Init 保留既有兼容行为：构造日志器；若 OTEL_EXPORTER_OTLP_ENDPOINT 非空，
-// 同时装配 OTLP HTTP trace/metric SDK；否则全局 provider 保持默认 noop。
-func Init(ctx context.Context, cfg Config) (*Telemetry, error) {
-	enabled := os.Getenv(envEndpoint) != ""
-	return InitWithExportConfig(ctx, cfg, ExportConfig{
-		Traces:  OTLPExportConfig{Enabled: enabled},
-		Metrics: OTLPExportConfig{Enabled: enabled},
-	})
 }
 
 // InitWithExportConfig 按显式运行时配置构造日志器及 OTLP/HTTP signal exporter。

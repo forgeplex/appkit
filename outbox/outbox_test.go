@@ -103,14 +103,6 @@ func TestMigrationSQL(t *testing.T) {
 	}
 }
 
-func TestMigrationSQLUpgrade(t *testing.T) {
-	t.Parallel()
-	sql := outbox.MigrationSQLUpgrade("ledger")
-	if !strings.Contains(sql, "ADD COLUMN IF NOT EXISTS claim_token uuid") {
-		t.Fatalf("升级 DDL 未添加 relay fencing token:\n%s", sql)
-	}
-}
-
 // fakeTx 经接口内嵌满足 pgx.Tx，用于在无 DB 的情况下给 ctx 打事务标记。
 type fakeTx struct{ pgx.Tx }
 

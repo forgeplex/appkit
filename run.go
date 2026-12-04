@@ -280,7 +280,10 @@ func (a *App) subscribeConsumers() error {
 	}
 	namedBus, hasNamed := a.cfg.bus.(NamedSubscriber)
 	for _, c := range a.reg.consumers {
-		if c.Name != "" && hasNamed {
+		if c.Name != "" {
+			if !hasNamed {
+				return fmt.Errorf("appkit: 模块 %q 的命名消费者 %q（topic %q）需要实现 appkit.NamedSubscriber 的事件总线", c.Module, c.Name, c.Topic)
+			}
 			namedBus.SubscribeNamed(c.Name, c.Topic, c.Handler, c.Options)
 			continue
 		}
@@ -350,12 +353,9 @@ func (a *App) buildServer(h http.Handler) *http.Server {
 	for _, f := range a.cfg.httpServerOpts {
 		f(server)
 	}
-	if a.cfg.securityMode != SecurityDisabled {
-		// HTTPServer 是超时等传输参数的扩展点，不是替换根 handler 的逃生口。
-		// 严格模式强制恢复，防止绕过路由分类、guard 与身份边界；disabled
-		// 保留历史逃生口，避免 dev/test 兼容模式出现无关行为变化。
-		server.Handler = h
-	}
+	// HTTPServer 是超时等传输参数的扩展点，不是替换根 handler 的逃生口。
+	// 所有安全模式下统一强制恢复，防止绕过路由分类、guard 与身份边界。
+	server.Handler = h
 	return server
 }
 
@@ -363,11 +363,9 @@ func (a *App) wrap(h http.Handler) http.Handler {
 	for i := len(a.cfg.middleware) - 1; i >= 0; i-- {
 		h = a.cfg.middleware[i](h)
 	}
-	if a.cfg.securityMode != SecurityDisabled {
-		// 放在所有可注入中间件之外：调用方无法通过中间件顺序让 unsigned
-		// identity header 或预置 ctx 绕过信任边界；验签发生在边界内并重建。
-		h = identityBoundary(h)
-	}
+	// 放在所有可注入中间件之外：调用方无法通过中间件顺序让 unsigned
+	// identity header 或预置 ctx 绕过信任边界；所有安全模式下统一强制执行。
+	h = identityBoundary(h)
 	return h
 }
 

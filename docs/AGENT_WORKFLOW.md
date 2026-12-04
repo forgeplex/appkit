@@ -185,10 +185,9 @@ go run ./cmd/appkit contract-check \
 
 ## Agent JSON 与退出码
 
-`plan` 成功输出唯一规范 JSON 文档，`kind` 为 `WorkspacePlan`。
-纯文件计划的 `apiVersion` 保持 `appkit.dev/workspace-plan/v1alpha1`；
-schema 使用带 `directoryGuards` 的 `appkit.dev/workspace-plan/v1alpha2`。
-新 apply 仍接受规范的旧版计划；旧 apply 不认识新版时明确拒绝。
+`plan` 成功输出唯一规范 JSON 文档，`kind` 为 `WorkspacePlan`，
+`apiVersion` 统一为 `appkit.dev/workspace-plan/v1alpha2`（schema 计划另带可选
+`directoryGuards`）；旧的 `v1alpha1` 文档不再接受。
 包含 `planDigest`、`snapshotDigest`、`finalDigest` 和有序 `changes`；
 写入内容位于 `contentBase64`。可解码查看内容，但不要重排、格式化后覆盖原计划文件：
 解析器要求原始规范字节，包括结尾换行。`-digest` 是可选的人工审查摘要校验。

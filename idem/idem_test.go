@@ -72,16 +72,6 @@ func TestMigrationSQL(t *testing.T) {
 	}
 }
 
-func TestMigrationSQLUpgrade(t *testing.T) {
-	t.Parallel()
-	sql := MigrationSQLUpgrade("ledger")
-	if !strings.Contains(sql, "DROP CONSTRAINT IF EXISTS idempotency_keys_state_check") ||
-		!strings.Contains(sql, "ADD CONSTRAINT idempotency_keys_state_check") ||
-		!strings.Contains(sql, "'executed'") {
-		t.Fatalf("升级 DDL 未放开 executed 终态:\n%s", sql)
-	}
-}
-
 func TestMiddlewarePassThroughWithoutKey(t *testing.T) {
 	t.Parallel()
 	// pool 为 nil：无幂等键的请求绝不能碰数据库，碰了就 panic 即测试失败。

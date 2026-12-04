@@ -117,9 +117,9 @@ appkit new domain clients  -dir clients
 | `.appkit.yml` | 框架配置：`check`/`sync`/`dev` 读取 | 接入合约仓库后填 `contracts:` |
 | `.gitattributes` | 钉 `*.sql eol=lf`（迁移校验和跨平台一致）+ 折叠生成物 | 别动（`appkit sync` 维护） |
 
-`0001_appkit_base.sql` 已应用后不可编辑。若升级 AppKit 需要框架表结构变化，
-在域仓库新增版本迁移，分别嵌入 `outbox.MigrationSQLUpgrade(schema)` 和
-`idem.MigrationSQLUpgrade(schema)` 的输出；新生成的域则直接得到最新版基础 DDL。
+`0001_appkit_base.sql` 已应用后不可编辑。若后续需要框架表结构变化，
+在域仓库新增版本迁移文件；新生成的域则直接通过 `outbox.MigrationSQL`、
+`idem.MigrationSQL`、`audit.MigrationSQL` 得到最新版基础 DDL。
 
 **三类代码是分开的，这是刻意的**：框架在 module cache 里（0444 只读，改不到）；
 框架生成的公共代码（lint/CI 配置、sqlc 产物、基础迁移）带生成头且由 `appkit check`
@@ -1067,7 +1067,7 @@ func runEmbedded(ctx context.Context) error {
 ### 配置驱动的 traces 与 metrics
 
 `bootstrap` 自动读取服务配置并创建/flush OTLP HTTP exporter；业务模块不调用
-`telemetry.Init` 或设置全局 OTel provider。每个已启用 signal 使用完整 endpoint URL：
+`telemetry.InitWithExportConfig` 或设置全局 OTel provider。每个已启用 signal 使用完整 endpoint URL：
 
 ```yaml
 log:
@@ -1092,8 +1092,8 @@ signal 必须能解析出 endpoint，否则启动 fail-fast。地址优先级为
 只覆盖地址，不会重新启用 YAML 已禁用的 signal；空值等价于未设置。认证 headers、token、
 证书私料放在环境变量或 secret store，不写入普通 YAML。
 
-迁移期间，没有 `telemetry` 块的服务保留旧兼容行为：非空
-`OTEL_EXPORTER_OTLP_ENDPOINT` 同时启用 traces 与 metrics；未设置则不装 SDK。
+若配置中缺少 `telemetry` 块，traces 与 metrics 保持关闭（noop），即使设置了
+`OTEL_EXPORTER_OTLP_ENDPOINT` 也不会隐式开启导出。
 日志仍由 `log.level` / `log.format` 控制并输出到 stdout；当前不提供 OTLP log exporter。
 
 ## 7. 第六步：跑起来

@@ -233,29 +233,40 @@ func TestIdentityBoundaryDropsUnverifiedIdentityAndAllowsVerifiedRebuild(t *test
 	}
 }
 
-func TestDisabledModeDoesNotApplyIdentityBoundary(t *testing.T) {
+func TestDisabledModeAppliesIdentityBoundary(t *testing.T) {
 	var gotMeta callctx.Meta
-	var gotActor Actor
-	var gotActorOK bool
-	var gotTenantHeader string
+	var gotActorOK, gotServiceOK, gotExpiryOK bool
+	var gotTenantHeader, gotCallerHeader, gotMerchantHeader string
 	target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMeta = callctx.From(r.Context())
-		gotActor, gotActorOK = ActorFrom(r.Context())
+		_, gotActorOK = ActorFrom(r.Context())
+		_, gotServiceOK = ServicePrincipalFrom(r.Context())
+		_, gotExpiryOK = IdentityExpiryFrom(r.Context())
 		gotTenantHeader = r.Header.Get(callctx.HeaderTenantID)
+		gotCallerHeader = r.Header.Get(callctx.HeaderCaller)
+		gotMerchantHeader = r.Header.Get("X-Merchant-Id")
 		w.WriteHeader(http.StatusNoContent)
 	})
 	app := New(nil, Security(SecurityDisabled))
 	req := httptest.NewRequest(http.MethodGet, "/dev", nil)
 	req.Header.Set(callctx.HeaderTenantID, "dev-tenant")
-	ctx := callctx.With(req.Context(), callctx.Meta{TenantID: "dev-tenant", Caller: "dev-caller"})
-	req = req.WithContext(WithActor(ctx, Actor{UserID: "dev-user"}))
+	req.Header.Set(callctx.HeaderCaller, "dev-caller")
+	req.Header.Set("X-Merchant-Id", "dev-merchant")
+	ctx := callctx.With(req.Context(), callctx.Meta{
+		RequestID: "req-1", TenantID: "dev-tenant", Caller: "dev-caller",
+	})
+	ctx = WithActor(ctx, Actor{UserID: "dev-user"})
+	ctx = WithServicePrincipal(ctx, ServicePrincipal{Subject: "dev-svc"})
+	ctx = WithIdentityExpiry(ctx, time.Now().Add(time.Hour))
+	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
 	app.wrap(target).ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNoContent || !gotActorOK || gotActor.UserID != "dev-user" ||
-		gotMeta.TenantID != "dev-tenant" || gotMeta.Caller != "dev-caller" || gotTenantHeader != "dev-tenant" {
-		t.Fatalf("disabled 应保留兼容行为，status=%d actor=%+v/%v meta=%+v header=%q",
-			rec.Code, gotActor, gotActorOK, gotMeta, gotTenantHeader)
+	if rec.Code != http.StatusNoContent || gotActorOK || gotServiceOK || gotExpiryOK ||
+		gotMeta.RequestID != "req-1" || gotMeta.TenantID != "" || gotMeta.Caller != "" ||
+		gotTenantHeader != "" || gotCallerHeader != "" || gotMerchantHeader != "" {
+		t.Fatalf("disabled 模式也必须强制执行 identityBoundary，status=%d actor=%v svc=%v exp=%v meta=%+v headers=(%q,%q,%q)",
+			rec.Code, gotActorOK, gotServiceOK, gotExpiryOK, gotMeta, gotTenantHeader, gotCallerHeader, gotMerchantHeader)
 	}
 }
 
@@ -279,7 +290,7 @@ func TestHTTPServerOptionCannotReplaceProtectedHandler(t *testing.T) {
 	}
 }
 
-func TestDisabledModePreservesHTTPServerHandlerOverride(t *testing.T) {
+func TestDisabledModeCannotReplaceProtectedHandler(t *testing.T) {
 	app := New(nil,
 		Security(SecurityDisabled),
 		HTTPServer(func(server *http.Server) {
@@ -288,11 +299,14 @@ func TestDisabledModePreservesHTTPServerHandlerOverride(t *testing.T) {
 			})
 		}),
 	)
-	server := app.buildServer(http.NotFoundHandler())
+	protected := app.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server := app.buildServer(protected)
 	rec := httptest.NewRecorder()
 	server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusTeapot {
-		t.Fatalf("disabled 应保留 HTTPServer Handler 历史覆盖行为，实际 %d", rec.Code)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("disabled 模式下 HTTPServer 回调也不得替换安全 handler，实际 %d", rec.Code)
 	}
 }
 

@@ -79,10 +79,11 @@ type ConsumerOptions struct {
 	AckTimeout time.Duration
 }
 
-// NamedSubscriber 是支持按消费组名称隔离订阅的可选接口。
+// NamedSubscriber 是支持按消费组名称隔离订阅的接口。
 // 同一进程内不同 name 的消费者拥有独立的消费进度、并发池与失败重试隔离
 // （NATS 映射为独立 Durable，Kafka 映射为独立 ConsumerGroup）。
-// 未实现该接口的 Subscriber 在装配阶段自动回退到 Subscribe。
+// 通过 Registry.NamedConsumer 注册了命名消费者时，注入的 Bus 必须实现该接口，
+// 否则启动期直接失败（不静默回退到普通 Subscribe）。
 type NamedSubscriber interface {
 	Subscriber
 	SubscribeNamed(name, topic string, h EventHandler, opts ConsumerOptions)

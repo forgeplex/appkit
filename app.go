@@ -113,8 +113,8 @@ func Bus(s Subscriber) Option {
 
 // HTTPServer 在框架默认值（ReadTimeout 60s、WriteTimeout 60s、IdleTimeout 120s、
 // ReadHeaderTimeout 10s）之上调整 http.Server。可多次注册，按序应用。
-// 严格安全模式下 Handler 由框架固定为已分类路由与身份边界，回调对它的
-// 修改不会生效；SecurityDisabled 保留历史行为。
+// 所有安全模式下 Handler 都由框架固定为已分类路由与身份边界，回调对它的
+// 修改不会生效。
 func HTTPServer(fn func(*http.Server)) Option {
 	return func(c *appConfig) { c.httpServerOpts = append(c.httpServerOpts, fn) }
 }

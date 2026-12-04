@@ -75,20 +75,6 @@ func MigrationSQL(schema string) string {
 	return migrationSQLFor(tbl)
 }
 
-// MigrationSQLUpgrade 返回已应用旧版基础迁移升级幂等终态所需的 DDL。
-// 历史迁移不可改；已有域必须把本函数输出写入新的版本迁移，再与代码一起发布。
-// 语句可重复执行，schema 仅作为标识符转义，不承担运行时输入。
-func MigrationSQLUpgrade(schema string) string {
-	tbl := pgx.Identifier{schema, "idempotency_keys"}.Sanitize()
-	return upgradeSQLFor(tbl)
-}
-
-func upgradeSQLFor(tbl string) string {
-	return `ALTER TABLE ` + tbl + ` DROP CONSTRAINT IF EXISTS idempotency_keys_state_check;
-ALTER TABLE ` + tbl + ` ADD CONSTRAINT idempotency_keys_state_check CHECK (state IN ('in_progress', 'completed', 'executed'));
-COMMENT ON TABLE ` + tbl + ` IS '幂等键：claim 先行占位防双重执行，完成后缓存响应供重放；不可回放的已执行请求进入 executed 终态。';`
-}
-
 func migrationSQLFor(tbl string) string {
 	return `CREATE TABLE IF NOT EXISTS ` + tbl + ` (
     key          text PRIMARY KEY,
