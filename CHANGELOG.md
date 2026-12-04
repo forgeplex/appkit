@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.16.0（2026-12-04）
+
+feat!: remove historical compatibility paths and upgrade helpers
+
+- **`pgmigrate`**: Declare `schema_migrations.checksum text NOT NULL` directly at table creation; remove `ALTER TABLE ... ADD COLUMN IF NOT EXISTS checksum text` and `NULL` checksum backfill (`verifyChecksum` now compares `string` strictly).
+- **`idem` / `outbox`**: Remove `MigrationSQLUpgrade` helpers (`idem.MigrationSQLUpgrade`, `outbox.MigrationSQLUpgrade`) and update base migration header templates and documentation.
+- **`telemetry` / `bootstrap`**: Remove legacy `telemetry.Init` implicit `OTEL_EXPORTER_OTLP_ENDPOINT` activation; `InitWithExportConfig` is now the sole public entrypoint and missing `telemetry:` YAML blocks initialize logger-only noop exporters.
+- **Runtime Security & Consumer Dispatch (`run.go`)**: Remove `SecurityDisabled` exemptions so `HTTPServer` cannot replace the root handler and `identityBoundary` applies uniformly across all modes; fail fast when a `NamedConsumer` is registered on a bus that does not implement `appkit.NamedSubscriber`.
+- **`internal/workspace`**: Drop legacy `appkit.dev/workspace-plan/v1alpha1` plan document support; keep `appkit.dev/workspace-plan/v1alpha2` as the canonical format (`PlanAPIVersion`).
+
 ## v0.15.1（2026-12-04）
 
 v0.15.1: 修复 contract UNAVAILABLE 重复包装与 bootstrap One-shot 关停超时计时
