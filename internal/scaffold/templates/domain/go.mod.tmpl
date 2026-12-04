@@ -1,6 +1,6 @@
 module {{.Module}}
 
-go 1.26
+go 1.27
 {{if .Devel}}
 // appkit 由本地源码构建（无发布 tag）：不写 require——对不存在版本的
 // require 会让 go 命令去代理拉取而失败。先跑 `appkit dev` 生成 go.work，

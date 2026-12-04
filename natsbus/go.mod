@@ -1,6 +1,6 @@
 module github.com/forgeplex/appkit/natsbus
 
-go 1.26.6
+go 1.27.1
 
 require (
 	github.com/forgeplex/appkit v0.12.0

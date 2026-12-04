@@ -1,6 +1,6 @@
 module github.com/forgeplex/appkit/lint
 
-go 1.26.6
+go 1.27.1
 
 require golang.org/x/tools v0.50.0
 
