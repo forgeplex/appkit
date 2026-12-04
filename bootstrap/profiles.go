@@ -412,6 +412,10 @@ func (r *Runner) Run(ctx context.Context) error {
 // Execute 以无监听、无 OS Signal 的 One-shot Profile 启动 App，执行 fn 后
 // 优雅关停。fn 的错误与关停/Telemetry 错误通过 errors.Join 保留。
 func (c *Core) Execute(ctx context.Context, fn func(context.Context, ProfileDeps) error) error {
+	return c.executeWithShutdownTimeout(ctx, fn, 20*time.Second)
+}
+
+func (c *Core) executeWithShutdownTimeout(ctx context.Context, fn func(context.Context, ProfileDeps) error, shutdownTimeout time.Duration) error {
 	if c == nil {
 		return errors.New("bootstrap: Core 不能为空")
 	}
@@ -428,11 +432,23 @@ func (c *Core) Execute(ctx context.Context, fn func(context.Context, ProfileDeps
 	if err != nil {
 		return err
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-	defer cancel()
-	defer func() { _ = running.Shutdown(shutdownCtx) }()
+	shutDown := false
+	doShutdown := func() error {
+		if shutDown {
+			return nil
+		}
+		shutDown = true
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+		defer cancel()
+		return running.Shutdown(shutdownCtx)
+	}
+	defer func() {
+		if !shutDown {
+			_ = doShutdown()
+		}
+	}()
 	fnErr := fn(ctx, c.deps)
-	return errors.Join(fnErr, running.Shutdown(shutdownCtx))
+	return errors.Join(fnErr, doShutdown())
 }
 
 // Close 关闭尚未启动的 Core；若 Host 已启动，则先请求优雅关停。Start 期间
