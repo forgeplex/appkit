@@ -2,6 +2,19 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.15.1（2026-12-04）
+
+v0.15.1: 修复 contract UNAVAILABLE 重复包装与 bootstrap One-shot 关停超时计时
+
+- **contract**（#132）：
+  - `normalize` 在 `ctx.Err() != nil` 时若错误本身已包含 `apperr.CodeUnavailable`，直接返回原 `*apperr.Error`，避免嵌套 `contract.Call` 超时时被重复包装为双层 `UNAVAILABLE`
+  - `contract/stream.go` 中各 `localSession.finish(...)` 调用点统一直接传入原始 `err` / `ctx.Err()`，由 `finishWithTimeout` 单次调用 `normalize`，消除流 `MaxDuration` 超时、`IdleTimeout` 超时及根 `ctx` 取消路径上的重复包装
+  - 新增回归测试 `TestSingleUnavailableWrappingOnTimeoutAndCancel`
+- **bootstrap**（#133）：
+  - 修复 `(*Core).Execute` 在执行 `fn` 之前即创建 20s `shutdownCtx` 的问题，改为在 `fn` 返回（或 panic 触发 `defer`）开始关停时才开始计时，并防止正常返回后 `defer` 重复调用 `Shutdown`
+  - 新增回归测试 `TestOneShotExecuteShutdownBudgetStartsAfterFn`
+- **兼容性**：纯 bugfix，公开 API 零变更，相对 `v0.15.0` 完全向后兼容
+
 ## v0.15.0（2026-12-03）
 
 feat!: remove SaaS platform partition isolation in favor of single-schema + RLS
