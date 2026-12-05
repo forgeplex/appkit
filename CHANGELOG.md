@@ -2,6 +2,12 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.1（2026-12-05）
+
+v0.17.1: 修复域 CI 的 Go 工具链兼容性
+
+域 CI 默认使用与 AppKit 规则集测试一致的 Go 1.27.1，避免自动选择 Go 1.27.4 后固定版本的 golangci-lint 无法读取编译器导出数据。不改变 lint 规则和门禁。域仓库升级并运行 appkit sync，即可引用修复后的共享工作流。
+
 ## v0.17.0（2026-12-05）
 
 v0.17.0: 把域仓库约束交给 lint，提供统一验证入口
