@@ -110,50 +110,62 @@ func Run(dir string) ([]Violation, error) {
 	if err != nil {
 		return nil, err
 	}
+	violations, _, err := RunWithAdvice(dir, cfg)
+	return violations, err
+}
+
+// RunWithAdvice reports blocking rules and non-blocking recommendations separately.
+func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err error) {
 	var all []Violation
 	if cfg.Kind == KindDomain {
 		vs, err := CheckRequires(dir, cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		all = append(all, vs...)
 	}
 	vs, err := CheckLayout(dir, cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all = append(all, vs...)
 	vs, err = CheckImports(dir, cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all = append(all, vs...)
 	if cfg.Kind == KindDomain {
 		vs, err := CheckSQL(dir, cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		all = append(all, vs...)
-		vs, err = CheckQueries(dir)
+		vs, err = checkQueries(dir, &advice)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		all = append(all, vs...)
+		findings, hints, err := checkDomainSources(dir, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		all = append(all, findings...)
+		advice = append(advice, hints...)
 	}
 	vs, err = CheckMigrations(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all = append(all, vs...)
 	vs, err = CheckMigrationDDL(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all = append(all, vs...)
 	vs, err = CheckConfigs(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all = append(all, vs...)
-	return all, nil
+	return all, advice, nil
 }

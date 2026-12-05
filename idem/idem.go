@@ -24,6 +24,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
+
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -580,4 +582,14 @@ func (w *captureWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// ProtectWrite wraps a write handler whose API requires replay protection.
+// A missing Idempotency-Key is always rejected, regardless of optional settings.
+// Use the protected handler as the argument to the appropriate Registry mount;
+// authorization stays outside replay. Not every POST is a business write (e.g.
+// login or read-only RPC), so ordinary route registration does not infer this
+// policy from the HTTP verb.
+func ProtectWrite(store *Store, log *slog.Logger, next http.Handler, opts ...Option) http.Handler {
+	return Middleware(store, log, append(slices.Clone(opts), WithRequired())...)(next)
 }

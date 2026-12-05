@@ -481,8 +481,7 @@ func hasLineWith(out, a, b string) bool {
 // TestAppkitLintOnGeneratedDomain 用本地构建的 appkit-lint 真跑生成的域骨架
 // （含标准/分区域/租户三种形态与子包），验证：
 //  1. 干净骨架（含生成的 schematool）通过全部 appkit-lint 规则，零误报；
-//  2. 植入已知违规（rawmount / nogoroutine / authheader / errcmp / pgtxbypass / jsonany）
-//     后每一条都被精准报出。
+//  2. 植入源码违规后，每条都能在正确文件中定位。
 func TestAppkitLintOnGeneratedDomain(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short 模式跳过 appkit-lint 构建与端到端检查")
@@ -617,6 +616,38 @@ func probeCallctxWrite(ctx context.Context) context.Context {
 import "github.com/jackc/pgx/v5"
 
 func probeTxParam(tx pgx.Tx) { _ = tx }
+`,
+			},
+			{
+				name:  "业务普通错误与核心时间",
+				path:  "internal/" + e2eDomain + "/session/probe_domain.go",
+				token: "直接调用 errors.New",
+				body: `package session
+import (e "errors"; "time")
+func probeDomain() error { _ = time.Now(); return e.New("bad") }
+`,
+			},
+			{
+				name:  "直接取系统时间",
+				path:  "internal/" + e2eDomain + "/session/probe_clock.go",
+				token: "直接调用 time.Now",
+				body: `package session
+import clock "time"
+func probeClock() clock.Time { return clock.Now() }
+`,
+			},
+			{
+				name:  "SQL 内联拼接",
+				path:  "internal/postgres/probe_sqlstatic.go",
+				token: "不要内联拼接动态 SQL",
+				body: `package postgres
+import (
+ "context"
+ "github.com/forgeplex/appkit/pgtx"
+)
+func probeSQL(ctx context.Context, db pgtx.DB, table string) {
+ _, _ = db.Exec(ctx, "select id from " + table)
+}
 `,
 			},
 		}

@@ -1,8 +1,10 @@
 # {{.Name}} —— AI Agent 操作规程
 
 本仓库是基于 appkit 框架的业务域（`.appkit.yml` 是框架配置）。本文件是给
-AI 编码代理的操作规程：照此行事，架构检查与 CI 会绿；绕开它们的路都被
-工具链堵死了，不要尝试。
+AI 编码代理的工作入口。先沿用现有模块写法，改完跑 `make verify`；
+诊断会给出位置和修法。规则列表不在这里复述，见
+[AppKit lint 参考](https://github.com/forgeplex/appkit/tree/main/lint#检查器)
+与 [DESIGN §7](https://github.com/forgeplex/appkit/blob/main/docs/DESIGN.md#7-约束落地对照表诚实分级)。
 {{- if .Tenant}}
 
 ## 租户域（tenant）——先读这段再动手
@@ -34,7 +36,7 @@ AI 编码代理的操作规程：照此行事，架构检查与 CI 会绿；绕�
 | 路径 | 职责 | 你会经常改吗 |
 |---|---|---|
 | `internal/{{.Name}}/` | ★ 业务包：领域类型、不变量、用例编排、所需接口；文件按功能名前置成簇（见「文件怎么分」） | 是，主战场 |
-| `internal/postgres/` | Store 实现；**全仓唯一允许 import pgx/sqlc 的包** | 是 |
+| `internal/postgres/` | Store 实现；pgx/sqlc 的数据访问落点（`cmd/`、`internal/module` 可装配） | 是 |
 | `internal/postgres/sqlc/` | sqlc 生成物 | **禁止手改**（make gen 重新生成） |
 | `internal/http/` | handler：只做 DTO ↔ 领域类型映射；每个资源一个文件 | 是 |
 | `internal/inbox/` | 外域事件消费者 | 偶尔 |
@@ -45,13 +47,6 @@ AI 编码代理的操作规程：照此行事，架构检查与 CI 会绿；绕�
 | `db/queries/` | SQL 唯一存在地（sqlc 源） | 是 |
 | `{{.Name}}.go`、`cmd/` | 导出面与部署入口 | 几乎不 |
 | `.golangci.yml`、`.go-arch-lint.yml`、`.github/` | appkit sync 物化的规则 | **禁止手改**（appkit sync 刷新） |
-
-## 三条方向性约束（lint + appkit check 机检，违规 = CI 红）
-
-1. `internal/{{.Name}}` 零 infra import：禁 pgx / gin / net/http；
-2. pgx / sqlc 只出现在 `internal/postgres`；
-3. `internal/http`、`internal/inbox` 禁止 import `internal/postgres`——
-   必须经业务包接口走逻辑。
 
 ## 加一个功能 = 固定六步（按序执行）
 
@@ -103,9 +98,8 @@ AI 编码代理的操作规程：照此行事，架构检查与 CI 会绿；绕�
 6. **挂路由** `internal/module/module.go`：Setup 里构造 handler，Register 里
    显式声明根路由的安全分类：公开端点用 `reg.MountPublic`，只要求登录用
    `reg.MountAuthenticated`，绑定权限码用
-   `reg.MountPermission("POST /users", "{{.Name}}:write", handler)`，服务间端点
-   用 `reg.MountInternalService`。禁止新写裸 `reg.Mount`——严格安全模式会在
-   监听前拒绝未分类路由；模块内部子 mux 无法用 Mount 系列时才用
+   `reg.MountPermission("POST /users", "{{.Name}}:write", protectedHandler)`，服务间端点
+   用 `reg.MountInternalService`。根路由没有无分类的挂载 API；模块内部子 mux 需要权限时用
    `reg.Require(code, handler)` 包裹。
 
 ## 文件怎么分（按功能，不按层）
@@ -126,66 +120,23 @@ AI 编码代理的操作规程：照此行事，架构检查与 CI 会绿；绕�
   `sqlc/users.sql.go` → `postgres/users.go`。
 - 一个文件超过 ~400 行、或一个功能自己攒出 4 个以上文件，是该拆的信号。
 
-**域真的大了再拆子包，且只有一种拆法**：按功能拆成 `internal/{{.Name}}/<功能>/`
-（嵌套在业务包之下），父包只留跨功能共享的词汇（错误模板、事件、共用值对象）。
-每个子包声明自己那张窄 Store 接口（接口放消费方），`internal/postgres` 一个
-结构体同时实现全部窄接口。两条禁令：
+域真的大了再按功能拆 `internal/{{.Name}}/<功能>/`；不按层拆，也不拆成平级包。
+`make check` 强制目录拓扑，文件行数只给建议；命名以可读性为准。
 
-1. **不按层拆**：不要 `internal/{{.Name}}/model`、`/service`、`/repo`——包名读不出
-   内容、`model.User` 必然 stutter，且没解决任何阅读问题（找一个功能仍要跨三个
-   目录）；`make check`（`appkit check`）会直接拒绝常见按层子目录名；
-2. **不拆成平级包**：`internal/<功能>` 与 `internal/{{.Name}}` 平级会逃出「业务包
-   零 infra import」的机检（depguard / go-arch-lint / appkit check 都按
-   `internal/{{.Name}}/**` 圈定业务包）；`make check` 已白名单锁定 `internal/` 顶层目录，
-   未知平级目录会直接报红。
+## 常用写法（复制已有正例）
 
-目录拓扑由 `make check` 机检；单文件命名与拆分粒度仍属约定级，靠 review 与本规程维持。
-
-## 惯用法（别自己发明）
-
-- **HTTP 安全模式**：每个监听进程必须显式配置 `security.mode`；生成的 dev
-  配置用 `disabled` 只为本地开发，staging/prod 禁用它。模块只负责给每条根
-  路由选安全分类，组合根负责按部署暴露面选择模式和装配验签器；不要把“内网”
-  当作身份校验。`user_facing` 配置 `security.oidc` 或 `UserVerifier`；
-  `internal_service/mixed` 配置 `security.service` 或 ServiceVerifier，缺失时
-  fail closed。服务 JWT 的租户/分区委托必须显式授权；
-- **金额**：存储与运算用 `decimal.Decimal`（sqlc 已把 NUMERIC 全局 override
-  成它，无需注册任何 codec）；需要把"币种+金额"绑在一起时才用 `money.Money`
-  （领域层值对象，不落库——币种另列存）。JSON/合约边界金额一律字符串，
-  入站解析用 `money.ParseCanonical`（规范形态：拒 "+80"/"080"/"8e1"/负零，
-  同值同串，幂等指纹与签名才不歪）。禁 float、decimal 不上 JSON 面、禁
-  `json.Unmarshal` 直接解进 `any`/`map[string]any` 都有机检：`make lint` 与 CI 的
-  appkit-lint（`moneyfloat`/`decjson`/`jsonany`，默认只查生产代码，`-xxx.tests=true`
-  连测试一起查）；
-- **错误**：跨层只传 `*apperr.Error`，判定用 `apperr.Is(err, code)`，
-  禁止字符串比对（`appkit-lint` 的 `errcmp` 机检）；
-- **事件**：只能在 `tx.Do` 内经注入的 Publisher 发（落 outbox，提交后
-  relay 自动外发）；事务外发布会被运行时守卫拒绝；
-- **消费事件**：`reg.Consumer(topic, outbox.InboxWithTransactor(pool, txr, "{{.Name}}", consumer, h))`，
-  把与 Service 相同作用域的 `txr` 传入；handler 必须幂等；
-- **跨域调用**：只依赖合约 module 的接口 + `appkit.Resolve`；
-  **禁止 require 其他业务域仓库**（appkit check 会拦）；事务内跨域调用
-  会得到 TX_BOUNDARY 错误——一致性走事件，不走共享事务；
-- **写接口幂等**：套 `idem.Middleware`，客户端带 `Idempotency-Key` 头；
-  金额入站走 `money.ParseCanonical` 的域，把同款规范化口径接进
-  `idem.WithCanonicalizer`（否则 "80"/"80.00" 的重试撞 422）；多租户/多账本
-  用 `idem.WithKeyScope` 隔离键空间，别手拼前缀；
-- **后台任务**：`reg.Worker(name, run)`，**禁止自己 `go func()`**（`appkit-lint` 的
-  `nogoroutine` 机检）——框架负责起协程、关停等待、异常退出上报，手写的那三件事每次都会漏一件；
-- **周期任务**：`reg.Worker(name, job.Every(pool, job.Task{Name: "{{.Name}}.xxx",
-  Interval: ..., Run: ...}))`。裸 `time.Ticker` 在多副本上就是每轮重复执行
-  （`forbidigo` 已禁 `time.NewTicker/Tick`），轻则浪费重则重复入账；
-- **数据库查询**：`internal/postgres` 必须经 `pgtx.From(ctx, s.pool)` 执行查询，
-  禁止绕过它直接调 `*pgxpool.Pool` 的 `Query`/`QueryRow`/`Exec`（`appkit-lint` 的 `pgtxbypass` 机检）；
-- **身份头**：禁止直接从 `http.Header` 读取 `Authorization`/`X-Step-Up`/`X-Tenant-Id`/`X-Caller`
-  （`authheader` 机检），禁止裸 `reg.Mount`（`rawmount` 机检）；确需豁免使用 `//appkit:ignore <规则名> -- <理由>`；
-- **指标**：契约调用、outbox 投递与死信、周期任务、数据库查询已由框架自动埋点，
-  不要重复埋；要加自己的指标用 `otel.Meter("{{.Module}}")` 新建，
-  **不要往框架指标上加标签**（基数会失控）；
-- **request id / 租户**：读 `callctx.From(ctx)`，框架已在 HTTP 入站、契约调用、
-  事件 meta 三条路径上自动传播（出站 HTTP client 要自己装 `callctx.Transport`，
-  但那是合约仓库的事，本仓库不写 client）；自己往 ctx 塞的值跨契约调用时会被
-  防火墙剥掉。
+- **HTTP**：组合根负责显式 `security.mode`；`user_facing` 用 `security.oidc` 或
+  `UserVerifier`；`internal_service/mixed` 用 `security.service` 或 ServiceVerifier，缺配置
+  fail closed。模块选择路由分类，从 `callctx.From(ctx)` 取可信身份。
+- **金额与错误**：用 `decimal.Decimal` 或 `money.Money`，边界传字符串，入站用
+  `money.ParseCanonical`。用 `apperr` 表达域错误，靠错误码判定，原始错误用 `WithCause`。
+- **写接口**：需要重试与回放保证的写端点使用 `idem.ProtectWrite`，要求客户端传
+  `Idempotency-Key`。金额入站与 `idem.WithCanonicalizer` 用同一规范化口径；多租户/多账本
+  用 `idem.WithKeyScope`。由业务决定适用端点，不能只看 HTTP 方法。
+- **事务与事件**：通过 `tx.Do` 包住写入及 Publisher；Store 使用 `pgtx.From(ctx, pool)`。
+  消费用 `outbox.InboxWithTransactor`，handler 保持幂等。跨域只通过合约，不共享事务。
+- **任务**：用 `reg.Worker(...)` 托管；周期任务使用 `job.Every(...)`；核心业务时间注入时钟。
+- **出站**：契约客户端使用生成装配；显式装配出站客户端时遵循指南的 `callctx.Transport`。
 
 ## 命令
 
@@ -197,7 +148,8 @@ make run-minimal # 显式无 DB 最小模式（仅 dev）
 make dev-db     # 一次性本地 Postgres（与 dev.yaml 匹配）
 make migrate    # 只应用迁移然后退出（生产上跑在 initContainer/Job 里）
 make check      # 架构检查：依赖/import 边界/跨 schema SQL/迁移序号/规则集漂移
-make lint       # golangci-lint + go-arch-lint（版本与 CI 同源，本地绿 = CI 绿）
+make lint       # golangci-lint + go-arch-lint + appkit-lint
+make verify     # 依次运行 check、lint、test（提交前）
 make test       # 全部测试（集成测试需 TEST_DATABASE_URL，缺省自动 skip）
 appkit dev      # 联调本地未发布的 appkit（生成 go.work，不提交）
 appkit sync     # 升级 appkit 后刷新 lint/CI 配置
@@ -216,15 +168,15 @@ appkit doctor   # 环境体检（GOPRIVATE/git 凭据/工作区）
 每个 `Binding` 顺手填上 `SeenMeta`（两个绑定共用一个记录 `callctx.From(ctx)` 的
 spy），把跨边界元数据也纳进来——远程路径跨网络后必须经已验证 principal
 重建，unsigned header 只负责传输、不授信。漏了的症状是进程内拿得到租户、
-远程拿不到，只在真拆分那天暴露。这项检查跑在声明了
+远程拿不到，只在真拆分那天暴露。`make check` 只检查本域注册契约时是否存在调用 `apptest.Conform` 的测试，
+覆盖哪些绑定仍由测试和 review 保证。元数据检查跑在声明了
 `Idempotent` 的成功用例上（它要额外发一次真实调用），至少留一条。
 文件放 `internal/http/`——`internal/{{.Name}}/` 连测试文件也禁 `net/http`（depguard 会拦）。
 
 ## 完成的定义
 
 `make gen`（如改过 SQL）与 `make schema`（如改过迁移）之后，
-**`make check && make lint && make test` 全绿**才算完成
-（这三条就是 CI 跑的那几条，本地绿基本等于 CI 绿）。
+**`make verify` 全绿**才算完成（CI 还会跑漂移及数据库检查）。
 采用 schema 文档后，漂移由 CI 单独一步 `appkit schema -check` 拦，忘了重新生成会红。
 不要用 `//nolint` 绕过检查（必须写理由且 review 会拒）；不要修改生成物、
 已应用的迁移、`.golangci.yml` 等物化配置来让检查通过——那是在破坏约束本身，

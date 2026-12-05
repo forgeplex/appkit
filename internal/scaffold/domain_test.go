@@ -188,7 +188,7 @@ func TestDomainScaffold(t *testing.T) {
 		// 否则代理会照旧手写 goroutine / ticker / 埋点。
 		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
 			"reg.Worker(", "job.Every(", "callctx.From(ctx)",
-			// 根路由必须显式分类；裸 Mount 在严格模式会拒绝启动。
+			// 根路由必须显式分类；没有裸 Mount API。
 			"security.mode", "reg.MountPublic", "reg.MountAuthenticated",
 			"reg.MountPermission", "reg.MountInternalService",
 			"security.oidc", "UserVerifier", "internal_service/mixed", "fail closed",
@@ -215,13 +215,10 @@ func TestDomainScaffold(t *testing.T) {
 			// internal/<domain>/** 圈定；不写「不按层拆」DDD 楼阁就会回魂。
 			"<功能>_service.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包",
 			"make lint")
-		// 规程里不许出现假的强制力：appkit-lint 已接进 make lint 与 CI，
-		// 规程就不许再说"没有机检"（反向同样成立——哪天机检撤了，这句
-		// 断言会逼着把规程改回诚实的说法）。
-		if agents := readFile(t, dir, "AGENTS.md"); strings.Contains(agents, "没有机检") ||
-			!strings.Contains(agents, "appkit-lint") {
-			t.Error("AGENTS.md 对金额规则的强制力描述与现状不符（appkit-lint 已在 make lint 与 CI）")
+		if agents := readFile(t, dir, "AGENTS.md"); strings.Contains(agents, "`rawmount`") || !strings.Contains(agents, "make verify") {
+			t.Error("AGENTS.md 应指向真实的验证入口，不复述已删除规则")
 		}
+		mustContain(t, "Makefile", readFile(t, dir, "Makefile"), "verify:", "$(MAKE) check", "$(MAKE) lint", "$(MAKE) test")
 		// 生成的根路由不依赖 dev 的 disabled 逃生舱：将来切严格模式也必须
 		// 已有明确分类。只检查 Go 生成物，AGENTS 中会有禁止裸 Mount 的说明。
 		for _, rel := range []string{"cmd/ledgerd/main.go", "internal/module/module.go"} {

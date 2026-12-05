@@ -132,6 +132,10 @@ func topLevelSQLWords(s string) []string {
 //
 // 确有必要时，在语句前一行或行内写 `-- appkit:allow-unsafe-sql: <原因>` 豁免。
 func CheckQueries(dir string) ([]Violation, error) {
+	return checkQueries(dir, nil)
+}
+
+func checkQueries(dir string, advice *[]Violation) ([]Violation, error) {
 	qDir := filepath.Join(dir, "db", "queries")
 	if _, err := os.Stat(qDir); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -154,6 +158,9 @@ func CheckQueries(dir string) ([]Violation, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		for _, stmt := range splitSQLStatementsWithMarker(string(data), allowUnsafeSQLMarker) {
+			if advice != nil && hasSelectOffset(stmt.cleaned) {
+				*advice = append(*advice, Violation{File: rel, Line: stmt.line, Msg: "[offset-pagination] SELECT 使用 OFFSET；若是业务列表，考虑 page 与稳定排序键的游标分页"})
+			}
 			if stmt.cleaned == "" || stmt.allowUnsafe {
 				continue
 			}
@@ -178,4 +185,20 @@ func CheckQueries(dir string) ([]Violation, error) {
 		return nil, err
 	}
 	return vs, nil
+}
+
+// Only advise on a top-level SELECT, not nested queries, strings or writes.
+func hasSelectOffset(sql string) bool {
+	selectSeen := false
+	for _, word := range topLevelSQLWords(sql) {
+		switch word {
+		case "UPDATE", "INSERT", "DELETE", "MERGE", "VALUES", "TABLE":
+			return false
+		case "SELECT":
+			selectSeen = true
+		case "OFFSET":
+			return selectSeen
+		}
+	}
+	return false
 }

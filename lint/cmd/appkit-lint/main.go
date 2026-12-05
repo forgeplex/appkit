@@ -4,7 +4,11 @@
 package main
 
 import (
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/multichecker"
+
+	"github.com/forgeplex/appkit/lint/apperronly"
+	"github.com/forgeplex/appkit/lint/sqlstatic"
 
 	"github.com/forgeplex/appkit/lint/authheader"
 	"github.com/forgeplex/appkit/lint/callctxwrite"
@@ -20,19 +24,21 @@ import (
 	"github.com/forgeplex/appkit/lint/txparam"
 )
 
-func main() {
-	multichecker.Main(
-		moneyfloat.Analyzer,
-		ctxstruct.Analyzer,
-		decjson.Analyzer,
-		nogoroutine.Analyzer,
-		authheader.Analyzer,
-		errcmp.Analyzer,
-		pgtxbypass.Analyzer,
-		jsonany.Analyzer,
-		timenow.Analyzer,
-		canonicalmoney.Analyzer,
-		txparam.Analyzer,
-		callctxwrite.Analyzer,
-	)
+var analyzers = []*analysis.Analyzer{
+	apperronly.Analyzer,
+	sqlstatic.Analyzer,
+	moneyfloat.Analyzer,
+	ctxstruct.Analyzer,
+	decjson.Analyzer,
+	nogoroutine.Analyzer,
+	authheader.Analyzer,
+	errcmp.Analyzer,
+	pgtxbypass.Analyzer,
+	jsonany.Analyzer,
+	timenow.Analyzer,
+	canonicalmoney.Analyzer,
+	txparam.Analyzer,
+	callctxwrite.Analyzer,
 }
+
+func main() { multichecker.Main(analyzers...) }

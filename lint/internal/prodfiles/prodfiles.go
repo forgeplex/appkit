@@ -3,8 +3,8 @@
 //
 // 为什么默认跳过测试文件：这些检查器约束的是线上形态（JSON 面、ctx 流向、
 // 金额类型），测试夹具低一档——float64 近似断言半合法，fake 持 ctx 也只是
-// 风味问题；而且 domain-ci.yml 经 @main 被全部存量域仓库共享，规则升级
-// 不该让它们的测试文件一夜变红。要连测试一起查就显式 -xxx.tests=true。
+// 风味问题；而且 domain-ci.yml 随下游固定的 release 生效；升级时也不应把
+// 只约束生产代码的规则套到测试夹具上。要连测试一起查就显式 -xxx.tests=true。
 package prodfiles
 
 import (

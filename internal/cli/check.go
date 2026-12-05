@@ -27,12 +27,16 @@ func runCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	vs, err := archcheck.Run(*dir)
+	vs, advice, err := archcheck.RunWithAdvice(*dir, cfg)
 	if err != nil {
 		return err
 	}
 	for _, v := range vs {
 		fmt.Println(v.String())
+	}
+
+	for _, v := range advice {
+		fmt.Printf("%s（建议，不阻断）\n", v.String())
 	}
 
 	// 规则集漂移与架构违规一起报：物化的 lint/CI 配置是框架产物，
