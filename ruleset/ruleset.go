@@ -16,7 +16,7 @@ import (
 // 「本地绿、CI 红」，而这正是规则集物化要消灭的那类事故。
 // 两处一致由 ruleset 的 TestLinterVersionsMatchCI 守住；升级改这里。
 const (
-	GolangciLintVersion = "v2.13.2"
+	GolangciLintVersion = "v2.15.0"
 	ArchLintVersion     = "v1.18.0"
 )
 
