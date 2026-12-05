@@ -48,6 +48,13 @@ func TestContracts(t *tt.T) {
 		{"not a Go testing entrypoint", map[string]string{"internal/http/contracts_test.go": strings.Replace(validTest, "TestContracts", "testContracts", 1)}, "没有调用 apptest.Conform"},
 		{"reasoned exception", map[string]string{"internal/module/module.go": strings.Replace(provider, "    ak.Provide", "    //appkit:ignore contract-conform -- implemented in external harness\n    ak.Provide", 1)}, ""},
 		{"reason required", map[string]string{"internal/module/module.go": strings.Replace(provider, "    ak.Provide", "    //appkit:ignore contract-conform\n    ak.Provide", 1)}, "豁免必须写明理由"},
+		{"inprocess contract needs no second form", map[string]string{"contract/sub/v1/contract.yaml": "version: 1\nmode: inprocess\npackage: subv1\n"}, ""},
+		{"transport contract keeps the requirement", map[string]string{"contract/sub/v1/contract.yaml": "version: 1\npackage: subv1\n"}, "没有调用 apptest.Conform"},
+		{"mixed contracts keep the requirement", map[string]string{
+			"contract/sub/v1/contract.yaml": "version: 1\nmode: inprocess\npackage: subv1\n",
+			"contract/sub/v2/contract.yaml": "version: 2\npackage: subv2\n",
+		}, "没有调用 apptest.Conform"},
+		{"unparsable contract keeps the requirement", map[string]string{"contract/sub/v1/contract.yaml": "mode: [unclosed\n"}, "没有调用 apptest.Conform"},
 		{"fake package name", map[string]string{"internal/module/module.go": strings.Replace(provider, "github.com/forgeplex/appkit", "example.test/other", 1)}, ""},
 		{"shadowed package", map[string]string{"internal/module/module.go": strings.Replace(provider, "    ak.Provide", "    ak := fake{}\n    ak.Provide", 1)}, ""},
 	}

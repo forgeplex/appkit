@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	yaml "go.yaml.in/yaml/v3"
 )
 
 const sourceLineLimit = 400
@@ -21,6 +23,11 @@ const conformRule = "contract-conform"
 // test, not whether the test is comprehensive, runs on this platform, or covers
 // every registration. The ordinary test suite still owns behavioural evidence.
 func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation, err error) {
+	// 只有存在第二种部署形态（可生成传输的契约）时，「两种形态语义一致」
+	// 才验得出来：contract.yaml 的 mode: inprocess 只生成进程内 wrapper，
+	// 没有 remote 绑定可对照。没有可对照的形态就不要求 Conform，
+	// 也不许用两个相同绑定凑数。
+	requiresConform := hasTransportContract(dir)
 	var firstProvider *Violation
 	hasConform := false
 	fset := token.NewFileSet()
@@ -77,7 +84,7 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 			c, ok := n.(*ast.CallExpr)
 			if ok && (qualifies(c.Fun, alias, "ProvideContract") || qualifies(c.Fun, alias, "ProvideContractNamed")) {
 				line := fset.PositionFor(c.Pos(), false).Line
-				if firstProvider == nil && !ignores[line] && !ignores[line-1] {
+				if requiresConform && firstProvider == nil && !ignores[line] && !ignores[line-1] {
 					firstProvider = &Violation{File: rel, Line: line, Msg: "[contract-conform] 本域注册了契约但没有调用 apptest.Conform 或 apptest.ConformWithMeta 的 Test：用同一组断言测试进程内与 HTTP 绑定；确需例外请加 //appkit:ignore contract-conform -- <理由>"}
 				}
 			}
@@ -89,6 +96,42 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 		violations = append(violations, *firstProvider)
 	}
 	return violations, advice, err
+}
+
+// hasTransportContract 报告本域是否至少有一份可生成传输的契约声明。
+// 找不到任何 contract.yaml 时返回 true：证明不了「只有进程内形态」，
+// 就按需要 Conform 处理，避免规则被静默绕过。
+func hasTransportContract(dir string) bool {
+	root := filepath.Join(dir, "contract")
+	if _, err := os.Stat(root); err != nil {
+		return true
+	}
+	requires, found := false, false
+	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if d.Name() != "contract.yaml" {
+			return nil
+		}
+		found = true
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			requires = true
+			return nil
+		}
+		var decl struct {
+			Mode string `yaml:"mode"`
+		}
+		if yaml.Unmarshal(data, &decl) != nil || decl.Mode != "inprocess" {
+			requires = true
+		}
+		return nil
+	})
+	if walkErr != nil || !found {
+		return true
+	}
+	return requires
 }
 
 func importAlias(f *ast.File, path, defaultName string) string {
