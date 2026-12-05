@@ -61,7 +61,7 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code go.mod go.sum
-          (cd natsbus && go mod tidy && git diff --exit-code go.mod go.sum)
+          (cd lint && go mod tidy && git diff --exit-code go.mod go.sum)
 
       # 框架自己也跑下游的漏洞门禁：appkit 经 MVS 给全部域仓库定依赖下限，
       # 只有域仓库跑 govulncheck 时，框架会把可达漏洞发给下游却自查不到。
