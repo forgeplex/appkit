@@ -13,3 +13,7 @@ jobs:
   ci:
     # appkit {{ .Version }}；完整 SHA 由 sync 从该版本的 Go module provenance 解析。
     uses: forgeplex/appkit/.github/workflows/domain-ci.yml@{{ .WorkflowRef }}
+    # 域仓可能依赖同组织其他私有 module（如 domain-ledger/contract）。reusable
+    # workflow 拿不到调用方的 secrets，必须显式继承，否则 go build 会因
+    # "could not read Username for 'https://github.com'" 失败。
+    secrets: inherit
