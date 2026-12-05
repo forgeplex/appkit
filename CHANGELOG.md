@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.6（2026-12-06）
+
+v0.17.6: 域仓 CI 可以拉取同组织其他私有 module
+
+`domain-ci.yml` 之前只对 `$GITHUB_REPOSITORY` 配置认证，而 `GITHUB_TOKEN` 作用域仅限本仓，读不到兄弟私有仓。依赖跨仓私有 module 的域（如 domain-recon 依赖 domain-ledger/contract）会在 `go build` 处失败，且失败发生在所有其他步骤之前，因此这类仓库的 CI 从未跑完过。
+
+reusable workflow 现声明可选 `FORGEPLEX_MODULES_TOKEN`，checkout 后一次性配置 git insteadOf；生成的 ci.yml 附带 `secrets: inherit`，调用方无需逐个接线。未配置该 secret 时保持原行为，只影响不依赖跨仓 module 的域。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync`，再跑 `make check && make lint && make test`。依赖跨仓私有 module 的仓库需要配置 `FORGEPLEX_MODULES_TOKEN`（建议用组织级 secret，可见性 All repositories）。
+
 ## v0.17.5（2026-12-06）
 
 v0.17.5: 跨 schema 检查不再把 sqlc 宏当成 schema
