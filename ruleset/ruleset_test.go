@@ -352,6 +352,7 @@ func TestLinterVersionsMatchCI(t *testing.T) {
 	}{
 		{"golangci-lint", "golangci-lint@" + ruleset.GolangciLintVersion + " "},
 		{"go-arch-lint", "go-arch-lint@" + ruleset.ArchLintVersion + " "},
+		{"govulncheck", "govulncheck@" + ruleset.GovulncheckVersion + " "},
 	}
 	for _, tt := range tests {
 		if !strings.Contains(string(body), tt.want) {
@@ -460,5 +461,20 @@ func TestDomainCIToolchainDefaultMatchesFramework(t *testing.T) {
 	}
 	if got := workflow.On.Call.Inputs["go-version"].Default; got != version {
 		t.Fatalf("domain CI default Go version = %q; framework tests use %q", got, version)
+	}
+}
+
+// TestFrameworkRunsDomainVulnerabilityGate 守住「框架自己也跑下游的漏洞门禁」。
+// appkit 经 MVS 给全部域仓库定依赖下限：只在 domain-ci.yml 里跑 govulncheck，
+// 框架就会把可达漏洞发给下游而自己查不到——这正是 v0.17.4 的状态。
+func TestFrameworkRunsDomainVulnerabilityGate(t *testing.T) {
+	body, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "govulncheck@" + ruleset.GovulncheckVersion + " "
+	if !strings.Contains(string(body), want) {
+		t.Fatalf("AppKit 自身 ci.yml 未跑域仓库同一个漏洞门禁：缺 %q\n"+
+			"（下游每个仓库都跑，框架不跑就等于把漏洞发出去）", want)
 	}
 }

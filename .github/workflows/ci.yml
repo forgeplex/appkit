@@ -64,6 +64,12 @@ jobs:
           git diff --exit-code go.mod go.sum
           (cd natsbus && go mod tidy && git diff --exit-code go.mod go.sum)
 
+      # 框架自己也跑下游的漏洞门禁：appkit 经 MVS 给全部域仓库定依赖下限，
+      # 只有域仓库跑 govulncheck 时，框架会把可达漏洞发给下游却自查不到。
+      # 版本与 domain-ci.yml 同源（ruleset.GovulncheckVersion，测试守住）。
+      - name: govulncheck（可达调用图依赖漏洞扫描）
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.5.0 ./...
+
       # 0.x 阶段允许按需清理旧兼容面；apidiff 作为非阻断变更报告输出，供发版与升级审查。
       - name: API 变更报告（apidiff vs 最新 tag，0.x 非阻断）
         run: |
