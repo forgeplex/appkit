@@ -3,6 +3,10 @@ name: domain-ci
 
 on:
   workflow_call:
+    secrets:
+      FORGEPLEX_MODULES_TOKEN:
+        description: 读取同组织私有 module 的只读凭据（域仓依赖跨仓 private module 时必需）
+        required: false
     inputs:
       go-version:
         description: Go 工具链精确版本（默认与 AppKit 的 go.mod 一致）
@@ -26,6 +30,24 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ inputs.go-version }}
+
+      # 域仓可能 require 同组织的其他私有 module（recon 依赖 domain-ledger/contract
+      # 就是例子）。GITHUB_TOKEN 的作用域仅限本仓，拉不到别的私有仓，因此这里用
+      # 组织级只读凭据配置 git insteadOf，后续所有 go 步骤自动生效。
+      # 未配置时保持原行为（只影响不依赖跨仓 module 的域）。
+      - name: 配置跨仓私有 module 认证
+        shell: bash
+        env:
+          MODULES_TOKEN: ${{ secrets.FORGEPLEX_MODULES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MODULES_TOKEN}" ]; then
+            echo "::notice::未配置 FORGEPLEX_MODULES_TOKEN；若本仓 require 了同组织其他私有 module，go build 会失败" >&2
+            exit 0
+          fi
+          git config --global "url.https://x-access-token:${MODULES_TOKEN}@github.com/.insteadOf" "https://github.com/"
+          export GOPRIVATE="${GOPRIVATE:+$GOPRIVATE,}github.com/forgeplex/*"
+          echo "GOPRIVATE=$GOPRIVATE" >> "$GITHUB_ENV"
 
       - name: Start disposable PostgreSQL 18
         shell: bash

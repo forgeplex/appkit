@@ -194,6 +194,12 @@ func TestRender_CI固定到Appkit版本(t *testing.T) {
 	if !strings.Contains(ci, "permissions:\n  contents: read") {
 		t.Fatalf("生成的 CI 缺少最小权限:\n%s", ci)
 	}
+	// reusable workflow 拿不到调用方的 secrets。域仓一旦 require 同组织的其他
+	// 私有 module（recon 依赖 domain-ledger/contract 就是例子），没有 inherit
+	// 就会在 go build 处因拉不到 module 而失败——这类缺口只有真跑 CI 才暴露。
+	if !strings.Contains(ci, "secrets: inherit") {
+		t.Fatalf("生成的 CI 必须继承 secrets，否则依赖跨仓私有 module 的域仓拉不到模块:\n%s", ci)
+	}
 }
 
 func TestRender_DevelCI同样固定Commit(t *testing.T) {
