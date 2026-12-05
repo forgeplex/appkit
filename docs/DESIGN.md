@@ -694,7 +694,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 周期任务多副本不重跑、后台协程托管 | `job.Every` 用 Postgres advisory lock（session 级，连接断开自动释放）；`forbidigo` 禁裸 `time.NewTicker/Tick`，`appkit-lint:nogoroutine` 禁生产代码裸 `go` 语句（有界并发可 `//appkit:ignore nogoroutine -- <理由>`） | ▲ API 设计级 + CI 级：绕过需显式带理由豁免 |
 | 指标基数不失控 | 标签值只能是稳定契约名或 `internal/metrics` 收敛过的枚举；Stream transport/direction/outcome 固定，错误码过框架白名单，未知塌缩为 `other`；SQL 动词同样过白名单 | ▲ API 设计级：业务传不进框架指标，但自建 meter 仍可自伤 |
 | 已死的 ctx 不落到实现上 | `contract.Call` 在进 fn 前查 `ctx.Err()`——跨网络时这种调用本来就发不出去 | ★ 运行时级：两种形态由构造一致 |
-| 两种部署形态语义一致 | `apptest.Conform` 和 `apptest.ConformWithMeta` 让同一批用例跑过每个绑定，比对错误码/返回值/边界语义。`appkit check` 对注册契约的域检查是否存在调用任一入口的 Go 测试 | ▲ 源码检查只确认测试入口；实际覆盖由测试验证 |
+| 两种部署形态语义一致 | `apptest.Conform` / `apptest.ConformWithMeta` 让同一批用例跑过每个绑定，比对错误码/返回值/边界语义。`appkit check` 对注册契约的域检查是否存在调用任一入口的 Go 测试 | ▲ 机检只覆盖存在第二种部署形态的契约（`contract.yaml` 有非 `inprocess` 声明或无法判定时）；`mode: inprocess` 的契约没有 remote 形态，不要求也不许用相同绑定凑数；实际覆盖仍由测试证明 |
 | 契约超时不制造伪取消 | `contract.Call` 只传播 deadline，已启动的同步 fn 必须自行协作取消；忽略 ctx 的迟到返回按结果/未知结果处理，不用 goroutine+select 强杀 | ★ 语义明确级：不能强制停止任意 Go 函数；业务须用幂等与查询/对账收敛 |
 | 脚手架的 sqlc NUMERIC override 真能过 pgx | override 只指向 decimal.Decimal（pgx 经 Valuer/Scanner 原生编解码）；`internal/scaffold` 的 `TestDomainNumericOverrideRoundTrips` 把渲染后声明的类型真库读写一遍（27 位小数 + NULL）。编译测试对"扫描不了 OID 1700"结构性失明——money.Money 那次教训就是编译全绿、运行即炸 | ▲ 测试级：需 `TEST_DATABASE_URL`（`make test-db`），无 DB 时 skip |
 | 出站 HTTP 也带上 `callctx` 白名单 | `callctx.Transport` 装进 `http.Client` 一次即可（不必逐调用点写 `Inject`）；`apptest.Conform` 填了 `Binding.SeenMeta` 就当场验请求头 | ▲ API 设计级 + 测试级：漏点从「每个调用点」收敛到「一处装配」，且验得到。但两者都得自己接——不填 `SeenMeta` 就仍是口头承诺 |
