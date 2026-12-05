@@ -18,7 +18,7 @@ import (
 const DefaultTopic = "audit.event.v1"
 
 // EventPublisher is the minimal publishing contract satisfied by outbox.Bus,
-// outbox.Publisher, and external broker buses (such as natsbus.Bus).
+// outbox.Publisher, and external broker buses (such as github.com/forgeplex/bus/natsbus).
 type EventPublisher interface {
 	Publish(ctx context.Context, evt appkit.Event) error
 }

@@ -51,7 +51,6 @@ jobs:
       - name: 预热完整 Go module cache
         run: |
           go mod download all
-          (cd natsbus && go mod download all)
           go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0 version
 
       # Makefile 是框架自检的唯一事实源；该入口要求一次性数据库并运行 race 测试。
