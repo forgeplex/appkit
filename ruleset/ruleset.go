@@ -18,6 +18,10 @@ import (
 const (
 	GolangciLintVersion = "v2.15.0"
 	ArchLintVersion     = "v1.18.0"
+	// GovulncheckVersion 同时被 AppKit 自身 CI 与域仓库共享 CI 使用：
+	// 框架给下游装了漏洞门禁，自己必须跑同一个版本，否则「框架干净、
+	// 下游全红」或反过来都会发生。
+	GovulncheckVersion = "v1.5.0"
 )
 
 //go:embed templates/*.tmpl

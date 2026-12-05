@@ -707,7 +707,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 业务包 / transport 文件按功能成簇、子包只嵌套在业务包下 | `appkit check`（`CheckLayout`）白名单校验 `internal/` 顶层目录（堵住平级包逃出 `internal/<domain>/**` 机检的洞），并禁止在 `internal/<domain>/` 下建 `model/service/repo/dto` 等按层子包；文件命名与拆分粒度仍由 AGENTS.md「文件怎么分」约定 | ▲ CI 级（目录拓扑）+ 非阻断建议（业务/HTTP 生产文件超过 400 行）；命名仍按可读性 review |
 | 要求幂等键的业务写端点 fail closed | `idem.ProtectWrite` 强制启用 `WithRequired`；把保护后的 handler 挂到相应 Registry 安全分类下，权限校验仍在回放之外 | ▲ 运行时守卫（显式采用后）；POST 也可用于登录/只读 RPC，框架不按方法推断业务语义 |
 | 框架 DDL 与指南引用不漂移 | 框架仓测试从基础设施 `MigrationSQL` 派生表名，拒绝模板和 docs 中的建表副本；检查 GUIDE 的常见 `make` / `appkit` 引用及 lint README 与注册表一致 | ▲ 测试级；不执行指南 shell、不证明示例的外部环境可用 |
-| 迁移 DDL 与查询/配置静态风险拦截 | `appkit check`（`CheckMigrationDDL` / `CheckQueries` / `CheckConfigs`）静态拦截事务内 `CREATE INDEX CONCURRENTLY`、缺 `DEFAULT` 的 `ADD COLUMN NOT NULL`、`ALTER COLUMN TYPE`、浮点列类型（`REAL`/`DOUBLE PRECISION`/`FLOAT`）、无豁免 `DROP TABLE`/`TRUNCATE`、`db/queries/*.sql` 中的 `SELECT *` 与无 `WHERE` 写查询、非 dev `config/*.yaml` 里的 `disabled`/明文私钥/明文 HTTP OIDC；`domain-ci.yml` 在 PR 期禁止修改/删除已合并迁移并执行 `govulncheck` | ▲ CI 级：正则/语句切分与 YAML 静态检查，不替代真实数据库回放或大表锁评估 |
+| 迁移 DDL 与查询/配置静态风险拦截 | `appkit check`（`CheckMigrationDDL` / `CheckQueries` / `CheckConfigs`）静态拦截事务内 `CREATE INDEX CONCURRENTLY`、缺 `DEFAULT` 的 `ADD COLUMN NOT NULL`、`ALTER COLUMN TYPE`、浮点列类型（`REAL`/`DOUBLE PRECISION`/`FLOAT`）、无豁免 `DROP TABLE`/`TRUNCATE`、`db/queries/*.sql` 中的 `SELECT *` 与无 `WHERE` 写查询、非 dev `config/*.yaml` 里的 `disabled`/明文私钥/明文 HTTP OIDC；`domain-ci.yml` 在 PR 期禁止修改/删除已合并迁移并执行 `govulncheck`；AppKit 自身 CI 跑同一个门禁（版本同源 `ruleset.GovulncheckVersion`，测试守住），避免框架把可达漏洞经 MVS 发给下游而自查不到 | ▲ CI 级：正则/语句切分与 YAML 静态检查，不替代真实数据库回放或大表锁评估 |
 
 逃生舱（防止约束被政治性推翻）：带理由的 `//nolint`（nolintlint 强制）、
 go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走**事件驱动读模型**
