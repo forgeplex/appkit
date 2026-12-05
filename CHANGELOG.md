@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.0（2026-12-05）
+
+v0.17.0: 把域仓库约束交给 lint，提供统一验证入口
+
+- **默认检查变更**：`appkit-lint` 会在 `.appkit.yml` 声明的核心业务包检查直接调用 `errors.New`、`fmt.Errorf` 和 `time.Now()`，并在域的 `internal/postgres` 检查已识别的 pgx 调用中内联拼接的动态 SQL。使用 `apperr` 表达域错误，注入时钟，SQL 值用参数、动态标识符用 `pgx.Identifier.Sanitize()`；必要例外写明理由。
+- **契约与架构**：`appkit check` 要求注册契约的域至少有一个调用 `apptest.Conform` 的测试入口；实际绑定覆盖仍由测试保证。顶层 SELECT 的 OFFSET 和超过 400 行的业务/HTTP 文件只给建议。
+- **显式幂等**：`idem.ProtectWrite` 为需要回放保护的端点强制要求 `Idempotency-Key`，不改变现有路由与 `idem.Middleware` 的默认行为。
+- **降低维护成本**：新域骨架提供 `make verify`，精简 AGENTS.md，并通过测试防止 lint 清单、指南命令引用和框架建表 SQL 漂移。
+- **升级提示**：Go 工具链对齐至 1.27.1。域仓库升级 AppKit 后运行 `appkit sync`，再跑 `make check && make lint && make test`；现有仓库的 Makefile 和 AGENTS.md 不会被 sync 覆盖。新检查可能指出已有代码中需处理的用法。
+
 ## v0.16.0（2026-12-04）
 
 feat!: remove historical compatibility paths and upgrade helpers
