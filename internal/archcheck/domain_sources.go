@@ -78,7 +78,7 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 			if ok && (qualifies(c.Fun, alias, "ProvideContract") || qualifies(c.Fun, alias, "ProvideContractNamed")) {
 				line := fset.PositionFor(c.Pos(), false).Line
 				if firstProvider == nil && !ignores[line] && !ignores[line-1] {
-					firstProvider = &Violation{File: rel, Line: line, Msg: "[contract-conform] 本域注册了契约但没有调用 apptest.Conform 的 Test：用同一组断言测试进程内与 HTTP 绑定；确需例外请加 //appkit:ignore contract-conform -- <理由>"}
+					firstProvider = &Violation{File: rel, Line: line, Msg: "[contract-conform] 本域注册了契约但没有调用 apptest.Conform 或 apptest.ConformWithMeta 的 Test：用同一组断言测试进程内与 HTTP 绑定；确需例外请加 //appkit:ignore contract-conform -- <理由>"}
 				}
 			}
 			return true
@@ -141,7 +141,7 @@ func hasConformTest(f *ast.File) bool {
 		}
 		found := false
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok && qualifies(c.Fun, alias, "Conform") {
+			if c, ok := n.(*ast.CallExpr); ok && (qualifies(c.Fun, alias, "Conform") || qualifies(c.Fun, alias, "ConformWithMeta")) {
 				found = true
 			}
 			return !found
