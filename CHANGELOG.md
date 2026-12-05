@@ -2,6 +2,12 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.3（2026-12-05）
+
+v0.17.3: 契约一致性检查识别 ConformWithMeta
+
+appkit check 现在把 apptest.ConformWithMeta 与 apptest.Conform 等同处理，仍只认可有效 Go 测试入口中对真实 AppKit 包的调用。解决需要显式租户元数据的域被误报的问题。已有域仓库升级并运行 appkit sync；此前为规避该误报添加的 contract-conform 注解可移除。
+
 ## v0.17.2（2026-12-05）
 
 v0.17.2: 让域 CI 支持修补后的 Go 工具链
