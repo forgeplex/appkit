@@ -2,6 +2,18 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.5（2026-12-06）
+
+v0.17.5: 跨 schema 检查不再把 sqlc 宏当成 schema
+
+`appkit check` 的跨 schema 检测把 `IS NOT DISTINCT FROM sqlc.narg(x)` 当成 `FROM sqlc.`，于是使用该 sqlc 惯用法的域仓库会在完全合法的查询上报红。sqlc 不是 Postgres schema，而是生成器的宏命名空间，现已放行。
+
+已在 domain-risk 上确认：pristine main 即有 4 处此类误报。真跨域引用仍会被拦住（有反向用例）。
+
+同时修掉一处流一致性测试的自竞态：该用例让客户端与服务端各自用同一个 MaxDuration 计时，却只接受客户端先到期时的错误形态，负载下会随调度抖动失败。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync`，再跑 `make check && make lint && make test`。
+
 ## v0.17.4（2026-12-06）
 
 v0.17.4: 进程内契约不再要求两种形态的一致性测试
