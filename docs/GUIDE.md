@@ -137,8 +137,11 @@ appkit dev       # 生成 go.work：同根目录下的兄弟仓库全部纳入�
                  #（appkit 不在同一根目录下时按 dev 的提示手动 use）
 make run-minimal # 显式零依赖试跑（仅 /healthz /readyz /identity/ping）
 make run-db      # 完整模式：自动起一次性开发 Postgres（docker）并注入 database.url
-make check && make lint && make test   # = CI 跑的那几条
+make verify    # 依次运行 check、lint、test（CI 还会跑漂移与数据库检查）
 ```
+
+旧版域骨架没有 `verify` 目标时，执行 `make check && make lint && make test` 即可。
+`appkit sync` 只刷新 lint/CI 配置，不覆盖业务仓的 Makefile 或 AGENTS.md。
 
 ### 三条方向性约束（写代码前记住，工具会替你把关）
 
@@ -304,8 +307,9 @@ appkit outbox -schema <域> -dsn <...> <ID>…    # 按事件 ID 放回（-all �
 reg.Permissions(appkit.PermissionDecl{
 	Code: "identity:users:create", Name: "创建用户", Category: "identity",
 })
-idemMW := idem.Middleware(idem.NewStore(m.opts.Pool, Schema), m.opts.Log)
-reg.MountPermission("POST /identity/users", "identity:users:create", idemMW(usersHandler))
+store := idem.NewStore(m.opts.Pool, Schema)
+reg.MountPermission("POST /identity/users", "identity:users:create",
+	idem.ProtectWrite(store, m.opts.Log, usersHandler))
 ```
 
 默认指纹绑定原始字节：客户端重试时若重新序列化（金额 "80" 变 "80.00"、字段
@@ -315,7 +319,7 @@ reg.MountPermission("POST /identity/users", "identity:users:create", idemMW(user
 是可拼造出碰撞的）：
 
 ```go
-idemMW := idem.Middleware(idem.NewStore(m.opts.Pool, Schema), m.opts.Log,
+protected := idem.ProtectWrite(store, m.opts.Log, usersHandler,
 	idem.WithCanonicalizer(func(r *http.Request, body []byte) ([]byte, error) {
 		var req struct {
 			Amount string `json:"amount"`

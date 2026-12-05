@@ -316,7 +316,7 @@ func doReq(t *testing.T, h http.Handler, method, path, key, body string) *httpte
 func TestFirstExecuteThenReplay(t *testing.T) {
 	_, store := testStore(t)
 	var runs atomic.Int32
-	h := Middleware(store, slog.New(slog.DiscardHandler))(
+	h := ProtectWrite(store, slog.New(slog.DiscardHandler),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			runs.Add(1)
 			b, _ := io.ReadAll(r.Body) // 断言中间件回填了 body
@@ -966,5 +966,16 @@ func TestWithRequiredRejectsMissingKey(t *testing.T) {
 	}
 	if runs.Load() != 0 {
 		t.Fatalf("handler must not execute when key is required and missing")
+	}
+}
+
+func TestProtectWriteRequiresKeyBeforeHandler(t *testing.T) {
+	h := ProtectWrite(nil, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("没有幂等键不应执行业务 handler")
+	}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/users", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d, body=%s", w.Code, w.Body)
 	}
 }

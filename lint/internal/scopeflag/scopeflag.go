@@ -41,3 +41,11 @@ func (f *RegexFlag) Match(pkgPath string, defaultWhenEmpty bool) bool {
 	}
 	return f.re.MatchString(pkgPath)
 }
+
+// MatchDefault evaluates the default scope only when no explicit regexp is set.
+func (f *RegexFlag) MatchDefault(pkgPath string, fallback func() bool) bool {
+	if f.re != nil {
+		return f.re.MatchString(pkgPath)
+	}
+	return fallback()
+}

@@ -70,7 +70,7 @@ CI 都会校验未漂移（改松规则不会让检查变绿）。CI 先验漂�
 {{.Name}}.go             唯一导出面：func Module() —— 只被组合仓库与本仓库 cmd/ import
 cmd/{{.Name}}d/          独立部署入口：只装本模块，外域契约绑 Remote client
 internal/{{.Name}}/      业务包：领域类型 + 不变量 + 用例编排 + 所需接口（Store、Publisher）
-internal/postgres/       全仓唯一允许 import pgx / sqlc 的包；实现业务包接口
+internal/postgres/       实现业务包接口；数据访问在此，cmd/、internal/module 可装配 pgx / sqlc
 internal/http/           transport：实现合约生成的 server 接口，只做 DTO 映射
 internal/inbox/          外域事件消费者：inbox 去重后调业务包
 internal/module/         装配层：Provide / Mount / Migrations / Health
@@ -80,10 +80,15 @@ db/schema/               每表一份 DDL 与详情页；框架表隔在 _appkit
 db/queries/              sqlc 查询源；make gen 生成 internal/postgres/sqlc
 ```
 
-## 约束（appkit sync 物化的机检 + appkit check）
+## 提交前验证
+
+`make verify` 依次运行 `check`、`lint`、`test`，诊断会给出位置和修法。
+改过查询或迁移先按 `AGENTS.md` 刷新产物。
+
+## 架构边界
 
 1. `internal/{{.Name}}` 零 infra import——纯业务，禁止 pgx / gin / net/http；
-2. pgx / sqlc 只出现在 `internal/postgres`——repo 层外无 SQL；
+2. SQL 走 `db/queries` 和 `internal/postgres`；`cmd/`、`internal/module` 只装配连接与依赖；
 3. `internal/http`、`internal/inbox` 不得 import `internal/postgres`——
    transport 必须经业务包接口走业务逻辑。
 

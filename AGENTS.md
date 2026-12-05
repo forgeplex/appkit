@@ -31,15 +31,14 @@
 - `internal/scaffold/templates/`：生成骨架的模板——**改模板必改
   internal/scaffold 的测试**，且生成物必须自身通过 appkit check 与编译
 
-## 关键纪律
+## 规则入口
 
-- 基础设施表 DDL 的唯一事实源是库函数（`outbox.MigrationSQL` 等），
-  模板/文档里不落 DDL 副本；
-- 错误一律 `*apperr.Error`，错误身份 = 错误码；SQL 标识符拼接必须过
-  白名单校验或 `pgx.Identifier` 转义；
-- 金额禁 float；事务经 `tx.Do` 回调、句柄藏 ctx；
-- 生成物（sqlc/golden）禁手改，CI 做 drift check；
-- 文档改动要与行为同步：GUIDE 里每条命令都必须真实可执行。
+- 规则及其覆盖边界见 [DESIGN §7](docs/DESIGN.md#7-约束落地对照表诚实分级)，
+  检查器清单见 [lint/README.md](lint/README.md#检查器)，无需在这里重复维护。
+- 基础设施表 DDL 从 `MigrationSQL` 生成，禁止在模板/文档中复制建表定义。
+  `make check` 会检查这类副本及 GUIDE 中受支持的 `make` / `appkit` 命令引用；
+  外部依赖和示例的行为仍需要实际验证。
+- 生成物（sqlc/golden）禁手改，CI 检查漂移。
 
 ## 验证
 

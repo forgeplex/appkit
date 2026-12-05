@@ -18,12 +18,17 @@ forgeplex 自研 `go/analysis` 检查器集合（独立嵌套 module，避免把
 | `canonicalmoney` | 禁止在 HTTP 入站层直接调用 `decimal.NewFromString`/`RequireFromString`，强制使用 `money.ParseCanonical` 或 `money.ParseCanonicalDecimal` | `-scope`：正则，默认匹配 `internal/http` |
 | `txparam` | 禁止在函数参数或 struct 字段中显式传递/持有 `pgx.Tx`（事务句柄须经 `tx.Do` 藏在 `ctx` 中，经 `pgtx.From(ctx, pool)` 获取） | `-scope`：正则，为空检查全部包 |
 | `callctxwrite` | 禁止在 HTTP 层直接调用 `callctx.With` 覆写身份上下文（身份只能由 `authn` 重建） | `-scope`：正则，默认匹配 `internal/http` |
-| `timenow` | 禁止直接调用 `time.Now()`，强制注入时钟以保证核心账务/计费逻辑的确定性单测 | `-scope`：正则，**为空时默认不启用（opt-in）** |
+| `apperronly` | 业务包禁止直接调用 `errors.New` / `fmt.Errorf`；使用 `apperr`，用 `WithCause` 保留原始错误。不证明所有返回错误都有错误码 | `-scope`：默认 `.appkit.yml` 声明的 `internal/<domain>` 及子包 |
+| `sqlstatic` | 在受识别的 pgx / `pgtx.DB` SQL 实参中禁止内联动态 `+` / `fmt.Sprintf`；值用占位符，动态标识符可用 `pgx.Identifier.Sanitize()` 拼接。不是数据流分析，不检查事先存入变量的 SQL | `-scope`：默认域的 `internal/postgres` 及子包 |
+| `timenow` | 核心业务包禁直接调用 `time.Now()`，请注入时钟 | `-scope`：默认 `.appkit.yml` 声明的 `internal/<domain>` 及子包 |
 
 全部检查器默认**只查生产代码**（`_test.go` 不查），`-<name>.tests=true` 连测试一起查——
 测试夹具低一档，且 `domain-ci.yml` 随版本推送到各域仓库，规则升级不该让测试文件一夜变红。
-其中 `nogoroutine`、`authheader`、`errcmp`、`pgtxbypass`、`jsonany`、`canonicalmoney`、`txparam`、`callctxwrite`、`timenow`
+其中 `apperronly`、`sqlstatic`、`nogoroutine`、`authheader`、`errcmp`、`pgtxbypass`、`jsonany`、`canonicalmoney`、`txparam`、`callctxwrite`、`timenow`
 同时自动跳过带标准 Go 生成头（`// Code generated ... DO NOT EDIT.`）的文件（如 `sqlc` / `schematool`）。
+
+三个按域默认圈定的规则在无域配置的模块不默认运行；`-<name>.scope=<正则>` 可覆盖默认范围。
+若驱动未提供 Go 模块元数据（部分编辑器或 `-vettool` 驱动），同样请显式传 `-scope`。
 
 ### 行级带理由豁免
 
