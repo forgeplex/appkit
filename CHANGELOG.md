@@ -2,6 +2,12 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.4（2026-12-06）
+
+v0.17.4: 进程内契约不再要求两种形态的一致性测试
+
+`mode: inprocess` 的契约只生成进程内 wrapper，没有 remote 绑定。`appkit check` 现在只对存在非 inprocess（或无法判定）契约声明的域要求 apptest.Conform/ConformWithMeta 测试；找不到或解析不了 contract.yaml 时仍按需要处理，规则不能被静默绕过。已有域仓库升级并运行 appkit sync。
+
 ## v0.17.3（2026-12-05）
 
 v0.17.3: 契约一致性检查识别 ConformWithMeta
