@@ -121,3 +121,46 @@ UPDATE outbox SET status = 'sent' WHERE id = $1;
 		assertViolations(t, got, []wantV{{File: "db/migrations/0001_init.sql", Line: 1, Msg: "跨 schema 引用 auth"}})
 	})
 }
+
+// sqlc 宏不是 schema 限定：`IS NOT DISTINCT FROM sqlc.narg(x)` 与
+// `= sqlc.arg(y)` 会命中「FROM|JOIN <ident>.」形态的正则，但 sqlc 只是生成器的
+// 宏命名空间。放行前这类合法查询会让域仓库的 make check 常红。
+func TestSQLCheckIgnoresSQLCMacroNamespace(t *testing.T) {
+	cfg := &archcheck.Config{Version: 1, Kind: archcheck.KindDomain, Domain: "risk", Module: "github.com/forgeplex/risk"}
+	tests := []struct {
+		name string
+		sql  string
+		want []wantV
+	}{
+		{
+			name: "IS NOT DISTINCT FROM sqlc.narg 不误报",
+			sql: `-- name: ArchivePolicy :exec
+UPDATE risk.payment_limit_policies
+SET status = 'archived'
+WHERE template_id IS NOT DISTINCT FROM sqlc.narg(template_id)::uuid
+  AND operation = sqlc.arg(operation);
+`,
+			want: nil,
+		},
+		{
+			name: "FROM 后紧跟函数调用不误报",
+			sql:  "SELECT 1 FROM unnest(ARRAY[1,2]) AS t(x);\n",
+			want: nil,
+		},
+		{
+			name: "真跨域引用仍报出",
+			sql:  "SELECT id FROM ledger.accounts;\n",
+			want: []wantV{{File: "db/queries/q.sql", Line: 1, Msg: "跨 schema 引用 ledger"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeRepo(t, map[string]string{"db/queries/q.sql": tt.sql})
+			got, err := archcheck.CheckSQL(dir, cfg)
+			if err != nil {
+				t.Fatalf("CheckSQL: %v", err)
+			}
+			assertViolations(t, got, tt.want)
+		})
+	}
+}

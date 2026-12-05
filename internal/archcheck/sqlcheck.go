@@ -21,6 +21,10 @@ var systemSchemas = map[string]bool{
 	"pg_catalog":         true,
 	"information_schema": true,
 	"public":             true,
+	// sqlc 不是 Postgres schema，而是生成器的宏命名空间：
+	// `IS NOT DISTINCT FROM sqlc.narg(x)` 与 `WHERE ... = sqlc.arg(y)` 都会
+	// 命中 "FROM/JOIN <ident>." 形态。放行它，避免这类合法查询被误判成跨域引用。
+	"sqlc": true,
 }
 
 // CheckSQL 扫描 db/**/*.sql 中的跨 schema 引用：
