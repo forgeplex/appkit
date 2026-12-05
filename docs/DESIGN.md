@@ -139,7 +139,8 @@ appkit/                          # module github.com/forgeplex/appkit
 │                                #   租户下沉（NewTenant，事务级 GUC + RLS）也在这——见 §5.5
 ├── outbox/                      # 同事务 Publish 落表、relay(SKIP LOCKED 轮询)、
 │                                #   inbox 消费去重；Bus 接口可插拔：
-│                                #   directbus(单库直投 inbox) / natsbus / kafkabus
+│                                #   directbus(单库直投 inbox)；NATS/Kafka 驱动在
+│                                #   独立仓库 forgeplex/bus（按已发布版本引用）
 ├── job/                         # 跨副本互斥的周期任务：Postgres advisory lock
 │                                #   （不建表、副本崩溃自动放锁），配 Registry.Worker 用
 ├── audit/                       # 审计钩子：写操作记录 actor/before/after，同事务落库
@@ -758,7 +759,11 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
   做不到这点）。换规范化口径是单向门：存量 payload_hash 全部失配而 completed
   记录不过期，旧键持续 422 到客户端换键为止。
 - **Bus 可插拔**：单体单库用 directbus（relay 直投各域 inbox，无 broker）；
-  拆分部署切 NATS/Kafka——同一 Bus 接口，部署形态切换不改业务代码。DirectBus
+  拆分部署切 NATS/Kafka——同一 Bus 接口，部署形态切换不改业务代码；驱动在独立
+  仓库 `github.com/forgeplex/bus`（`bus/natsbus`，Kafka 同级加入），按已发布版本
+  引用。驱动不进主模块：它会经 MVS 给全部域仓库定依赖下限，只需要 DirectBus 的
+  仓库不该被拖上 broker 客户端（根 go.mod 由 `TestRootModuleExcludesBrokerDrivers`
+  守住）。DirectBus
   对无订阅 topic 返回 `ErrNoSubscriber`，relay 不会把空投递标记成功；bootstrap
   默认拒绝 `target != all` 继续隐式使用 DirectBus，特殊场景必须明确 opt-in。
   模块经 `reg.Consumer(topic, handler)` 声明消费（handler 用

@@ -9,7 +9,7 @@ GO_CMD = GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO)
 GOFMT ?= $(shell GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) env GOROOT)/bin/gofmt
 GO_TEST_FLAGS ?=
 
-.PHONY: check ci fmt vet build test test-db test-db-local test-downstream-local test-acceptance test-lint test-natsbus test-rules changelog tag all
+.PHONY: check ci fmt vet build test test-db test-db-local test-downstream-local test-acceptance test-lint test-rules changelog tag all
 
 # 完成的定义（AGENTS.md）：这条全绿，且动了公开 API 时 apidiff 相对最新 tag 零 incompatible。
 check: fmt vet build test
@@ -56,11 +56,6 @@ test-lint:
 	cd lint && $(GO_CMD) build ./...
 	cd lint && $(GO_CMD) test -count=1 ./...
 
-# natsbus/ 是独立嵌套 module（自带 go.mod），隔离 NATS 依赖以免污染根包。
-test-natsbus:
-	cd natsbus && $(GO_CMD) build ./...
-	cd natsbus && $(GO_CMD) test -race -count=1 ./...
-
 # 规则集端到端：生成一个「每个组件都有子包」的域仓库，用钉版本的
 # golangci-lint 与 go-arch-lint 真跑一遍，再植入已知违规确认它们会红。
 # appkit 只生产规则集、自己不消费，这是唯一的消费点——golden 测试锁的是
@@ -75,7 +70,6 @@ ci:
 	@test -n "$(TEST_DATABASE_URL)" || { echo "make ci 需要 TEST_DATABASE_URL（必须是一次性数据库）"; exit 1; }
 	$(MAKE) check GO_TEST_FLAGS=-race
 	$(MAKE) test-lint
-	$(MAKE) test-natsbus
 	$(MAKE) test-rules
 
 # 发版三件套第 1 步：打 tag。主 tag 是 annotated，正文即事实源；
@@ -90,11 +84,9 @@ tag:
 	@case "$(VERSION)" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "VERSION 必须形如 vX.Y.Z"; exit 1 ;; esac
 	@! git rev-parse -q --verify "refs/tags/$(VERSION)" >/dev/null || { echo "tag $(VERSION) 已存在"; exit 1; }
 	@! git rev-parse -q --verify "refs/tags/lint/$(VERSION)" >/dev/null || { echo "tag lint/$(VERSION) 已存在"; exit 1; }
-	@! git rev-parse -q --verify "refs/tags/natsbus/$(VERSION)" >/dev/null || { echo "tag natsbus/$(VERSION) 已存在"; exit 1; }
 	git tag -a $(VERSION) -F '$(MSG)'
 	git tag "lint/$(VERSION)"
-	git tag "natsbus/$(VERSION)"
-	@echo "已打 $(VERSION) + lint/$(VERSION) + natsbus/$(VERSION)；CHANGELOG PR 合并后推送：git push --atomic origin $(VERSION) lint/$(VERSION) natsbus/$(VERSION)"
+	@echo "已打 $(VERSION) + lint/$(VERSION)；CHANGELOG PR 合并后推送：git push --atomic origin $(VERSION) lint/$(VERSION)"
 
 # 重生成 CHANGELOG.md：内容 = 各版本 annotated tag message 的镜像，按版本倒序。
 # tag 是事实源，本文件禁手改——发版三件套之一（顺序见 AGENTS.md「发版」：
@@ -110,4 +102,4 @@ changelog:
 	   done; \
 	 } > CHANGELOG.md
 
-all: check test-lint test-natsbus test-rules
+all: check test-lint test-rules
