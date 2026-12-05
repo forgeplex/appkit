@@ -2,6 +2,12 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.2（2026-12-05）
+
+v0.17.2: 让域 CI 支持修补后的 Go 工具链
+
+框架与共享 CI 固定 Go 1.27.4；golangci-lint 升至 v2.15.0，自研 lint 的 x/tools 升至 v0.52.0，govulncheck 升至 v1.5.0，保留原检查和失败条件。已有域仓库升级并运行 appkit sync；若 Makefile 仍固定旧 golangci-lint，更新到 v2.15.0。
+
 ## v0.17.1（2026-12-05）
 
 v0.17.1: 修复域 CI 的 Go 工具链兼容性
