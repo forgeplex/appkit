@@ -426,3 +426,39 @@ func firstLine(b []byte) string {
 	}
 	return s
 }
+
+func TestDomainCIToolchainDefaultMatchesFramework(t *testing.T) {
+	mod, err := os.ReadFile("../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version string
+	for _, line := range strings.Split(string(mod), "\n") {
+		if v, ok := strings.CutPrefix(line, "go "); ok {
+			version = v
+			break
+		}
+	}
+	if version == "" {
+		t.Fatal("missing Go version in go.mod")
+	}
+	body, err := os.ReadFile("../.github/workflows/domain-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		On struct {
+			Call struct {
+				Inputs map[string]struct {
+					Default string `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal(body, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	if got := workflow.On.Call.Inputs["go-version"].Default; got != version {
+		t.Fatalf("domain CI default Go version = %q; framework tests use %q", got, version)
+	}
+}
