@@ -5,10 +5,12 @@ on:
   workflow_call:
     inputs:
       go-version:
-        description: Go 版本
+        description: Go 工具链精确版本（默认与 AppKit 的 go.mod 一致）
         type: string
         required: false
-        default: "1.27"
+        # Go patch versions can change compiler export data. Use the same
+        # version as the framework ruleset tests unless explicitly overridden.
+        default: "1.27.1"
 
 permissions:
   contents: read
