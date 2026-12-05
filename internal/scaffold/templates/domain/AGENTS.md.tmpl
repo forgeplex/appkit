@@ -168,8 +168,9 @@ appkit doctor   # 环境体检（GOPRIVATE/git 凭据/工作区）
 每个 `Binding` 顺手填上 `SeenMeta`（两个绑定共用一个记录 `callctx.From(ctx)` 的
 spy），把跨边界元数据也纳进来——远程路径跨网络后必须经已验证 principal
 重建，unsigned header 只负责传输、不授信。漏了的症状是进程内拿得到租户、
-远程拿不到，只在真拆分那天暴露。`make check` 只检查本域注册契约时是否存在调用 `apptest.Conform` 的测试，
-覆盖哪些绑定仍由测试和 review 保证。元数据检查跑在声明了
+远程拿不到，只在真拆分那天暴露。需要指定有效租户等元数据时，用 `apptest.ConformWithMeta`。
+`make check` 检查注册契约的域是否有调用任一入口的测试；绑定覆盖仍由测试和 review 保证。
+元数据检查跑在声明了
 `Idempotent` 的成功用例上（它要额外发一次真实调用），至少留一条。
 文件放 `internal/http/`——`internal/{{.Name}}/` 连测试文件也禁 `net/http`（depguard 会拦）。
 

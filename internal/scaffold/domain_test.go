@@ -204,7 +204,7 @@ func TestDomainScaffold(t *testing.T) {
 			// 缺 COMMENT 的两处点名（文档 ⚠ 与 CI ::warning）用的是同一条
 			// 谓词——规程只说一处，代理就不知道另一处也是软的、可以补。
 			"::warning",
-			"MIGRATION_DRIFT", "make migrate", "apptest.Conform",
+			"MIGRATION_DRIFT", "make migrate", "`apptest.Conform`", "`apptest.ConformWithMeta`",
 			// 幂等的两个注入口：不写进规程，代理就只会裸套中间件，
 			// "80"/"80.00" 的重试撞 422、多租户手拼前缀这些问题一个都躲不掉。
 			"idem.WithCanonicalizer", "idem.WithKeyScope",
