@@ -9,12 +9,14 @@ on:
         required: false
     inputs:
       go-version:
-        description: Go 工具链精确版本（默认与 AppKit 的 go.mod 一致）
+        description: Go 工具链精确版本；留空则由 setup-go 读取仓库自己的 go.mod
         type: string
         required: false
-        # Go patch versions can change compiler export data. Use the same
-        # version as the framework ruleset tests unless explicitly overridden.
-        default: "1.27.4"
+        # 刻意不再硬编码默认值。硬编码会与仓库 go.mod 声明的版本漂移，而
+        # gofmt 的格式规则随 Go 版本变化：domain-split 声明 go 1.27.4，本
+        # 工作流旧默认却是 1.26，于是 gofmt 在 CI 判某个文件未格式化、本地
+        # 却干净——排查成本极高。留空让 setup-go 读 go.mod 是唯一不漂移的做法。
+        default: ""
 
 permissions:
   contents: read
@@ -29,7 +31,10 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
+          # go-version 为空时 setup-go 会回落到 go-version-file，因此这里两者
+          # 都给：调用方显式指定就用它，否则跟随仓库 go.mod。
           go-version: ${{ inputs.go-version }}
+          go-version-file: go.mod
 
       # 域仓可能 require 同组织的其他私有 module（recon 依赖 domain-ledger/contract
       # 就是例子）。GITHUB_TOKEN 的作用域仅限本仓，拉不到别的私有仓，因此这里用
