@@ -661,7 +661,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 跨域只经契约类型 | 唯一可见类型就是 contracts 生成接口 | ★ 编译器级 |
 | 契约/事件/错误码单一事实源 | 只有生成物，无手写类型 | ★ 生成级 + drift check |
 | http 包不写 SQL、业务包零 infra import、通用正确性与安全基线 | depguard + go-arch-lint + golangci-lint 后端基线（`bidichk`/`bodyclose`/`contextcheck`/`durationcheck`/`errchkjson`/`errorlint`/`exhaustive`/`fatcontext`/`gosec`/`modernize`/`nilerr`/`nilnil`/`noctx`/`rowserrcheck`/`sloglint`/`sqlclosecheck` + `forbidigo` 禁 `fmt.Print*`、`time.NewTicker/Tick`、`http.Error`、全局 `http.Get/Post/DefaultClient`、`os.Exit`、`log.Fatal*/Panic*`、`http.ListenAndServe*`、`signal.Notify*`）：配置由 `appkit sync` 物化，CI 先验未漂移**再按它跑这两个检查器**，版本与域仓库 `make lint` 同源（`ruleset.GolangciLintVersion` / `ArchLintVersion`） | ▲ CI 级，nolint 需写理由 |
-| Go 层禁止的写法（金额、事务、身份、JSON、错误、后台任务等） | [appkit-lint 检查器清单](../lint/README.md#检查器) 是唯一清单；其中业务包默认拒绝直接构造普通错误和直接读系统时钟；域 `internal/postgres` 的可识别 pgx 调用拒绝内联动态 SQL 拼接 | ▲ 本地 `make lint` 与 CI 同版本；静态规则不证明所有返回错误都有错误码，也不追踪 SQL 变量或跨函数数据流 |
+| Go 层禁止的写法（金额、事务、身份、JSON、错误、后台任务等） | [appkit-lint 检查器清单](../lint/README.md#检查器) 是唯一清单；其中业务包默认拒绝直接构造普通错误和直接读系统时钟；域 `internal/postgres` 的可识别 pgx 调用拒绝内联动态 SQL 拼接 | ▲ 本地 `make lint` 与 CI 同版本；静态规则不证明所有返回错误都有错误码，也不追踪 SQL 变量或跨函数数据流；存量可用 `.appkit-lint-baseline.json` 冻结（analyzer+文件+消息+次数，不含行号），新债仍红——基线是偿还清单，不是免检名单
 | 事务不泄漏到业务代码 | pgtx 回调式 API，业务只见 ctx | ★ API 设计级 |
 | 事务内禁跨模块调用 | contract.Call 运行时守卫（HasTx 检查）；前提是调用经生成 wrapper（ProvideContract 强制包裹；生成物由 `appkit gen contract` 产出） | ▲ 运行时级，测试即暴露 |
 | 忘发事件不可能 | outbox.Publish 是事务 API 的一等公民 | ★ API 设计级 |

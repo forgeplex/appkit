@@ -46,6 +46,30 @@ go func() { ... }()
 `-moneyfloat.scope='^github.com/forgeplex/ledger/internal/ledger'`，
 而不是期待检查器自行豁免。
 
+### 存量基线（棘轮）
+
+仓库第一次接入时通常带着上百条历史发现。用基线把存量冻结，规则立即生效，
+新债立刻变红：
+
+```sh
+# 生成/刷新基线（把当前全部发现登记为存量）
+go run github.com/forgeplex/appkit/lint/cmd/appkit-lint@"$V" -json ./... \
+  | go run github.com/forgeplex/appkit/lint/cmd/appkit-lint-baseline@"$V" \
+      -root . -o .appkit-lint-baseline.json
+
+# 日常检查：只放行登记过的诊断
+go run github.com/forgeplex/appkit/lint/cmd/appkit-lint@"$V" \
+  -baseline .appkit-lint-baseline.json -baseline-root . ./...
+```
+
+条目键是 `analyzer + 文件 + 消息 + 次数`，**不含行号**：行号会被无关改动整体
+推移，基线随之频繁失效，团队就会养成批量刷新的习惯，棘轮也就形同虚设。
+同一条消息在一个文件里出现多次时按登记次数放行，超出部分照旧报错——因此
+在同一文件里加一行新违规同样会失败。
+
+基线是**偿还清单**，不是免检名单：修完存量后收窄基线（重新生成并提交 diff），
+不要让条目长期漂在上面。
+
 ## CI 接入（已生效）
 
 `domain-ci.yml` 有一步 `appkit-lint`，版本随域仓库 `go.mod` 钉的 appkit 走
