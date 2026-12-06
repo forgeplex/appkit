@@ -157,7 +157,7 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		return nil, nil, err
 	}
 	all = append(all, vs...)
-	vs, err = CheckMigrationDDL(dir)
+	vs, err = checkMigrationDDL(dir, &advice)
 	if err != nil {
 		return nil, nil, err
 	}

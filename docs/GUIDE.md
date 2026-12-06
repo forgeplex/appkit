@@ -1453,12 +1453,36 @@ GitHub Actions 本身固定完整 commit SHA，workflow 默认只有 `contents: 
 自研 analyzer（金额禁浮点、ctx 禁存 struct、decimal 不上 JSON 面）**已接进域仓库
 CI**：`domain-ci.yml` 里有一步 appkit-lint，版本随域仓库 go.mod 钉的 appkit 走
 （规则与依赖同版本升级）；域仓库 `make lint` 用同一套取法，本地与 CI 跑的是
-同一个二进制。默认只查生产代码，`-<name>.tests=true` 连测试一起查。需要单独
+同一个二进制。AppKit 发布新版本不会自动改变域仓库的依赖和门禁；域仓库按需升级。
+安全修复按受影响的版本和服务安排升级；组合仓也要核对 Go 模块图最终选中的版本。
+检查器默认只查生产代码，`-<name>.tests=true` 连测试一起查。需要单独
 手跑时：
 
 ```sh
 go run github.com/forgeplex/appkit/lint/cmd/appkit-lint@v0.4.0 -moneyfloat.scope 'internal/(identity|authn)' ./...
 ```
+
+### 已发布迁移的 DROP TABLE 审查记录
+
+已经发布的迁移保持原字节不变。不要补写 SQL 注释：`pgmigrate` 会比较原文件
+的 SHA-256，即使只改注释，也会使已应用该迁移的数据库报 `MIGRATION_DRIFT`。
+如果代码评审确认旧迁移中某条删除操作可以接受，把审查依据写入
+`db/migration-reviews/0007_example.json`，而不是修改 `db/migrations/0007_example.sql`：
+
+```json
+{
+  "sha256": "<原始 SQL 文件全部字节的 64 位小写十六进制 SHA-256>",
+  "drop_tables": [
+    {"line": 12, "reason": "说明删除对象、数据迁移证据和确认理由"}
+  ]
+}
+```
+
+`line` 是原 SQL 的行号。该行必须只有一条完整的、带 schema 的单表 `DROP TABLE`，
+不允许 `CASCADE`。`appkit check` 会显示接纳的审查记录，仍然扫描该文件的其他语句。
+哈希不匹配、目标语句不匹配、重复或孤立的审查记录都会阻断检查。记录由代码评审确认；
+哈希只绑定内容，不证明 SQL 无数据损失，也不验证发布来源或审查人的身份。
+新迁移继续按原规则编写；确需危险操作时仍在新 SQL 中注明原因。
 
 ## HTTP 安全、鉴权与权限
 
