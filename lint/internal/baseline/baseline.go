@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Entry 是一条被冻结的存量诊断。
@@ -37,11 +38,26 @@ type key struct {
 	Message  string
 }
 
+// diagKey 标识一次具体诊断（含行列），用于让判定幂等。
+type diagKey struct {
+	Analyzer  string
+	File      string
+	Line, Col int
+	Message   string
+}
+
 // Baseline 是已加载的基线；零值表示空基线（一条也不放行）。
+//
+// 并发安全是硬要求：go/analysis 驱动会并行跑多个包，Suppressed 在多个
+// goroutine 里被调用；共享的可变额度表必须加锁，否则 race 检测直接报错，
+// 且在无 race 构建下会静默漏扣或重复扣减。
 type Baseline struct {
 	// root 用于把诊断的绝对路径转成相对路径，保证基线可跨机器使用。
-	root     string
+	root string
+
+	mu       sync.Mutex
 	entries  map[key]int
+	decided  map[diagKey]bool
 	consumed int
 }
 
@@ -56,7 +72,7 @@ func Load(path, root string) (*Baseline, error) {
 			absRoot = a
 		}
 	}
-	bl := &Baseline{root: absRoot, entries: make(map[key]int)}
+	bl := &Baseline{root: absRoot, entries: make(map[key]int), decided: make(map[diagKey]bool)}
 	if path == "" {
 		return bl, nil
 	}
@@ -85,19 +101,32 @@ func (b *Baseline) loadFrom(r io.Reader) error {
 	return nil
 }
 
-// Suppressed 报告一次诊断是否已被基线覆盖。命中时消耗一次额度，因此同一
-// 文件里重复出现的同一消息只放行登记的条数。
+// Suppressed 报告一次诊断是否已被基线覆盖。
+//
+// 同一诊断（analyzer+位置+消息）可能被驱动重复上报若干次（包的测试变体就是
+// 这种情况）。判定必须**幂等**：重复上报返回同一结论，额度也只扣一次。否则
+// 额度会按上报次数而非实际诊断条数消耗，测试变体多的包会在没有新增违规时
+// 依然超标失败。
 func (b *Baseline) Suppressed(analyzer string, pos token.Position, message string) bool {
-	if b == nil || len(b.entries) == 0 {
+	if b == nil {
 		return false
 	}
+	dk := diagKey{Analyzer: analyzer, File: pos.Filename, Line: pos.Line, Col: pos.Column, Message: message}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if verdict, seen := b.decided[dk]; seen {
+		return verdict
+	}
 	k := key{Analyzer: analyzer, File: b.rel(pos.Filename), Message: message}
+	suppressed := false
 	if left := b.entries[k]; left > 0 {
 		b.entries[k] = left - 1
 		b.consumed++
-		return true
+		suppressed = true
 	}
-	return false
+	b.decided[dk] = suppressed
+	return suppressed
 }
 
 // Consumed 返回已放行的诊断条数，供调用方提示还剩多少存量。
@@ -105,6 +134,8 @@ func (b *Baseline) Consumed() int {
 	if b == nil {
 		return 0
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.consumed
 }
 
@@ -113,6 +144,8 @@ func (b *Baseline) Total() int {
 	if b == nil {
 		return 0
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	n := 0
 	for _, c := range b.entries {
 		n += c

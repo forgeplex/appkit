@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -27,20 +28,21 @@ func TestSuppressedOnlyKnownEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pos := token.Position{Filename: filepath.Join(dir, "internal/pay/a.go")}
-
+	file := filepath.Join(dir, "internal/pay/a.go")
+	// 不同行 = 不同诊断；同一位置重复上报见幂等用例。
 	for i := 0; i < 2; i++ {
+		pos := token.Position{Filename: file, Line: 10 + i, Column: 1}
 		if !bl.Suppressed("moneyfloat", pos, "struct 字段使用 float64") {
 			t.Fatalf("第 %d 条存量应被放行", i+1)
 		}
 	}
-	if bl.Suppressed("moneyfloat", pos, "struct 字段使用 float64") {
+	if bl.Suppressed("moneyfloat", token.Position{Filename: file, Line: 99, Column: 1}, "struct 字段使用 float64") {
 		t.Fatal("超出登记次数后必须报出，否则基线与放行无上限等价")
 	}
-	if bl.Suppressed("moneyfloat", pos, "另一种消息") {
+	if bl.Suppressed("moneyfloat", token.Position{Filename: file, Line: 100, Column: 1}, "另一种消息") {
 		t.Fatal("未登记的消息不得放行")
 	}
-	if bl.Suppressed("decjson", pos, "struct 字段使用 float64") {
+	if bl.Suppressed("decjson", token.Position{Filename: file, Line: 100, Column: 1}, "struct 字段使用 float64") {
 		t.Fatal("未登记的检查器不得放行")
 	}
 }
@@ -95,6 +97,57 @@ func TestRelativePathFallback(t *testing.T) {
 	got := bl.rel(outside)
 	if strings.HasPrefix(got, "..") {
 		t.Fatalf("目录外路径不应被相对化成 %q", got)
+	}
+}
+
+// 驱动会把同一诊断按包的测试变体重复上报。判定必须幂等：重复上报返回同一
+// 结论且只扣一次额度，否则额度按上报次数消耗，测试变体多的包会无故超标。
+func TestSuppressedIsIdempotentPerDiagnostic(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, dir, "bl.json", `[
+	  {"analyzer":"moneyfloat","file":"a.go","message":"m","count":1}
+	]`)
+	bl, err := Load(p, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := token.Position{Filename: filepath.Join(dir, "a.go"), Line: 7, Column: 3}
+	for i := 0; i < 5; i++ {
+		if !bl.Suppressed("moneyfloat", pos, "m") {
+			t.Fatalf("第 %d 次重复上报应返回同一结论 true", i+1)
+		}
+	}
+	if got := bl.Consumed(); got != 1 {
+		t.Fatalf("同一诊断只应扣 1 次额度，实际 %d", got)
+	}
+	// 另一条诊断额度已耗尽，必须报出。
+	if bl.Suppressed("moneyfloat", token.Position{Filename: filepath.Join(dir, "a.go"), Line: 8, Column: 1}, "m") {
+		t.Fatal("额度耗尽后新诊断必须报出")
+	}
+}
+
+// 并行驱动会并发调用 Suppressed；共享额度表必须加锁。
+func TestSuppressedIsConcurrencySafe(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, dir, "bl.json", `[
+	  {"analyzer":"moneyfloat","file":"a.go","message":"m","count":64}
+	]`)
+	bl, err := Load(p, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(line int) {
+			defer wg.Done()
+			pos := token.Position{Filename: filepath.Join(dir, "a.go"), Line: line, Column: 1}
+			bl.Suppressed("moneyfloat", pos, "m")
+		}(i + 1)
+	}
+	wg.Wait()
+	if got := bl.Consumed(); got != 64 {
+		t.Fatalf("64 条不同诊断应全部放行，实际放行 %d", got)
 	}
 }
 
