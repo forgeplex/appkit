@@ -2,6 +2,18 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.8（2026-12-06）
+
+v0.17.8: 域仓 CI 的 Go 版本改为跟随本仓 go.mod
+
+`domain-ci.yml` 的 `go-version` 之前硬编码默认 `1.26`。域仓库声明 `go 1.27.4` 时，CI 实际用 1.26 跑 gofmt，而 gofmt 的格式规则随 Go 版本变化——`domain-split` 因此被判定「某文件未格式化」，同一 commit 在本地（1.27.4）却干净，且每次重跑都稳定复现，排查成本极高。
+
+现默认值留空，由 `setup-go` 回落到 `go-version-file: go.mod`，与本框架自身 CI 的做法一致。调用方仍可显式传 `go-version` 固定版本。
+
+守护测试同步调整：原断言要求默认值等于框架版本（把硬编码当成正确做法），现改为断言默认值为空且必须包含 `go-version-file: go.mod`。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync` 刷新规则集，即可让 CI 使用自己声明的 Go 版本。
+
 ## v0.17.7（2026-12-06）
 
 v0.17.7: lint 存量基线、moneyfloat 排除开关，并把检查扩到组合仓库
