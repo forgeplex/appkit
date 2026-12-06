@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.9（2026-12-07）
+
+v0.17.9: 测试替身包不再被当成业务包
+
+`internal/files/filestest` 这类包是给其他包测试用的内存假件，只被 `_test.go` 引用。它位于 `internal/<domain>/` 之下，因而命中业务包作用域，`timenow` 便要求这个假件注入时钟——可假件读墙钟正是它的职责（模拟时间流逝）。
+
+`prodfiles` 只能剔除 `_test.go` 文件，剔不掉以普通 `.go` 形式存在的测试替身，所以按包名在 `domainpath` 补一道：末段匹配 `*test`、`testutil`/`testkit`、`fake(s)`、`mock(s)` 的包不计入业务作用域。`postgres` 组件判定不受影响。
+
+影响面：升级后 `domain-files` 的 11 条误报消失；其余仓库实测无变化。
+
 ## v0.17.8（2026-12-06）
 
 v0.17.8: 域仓 CI 的 Go 版本改为跟随本仓 go.mod
