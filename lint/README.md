@@ -42,9 +42,20 @@ go func() { ... }()
 多个检查器可用逗号分隔：`//appkit:ignore nogoroutine,authheader -- <理由>`。
 
 注意：`moneyfloat` 故意不区分"金额"与"合法数学计算"——time 换算、统计学
-代码里的 float 同样会被报告。请用 `-scope` 把检查圈定在业务包，例如
-`-moneyfloat.scope='^github.com/forgeplex/ledger/internal/ledger'`，
-而不是期待检查器自行豁免。
+代码里的 float 同样会被报告。它提供两个过滤开关：
+
+- `-moneyfloat.scope=<正则>`：**只查**匹配的包（正向圈定）
+- `-moneyfloat.skip=<正则>`：**排除**匹配的包（优先于 scope）
+
+指标、遥测、基准包天然只有延迟/速率/分位数，不是金额。`scope` 无法表达
+"除这些包以外"（Go 的 regexp/RE2 不支持负向断言），所以规则集统一用
+`skip` 排除它们，域仓库的 `make lint` 与 `domain-ci.yml` 保持同值：
+
+```
+(?:^|[-/])(?:bizmetrics|metrics|metricsprobe|telemetry|observability|benchmark)(?:/|$)
+```
+
+`skip` 不设置时不排除任何包——排除是显式选择，不是默认放开。
 
 ### 存量基线（棘轮）
 

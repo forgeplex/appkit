@@ -169,7 +169,15 @@ jobs:
       # 默认只查生产代码——存量域的测试文件不该被规则升级一夜卡红，
       # 要连测试一起查在本地 make lint 里显式 -xxx.tests=true。
       - name: appkit-lint（自研架构与边界检查器集合）
-        run: go run github.com/forgeplex/appkit/lint/cmd/appkit-lint@"$APPKIT_TOOL" ./...
+        env:
+          # moneyfloat 检查"金额与业务数值禁用浮点"。指标、遥测与基准包天然
+          # 只有延迟/速率/分位数，不是金额；不排除会让整条规则被噪声淹没，
+          # 团队随后就会把它关掉。scope 只能正向圈定，而 Go regexp（RE2）
+          # 不支持负向断言，所以用 -skip 表达排除。
+          MONEYFLOAT_SKIP: '(?:^|[-/])(?:bizmetrics|metrics|metricsprobe|telemetry|observability|benchmark)(?:/|$)'
+        run: |
+          go run github.com/forgeplex/appkit/lint/cmd/appkit-lint@"$APPKIT_TOOL" \
+            -moneyfloat.skip="$MONEYFLOAT_SKIP" ./...
 
       - name: govulncheck（可达调用图依赖漏洞扫描）
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.5.0 ./...

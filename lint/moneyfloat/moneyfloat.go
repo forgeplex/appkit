@@ -34,11 +34,21 @@ var Analyzer = &analysis.Analyzer{
 // scope 是 -scope flag：正则匹配包 import path 才检查；空 = 检查全部包。
 var scope = &regexFlag{}
 
+// skip 是 -skip flag：匹配的包整体排除在外。
+//
+// 为什么需要它：`scope` 只能正向圈定包，而 Go 的 regexp（RE2）不支持负向
+// 断言，无法表达"除指标包以外"。指标、遥测、基准这类包天然处理 float——
+// 延迟、速率、分位数——它们不是金额，却会让 moneyfloat 报出大量噪声，
+// 团队随后就会关掉整条规则。用一个独立的正则排除它们，比给每个字段写
+// 豁免诚实，也更容易在全组织统一维护。
+var skip = &regexFlag{}
+
 // tests 是 -tests flag：是否连 _test.go 一起检查（默认只查生产代码）。
 var tests bool
 
 func init() {
 	Analyzer.Flags.Var(scope, "scope", "正则表达式，仅检查 import path 匹配的包；为空则检查全部包")
+	Analyzer.Flags.Var(skip, "skip", "正则表达式，匹配的包整体排除（例如指标、遥测与基准包）；为空则不排除")
 	Analyzer.Flags.BoolVar(&tests, "tests", false, "是否检查 _test.go（默认只查生产代码）")
 }
 
@@ -77,6 +87,10 @@ var floatObjs = map[types.Object]bool{
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	// skip 优先于 scope：排除是更明确的意图。
+	if skip.re != nil && skip.re.MatchString(pass.Pkg.Path()) {
+		return nil, nil
+	}
 	if scope.re != nil && !scope.re.MatchString(pass.Pkg.Path()) {
 		return nil, nil
 	}
