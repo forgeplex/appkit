@@ -66,13 +66,20 @@ schema-check:
 # 钉版本经 go run 执行，无需预装；本机装了可 GOLANGCI=golangci-lint make lint。
 GOLANGCI ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GolangciVersion}}
 ARCHLINT ?= $(GO) run github.com/fe3dback/go-arch-lint@{{.ArchLintVersion}}
+# 与 CI 同值：指标、遥测、基准包不处理金额，排除后 moneyfloat 才不会被
+# 延迟/速率噪声淹没。改这里必须同步 .github/workflows/domain-ci.yml。
+# 值本身不带引号：recipe 里已经用双引号包裹，若这里再带单引号，
+# 引号会成为正则的字面字符，导致本地匹配失败而 CI 正常——两边不一致。
+MONEYFLOAT_SKIP := (?:^|[-/])(?:bizmetrics|metrics|metricsprobe|telemetry|observability|benchmark)(?:/|$$)
+
 # appkit-lint 是嵌套 module（不进业务依赖图），@版本直接拉取。版本随
 # go.mod 钉的 appkit——与 CLI、domain-ci.yml 同版，禁止静默追随 main。
 lint: check-appkit-version
 	@test '$(APPKITLINT_VERSION)' = '$(APPKIT_VERSION)' || { echo "APPKITLINT_VERSION 必须与 APPKIT_VERSION 相同" >&2; exit 1; }
 	$(GOLANGCI) run ./...
 	$(ARCHLINT) check
-	GOWORK=off $(GO) run github.com/forgeplex/appkit/lint/cmd/appkit-lint@$(APPKITLINT_VERSION) ./...
+	GOWORK=off $(GO) run github.com/forgeplex/appkit/lint/cmd/appkit-lint@$(APPKITLINT_VERSION) \
+		-moneyfloat.skip="$(MONEYFLOAT_SKIP)" ./...
 
 # appkit 架构检查：依赖方向、go.mod require 清单、SQL 跨 schema 引用。
 check: check-tool-version

@@ -833,7 +833,7 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
      `db/schema/`：表清单、按外键连通分量分簇的 Mermaid ER 图、每表 DDL/表格/一跳邻域图。
      `appkit check` 保持纯静态不碰 DB，所以这是独立命令 + 独立 CI 步骤）
    - `audit` 包（同事务审计）、`ruleset` 包、`.github/workflows/domain-ci.yml`（reusable）
-   - `lint/` 嵌套 module：`moneyfloat`（金额禁浮点，-scope 圈定业务包）、`ctxstruct`
+   - `lint/` 嵌套 module：`moneyfloat`（金额禁浮点，-scope 圈定业务包、-skip 排除指标/基准包）、`ctxstruct`
      两个 go/analysis analyzer + `appkit-lint` multichecker
 5. ✅ **隔离与运维面**（2026-08 已实现）：把"每个仓库一字不差、却最容易被改坏"的部分
    全部收进框架，用户仓库只留声明：

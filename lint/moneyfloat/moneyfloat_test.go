@@ -12,20 +12,29 @@ func TestAnalyzer(t *testing.T) {
 	tests := []struct {
 		name  string
 		scope string
+		skip  string
 		pkgs  []string
 	}{
-		{name: "默认检查全部包", scope: "", pkgs: []string{"a"}},
+		{name: "默认检查全部包", scope: "", skip: "", pkgs: []string{"a"}},
 		// scoped/other 内有浮点但无 want 注释：scope 不匹配则必须零报告。
-		{name: "scope 圈定业务包", scope: `^scoped/pay$`, pkgs: []string{"scoped/pay", "scoped/other"}},
+		{name: "scope 圈定业务包", scope: `^scoped/pay$`, skip: "", pkgs: []string{"scoped/pay", "scoped/other"}},
+		// metrics 包只有延迟/速率，无 want 注释；-skip 命中后必须零报告。
+		{name: "skip 排除指标包", scope: "", skip: `^metrics$`, pkgs: []string{"metrics"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := moneyfloat.Analyzer.Flags.Set("scope", tt.scope); err != nil {
 				t.Fatalf("设置 -scope=%q 失败: %v", tt.scope, err)
 			}
+			if err := moneyfloat.Analyzer.Flags.Set("skip", tt.skip); err != nil {
+				t.Fatalf("设置 -skip=%q 失败: %v", tt.skip, err)
+			}
 			t.Cleanup(func() {
 				if err := moneyfloat.Analyzer.Flags.Set("scope", ""); err != nil {
 					t.Fatalf("复位 -scope 失败: %v", err)
+				}
+				if err := moneyfloat.Analyzer.Flags.Set("skip", ""); err != nil {
+					t.Fatalf("复位 -skip 失败: %v", err)
 				}
 			})
 			analysistest.Run(t, analysistest.TestData(), moneyfloat.Analyzer, tt.pkgs...)
