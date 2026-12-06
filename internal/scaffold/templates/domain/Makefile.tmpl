@@ -68,7 +68,9 @@ GOLANGCI ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.
 ARCHLINT ?= $(GO) run github.com/fe3dback/go-arch-lint@{{.ArchLintVersion}}
 # 与 CI 同值：指标、遥测、基准包不处理金额，排除后 moneyfloat 才不会被
 # 延迟/速率噪声淹没。改这里必须同步 .github/workflows/domain-ci.yml。
-MONEYFLOAT_SKIP := '(?:^|[-/])(?:bizmetrics|metrics|metricsprobe|telemetry|observability|benchmark)(?:/|$$)'
+# 值本身不带引号：recipe 里已经用双引号包裹，若这里再带单引号，
+# 引号会成为正则的字面字符，导致本地匹配失败而 CI 正常——两边不一致。
+MONEYFLOAT_SKIP := (?:^|[-/])(?:bizmetrics|metrics|metricsprobe|telemetry|observability|benchmark)(?:/|$$)
 
 # appkit-lint 是嵌套 module（不进业务依赖图），@版本直接拉取。版本随
 # go.mod 钉的 appkit——与 CLI、domain-ci.yml 同版，禁止静默追随 main。
