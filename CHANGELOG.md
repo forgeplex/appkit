@@ -2,6 +2,18 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.7（2026-12-06）
+
+v0.17.7: lint 存量基线、moneyfloat 排除开关，并把检查扩到组合仓库
+
+- **lint 存量基线（棘轮）**：新增 `.appkit-lint-baseline.json` 机制。条目键为 analyzer + 文件 + 消息 + 次数，不含行号（行号会被无关改动推移，基线随即失效，团队就会养成批量刷新，棘轮形同虚设）。同一文件同一消息按登记次数放行，超出照旧报错。生成与检查分别用 `appkit-lint-baseline` 和 `appkit-lint -baseline`。基线是偿还清单，不是免检名单。
+- **`-moneyfloat.skip`**：`scope` 只能正向圈定包，而 Go regexp（RE2）不支持负向断言，写不出「除指标包以外」。新增 skip 正则整包排除，优先于 scope，默认为空（现有仓库行为不变）。规则集统一排除指标/遥测/基准包——它们只有延迟、速率、分位数，不是金额。
+- **组合仓库可用**：`kind: system` 的仓库此前不跑 `appkit-lint`，金额约束在这层长期无人看守。现在可接入，靠基线冻结存量。
+
+同时修掉两个在实测中暴露的缺陷：基线额度表在并行驱动下有数据竞态（`-race` 实测 DATA RACE），以及同一诊断重复上报会重复扣额度；脚手架 Makefile 里正则值携带引号导致本地排除静默失效而 CI 正常。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync` 刷新规则集（`domain-ci.yml` 会带上 `-moneyfloat.skip`），再跑 `make check && make lint && make test`。要接入检查的组合仓库请先生成基线。
+
 ## v0.17.6（2026-12-06）
 
 v0.17.6: 域仓 CI 可以拉取同组织其他私有 module
