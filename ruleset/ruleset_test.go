@@ -465,8 +465,16 @@ func TestDomainCIToolchainDefaultMatchesFramework(t *testing.T) {
 	if err := yaml.Unmarshal(body, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	if got := workflow.On.Call.Inputs["go-version"].Default; got != version {
-		t.Fatalf("domain CI default Go version = %q; framework tests use %q", got, version)
+	// 不再要求默认值等于框架版本：硬编码默认值正是漂移的来源。要求默认值为空，
+	// 让 setup-go 回落到各仓库自己的 go.mod——这样域仓库声明的 Go 版本才真正
+	// 生效。domain-split 就是反例：声明 1.27.4 而工作流默认 1.26，gofmt 规则
+	// 差异让 CI 判某个文件未格式化、本地却干净。
+	if got := workflow.On.Call.Inputs["go-version"].Default; got != "" {
+		t.Fatalf("domain CI 的 go-version 默认值必须为空（由 go.mod 决定），当前为 %q；"+
+			"硬编码会与域仓库声明的 %s 漂移", got, version)
+	}
+	if !strings.Contains(string(body), "go-version-file: go.mod") {
+		t.Fatal("domain CI 必须用 go-version-file 读取仓库自己的 go.mod，否则 Go 版本会漂移")
 	}
 }
 
