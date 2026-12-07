@@ -10,6 +10,7 @@ import "fmt"
 // 名字用于组合根的实例选择，不是租户、商户或请求的身份，也不提供按消费方路由。
 // 契约实现应使用 ProvideContractNamed，以确保生成的边界 wrapper 被应用。
 func ProvideNamed[T any](reg *Registry, name string, ctor func(*Registry) (T, error)) {
+	reg.guardWritable(fmt.Sprintf("ProvideNamed[%s, %q]", typeOf[T](), name))
 	if err := validateBindingName(name); err != nil {
 		panic(err)
 	}

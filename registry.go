@@ -18,6 +18,12 @@ import (
 var ErrNotProvided = errors.New("appkit: 依赖未注册")
 
 // Registry 收集模块对系统的全部贡献。Register 阶段只声明，装配阶段统一解析。
+//
+// 并发契约：Registry 不是并发安全的。全部写入（Provide/Mount/Setup/Consumer 等）
+// 只发生在装配期（Register → 依赖解析 → Setup）；装配完成（全部 Setup 与校验
+// 之后、HTTP 监听之前）框架将其冻结为只读：此后的写入 panic、对尚未实例化绑定
+// 的惰性解析返回错误，而不是静默构造。冻结后的读取（Resolve 已实例化的绑定）
+// 安全，可在运行期并发调用。
 type Registry struct {
 	bindings map[bindingKey]*binding
 	remotes  map[bindingKey]*binding
@@ -39,6 +45,9 @@ type Registry struct {
 	permDecls    map[string]permDeclReg
 	permBindings []permBinding
 	registered   bool
+	// frozen 表示装配已完成：框架在全部 Setup 与校验之后、监听之前置位，
+	// 此后 Registry 只读（见类型注释的并发契约）。
+	frozen bool
 	// registeringModule 仅在 Module.Register 回调执行期间为 true。
 	registeringModule bool
 	// startStages 记录每个模块最近一次 OnStart 的 stage，供 OnStop 定序。
@@ -140,7 +149,17 @@ func newRegistry() *Registry {
 	}
 }
 
+// guardWritable 拒绝装配完成后的写入。「装配期才写」从注释约定升级为
+// 运行时守卫：第一次违反就暴露，而不是等待一次偶发的 data race。
+func (r *Registry) guardWritable(op string) {
+	if r.frozen {
+		panic(fmt.Sprintf("appkit: 装配已完成，禁止 %s（Registry 只读）——"+
+			"贡献必须在 Module.Register 或 Setup 阶段声明", op))
+	}
+}
+
 func (r *Registry) mount(pattern string, h http.Handler, security routeSecurity, permission string) {
+	r.guardWritable(fmt.Sprintf("挂载路由 %q", pattern))
 	if h == nil {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
@@ -153,17 +172,20 @@ func (r *Registry) mount(pattern string, h http.Handler, security routeSecurity,
 // Setup 注册一个装配回调：在全部模块 Register 完、依赖图解析通过之后、
 // OnStart 之前按注册顺序执行。需要 Resolve 依赖的初始化放这里。
 func (r *Registry) Setup(fn HookFunc) {
+	r.guardWritable("注册 Setup")
 	r.setups = append(r.setups, namedHook{fn: fn, module: r.current})
 }
 
 // Migrations 声明本模块的 schema 迁移。
 func (r *Registry) Migrations(schema string, fsys fs.FS) {
+	r.guardWritable(fmt.Sprintf("声明迁移 %q", schema))
 	r.migrations = append(r.migrations, MigrationSet{Schema: schema, FS: fsys, Module: r.current})
 }
 
 // Consumer 声明本模块消费某个 topic 的事件。投递语义见 EventHandler。
 // Register 与 Setup 阶段都可登记——框架在全部 Setup 之后统一订阅到 Bus。
 func (r *Registry) Consumer(topic string, h EventHandler) {
+	r.guardWritable(fmt.Sprintf("声明消费者 %q", topic))
 	r.consumers = append(r.consumers, ConsumerReg{Topic: topic, Handler: h, Module: r.current})
 }
 
@@ -171,6 +193,7 @@ func (r *Registry) Consumer(topic string, h EventHandler) {
 // 同一进程内不同 name 的消费者拥有独立的消费进度、并发池与失败隔离
 // （NATS 映射为独立 Durable，Kafka 映射为独立 ConsumerGroup）。
 func (r *Registry) NamedConsumer(name, topic string, h EventHandler, opts ...ConsumerOptions) {
+	r.guardWritable(fmt.Sprintf("声明命名消费者 %q", name))
 	name = strings.TrimSpace(name)
 	topic = strings.TrimSpace(topic)
 	if name == "" {
@@ -205,11 +228,13 @@ func (r *Registry) NamedConsumer(name, topic string, h EventHandler, opts ...Con
 
 // Health 注册一个就绪检查：任一检查失败时 /readyz 返回 503。
 func (r *Registry) Health(name string, c health.Checker) {
+	r.guardWritable(fmt.Sprintf("注册健康检查 %q", name))
 	r.health.Add(fmt.Sprintf("%s/%s", r.current, name), c)
 }
 
 // OnStart 注册启动钩子，stage 见 StageInfra 等常量。
 func (r *Registry) OnStart(stage int, fn HookFunc) {
+	r.guardWritable("注册 OnStart")
 	r.starts = append(r.starts, startHook{stage: stage, seq: len(r.starts), fn: fn, module: r.current})
 	r.startStages[r.current] = stage
 }
@@ -217,6 +242,7 @@ func (r *Registry) OnStart(stage int, fn HookFunc) {
 // OnStop 注册关停钩子。执行顺序镜像启动：stage 降序、同 stage 注册逆序。
 // stage 取本模块最近一次 OnStart 的 stage（尚无 OnStart 则默认 StageWorker）。
 func (r *Registry) OnStop(fn HookFunc) {
+	r.guardWritable("注册 OnStop")
 	stage, ok := r.startStages[r.current]
 	if !ok {
 		stage = StageWorker
@@ -264,6 +290,7 @@ func (r *Registry) Consumers() []ConsumerReg { return r.consumers }
 // Provide 注册 T 的本地实现（惰性构造，装配阶段统一实例化并缓存）。
 // 同一类型重复 Provide 在启动期报错——契约实现必须唯一。
 func Provide[T any](reg *Registry, ctor func(*Registry) (T, error)) {
+	reg.guardWritable(fmt.Sprintf("Provide[%s]", typeOf[T]()))
 	key := bindingKey{typ: typeOf[T]()}
 	if prev, ok := reg.bindings[key]; ok {
 		panic(fmt.Sprintf("appkit: %s 已由模块 %q 提供，模块 %q 重复 Provide", key, prev.module, reg.current))
@@ -365,6 +392,10 @@ func (r *Registry) resolve(key bindingKey) (any, error) {
 	if b.resolved {
 		return b.value, nil
 	}
+	if r.frozen {
+		return nil, fmt.Errorf("appkit: %s 尚未实例化，且装配已完成、Registry 只读："+
+			"依赖构造必须发生在装配期（Setup 回调或构造函数内调用 Resolve）", key)
+	}
 	if b.inflight {
 		return nil, fmt.Errorf("appkit: 依赖循环：%s", r.cyclePath(key))
 	}
@@ -431,6 +462,9 @@ func (r *Registry) resolveContribution(key bindingKey) error {
 	}
 	if b.resolved {
 		return nil
+	}
+	if r.frozen {
+		return fmt.Errorf("appkit: Contribution %s 尚未构造，且装配已完成、Registry 只读", key)
 	}
 	if b.inflight {
 		return fmt.Errorf("appkit: Contribution 依赖循环：%s", r.cyclePath(key))
