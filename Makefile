@@ -28,8 +28,16 @@ build:
 	$(GO_CMD) build ./...
 
 # 不带 TEST_DATABASE_URL 时数据库集成测试自动 skip。
+# skip 是静默的（go test 不汇总），所以这里显性列出受影响的包——
+# 「make check 全绿」不等于这些数据层包被验证过，缺口要摆在明面上。
 test:
 	$(GO_CMD) test $(GO_TEST_FLAGS) -count=1 ./...
+	@if [ -z "$(TEST_DATABASE_URL)" ]; then \
+	  echo ""; \
+	  echo "⚠ 以下包含需要 Postgres 的测试（未设置 TEST_DATABASE_URL，已被 skip，上面的结果未覆盖它们）："; \
+	  grep -rl "TEST_DATABASE_URL" --include="*_test.go" . | xargs -n1 dirname | sort -u | sed 's|^\./|  - |'; \
+	  echo "  本地跑法：make test-db-local（一次性集群）或 make test-db TEST_DATABASE_URL=..."; \
+	fi
 
 # 含数据库集成测试。用法：
 #   make test-db TEST_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/db?sslmode=disable
@@ -84,6 +92,17 @@ tag:
 	@case "$(VERSION)" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "VERSION 必须形如 vX.Y.Z"; exit 1 ;; esac
 	@! git rev-parse -q --verify "refs/tags/$(VERSION)" >/dev/null || { echo "tag $(VERSION) 已存在"; exit 1; }
 	@! git rev-parse -q --verify "refs/tags/lint/$(VERSION)" >/dev/null || { echo "tag lint/$(VERSION) 已存在"; exit 1; }
+	@# minor 虚涨防呆：本次发版抬升 minor 号时，tag 正文必须含「实质变更：」段落。
+	@# minor 是值得每个升级者读一遍的节点；把可选注入口攒批进同一个 minor，
+	@# 而不是每个小能力单独 minor（见 AGENTS.md「版本号」一节）。
+	@latest=$$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1); \
+	if [ -n "$$latest" ] && [ "$$(echo $(VERSION) | cut -d. -f2)" != "$$(echo $$latest | cut -d. -f2)" ]; then \
+	  grep -q "实质变更：" $(MSG) || { \
+	    echo "错误：$(VERSION) 抬升了 minor 号，tag 正文（$(MSG)）必须包含「实质变更：」段落，"; \
+	    echo "写清这一版值得每个升级者读一遍的节点。纯加法的可选注入口请攒批或降为 patch。"; \
+	    exit 1; \
+	  }; \
+	fi
 	git tag -a $(VERSION) -F '$(MSG)'
 	git tag "lint/$(VERSION)"
 	@echo "已打 $(VERSION) + lint/$(VERSION)；CHANGELOG PR 合并后推送：git push --atomic origin $(VERSION) lint/$(VERSION)"
