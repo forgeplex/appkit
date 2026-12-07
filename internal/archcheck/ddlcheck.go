@@ -44,16 +44,38 @@ var (
 // 确有必要时，在语句前一行或行内注释写 `-- appkit:allow-unsafe-ddl: <原因>` 豁免
 // （CONCURRENTLY 不可豁免，因 pgmigrate 事务内必然失败）。
 func CheckMigrationDDL(dir string) ([]Violation, error) {
+	return checkMigrationDDL(dir, nil)
+}
+
+func checkMigrationDDL(dir string, advice *[]Violation) ([]Violation, error) {
 	migDir := filepath.Join(dir, "db", "migrations")
 	entries, err := os.ReadDir(migDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败: %v", migDir, err)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("读取 %s 失败: %w", migDir, err)
 	}
 
+	reviewEntries, err := readDDLReviewEntries(dir)
+	if err != nil {
+		return nil, err
+	}
 	var vs []Violation
+	migrations := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		migrations[e.Name()] = e.Type().IsRegular() && migNameRe.MatchString(e.Name())
+	}
+	reviews := make(map[string]string, len(reviewEntries))
+	for _, e := range reviewEntries {
+		name := strings.TrimSuffix(e.Name(), ".json") + ".sql"
+		rel := migrationReviewDir + "/" + e.Name()
+		switch {
+		case !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".json"):
+			vs = append(vs, Violation{File: rel, Msg: "DDL 审查记录必须是普通 JSON 文件"})
+		case !migrations[name]:
+			vs = append(vs, Violation{File: rel, Msg: "DDL 审查记录没有对应迁移（须为普通 SQL 文件）"})
+		default:
+			reviews[name] = rel
+		}
+	}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 			continue
@@ -64,7 +86,20 @@ func CheckMigrationDDL(dir string) ([]Violation, error) {
 			return nil, fmt.Errorf("读取 %s 失败: %v", full, err)
 		}
 		rel := "db/migrations/" + e.Name()
-		for _, stmt := range splitSQLStatements(string(data)) {
+		stmts := splitSQLStatements(string(data))
+		reviewPath := reviews[e.Name()]
+		var approved map[int]bool
+		if reviewPath != "" {
+			raw, err := os.ReadFile(filepath.Join(dir, reviewPath))
+			if err != nil {
+				return nil, fmt.Errorf("读取 %s 失败: %w", reviewPath, err)
+			}
+			approved, err = validateDDLReview(raw, data, stmts)
+			if err != nil {
+				vs = append(vs, Violation{File: reviewPath, Msg: err.Error()})
+			}
+		}
+		for _, stmt := range stmts {
 			if stmt.cleaned == "" {
 				continue
 			}
@@ -98,6 +133,12 @@ func CheckMigrationDDL(dir string) ([]Violation, error) {
 					Msg:  "危险 DDL：ALTER COLUMN TYPE 可能触发 ACCESS EXCLUSIVE 全表重写；推荐 expand-and-contract，若确认仅改元数据请加注释 -- appkit:allow-unsafe-ddl: <原因>",
 				})
 			case dropTableRe.MatchString(stmt.cleaned):
+				if approved[stmt.line] {
+					if advice != nil {
+						*advice = append(*advice, Violation{File: rel, Line: stmt.line, Msg: "[ddl-review] DROP TABLE 已由 " + reviewPath + " 确认（SHA-256 匹配）"})
+					}
+					continue
+				}
 				vs = append(vs, Violation{
 					File: rel,
 					Line: stmt.line,
