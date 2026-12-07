@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.10（2026-12-07）
+
+v0.17.10: 为不可改写的历史迁移提供独立 DDL 审查记录
+
+已发布的迁移不能补写注释：改变原始字节会使已应用该迁移的数据库报 MIGRATION_DRIFT。appkit check 现在可读取 db/migration-reviews/ 下与迁移对应的 JSON 审查记录，用原始 SQL 的 SHA-256、具体行号和书面理由绑定已审查的单表 DROP TABLE。
+
+只接纳该行恰好为一条带 schema 且不含 CASCADE 的单表 DROP TABLE，继续检查其他语句。记录不证明发布来源、审查身份或数据迁移安全性；仍须在 PR 中审查。运行时迁移校验不变。
+
+此功能按需采用。现有域仓库不必随本版本升级。采用时用同版本 CLI 同步规则集，不改写已发布的 SQL。详见 GUIDE「已发布迁移的 DROP TABLE 审查记录」。
+
 ## v0.17.9（2026-12-07）
 
 v0.17.9: 测试替身包不再被当成业务包
