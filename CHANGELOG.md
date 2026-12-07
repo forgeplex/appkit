@@ -2,6 +2,34 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.11（2026-12-07）
+
+v0.17.11: Registry 装配完成后冻结为只读，迟到写入大声失败
+
+Registry 的「贡献只在装配期声明」此前只是注释约定，没有任何守卫：运行期
+迟到的 Provide/Mount/Setup/Consumer，或对从未消费过的 Remote 绑定发起的
+惰性 Resolve，都会静默写共享状态（binding 的 resolved/inflight/value、
+解析栈）——等第一个运行期调用者撞出 data race 才暴露，且现场已是并发损坏。
+
+现在装配完成（全部 Setup 与安全/权限校验之后、HTTP 监听之前）框架将
+Registry 冻结为只读：此后的写入 panic 并指明哪个入口、应改到 Register
+或 Setup 阶段；对尚未实例化绑定的惰性解析返回错误而不是运行期构造。
+冻结后 Resolve 已实例化的绑定仍然安全，这是文档化的运行期读取模式
+（Worker/handler 里取启动期装配好的依赖不受影响）。
+
+行为变更：装配完成后写 Registry 的代码现在会失败而不是静默竞态。这正是
+修复本身——但如果某段代码此前「靠竞态活着」，升级后会在第一次违反处
+暴露：把对应声明挪进 Module.Register 或 Setup 即可，正常写法无需迁移。
+框架内部全部写入点已逐一审计，均发生在冻结点之前。
+
+附带（不影响使用方的开发工具改进）：make test 在未配置 TEST_DATABASE_URL
+时显性列出 14 个 DB 集成测试被 skip 的包，「make check 全绿」不再隐含
+未验证的缺口；make tag 对抬升 minor 号的发版强制要求 tag 正文含
+「实质变更：」段落，把 AGENTS.md 的版本号纪律做成机检。
+
+无导出 API 签名变化。域仓库按需升级；不升级也不会因此版本引入新的
+不兼容面。
+
 ## v0.17.10（2026-12-07）
 
 v0.17.10: 为不可改写的历史迁移提供独立 DDL 审查记录
