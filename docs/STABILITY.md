@@ -51,6 +51,6 @@
 
 | 证据 | Issue | 状态 | 说明 |
 |---|---|---|---|
-| 真实业务试点反馈 | [#41](https://github.com/forgeplex/appkit/issues/41) | 待核实 | 试点范围与反馈须吸收进 #42 稳定面 |
-| 维护负责人与两个消费项目版本线 | [#43](https://github.com/forgeplex/appkit/issues/43) | 待核实 | 决定支持窗口与回补责任 |
-| 最终 Go/No-Go 与受保护发布验收 | [#44](https://github.com/forgeplex/appkit/issues/44) | 待核实 | 前两项完成前不启动 |
+| 真实业务试点反馈 | [#41](https://github.com/forgeplex/appkit/issues/41) | 未完成（OPEN，0%，2026-12-07 核实） | 试点范围与反馈须吸收进 #42 稳定面 |
+| 维护负责人与两个消费项目版本线 | [#43](https://github.com/forgeplex/appkit/issues/43) | 未完成（OPEN，0%，2026-12-07 核实） | 决定支持窗口与回补责任 |
+| 最终 Go/No-Go 与受保护发布验收 | [#44](https://github.com/forgeplex/appkit/issues/44) | 未启动（OPEN，0%，2026-12-07 核实） | 依赖 #41/#43，前两项完成前不启动 |
