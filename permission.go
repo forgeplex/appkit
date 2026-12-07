@@ -138,6 +138,7 @@ func (r *Registry) PermissionDecls() []PermissionDecl {
 // 错误响应直接写 RFC 9457 problem（apperr.WriteProblem）：401/403 不记
 // 日志，与 httpserver.WriteError 的口径一致。
 func (r *Registry) Require(code string, h http.Handler) http.Handler {
+	r.guardWritable(fmt.Sprintf("Require(%q)", code))
 	r.permBindings = append(r.permBindings, permBinding{code: code, module: r.current})
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		actor, ok := ActorFrom(req.Context())

@@ -87,6 +87,8 @@ func (a *App) runHost(host *RunningApp) error {
 	if err := a.reg.validatePermBindings(); err != nil {
 		return err
 	}
+	// 装配完成：全部合法写入到此为止，Registry 自此只读（并发契约见 Registry 注释）。
+	a.reg.frozen = true
 	if err := a.subscribeConsumers(); err != nil {
 		return err
 	}
