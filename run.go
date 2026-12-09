@@ -87,6 +87,9 @@ func (a *App) runHost(host *RunningApp) error {
 	if err := a.reg.validatePermBindings(); err != nil {
 		return err
 	}
+	if err := a.reg.validateAuthSchemes(); err != nil {
+		return err
+	}
 	// 装配完成：全部合法写入到此为止，Registry 自此只读（并发契约见 Registry 注释）。
 	a.reg.frozen = true
 	if err := a.subscribeConsumers(); err != nil {
@@ -323,7 +326,18 @@ func (a *App) buildMux() (mux *http.ServeMux, err error) {
 		}
 	}()
 	for _, m := range a.reg.mounts {
-		mux.Handle(m.pattern, m.handler)
+		h := m.handler
+		if m.security == routeAuthScheme {
+			wrap, wrapErr := a.reg.resolveAuthWrapper(m.module, m.authScheme)
+			if wrapErr != nil {
+				return nil, fmt.Errorf("路由 %q: %w", m.pattern, wrapErr)
+			}
+			h = wrap(m.authPolicy, h)
+			if h == nil {
+				return nil, fmt.Errorf("appkit: 模块 %q 的 AuthScheme %q 包装路由 %q 时返回了 nil handler", m.module, m.authScheme, m.pattern)
+			}
+		}
+		mux.Handle(m.pattern, h)
 	}
 	return mux, nil
 }

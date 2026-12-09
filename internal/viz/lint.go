@@ -69,7 +69,10 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 		if len(catFilter) == 0 {
 			return true
 		}
-		if cat == "permission" && (catFilter["perm"] || catFilter["permissions"]) {
+		if cat == "permission" && (catFilter["perm"] || catFilter["permissions"] || catFilter["auth"]) {
+			return true
+		}
+		if cat == "auth" && (catFilter["permission"] || catFilter["perm"] || catFilter["permissions"] || catFilter["auth-scheme"]) {
 			return true
 		}
 		if cat == "route-doc" && (catFilter["route"] || catFilter["routes"] || catFilter["doc"]) {
@@ -209,6 +212,73 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 					Message:  fmt.Sprintf("permission %q is declared in %s but not bound to any HTTP route", p.Code, r.Name),
 					Fix:      fmt.Sprintf("Check whether %q is enforced in domain/RPC/BFF code or intentionally reserved; do NOT delete blindly.", p.Code),
 				})
+			}
+		}
+	}
+
+	// 1b. AuthScheme & AuthPolicy consistency checks + suspicious MountPublic on /v1/*
+	if allowCat("auth") || allowCat("permission") {
+		declaredSchemes := map[string]bool{}
+		declaredPolicies := map[string]bool{}
+		for _, r := range snap.Repos {
+			for _, sc := range r.AuthSchemes {
+				declaredSchemes[sc.Name] = true
+			}
+			for _, pol := range r.AuthPolicies {
+				declaredPolicies[pol.Scheme+"/"+pol.Code] = true
+			}
+		}
+		for _, r := range snap.Repos {
+			for _, rt := range r.Routes {
+				if rt.Security == "api-auth" {
+					if rt.AuthScheme == "" || !declaredSchemes[rt.AuthScheme] {
+						if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
+							addIssue(UnifiedLintIssue{
+								Severity: "error",
+								Category: "permission",
+								Rule:     "auth-undeclared-scheme",
+								Repo:     r.Name,
+								Domain:   rt.Domain,
+								File:     rt.File,
+								Line:     rt.Line,
+								Target:   fmt.Sprintf("%s %s", rt.Method, rt.Pattern),
+								Message:  fmt.Sprintf("route %s %s binds AuthScheme %q which is not declared via appkit.AuthSchemeDecl", rt.Method, rt.Pattern, rt.AuthScheme),
+								Fix:      fmt.Sprintf("Declare reg.AuthScheme(appkit.AuthSchemeDecl{Name: %q, DisplayName: \"...\", Mechanism: \"...\"}, wrap) in Register.", rt.AuthScheme),
+							})
+						}
+					} else if rt.AuthPolicy == "" || !declaredPolicies[rt.AuthScheme+"/"+rt.AuthPolicy] {
+						if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
+							addIssue(UnifiedLintIssue{
+								Severity: "error",
+								Category: "permission",
+								Rule:     "auth-undeclared-policy",
+								Repo:     r.Name,
+								Domain:   rt.Domain,
+								File:     rt.File,
+								Line:     rt.Line,
+								Target:   fmt.Sprintf("%s %s", rt.Method, rt.Pattern),
+								Message:  fmt.Sprintf("route %s %s binds AuthPolicy (%q, %q) which is not declared via appkit.AuthPolicyDecl", rt.Method, rt.Pattern, rt.AuthScheme, rt.AuthPolicy),
+								Fix:      fmt.Sprintf("Declare appkit.AuthPolicyDecl{Scheme: %q, Code: %q, Name: \"...\", Category: \"...\"} via reg.AuthPolicies(...).", rt.AuthScheme, rt.AuthPolicy),
+							})
+						}
+					}
+				}
+				if rt.Security == "public" && strings.HasPrefix(rt.Pattern, "/v1/") && !strings.Contains(rt.Pattern, "/public/") && !strings.HasSuffix(rt.Pattern, "/ping") {
+					if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "warning", false) {
+						addIssue(UnifiedLintIssue{
+							Severity: "warning",
+							Category: "permission",
+							Rule:     "route-public-api-path",
+							Repo:     r.Name,
+							Domain:   rt.Domain,
+							File:     rt.File,
+							Line:     rt.Line,
+							Target:   fmt.Sprintf("%s %s", rt.Method, rt.Pattern),
+							Message:  fmt.Sprintf("route %s %s is mounted via MountPublic on an external /v1/* API path; use MountAuthScheme for authenticated APIs or move truly anonymous endpoints under /public/*", rt.Method, rt.Pattern),
+							Fix:      fmt.Sprintf("Replace reg.MountPublic(%q, ...) with reg.MountAuthScheme(%q, scheme, policy, handler).", rt.Method+" "+rt.Pattern, rt.Method+" "+rt.Pattern),
+						})
+					}
+				}
 			}
 		}
 	}

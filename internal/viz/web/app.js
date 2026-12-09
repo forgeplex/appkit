@@ -1593,13 +1593,17 @@ function renderRoutesPanel(s) {
   domainSel.value = prev;
 
   const pa = s.permAudit || {};
+  const aa = s.authAudit || {};
   const banner = $('#permAuditBanner');
   const unused = pa.unusedDeclared || [];
   const undecl = pa.undeclaredBound || [];
+  const authPill = (aa.totalSchemes || aa.totalBoundRoutes)
+    ? `<span class="badge badge-cyan">${esc(t('routes.authAuditSummary', { schemes: aa.totalSchemes || 0, policies: aa.totalPolicies || 0, routes: aa.totalBoundRoutes || 0 }))}</span>`
+    : '';
   banner.hidden = false;
   if (undecl.length === 0 && unused.length === 0) {
     banner.className = 'audit-banner audit-ok';
-    banner.innerHTML = `<span>${t('routes.permAuditOk', { n: pa.totalDeclared })}</span>`;
+    banner.innerHTML = `<div class="audit-banner-items"><span>${t('routes.permAuditOk', { n: pa.totalDeclared })}</span>${authPill}</div>`;
   } else {
     banner.className = undecl.length > 0 ? 'audit-banner' : 'audit-banner audit-ok';
     banner.innerHTML = `
@@ -1607,6 +1611,7 @@ function renderRoutesPanel(s) {
         <strong>${esc(t('routes.permAuditLabel'))}</strong>
         <span class="badge">${esc(t('routes.declared', { n: pa.totalDeclared }))}</span>
         <span class="badge badge-ok">${esc(t('routes.bound', { n: pa.totalBound }))}</span>
+        ${authPill}
         ${undecl.length ? `
           <span class="muted-note" style="font-size:12px">${esc(t('routes.undeclaredLabel', { n: undecl.length }))}</span>
           ${undecl.map((code) => `<button type="button" class="badge badge-err link-chip" data-filter-perm="${esc(code)}">${esc(code)} →</button>`).join('')}
@@ -1695,16 +1700,17 @@ function updateRoutesView() {
       if (docFilter !== 'missing' && r.docStatus !== docFilter) return false;
     }
     if (q) {
-      const hay = `${r.domain} ${r.repo} ${r.method} ${r.pattern} ${r.permission || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
+      const hay = `${r.domain} ${r.repo} ${r.method} ${r.pattern} ${r.permission || ''} ${r.authScheme || ''} ${r.authPolicy || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  const counts = { public: 0, permission: 0, 'internal-service': 0, auth: 0, mount: 0 };
+  const counts = { public: 0, 'api-auth': 0, permission: 0, 'internal-service': 0, auth: 0, mount: 0 };
   filtered.forEach((r) => { counts[r.security] = (counts[r.security] || 0) + 1; });
   $('#routeSecuritySummary').innerHTML = `
     <span class="badge badge-warn">${esc(t('routes.secBadge.public'))}: ${counts.public}</span>
+    ${counts['api-auth'] ? `<span class="badge badge-cyan">${esc(t('routes.secBadge.apiAuth'))}: ${counts['api-auth']}</span>` : ''}
     <span class="badge badge-ok">${esc(t('routes.secBadge.permission'))}: ${counts.permission}</span>
     <span class="badge badge-violet">${esc(t('routes.secBadge.internal'))}: ${counts['internal-service']}</span>
     <span class="badge badge-accent">${esc(t('routes.secBadge.auth'))}: ${counts.auth}</span>
@@ -1841,13 +1847,56 @@ function renderRouteDocBox(r) {
   `;
 }
 
+function renderRouteAuthBox(r) {
+  if (r.security !== 'api-auth' && !r.authScheme && !r.authPolicy) return '';
+  const snap = state.snap;
+  let schemeMeta = null;
+  let policyMeta = null;
+  if (snap && snap.repos) {
+    for (const repo of snap.repos) {
+      if (!schemeMeta && repo.authSchemes) {
+        schemeMeta = repo.authSchemes.find((sc) => sc.name === r.authScheme) || null;
+      }
+      if (!policyMeta && repo.authPolicies) {
+        policyMeta = repo.authPolicies.find((p) => p.scheme === r.authScheme && p.code === r.authPolicy) || null;
+      }
+    }
+  }
+  const scopesHtml = (policyMeta?.scopes || []).length
+    ? `<span class="route-auth-kv"><span class="muted-note">${esc(t('rspec.authScopes'))}:</span> ${policyMeta.scopes.map((sc) => `<span class="badge">${esc(sc)}</span>`).join('')}</span>`
+    : '';
+  const flagsHtml = (policyMeta?.flags || []).length
+    ? `<span class="route-auth-kv"><span class="muted-note">${esc(t('rspec.authFlags'))}:</span> ${policyMeta.flags.map((fl) => `<span class="badge badge-cyan">${esc(fl)}</span>`).join('')}</span>`
+    : '';
+  return `
+    <div class="route-auth-box">
+      <div class="route-auth-row">
+        <span class="route-auth-kv">
+          <span class="muted-note">${esc(t('rspec.authScheme'))}:</span>
+          <span class="badge badge-cyan">${esc(r.authScheme || 'api-auth')}</span>
+          ${schemeMeta?.displayName ? `<strong>${esc(schemeMeta.displayName)}</strong>` : ''}
+        </span>
+        <span class="route-auth-kv">
+          <span class="muted-note">${esc(t('rspec.authPolicy'))}:</span>
+          <span class="badge badge-accent">${esc(r.authPolicy || '—')}</span>
+          ${policyMeta?.name ? `<span>${esc(policyMeta.name)}</span>` : ''}
+        </span>
+        ${schemeMeta?.mechanism ? `<span class="route-auth-kv"><span class="muted-note">${esc(t('rspec.authMechanism'))}:</span> <code class="mono" style="font-size:11px">${esc(schemeMeta.mechanism)}</code></span>` : ''}
+      </div>
+      ${(scopesHtml || flagsHtml) ? `<div class="route-auth-row">${scopesHtml}${flagsHtml}</div>` : ''}
+    </div>
+  `;
+}
+
 function renderRouteSpecPanel(r) {
   const docBox = renderRouteDocBox(r);
+  const authBox = renderRouteAuthBox(r);
   const sp = r.spec;
   if (!sp) {
     return `
       <div class="route-expand-panel">
         ${docBox}
+        ${authBox}
         <span class="muted-note">${esc(t('rspec.noSpec', { file: r.file, line: r.line }))}</span>
       </div>
     `;
@@ -1923,6 +1972,7 @@ function renderRouteSpecPanel(r) {
   return `
     <div class="route-expand-panel">
       ${docBox}
+      ${authBox}
       <div class="route-split-grid">
         <div class="spec-pane">
           <div class="spec-pane-head">
@@ -2024,7 +2074,7 @@ function renderGroupedRoutes(routes) {
                   ${r.summary ? `<span class="route-summary-sub">${esc(r.summary)}</span>` : ''}
                 </span>
                 <span>${securityBadgeHTML(r.security)}</span>
-                <span class="mono">${r.permission ? `<span class="badge badge-accent">${esc(r.permission)}</span>` : '<span class="muted-note">—</span>'}</span>
+                <span class="mono">${routePolicyCellHTML(r)}</span>
                 <span class="mono muted-note" title="${esc(r.file)}:${r.line}">${esc(truncate(r.handler || `${r.file}:${r.line}`, 30))}</span>
                 <span class="route-spec-pill">${specSum ? `<span class="badge">${esc(specSum)}</span>` : ''}</span>
               </div>
@@ -2086,7 +2136,7 @@ function renderFlatRoutesTable(filtered) {
         <td><span class="method-pill method-${esc(r.method)}">${esc(r.method)}</span></td>
         <td class="mono">${esc(r.pattern)} ${specSum ? `<span class="badge" style="margin-left:6px">${esc(specSum)}</span>` : ''}</td>
         <td>${securityBadgeHTML(r.security)}</td>
-        <td class="mono">${r.permission ? `<span class="badge badge-accent">${esc(r.permission)}</span>` : '<span class="muted-note">—</span>'}</td>
+        <td class="mono">${routePolicyCellHTML(r)}</td>
         <td class="mono muted-note">${esc(r.handler ? `${r.handler} · ` : '')}${esc(r.file)}:${r.line}</td>
       </tr>
       ${isOpen ? `<tr class="table-expand-row"><td colspan="6">${renderRouteSpecPanel(r)}</td></tr>` : ''}
@@ -2130,9 +2180,21 @@ function renderPermissionCatalog(s) {
   `).join('') || `<div class="muted-note">${esc(t('routes.empty'))}</div>`;
 }
 
+function routePolicyCellHTML(r) {
+  if (r.permission) {
+    return `<span class="badge badge-accent">${esc(r.permission)}</span>`;
+  }
+  if (r.authPolicy) {
+    const title = r.authScheme ? `${r.authScheme} / ${r.authPolicy}` : r.authPolicy;
+    return `<span class="badge badge-cyan" title="${esc(title)}">${esc(r.authPolicy)}</span>`;
+  }
+  return '<span class="muted-note">—</span>';
+}
+
 function securityBadgeHTML(sec) {
   switch (sec) {
     case 'public': return `<span class="badge badge-warn">${esc(t('routes.secBadge.public'))}</span>`;
+    case 'api-auth': return `<span class="badge badge-cyan">${esc(t('routes.secBadge.apiAuth'))}</span>`;
     case 'permission': return `<span class="badge badge-ok">${esc(t('routes.secBadge.permission'))}</span>`;
     case 'internal-service': return `<span class="badge badge-violet">${esc(t('routes.secBadge.internal'))}</span>`;
     case 'auth': return `<span class="badge badge-accent">${esc(t('routes.secBadge.auth'))}</span>`;

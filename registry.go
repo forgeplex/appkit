@@ -44,6 +44,8 @@ type Registry struct {
 	// mux 通常在 Setup 装配），统一在全部 Setup 之后校验 ⊆ 关系。
 	permDecls    map[string]permDeclReg
 	permBindings []permBinding
+	authSchemes  map[string]*authSchemeReg
+	authPolicies map[authPolicyKey]authPolicyReg
 	registered   bool
 	// frozen 表示装配已完成：框架在全部 Setup 与校验之后、监听之前置位，
 	// 此后 Registry 只读（见类型注释的并发契约）。
@@ -87,6 +89,8 @@ type mountReg struct {
 	module     string
 	security   routeSecurity
 	permission string
+	authScheme string
+	authPolicy string
 }
 
 type namedHook struct {
@@ -146,6 +150,8 @@ func newRegistry() *Registry {
 		startStages:   make(map[string]int),
 		runtime:       &registryRuntime{workerErr: make(chan error, 1)},
 		permDecls:     make(map[string]permDeclReg),
+		authSchemes:   make(map[string]*authSchemeReg),
+		authPolicies:  make(map[authPolicyKey]authPolicyReg),
 	}
 }
 

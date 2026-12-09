@@ -18,6 +18,7 @@ type WorkspaceSnapshot struct {
 	Edges           []TopologyEdge     `json:"edges"`
 	RLSAudit        []RLSAuditIssue    `json:"rlsAudit"`
 	PermAudit       PermissionAudit    `json:"permAudit"`
+	AuthAudit       AuthSchemeAudit    `json:"authAudit"`
 	RouteDocLint    RouteDocLintReport `json:"routeDocLint"`
 	UnifiedLint     UnifiedLintReport  `json:"unifiedLint"`
 	Summary         WorkspaceSummary   `json:"summary"`
@@ -66,6 +67,8 @@ type RepoInfo struct {
 	Routes            []RouteInfo      `json:"routes"`
 	RouteGroups       []RouteGroup     `json:"routeGroups"`
 	Permissions       []PermissionInfo `json:"permissions"`
+	AuthSchemes       []AuthSchemeInfo `json:"authSchemes,omitempty"`
+	AuthPolicies      []AuthPolicyInfo `json:"authPolicies,omitempty"`
 	ErrorCodes        []string         `json:"errorCodes,omitempty"`
 	Workers           []string         `json:"workers,omitempty"`
 	SubscribedTopics  []string         `json:"subscribedTopics"`
@@ -147,9 +150,11 @@ type RouteInfo struct {
 	Method      string          `json:"method"`
 	Pattern     string          `json:"pattern"`
 	Handler     string          `json:"handler,omitempty"`
-	Security    string          `json:"security"` // "public" | "permission" | "internal-service" | "auth" | "mount"
+	Security    string          `json:"security"` // "public" | "permission" | "api-auth" | "internal-service" | "auth" | "mount"
 	Permission  string          `json:"permission,omitempty"`
 	PermRaw     string          `json:"permRaw,omitempty"`
+	AuthScheme  string          `json:"authScheme,omitempty"`
+	AuthPolicy  string          `json:"authPolicy,omitempty"`
 	File        string          `json:"file"`
 	Line        int             `json:"line"`
 	Summary     string          `json:"summary,omitempty"`
@@ -234,6 +239,38 @@ type PermissionAudit struct {
 	TotalBound      int      `json:"totalBound"`
 	UnusedDeclared  []string `json:"unusedDeclared,omitempty"`
 	UndeclaredBound []string `json:"undeclaredBound,omitempty"`
+}
+
+type AuthSchemeInfo struct {
+	Repo        string `json:"repo"`
+	Domain      string `json:"domain"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty"`
+	Mechanism   string `json:"mechanism,omitempty"`
+	Description string `json:"description,omitempty"`
+	BoundRoutes int    `json:"boundRoutes"`
+}
+
+type AuthPolicyInfo struct {
+	Repo        string   `json:"repo"`
+	Domain      string   `json:"domain"`
+	Scheme      string   `json:"scheme"`
+	Code        string   `json:"code"`
+	Name        string   `json:"name,omitempty"`
+	Category    string   `json:"category,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Scopes      []string `json:"scopes,omitempty"`
+	Flags       []string `json:"flags,omitempty"`
+	BoundRoutes int      `json:"boundRoutes"`
+}
+
+type AuthSchemeAudit struct {
+	TotalSchemes       int      `json:"totalSchemes"`
+	TotalPolicies      int      `json:"totalPolicies"`
+	TotalBoundRoutes   int      `json:"totalBoundRoutes"`
+	UndeclaredSchemes  []string `json:"undeclaredSchemes,omitempty"`
+	UndeclaredPolicies []string `json:"undeclaredPolicies,omitempty"`
+	UnusedPolicies     []string `json:"unusedPolicies,omitempty"`
 }
 
 type RLSAuditIssue struct {

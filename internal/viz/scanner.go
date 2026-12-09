@@ -379,6 +379,68 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 		UndeclaredBound: undeclaredBound,
 	}
 
+	// AuthScheme & AuthPolicy consistency audit
+	declaredSchemeSet := map[string]bool{}
+	declaredPolicySet := map[string]bool{}
+	boundSchemeCount := map[string]int{}
+	boundPolicyCount := map[string]int{}
+	totalAuthBoundRoutes := 0
+	for _, r := range snap.Repos {
+		for _, sc := range r.AuthSchemes {
+			declaredSchemeSet[sc.Name] = true
+		}
+		for _, pol := range r.AuthPolicies {
+			declaredPolicySet[pol.Scheme+"/"+pol.Code] = true
+		}
+		for _, rt := range r.Routes {
+			if rt.Security == "api-auth" {
+				totalAuthBoundRoutes++
+				if rt.AuthScheme != "" {
+					boundSchemeCount[rt.AuthScheme]++
+				}
+				if rt.AuthScheme != "" && rt.AuthPolicy != "" {
+					boundPolicyCount[rt.AuthScheme+"/"+rt.AuthPolicy]++
+				}
+			}
+		}
+	}
+	for i := range snap.Repos {
+		for j := range snap.Repos[i].AuthSchemes {
+			snap.Repos[i].AuthSchemes[j].BoundRoutes = boundSchemeCount[snap.Repos[i].AuthSchemes[j].Name]
+		}
+		for j := range snap.Repos[i].AuthPolicies {
+			k := snap.Repos[i].AuthPolicies[j].Scheme + "/" + snap.Repos[i].AuthPolicies[j].Code
+			snap.Repos[i].AuthPolicies[j].BoundRoutes = boundPolicyCount[k]
+		}
+	}
+	var undeclaredSchemes, undeclaredPolicies, unusedPolicies []string
+	for sc := range boundSchemeCount {
+		if !declaredSchemeSet[sc] {
+			undeclaredSchemes = append(undeclaredSchemes, sc)
+		}
+	}
+	for pk := range boundPolicyCount {
+		if !declaredPolicySet[pk] {
+			undeclaredPolicies = append(undeclaredPolicies, pk)
+		}
+	}
+	for pk := range declaredPolicySet {
+		if boundPolicyCount[pk] == 0 {
+			unusedPolicies = append(unusedPolicies, pk)
+		}
+	}
+	sort.Strings(undeclaredSchemes)
+	sort.Strings(undeclaredPolicies)
+	sort.Strings(unusedPolicies)
+	snap.AuthAudit = AuthSchemeAudit{
+		TotalSchemes:       len(declaredSchemeSet),
+		TotalPolicies:      len(declaredPolicySet),
+		TotalBoundRoutes:   totalAuthBoundRoutes,
+		UndeclaredSchemes:  undeclaredSchemes,
+		UndeclaredPolicies: undeclaredPolicies,
+		UnusedPolicies:     unusedPolicies,
+	}
+
 	var sum WorkspaceSummary
 	recordTables := func(repoName, domainName string, tables []TableInfo) {
 		sum.TableCount += len(tables)
@@ -1114,6 +1176,8 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 	subTopicSet := map[string]bool{}
 	pubTopicSet := map[string]bool{}
 	permSeen := map[string]bool{}
+	authSchemeSeen := map[string]bool{}
+	authPolicySeen := map[string]bool{}
 	routeSeen := map[string]bool{}
 	healthSeen := map[string]bool{}
 	provideSeen := map[string]bool{}
@@ -1123,6 +1187,7 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 
 	for _, pf := range parsedFiles {
 		extractPermissions(pf, repo, constMap, permSeen)
+		extractAuthSchemesAndPolicies(pf, repo, constMap, authSchemeSeen, authPolicySeen)
 
 		if strings.Contains(pf.rel, "internal/inbox/") || pf.pkg == "inbox" {
 			extractInboxTopics(pf.file, pf.pkg, constMap, subTopicSet)
@@ -1325,6 +1390,137 @@ func extractPermissions(pf *parsedGoFile, repo *RepoInfo, constMap map[string]st
 					}
 				}
 				return false
+			}
+		}
+		return true
+	})
+}
+
+func resolveStringSliceExpr(expr ast.Expr, pkg string, constMap map[string]string) []string {
+	cl, ok := expr.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, elt := range cl.Elts {
+		if v, ok := resolveStringExpr(elt, pkg, constMap); ok && v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func extractAuthSchemesAndPolicies(pf *parsedGoFile, repo *RepoInfo, constMap map[string]string, schemeSeen, policySeen map[string]bool) {
+	extractSchemeLit := func(cl *ast.CompositeLit) {
+		sc := AuthSchemeInfo{Repo: repo.Name, Domain: repo.Domain}
+		for _, elt := range cl.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			id, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			val, ok := resolveStringExpr(kv.Value, pf.pkg, constMap)
+			if !ok {
+				continue
+			}
+			switch id.Name {
+			case "Name":
+				sc.Name = val
+			case "DisplayName":
+				sc.DisplayName = val
+			case "Mechanism":
+				sc.Mechanism = val
+			case "Description":
+				sc.Description = val
+			}
+		}
+		if sc.Name != "" && !schemeSeen[sc.Name] {
+			schemeSeen[sc.Name] = true
+			repo.AuthSchemes = append(repo.AuthSchemes, sc)
+		}
+	}
+
+	extractPolicyLit := func(cl *ast.CompositeLit) {
+		pol := AuthPolicyInfo{Repo: repo.Name, Domain: repo.Domain}
+		for _, elt := range cl.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			id, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			switch id.Name {
+			case "Scheme":
+				if val, ok := resolveStringExpr(kv.Value, pf.pkg, constMap); ok {
+					pol.Scheme = val
+				}
+			case "Code":
+				if val, ok := resolveStringExpr(kv.Value, pf.pkg, constMap); ok {
+					pol.Code = val
+				}
+			case "Name":
+				if val, ok := resolveStringExpr(kv.Value, pf.pkg, constMap); ok {
+					pol.Name = val
+				}
+			case "Category":
+				if val, ok := resolveStringExpr(kv.Value, pf.pkg, constMap); ok {
+					pol.Category = val
+				}
+			case "Description":
+				if val, ok := resolveStringExpr(kv.Value, pf.pkg, constMap); ok {
+					pol.Description = val
+				}
+			case "Scopes":
+				pol.Scopes = resolveStringSliceExpr(kv.Value, pf.pkg, constMap)
+			case "Flags":
+				pol.Flags = resolveStringSliceExpr(kv.Value, pf.pkg, constMap)
+			}
+		}
+		key := pol.Scheme + "/" + pol.Code
+		if pol.Scheme != "" && pol.Code != "" && !policySeen[key] {
+			policySeen[key] = true
+			repo.AuthPolicies = append(repo.AuthPolicies, pol)
+		}
+	}
+
+	ast.Inspect(pf.file, func(n ast.Node) bool {
+		cl, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if sel, ok := cl.Type.(*ast.SelectorExpr); ok {
+			if sel.Sel.Name == "AuthSchemeDecl" {
+				extractSchemeLit(cl)
+				return false
+			}
+			if sel.Sel.Name == "AuthPolicyDecl" {
+				extractPolicyLit(cl)
+				return false
+			}
+		}
+		if at, ok := cl.Type.(*ast.ArrayType); ok {
+			if sel, ok := at.Elt.(*ast.SelectorExpr); ok {
+				if sel.Sel.Name == "AuthSchemeDecl" {
+					for _, elt := range cl.Elts {
+						if elemLit, ok := elt.(*ast.CompositeLit); ok {
+							extractSchemeLit(elemLit)
+						}
+					}
+					return false
+				}
+				if sel.Sel.Name == "AuthPolicyDecl" {
+					for _, elt := range cl.Elts {
+						if elemLit, ok := elt.(*ast.CompositeLit); ok {
+							extractPolicyLit(elemLit)
+						}
+					}
+					return false
+				}
 			}
 		}
 		return true
@@ -1606,7 +1802,7 @@ func extractModuleWiring(
 						subTopicSet[topic] = true
 					}
 				}
-			case "MountPublic", "MountInternalService", "MountPermission", "MountAuth", "Mount", "MountAuthenticated":
+			case "MountPublic", "MountInternalService", "MountPermission", "MountAuth", "Mount", "MountAuthenticated", "MountAuthScheme":
 				if len(call.Args) >= 1 {
 					rawPat, ok := resolveStringExpr(call.Args[0], pf.pkg, constMap)
 					if !ok {
@@ -1619,6 +1815,8 @@ func extractModuleWiring(
 					sec := "mount"
 					perm := ""
 					permRaw := ""
+					authScheme := ""
+					authPolicy := ""
 					handlerExpr := ""
 					switch method {
 					case "MountPublic":
@@ -1647,12 +1845,31 @@ func extractModuleWiring(
 						if len(call.Args) >= 3 {
 							handlerExpr = shortHandlerName(fset, call.Args[2])
 						}
+					case "MountAuthScheme":
+						sec = "api-auth"
+						if len(call.Args) >= 2 {
+							if v, ok := resolveStringExpr(call.Args[1], pf.pkg, constMap); ok {
+								authScheme = v
+							} else {
+								authScheme = exprString(fset, call.Args[1])
+							}
+						}
+						if len(call.Args) >= 3 {
+							if v, ok := resolveStringExpr(call.Args[2], pf.pkg, constMap); ok {
+								authPolicy = v
+							} else {
+								authPolicy = exprString(fset, call.Args[2])
+							}
+						}
+						if len(call.Args) >= 4 {
+							handlerExpr = shortHandlerName(fset, call.Args[3])
+						}
 					default:
 						if len(call.Args) >= 2 {
 							handlerExpr = shortHandlerName(fset, call.Args[1])
 						}
 					}
-					rkey := sec + "|" + httpMethod + "|" + cleanPat + "|" + perm
+					rkey := sec + "|" + httpMethod + "|" + cleanPat + "|" + perm + "|" + authScheme + "|" + authPolicy
 					if !routeSeen[rkey] {
 						routeSeen[rkey] = true
 						repo.Routes = append(repo.Routes, RouteInfo{
@@ -1666,6 +1883,8 @@ func extractModuleWiring(
 							Security:   sec,
 							Permission: perm,
 							PermRaw:    permRaw,
+							AuthScheme: authScheme,
+							AuthPolicy: authPolicy,
 							File:       pf.rel,
 							Line:       pos.Line,
 						})
@@ -1700,7 +1919,8 @@ func shortHandlerName(fset *token.FileSet, expr ast.Expr) string {
 		switch lastPart {
 		case "HandlerFunc", "protect", "protectIdem", "protectIdempotent",
 			"protectResourceIdem", "protectResourceIdempotent", "refundChecker",
-			"withAuth", "requirePerm", "mountServiceHandler", "guardLegacyCardHTTP":
+			"withAuth", "requirePerm", "mountServiceHandler", "guardLegacyCardHTTP",
+			"WithBizType", "Idempotent", "ResourceIdempotent", "biz", "idempotent", "resourceIdempotent":
 			cur = call.Args[len(call.Args)-1]
 			continue
 		}
