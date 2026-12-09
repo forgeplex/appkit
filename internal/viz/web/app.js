@@ -2392,7 +2392,7 @@ async function wireContractCompatCheck(contract) {
     try {
       const res = await fetch('/api/contract/check', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
         body: JSON.stringify({ relPath: contract.relPath, baseRef: refSel.value }),
       });
       const data = await res.json();
@@ -2684,7 +2684,11 @@ async function runChecks(singleRepo = '') {
 
   try {
     const url = singleRepo ? `/api/checks?repo=${encodeURIComponent(singleRepo)}` : '/api/checks';
-    const res = await fetch(url, { method: 'POST' });
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
+      body: '{}',
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
 
@@ -2929,7 +2933,11 @@ async function openPlanPreview(repoName) {
   dialog.showModal();
 
   try {
-    const res = await fetch(`/api/plan/sync?repo=${encodeURIComponent(repoName)}`, { method: 'POST' });
+    const res = await fetch(`/api/plan/sync?repo=${encodeURIComponent(repoName)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
+      body: '{}',
+    });
     const plan = await res.json();
     if (plan.error) {
       $('#planDialogSubtitle').textContent = plan.command || '';
@@ -2996,7 +3004,7 @@ async function executePlanApply() {
   try {
     const res = await fetch('/api/plan/apply', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
       body: JSON.stringify({ repo: plan.repo, planDigest: plan.planDigest, rawPlan: plan.rawPlan }),
     });
     const data = await res.json();
@@ -3053,7 +3061,7 @@ async function runScaffoldPreview() {
   try {
     const res = await fetch('/api/plan/new', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
       body: JSON.stringify({ kind, name, tenant }),
     });
     const data = await res.json();
@@ -3139,7 +3147,7 @@ async function runRuntimeProbe() {
   try {
     const res = await fetch('/api/runtime/probe', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
       body: JSON.stringify({ baseUrl }),
     });
     const data = await res.json();
@@ -3285,7 +3293,7 @@ async function runOutboxQuery() {
   try {
     const res = await fetch('/api/outbox/list', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
       body: JSON.stringify({ schema, dsn, limit: 50 }),
     });
     const data = await res.json();
@@ -3356,7 +3364,7 @@ async function executeOutboxReplay(schema, ids, all) {
   try {
     const res = await fetch('/api/outbox/replay', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-AppKit-Studio': '1' },
       body: JSON.stringify({ schema, dsn, ids, all }),
     });
     const data = await res.json();

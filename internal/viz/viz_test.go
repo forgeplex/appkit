@@ -1,8 +1,12 @@
 package viz
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -217,5 +221,153 @@ ALTER TABLE "demo"."items" FORCE ROW LEVEL SECURITY;
 	}
 	if snap.UnifiedLint.Summary.Errors != 0 || snap.UnifiedLint.Summary.Warnings != 0 {
 		t.Errorf("expected 0 errors & 0 warnings, got %+v", snap.UnifiedLint.Summary)
+	}
+}
+
+func TestRequireSameOriginPOST(t *testing.T) {
+	srv := &appServer{
+		root: t.TempDir(),
+		snap: &WorkspaceSnapshot{},
+	}
+	h, err := newMux(srv)
+	if err != nil {
+		t.Fatalf("newMux: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		headers    map[string]string
+		wantStatus int
+	}{
+		{
+			name:       "missing studio header",
+			headers:    map[string]string{"Content-Type": "application/json"},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name: "cross-site fetch metadata rejected",
+			headers: map[string]string{
+				"X-AppKit-Studio": "1",
+				"Sec-Fetch-Site":  "cross-site",
+				"Content-Type":    "application/json",
+			},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name: "cross-origin header rejected",
+			headers: map[string]string{
+				"X-AppKit-Studio": "1",
+				"Origin":          "https://evil.example",
+				"Content-Type":    "application/json",
+			},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name: "non-json content-type rejected",
+			headers: map[string]string{
+				"X-AppKit-Studio": "1",
+				"Origin":          "http://127.0.0.1:4317",
+				"Sec-Fetch-Site":  "same-origin",
+				"Content-Type":    "text/plain",
+			},
+			wantStatus: http.StatusUnsupportedMediaType,
+		},
+		{
+			name: "legitimate same-origin workbench request allowed",
+			headers: map[string]string{
+				"X-AppKit-Studio": "1",
+				"Origin":          "http://127.0.0.1:4317",
+				"Sec-Fetch-Site":  "same-origin",
+				"Content-Type":    "application/json",
+			},
+			wantStatus: http.StatusNotFound, // reaches handler -> repo not found
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4317/api/plan/apply", strings.NewReader(`{"repo":"missing"}`))
+			req.Host = "127.0.0.1:4317"
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("got status %d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestChangedModeDetectsScannedRLSGap(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	ws := t.TempDir()
+	domDir := filepath.Join(ws, "demo")
+	if err := os.MkdirAll(filepath.Join(domDir, "db", "migrations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(domDir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(".appkit.yml", "version: 1\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\n")
+	mustWrite("go.mod", "module github.com/forgeplex/demo\n\ngo 1.24\n")
+	mustWrite("db/migrations/0001_init.sql", "CREATE SCHEMA IF NOT EXISTS demo;\n")
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", domDir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("add", ".")
+	runGit("commit", "-m", "init")
+
+	// Add a new migration with tenant_id but missing ENABLE RLS
+	mustWrite("db/migrations/0002_orders.sql", `CREATE TABLE "demo"."orders" (
+	id uuid PRIMARY KEY,
+	tenant_id text NOT NULL
+);
+`)
+
+	snap, err := ScanWorkspace(ws)
+	if err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+	rep := BuildUnifiedLintReport(snap, LintOptions{ChangedOnly: true})
+	if rep.Summary.Errors != 1 || rep.Summary.ByRule["rls-missing-enable"] != 1 {
+		t.Fatalf("expected 1 rls-missing-enable error in -changed mode, got summary=%+v issues=%+v", rep.Summary, rep.Issues)
+	}
+}
+
+func TestParseOutboxListOutput(t *testing.T) {
+	raw := `EVENT_ID                               TOPIC                ATTEMPTS  FAILED_AT           LAST_ERROR
+11111111-2222-3333-4444-555555555555   invoice.paid                5  2026-12-09 14:30:00 downstream timeout
+aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee   checkout.expired            3  2026-12-09 15:00:05 503 unavailable
+
+共 2 条。修复消费方后放回：appkit outbox -schema invoice -dsn ... <EVENT_ID>…`
+
+	items := parseOutboxListOutput(raw)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 dead letters (header & footer excluded), got %d: %+v", len(items), items)
+	}
+	if items[0].ID != "11111111-2222-3333-4444-555555555555" || items[0].Topic != "invoice.paid" || items[0].Attempts != "5" || items[0].CreatedAt != "2026-12-09 14:30:00" || items[0].LastError != "downstream timeout" {
+		t.Errorf("unexpected item[0]: %+v", items[0])
+	}
+	if items[1].ID != "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" || items[1].Topic != "checkout.expired" || items[1].Attempts != "3" || items[1].CreatedAt != "2026-12-09 15:00:05" || items[1].LastError != "503 unavailable" {
+		t.Errorf("unexpected item[1]: %+v", items[1])
 	}
 }

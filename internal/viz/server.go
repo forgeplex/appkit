@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,7 +72,46 @@ func Serve(root, addr string) error {
 	if err != nil {
 		return fmt.Errorf("initial workspace scan failed: %w", err)
 	}
+	handler, err := newMux(srv)
+	if err != nil {
+		return err
+	}
+	snap := srv.snapshot()
+	log.Printf("appkit viz listening on http://%s (root=%s, repos=%d, contracts=%d, routes=%d, tables=%d)",
+		addr, snap.RootPath, len(snap.Repos), len(snap.Contracts), snap.Summary.RouteCount, snap.Summary.TableCount)
+	return http.ListenAndServe(addr, handler)
+}
 
+// requireSameOriginPOST protects local side-effecting POST endpoints against cross-site
+// requests (CSRF / DNS-rebinding / simple text/plain POST from arbitrary websites).
+func requireSameOriginPOST(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimSpace(r.Header.Get("X-AppKit-Studio")) != "1" {
+			writeJSONError(w, http.StatusForbidden, "missing required X-AppKit-Studio header")
+			return
+		}
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			writeJSONError(w, http.StatusForbidden, "cross-site request rejected")
+			return
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Host, r.Host) {
+				writeJSONError(w, http.StatusForbidden, "cross-origin request rejected")
+				return
+			}
+		}
+		ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || mediaType != "application/json" {
+			writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func newMux(srv *appServer) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/workspace", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("refresh") == "1" {
@@ -82,18 +123,18 @@ func Serve(root, addr string) error {
 		writeJSON(w, http.StatusOK, srv.snapshot())
 	})
 
-	mux.HandleFunc("POST /api/checks", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/checks", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		repoFilter := strings.TrimSpace(r.URL.Query().Get("repo"))
 		report := RunWorkspaceChecks(r.Context(), srv.snapshot().Repos, repoFilter)
 		writeJSON(w, http.StatusOK, report)
-	})
+	}))
 
 	mux.HandleFunc("GET /api/doctor", func(w http.ResponseWriter, r *http.Request) {
 		res := RunDoctor(r.Context(), srv.root)
 		writeJSON(w, http.StatusOK, res)
 	})
 
-	mux.HandleFunc("POST /api/plan/sync", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/plan/sync", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		repoName := strings.TrimSpace(r.URL.Query().Get("repo"))
 		if repoName == "" {
 			writeJSONError(w, http.StatusBadRequest, "missing repo query parameter")
@@ -113,9 +154,9 @@ func Serve(root, addr string) error {
 		}
 		preview := RunPlanSyncPreview(r.Context(), *target)
 		writeJSON(w, http.StatusOK, preview)
-	})
+	}))
 
-	mux.HandleFunc("POST /api/plan/apply", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/plan/apply", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		var req PlanApplyRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
@@ -135,9 +176,9 @@ func Serve(root, addr string) error {
 		}
 		res := RunPlanApply(r.Context(), *target, req)
 		writeJSON(w, http.StatusOK, res)
-	})
+	}))
 
-	mux.HandleFunc("POST /api/plan/new", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/plan/new", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		var req PlanNewRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
@@ -145,7 +186,7 @@ func Serve(root, addr string) error {
 		}
 		res := RunPlanNewPreview(r.Context(), req)
 		writeJSON(w, http.StatusOK, res)
-	})
+	}))
 
 	mux.HandleFunc("GET /api/contract/refs", func(w http.ResponseWriter, r *http.Request) {
 		relPath := strings.TrimSpace(r.URL.Query().Get("relPath"))
@@ -156,7 +197,7 @@ func Serve(root, addr string) error {
 		writeJSON(w, http.StatusOK, ListContractGitRefs(srv.root, relPath))
 	})
 
-	mux.HandleFunc("POST /api/contract/check", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/contract/check", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		var req ContractCheckRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
@@ -164,9 +205,9 @@ func Serve(root, addr string) error {
 		}
 		res := RunContractCompatCheck(r.Context(), srv.root, req)
 		writeJSON(w, http.StatusOK, res)
-	})
+	}))
 
-	mux.HandleFunc("POST /api/runtime/probe", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/runtime/probe", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		var req RuntimeProbeRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
@@ -174,9 +215,9 @@ func Serve(root, addr string) error {
 		}
 		res := RunRuntimeProbe(r.Context(), req)
 		writeJSON(w, http.StatusOK, res)
-	})
+	}))
 
-	mux.HandleFunc("POST /api/outbox/list", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/outbox/list", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		var req OutboxListRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
@@ -184,9 +225,9 @@ func Serve(root, addr string) error {
 		}
 		res := RunOutboxList(r.Context(), req)
 		writeJSON(w, http.StatusOK, res)
-	})
+	}))
 
-	mux.HandleFunc("POST /api/outbox/replay", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/outbox/replay", requireSameOriginPOST(func(w http.ResponseWriter, r *http.Request) {
 		var req OutboxReplayRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
@@ -194,19 +235,15 @@ func Serve(root, addr string) error {
 		}
 		res := RunOutboxReplay(r.Context(), req)
 		writeJSON(w, http.StatusOK, res)
-	})
+	}))
 
 	sub, err := fs.Sub(webAssets, "web")
 	if err != nil {
-		return fmt.Errorf("embed web fs: %w", err)
+		return nil, fmt.Errorf("embed web fs: %w", err)
 	}
 	fileSrv := http.FileServer(http.FS(sub))
 	mux.Handle("/", fileSrv)
-
-	snap := srv.snapshot()
-	log.Printf("appkit viz listening on http://%s (root=%s, repos=%d, contracts=%d, routes=%d, tables=%d)",
-		addr, snap.RootPath, len(snap.Repos), len(snap.Contracts), snap.Summary.RouteCount, snap.Summary.TableCount)
-	return http.ListenAndServe(addr, mux)
+	return mux, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

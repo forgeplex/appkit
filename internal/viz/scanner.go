@@ -2122,16 +2122,16 @@ func scanSchemaDir(repoDir, defaultSchema string) ([]MigrationFile, []TableInfo,
 
 	schemaPath := filepath.Join(repoDir, "db", "schema.sql")
 	if data, err := os.ReadFile(schemaPath); err == nil {
-		snapTables := parseSQLTables(string(data), defaultSchema, "schema.sql")
+		snapTables := parseSQLTables(string(data), defaultSchema, "db/schema.sql")
 		if migSQL.Len() > 0 {
-			migTables := parseSQLTables(migSQL.String(), defaultSchema, "migrations")
+			migTables := parseSQLTables(migSQL.String(), defaultSchema, "db/migrations")
 			return migrations, mergeTableLists(snapTables, migTables), true, queryFiles
 		}
 		return migrations, snapTables, true, queryFiles
 	}
 
 	if migSQL.Len() > 0 {
-		return migrations, parseSQLTables(migSQL.String(), defaultSchema, "migrations"), false, queryFiles
+		return migrations, parseSQLTables(migSQL.String(), defaultSchema, "db/migrations"), false, queryFiles
 	}
 	return migrations, nil, false, queryFiles
 }

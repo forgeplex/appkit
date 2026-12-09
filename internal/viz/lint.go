@@ -111,7 +111,7 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 			}
 			norm := filepath.ToSlash(relFile)
 			// For db/schema.sql or migration findings, match if any migration/schema file changed
-			if norm == "db/schema.sql" || strings.HasPrefix(norm, "db/migrations/") {
+			if norm == "schema.sql" || norm == "migrations" || norm == "db/schema.sql" || norm == "db/migrations" || strings.HasPrefix(norm, "db/migrations/") {
 				for cf := range ch.files {
 					if cf == norm || strings.HasPrefix(cf, "db/migrations/") || cf == "db/schema.sql" {
 						return true

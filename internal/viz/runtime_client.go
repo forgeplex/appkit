@@ -420,29 +420,43 @@ func RunOutboxList(ctx context.Context, req OutboxListRequest) OutboxListRespons
 		return resp
 	}
 
-	// Parse tabular or line output from `appkit outbox`
-	for _, rawLine := range strings.Split(resp.Raw, "\n") {
+	resp.Items = parseOutboxListOutput(resp.Raw)
+	return resp
+}
+
+var outboxEventUUIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// parseOutboxListOutput parses the tabular output of `appkit outbox`, skipping the
+// EVENT_ID header, empty/separator lines, warning banners, and trailing summary footer.
+func parseOutboxListOutput(raw string) []OutboxDeadLetter {
+	var items []OutboxDeadLetter
+	for _, rawLine := range strings.Split(raw, "\n") {
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "ID") || strings.HasPrefix(line, "---") || strings.Contains(line, "无死信") {
+		if line == "" {
 			continue
 		}
 		fields := strings.Fields(line)
-		item := OutboxDeadLetter{RawLine: line}
-		if len(fields) >= 1 {
-			item.ID = fields[0]
+		if len(fields) < 3 || !outboxEventUUIDRe.MatchString(fields[0]) {
+			continue
 		}
-		if len(fields) >= 2 {
-			item.Topic = fields[1]
+		item := OutboxDeadLetter{
+			ID:       fields[0],
+			Topic:    fields[1],
+			Attempts: fields[2],
+			RawLine:  line,
 		}
-		if len(fields) >= 3 {
-			item.Attempts = fields[2]
-		}
-		if len(fields) >= 4 {
+		// `appkit outbox` formats FailedAt with time.DateTime ("2006-01-02 15:04:05") -> 2 whitespace tokens.
+		if len(fields) >= 5 && len(fields[3]) == 10 && strings.Count(fields[3], "-") == 2 && strings.Contains(fields[4], ":") {
+			item.CreatedAt = fields[3] + " " + fields[4]
+			if len(fields) >= 6 {
+				item.LastError = strings.Join(fields[5:], " ")
+			}
+		} else if len(fields) >= 4 {
 			item.LastError = strings.Join(fields[3:], " ")
 		}
-		resp.Items = append(resp.Items, item)
+		items = append(items, item)
 	}
-	return resp
+	return items
 }
 
 func RunOutboxReplay(ctx context.Context, req OutboxReplayRequest) OutboxReplayResponse {
