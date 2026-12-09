@@ -2,6 +2,41 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.17.12（2026-12-09）
+
+v0.17.12: 新增 appkit viz 可视化工作台与统一治理 Lint，archcheck 补齐单仓 @route 注释校验
+
+多仓 AppKit 工作区（组合根 + 数十个业务域与共享域）此前缺少统一的静态架构视角
+与跨仓治理入口：排查路由归属与入出参、核对跨仓权限绑定与目录声明一致性、审计
+租户表 ENABLE/FORCE RLS 缺口，都需要跨仓库人工翻代码或等服务启动期暴露。
+
+本版本新增零第三方依赖的官方子命令 `appkit viz`（纯标准库 + embed Web UI），
+并在 `appkit check` 中补齐单仓 `@route` 路由注释检查：
+
+1. **新增 `appkit viz` 可视化工作台与统一治理 Lint**：
+   - `appkit viz -root <ws> -addr 127.0.0.1:4317`：本地 loopback 启动工作台，
+     提供拓扑泳道与 5 层下钻、全工作区路由与 Request/Response/枚举展开、权限审计、
+     契约与事件拓扑及兼容检查、全量本地与共享域 Schema/RLS 审计、Checks/Plan 与
+     Runtime/Outbox 诊断（支持中英双语与暗/亮色主题）。
+   - `appkit viz -root <ws> -lint`：一站式汇总权限绑定一致性（含 `$GOMODCACHE`
+     共享域权限目录）、租户表 RLS 隔离与 `@route` 注释；每条告警附带 `file:line`
+     与可执行 `fix:` 建议；支持 `-changed`（error 级整文件检查，warning/advisory
+     按 `git diff` 行级 hunk 过滤，修改大文件零历史噪音）、`-repo`、`-category`、
+     `-fail-on <none|error|warning>` 与 `-json`。
+
+2. **`appkit check` 新增单仓 `@route` 注释检查（渐进式不破坏存量）**：
+   - 校验 HTTP 路由挂载行或 Handler 上方的 `// @route` 注释：拼错指令名或空摘要
+     作为阻断性违规报错；非豁免路由缺少 `// @route <摘要>` 仅输出非阻断建议
+     （`建议，不阻断`），`/ping` 与 `MountInternalService` 自动豁免，升级不会卡住
+     任何存量仓库。
+
+3. **更新脚手架 `AGENTS.md` 模板**：
+   - `appkit new domain` / `appkit new system` 生成的 `AGENTS.md` 同步收录
+     `appkit viz -lint -changed -fail-on warning` 与 `// @route` 注释规范。
+
+无导出 API 签名变化，无新增外部依赖（`go.mod` / `go.sum` 无变更）。域仓库与组合根
+按需升级即可；不升级也不会引入新的不兼容面。
+
 ## v0.17.11（2026-12-07）
 
 v0.17.11: Registry 装配完成后冻结为只读，迟到写入大声失败
