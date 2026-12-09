@@ -1,0 +1,221 @@
+package viz
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestParseRouteAnnotations(t *testing.T) {
+	lines := []string{
+		"// @route 创建可复用托管支付链接",
+		"// @route desc: 以 request_no 为业务幂等键",
+		"// @route tag: payment-links",
+		"// @route req: CreatePaymentLinkRequest",
+		"// @route res: 201 PaymentLinkResponse",
+		"// @route query: status string optional [active|paused|archived] 状态筛选",
+		"// @route enum: amount_mode [fixed|custom]",
+		"// @route deprecated: use v2",
+		"// @route bogus: invalid",
+	}
+	doc := parseRouteAnnotations(lines)
+	if !doc.HasTag {
+		t.Fatal("expected HasTag=true")
+	}
+	if doc.Summary != "创建可复用托管支付链接" {
+		t.Errorf("summary=%q", doc.Summary)
+	}
+	if doc.Description != "以 request_no 为业务幂等键" {
+		t.Errorf("desc=%q", doc.Description)
+	}
+	if doc.Tag != "payment-links" || doc.Deprecated != "use v2" {
+		t.Errorf("tag=%q deprecated=%q", doc.Tag, doc.Deprecated)
+	}
+	if doc.ReqType != "CreatePaymentLinkRequest" || doc.ResStatus != 201 || doc.ResType != "PaymentLinkResponse" {
+		t.Errorf("req=%q res=%d %q", doc.ReqType, doc.ResStatus, doc.ResType)
+	}
+	if len(doc.QueryOverrides) != 1 || doc.QueryOverrides[0].Name != "status" || len(doc.QueryOverrides[0].EnumValues) != 3 {
+		t.Errorf("query overrides=%+v", doc.QueryOverrides)
+	}
+	if vals := doc.EnumOverrides["amount_mode"]; len(vals) != 2 || vals[0] != "fixed" || vals[1] != "custom" {
+		t.Errorf("enum overrides=%+v", doc.EnumOverrides)
+	}
+	if len(doc.UnknownDirectives) != 1 || doc.UnknownDirectives[0] != "bogus" {
+		t.Errorf("unknown directives=%+v", doc.UnknownDirectives)
+	}
+}
+
+func TestUnifiedLintRulesAndSeverity(t *testing.T) {
+	snap := &WorkspaceSnapshot{
+		RootPath: "/tmp/ws",
+		Repos: []RepoInfo{
+			{
+				Name:   "demo-svc",
+				Domain: "demo",
+				Permissions: []PermissionInfo{
+					{Repo: "demo-svc", Domain: "demo", Code: "demo:read", BoundRoutes: 1},
+					{Repo: "demo-svc", Domain: "demo", Code: "demo:unused", BoundRoutes: 0},
+				},
+				Routes: []RouteInfo{
+					{
+						Repo: "demo-svc", Domain: "demo", Method: "POST", Pattern: "/demo/v1/items",
+						Permission: "demo:undeclared", File: "internal/module/module.go", Line: 42,
+						DocStub: "// @route Create item",
+						DocIssues: []RouteDocIssue{
+							{Severity: "error", Rule: "route-doc-missing", File: "internal/module/module.go", Line: 42, Route: "POST /demo/v1/items", Repo: "demo-svc", Message: "missing @route"},
+						},
+					},
+				},
+			},
+		},
+		RLSAudit: []RLSAuditIssue{
+			{Repo: "demo-svc", Domain: "demo", Table: "orders", File: "db/migrations/0002_orders.sql", EnableRLS: false, ForceRLS: false, Severity: "error"},
+			{Repo: "demo-svc", Domain: "demo", Table: "items", File: "db/migrations/0003_items.sql", EnableRLS: true, ForceRLS: false, Severity: "warn"},
+			{Repo: "ext:email", Domain: "email", Table: "messages", File: "migrations", EnableRLS: false, ForceRLS: false, Severity: "error"},
+		},
+	}
+
+	rep := BuildUnifiedLintReport(snap, LintOptions{IncludeInfo: true, IncludeExternal: true})
+	if rep.Summary.Errors != 2 {
+		t.Errorf("expected 2 errors (perm-undeclared-bound + rls-missing-enable), got %d (%+v)", rep.Summary.Errors, rep.Summary.ByRule)
+	}
+	if rep.Summary.Warnings != 2 {
+		t.Errorf("expected 2 warnings (rls-missing-force + route-doc-missing), got %d (%+v)", rep.Summary.Warnings, rep.Summary.ByRule)
+	}
+	if rep.Summary.Advisories != 1 {
+		t.Errorf("expected 1 advisory (rls-upstream-missing-enable), got %d", rep.Summary.Advisories)
+	}
+	if rep.Summary.Infos != 1 {
+		t.Errorf("expected 1 info (perm-unused-declared), got %d", rep.Summary.Infos)
+	}
+	if !ShouldFailLint(rep, "error") || !ShouldFailLint(rep, "warning") || ShouldFailLint(rep, "none") {
+		t.Errorf("unexpected ShouldFailLint behavior")
+	}
+
+	repLocal := BuildUnifiedLintReport(snap, LintOptions{IncludeInfo: false, IncludeExternal: false})
+	if repLocal.Summary.Advisories != 0 {
+		t.Errorf("expected 0 advisories when IncludeExternal=false, got %d", repLocal.Summary.Advisories)
+	}
+}
+
+func TestParseGitDiffHunks(t *testing.T) {
+	diff := `diff --git a/internal/bff/admin/admin.go b/internal/bff/admin/admin.go
+index 111..222 100644
+--- a/internal/bff/admin/admin.go
++++ b/internal/bff/admin/admin.go
+@@ -10 +12 @@ func register() {
+-	oldLine()
++	mountAdmin("GET /bff/admin/v1/new", PermRead, h.handleNew)
+@@ -20,0 +25,3 @@ func register() {
++	line25()
++	line26()
++	line27()
+@@ -40,2 +44,0 @@ func register() {
+-	deletedA()
+-	deletedB()
+`
+	ch := &gitChangedRepo{
+		files:     map[string]bool{},
+		untracked: map[string]bool{"internal/bff/admin/brand_new.go": true},
+		hunks:     map[string][]lineRange{},
+	}
+	parseGitDiffHunks(diff, ch)
+
+	f := "internal/bff/admin/admin.go"
+	if !ch.files[f] {
+		t.Fatalf("expected file %s in changed set", f)
+	}
+	if ch.hasLine(f, 11) || !ch.hasLine(f, 12) || ch.hasLine(f, 13) {
+		t.Errorf("single-line hunk mismatch: 11=%v 12=%v 13=%v", ch.hasLine(f, 11), ch.hasLine(f, 12), ch.hasLine(f, 13))
+	}
+	if ch.hasLine(f, 24) || !ch.hasLine(f, 25) || !ch.hasLine(f, 27) || ch.hasLine(f, 28) {
+		t.Errorf("multi-line hunk mismatch: 24=%v 25=%v 27=%v 28=%v", ch.hasLine(f, 24), ch.hasLine(f, 25), ch.hasLine(f, 27), ch.hasLine(f, 28))
+	}
+	if ch.hasLine(f, 44) {
+		t.Errorf("pure deletion hunk should not match line 44")
+	}
+	if !ch.hasLine("internal/bff/admin/brand_new.go", 99) {
+		t.Errorf("untracked new file should match any line")
+	}
+}
+
+func TestScanWorkspaceFixture(t *testing.T) {
+	ws := t.TempDir()
+	domDir := filepath.Join(ws, "demo")
+	for _, sub := range []string{"internal/demo", "internal/http", "internal/module", "db/migrations"} {
+		if err := os.MkdirAll(filepath.Join(domDir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(domDir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(".appkit.yml", "version: 1\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\n")
+	mustWrite("go.mod", "module github.com/forgeplex/demo\n\ngo 1.24\n")
+	mustWrite("internal/demo/permission.go", `package demo
+import "github.com/forgeplex/appkit"
+const PermWrite = "demo:write"
+func PermissionCatalog() []appkit.PermissionDecl {
+	return []appkit.PermissionDecl{{Code: PermWrite, Name: "Write", Category: "demo"}}
+}
+`)
+	mustWrite("internal/http/handler.go", `package http
+import "net/http"
+type CreateReq struct {
+	Mode string `+"`json:\"mode\" validate:\"required,oneof=fast slow\"`"+`
+}
+type CreateRes struct {
+	ID string `+"`json:\"id\"`"+`
+}
+func CreateItem() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req CreateReq
+		_ = decodeJSON(r, &req)
+		writeJSON(w, http.StatusCreated, CreateRes{ID: "1"})
+	})
+}
+`)
+	mustWrite("internal/module/module.go", `package module
+import (
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/demo/internal/demo"
+	demohttp "github.com/forgeplex/demo/internal/http"
+)
+func register(reg *appkit.Registry) {
+	// @route Create a demo item
+	reg.MountPermission("POST /demo/v1/items", demo.PermWrite, demohttp.CreateItem())
+}
+`)
+	mustWrite("db/migrations/0002_items.sql", `CREATE TABLE "demo"."items" (
+	id uuid PRIMARY KEY,
+	tenant_id text NOT NULL
+);
+ALTER TABLE "demo"."items" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "demo"."items" FORCE ROW LEVEL SECURITY;
+`)
+
+	snap, err := ScanWorkspace(ws)
+	if err != nil {
+		t.Fatalf("ScanWorkspace: %v", err)
+	}
+	if len(snap.Repos) != 1 {
+		t.Fatalf("expected 1 repo, got %d", len(snap.Repos))
+	}
+	r := snap.Repos[0]
+	if len(r.Routes) != 1 {
+		t.Fatalf("expected 1 route, got %d", len(r.Routes))
+	}
+	rt := r.Routes[0]
+	if rt.Summary != "Create a demo item" || rt.DocStatus != "ok" {
+		t.Errorf("unexpected route doc: summary=%q status=%q", rt.Summary, rt.DocStatus)
+	}
+	if rt.Spec == nil || rt.Spec.RequestType != "CreateReq" || rt.Spec.ResponseType != "CreateRes" || rt.Spec.ResponseStatus != 201 {
+		t.Errorf("unexpected route spec: %+v", rt.Spec)
+	}
+	if snap.UnifiedLint.Summary.Errors != 0 || snap.UnifiedLint.Summary.Warnings != 0 {
+		t.Errorf("expected 0 errors & 0 warnings, got %+v", snap.UnifiedLint.Summary)
+	}
+}

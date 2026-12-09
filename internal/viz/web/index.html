@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>AppKit Studio — Workspace Visualizer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">AK</div>
+      <div class="brand-text">
+        <span class="brand-name">AppKit Studio</span>
+        <span class="brand-sub" id="workspaceRootLabel">Scanning workspace…</span>
+      </div>
+    </div>
+
+    <div class="tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Workspace visualization views">
+      <button type="button" role="tab" id="tab-topology" aria-selected="true" focusgroupstart data-panel="panel-topology">
+        <span data-i18n="tab.topology">Topology</span>
+      </button>
+      <button type="button" role="tab" id="tab-routes" aria-selected="false" data-panel="panel-routes">
+        <span data-i18n="tab.routes">Routes &amp; Security</span>
+        <span class="tab-count" id="count-routes">0</span>
+      </button>
+      <button type="button" role="tab" id="tab-contracts" aria-selected="false" data-panel="panel-contracts">
+        <span data-i18n="tab.contracts">Contracts &amp; Events</span>
+        <span class="tab-count" id="count-contracts">0</span>
+      </button>
+      <button type="button" role="tab" id="tab-schema" aria-selected="false" data-panel="panel-schema">
+        <span data-i18n="tab.schema">Schema &amp; RLS</span>
+        <span class="tab-count" id="count-schema">0</span>
+      </button>
+      <button type="button" role="tab" id="tab-doctor" aria-selected="false" data-panel="panel-doctor">
+        <span data-i18n="tab.doctor">Checks &amp; Plan</span>
+        <span class="tab-count" id="count-doctor">—</span>
+      </button>
+      <button type="button" role="tab" id="tab-runtime" aria-selected="false" data-panel="panel-runtime">
+        <span data-i18n="tab.runtime">Runtime &amp; Outbox</span>
+      </button>
+    </div>
+
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-search-trigger" id="btnQuickSearch" data-i18n-title="search.triggerTitle" title="Quick jump across domains, routes, RPCs, events, and tables (⌘K)">
+        <span data-i18n="search.trigger">Jump to…</span>
+        <kbd>⌘K</kbd>
+      </button>
+      <span class="cli-pill" id="cliVersionBadge" title="Installed appkit CLI version">appkit</span>
+      <button type="button" class="btn btn-ghost" id="btnRescan" data-i18n="action.rescan" data-i18n-title="action.rescanTitle" title="Re-scan workspace files">
+        Rescan
+      </button>
+      <button type="button" class="btn btn-ghost btn-lang" id="btnLangToggle" aria-label="Switch language" title="Switch Chinese / English">
+        EN
+      </button>
+      <button type="button" class="btn btn-icon" id="btnThemeToggle" aria-label="Toggle color scheme">
+        <span class="theme-icon-light" aria-hidden="true">☀</span>
+        <span class="theme-icon-dark" aria-hidden="true">☾</span>
+        <span class="visually-hidden theme-label-light">Switch to dark theme</span>
+        <span class="visually-hidden theme-label-dark">Switch to light theme</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace-main">
+    <!-- Summary KPI strip -->
+    <section class="kpi-strip" aria-label="Workspace metrics" id="kpiStrip"></section>
+
+    <!-- Panel 1: Topology -->
+    <section id="panel-topology" role="tabpanel" aria-labelledby="tab-topology" tabindex="0">
+      <div class="panel-inner topology-layout">
+        <div class="canvas-toolbar">
+          <div class="toolbar-group" id="breadcrumbBar"></div>
+
+          <div class="toolbar-group" id="groupByControl">
+            <span class="toolbar-label" data-i18n="topo.groupBy">Group By</span>
+            <div class="segmented" id="groupModeSwitch" role="group" aria-label="Group topology nodes by">
+              <button type="button" class="seg-btn" data-mode="swimlanes" aria-pressed="true" data-i18n="topo.mode.swimlanes">Swimlanes</button>
+              <button type="button" class="seg-btn" data-mode="targets" aria-pressed="false" data-i18n="topo.mode.targets">Targets</button>
+              <button type="button" class="seg-btn" data-mode="layers" aria-pressed="false" data-i18n="topo.mode.layers">Layers</button>
+            </div>
+          </div>
+
+          <div class="toolbar-group" id="targetControl">
+            <span class="toolbar-label" data-i18n="topo.target">Target</span>
+            <div class="segmented" id="targetRoleSwitch" role="group" aria-label="Simulate appkit -target role"></div>
+          </div>
+
+          <div class="toolbar-group" id="edgesControl">
+            <span class="toolbar-label" data-i18n="topo.edges">Edges</span>
+            <label class="toggle-chip">
+              <input type="checkbox" id="edgeToggleContract" checked>
+              <span class="dot dot-contract"></span> <span data-i18n="topo.edge.contracts">Contracts</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="edgeToggleEvent" checked>
+              <span class="dot dot-event"></span> <span data-i18n="topo.edge.events">Events</span>
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="edgeToggleCompose">
+              <span class="dot dot-compose"></span> <span data-i18n="topo.edge.compose">Compose</span>
+            </label>
+          </div>
+
+          <div class="toolbar-group toolbar-right">
+            <button type="button" class="btn btn-sm btn-ghost" id="btnZoomOut" aria-label="Zoom out">−</button>
+            <span class="zoom-readout" id="zoomReadout">100%</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnZoomIn" aria-label="Zoom in">+</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnZoomFit" data-i18n="topo.fit">Fit</button>
+          </div>
+        </div>
+
+        <div class="topology-stage">
+          <div class="canvas-viewport" id="topologyViewport">
+            <svg id="topologySvg" class="topology-svg" role="img" aria-label="AppKit workspace architecture topology"></svg>
+            <div class="canvas-legend" id="canvasLegend" aria-hidden="true">
+              <span><i class="swatch swatch-system"></i> Entry / Subsystem</span>
+              <span><i class="swatch swatch-domain"></i> Local Domain (dbl-click to drill down)</span>
+              <span><i class="swatch swatch-ext"></i> Shared Domain</span>
+              <span><i class="swatch swatch-remote"></i> Outside -target</span>
+            </div>
+          </div>
+
+          <aside class="inspector-dock" id="topologySidePanel" aria-label="Selected module summary">
+            <div class="empty-hint">
+              <h3>Inspect or Drill Down</h3>
+              <p><strong>Click</strong> any node to inspect bindings, layers, routes, and schema. <strong>Double-click</strong> a domain or system root to open its internal architecture diagram.</p>
+              <p class="muted-note">Switch <strong>Group By</strong> between business swimlanes, deployment targets, and repo layers.</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 2: Routes & Security -->
+    <section id="panel-routes" role="tabpanel" aria-labelledby="tab-routes" hidden="until-found">
+      <div class="panel-inner">
+        <div class="section-toolbar">
+          <div class="filter-bar">
+            <input type="search" id="routeSearch" class="input" data-i18n-placeholder="routes.searchPlaceholder" placeholder="Search route, handler, permission, or file…" aria-label="Search routes">
+            <select id="routeDomainFilter" class="select" aria-label="Filter by domain">
+              <option value="">All Domains</option>
+            </select>
+            <select id="routeSecurityFilter" class="select" aria-label="Filter by security mode">
+              <option value="" data-i18n="routes.secAll">All Security Modes</option>
+              <option value="public" data-i18n="routes.secPublic">Public (MountPublic)</option>
+              <option value="permission" data-i18n="routes.secPerm">Permission (MountPermission)</option>
+              <option value="internal-service" data-i18n="routes.secInternal">Internal Service</option>
+              <option value="auth" data-i18n="routes.secAuth">Authenticated</option>
+              <option value="mount" data-i18n="routes.secMount">Raw Mount</option>
+            </select>
+            <select id="routeDocFilter" class="select" aria-label="Filter by @route doc lint status">
+              <option value="" data-i18n="rdoc.filterAll">All @route Docs</option>
+              <option value="ok" data-i18n="rdoc.filterOk">Documented (@route)</option>
+              <option value="missing" data-i18n="rdoc.filterMissing">Missing @route</option>
+              <option value="exempt" data-i18n="rdoc.filterExempt">Exempt (probe/internal)</option>
+            </select>
+            <div class="segmented" id="routeViewSwitch" role="group" aria-label="Routes display mode">
+              <button type="button" class="seg-btn" data-view="grouped" aria-pressed="true" data-i18n="routes.viewGrouped">Grouped</button>
+              <button type="button" class="seg-btn" data-view="table" aria-pressed="false" data-i18n="routes.viewTable">Table</button>
+            </div>
+          </div>
+          <div class="security-summary" id="routeSecuritySummary"></div>
+        </div>
+
+        <div id="permAuditBanner" class="audit-banner" hidden></div>
+        <div id="routeDocLintBanner" class="audit-banner" hidden></div>
+
+        <div id="routesGroupedContainer" class="grouped-routes-list"></div>
+
+        <div id="routesTableContainer" tabindex="0" role="region" aria-labelledby="routes-table-caption" class="table-wrapper" hidden>
+          <table class="data-table routes-table">
+            <caption id="routes-table-caption" class="visually-hidden">HTTP routes and security bindings across AppKit modules</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="routes.colDomain">Domain</th>
+                <th scope="col" data-i18n="routes.colMethod">Method</th>
+                <th scope="col" data-i18n="routes.colPattern">Pattern</th>
+                <th scope="col" data-i18n="routes.colSecurity">Security</th>
+                <th scope="col" data-i18n="routes.colPermission">Permission</th>
+                <th scope="col" data-i18n="routes.colSource">Handler &amp; Source</th>
+              </tr>
+            </thead>
+            <tbody id="routesTableBody"></tbody>
+          </table>
+        </div>
+
+        <div class="subsection-head">
+          <h2 data-i18n="routes.permCatalogTitle">Permission Catalog &amp; Binding Coverage</h2>
+          <span class="muted-note" id="permCatalogCount"></span>
+        </div>
+        <div class="perm-grid" id="permCatalogGrid"></div>
+      </div>
+    </section>
+
+    <!-- Panel 3: Contracts & Events -->
+    <section id="panel-contracts" role="tabpanel" aria-labelledby="tab-contracts" hidden="until-found">
+      <div class="panel-inner split-pane">
+        <aside class="list-sidebar">
+          <div class="sidebar-search">
+            <input type="search" id="contractSearch" class="input" data-i18n-placeholder="contracts.searchPlaceholder" placeholder="Filter contracts, methods, or topics…" aria-label="Filter contracts and events">
+          </div>
+          <div class="segmented sidebar-tabs" id="contractKindFilter" role="group" aria-label="Show contracts or events">
+            <button type="button" class="seg-btn" data-kind="all" aria-pressed="true" data-i18n="contracts.filterAll">All</button>
+            <button type="button" class="seg-btn" data-kind="contracts" aria-pressed="false" data-i18n="contracts.filterContracts">Contracts</button>
+            <button type="button" class="seg-btn" data-kind="events" aria-pressed="false" data-i18n="contracts.filterEvents">Events</button>
+          </div>
+          <div id="contractSidebarTree"></div>
+        </aside>
+        <div class="detail-pane" id="contractDetailPane">
+          <div class="empty-hint">
+            <h3>Select a contract or event topic</h3>
+            <p>Browse RPC methods, idempotency flags, request/response schemas, and pub/sub topology.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 4: Schema & RLS -->
+    <section id="panel-schema" role="tabpanel" aria-labelledby="tab-schema" hidden="until-found">
+      <div class="panel-inner">
+        <div id="rlsAuditBanner" class="audit-banner" hidden></div>
+        <div class="split-pane">
+          <aside class="list-sidebar">
+            <div class="sidebar-search">
+              <input type="search" id="schemaSearch" class="input" data-i18n-placeholder="schema.searchPlaceholder" placeholder="Filter schemas or table names…" aria-label="Filter schemas">
+            </div>
+            <div class="segmented sidebar-tabs" id="schemaScopeFilter" role="group" aria-label="Filter local or shared schemas">
+              <button type="button" class="seg-btn" data-scope="all" aria-pressed="true" data-i18n="schema.scopeAll">All</button>
+              <button type="button" class="seg-btn" data-scope="local" aria-pressed="false" data-i18n="schema.scopeLocal">Local</button>
+              <button type="button" class="seg-btn" data-scope="shared" aria-pressed="false" data-i18n="schema.scopeShared">Shared</button>
+            </div>
+            <div id="schemaSidebarTree"></div>
+          </aside>
+          <div class="detail-pane" id="schemaDetailPane">
+            <div class="empty-hint">
+              <h3>Select a domain schema</h3>
+              <p>Inspect isolated Postgres tables, tenant_id columns, ENABLE/FORCE RLS coverage, foreign keys, and migration history.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 5: Checks & Plan -->
+    <section id="panel-doctor" role="tabpanel" aria-labelledby="tab-doctor" hidden="until-found">
+      <div class="panel-inner">
+        <div class="section-toolbar">
+          <div class="check-actions">
+            <button type="button" class="btn btn-primary" id="btnRunAllChecks" data-i18n="checks.runAll">Run Workspace Checks</button>
+            <button type="button" class="btn btn-ghost" id="btnRunDoctor" data-i18n="checks.runDoctor">Run appkit doctor</button>
+            <button type="button" class="btn btn-ghost" id="btnOpenScaffold" data-i18n="scaffold.openBtn">Preview New Domain (plan new)</button>
+            <span class="muted-note" id="checksMetaText" data-i18n="checks.metaIdle">Read-only verification via local appkit CLI. Results sync to Topology health dots.</span>
+          </div>
+          <div class="security-summary" id="checksSummaryPills"></div>
+        </div>
+
+        <div id="doctorOutputBox" class="terminal-card" hidden>
+          <div class="terminal-head">
+            <span>appkit doctor</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnCloseDoctor" data-i18n="action.hide">Hide</button>
+          </div>
+          <pre id="doctorOutputPre"></pre>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="checks-table-caption" class="table-wrapper">
+          <table class="data-table checks-table">
+            <caption id="checks-table-caption" class="visually-hidden">AppKit check and ruleset sync status by repository</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="checks.colRepo">Repository</th>
+                <th scope="col" data-i18n="checks.colStatus">Status</th>
+                <th scope="col" data-i18n="checks.colDrift">Ruleset Drift</th>
+                <th scope="col" data-i18n="checks.colFindings">Findings</th>
+                <th scope="col" data-i18n="checks.colTime">Time</th>
+                <th scope="col" data-i18n="checks.colActions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="checksTableBody"></tbody>
+          </table>
+        </div>
+
+        <div id="checkFindingsContainer" class="findings-panel" hidden></div>
+
+        <div id="routeDocLintCard" class="findings-panel"></div>
+      </div>
+    </section>
+
+    <!-- Panel 6: Runtime Probe & Outbox Dead-Letter Ops -->
+    <section id="panel-runtime" role="tabpanel" aria-labelledby="tab-runtime" hidden="until-found">
+      <div class="panel-inner">
+        <div class="runtime-grid">
+          <!-- Left / Top: Live Instance Probe & Registry Snapshot -->
+          <div class="runtime-card">
+            <div class="runtime-card-head">
+              <div>
+                <h3 data-i18n="runtime.probeTitle">Live Instance Probe &amp; Registry Snapshot</h3>
+                <p class="muted-note" data-i18n="runtime.probeSub">Connect to a loopback/private AppKit server (/healthz, /readyz, /_appkit/topology.json) to inspect frozen Registry bindings.</p>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnLoadMockRuntime" data-i18n="runtime.loadMock">Load Demo Snapshot</button>
+            </div>
+            <div class="filter-bar">
+              <input type="url" id="runtimeBaseUrl" class="input" value="http://127.0.0.1:8080" placeholder="http://127.0.0.1:8080" aria-label="AppKit instance URL">
+              <button type="button" class="btn btn-primary" id="btnProbeRuntime" data-i18n="runtime.probeBtn">Probe Instance</button>
+            </div>
+            <div id="runtimeProbeResult" class="runtime-result">
+              <div class="empty-hint">
+                <p data-i18n="runtime.probeHint">Enter a running local AppKit instance URL or click <strong>Load Demo Snapshot</strong> to preview how frozen Registry bindings, Local vs. Remote resolution, and Start/Stop stages are visualized.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right / Bottom: Outbox Dead-Letter Queue Ops -->
+          <div class="runtime-card">
+            <div class="runtime-card-head">
+              <div>
+                <h3 data-i18n="outbox.title">Outbox Dead-Letter Operations</h3>
+                <p class="muted-note" data-i18n="outbox.sub">List and selectively replay dead-letter events via local <code>appkit outbox</code> CLI. DSN is passed in-memory only and never persisted.</p>
+              </div>
+            </div>
+            <div class="filter-bar">
+              <select id="outboxSchemaSelect" class="select" aria-label="Domain schema"></select>
+              <input type="password" id="outboxDsnInput" class="input" data-i18n-placeholder="outbox.dsnPlaceholder" placeholder="Postgres DSN (blank uses $TEST_DATABASE_URL)" autocomplete="off" aria-label="Postgres DSN">
+              <button type="button" class="btn btn-primary" id="btnOutboxList" data-i18n="outbox.listBtn">Query Dead Letters</button>
+            </div>
+            <div id="outboxResultBox" class="runtime-result">
+              <div class="empty-hint">
+                <p data-i18n="outbox.emptyHint">Select a domain schema and click <strong>Query Dead Letters</strong> to inspect failed Outbox events.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Light-dismiss modal dialog for Plan Sync Diff Review + Safe Digest Apply -->
+  <dialog id="planDialog" class="modal-dialog" closedby="any" aria-labelledby="planDialogTitle">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div>
+          <h2 id="planDialogTitle">Workspace Plan Preview</h2>
+          <p class="modal-subtitle" id="planDialogSubtitle"></p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnClosePlanDialog" aria-label="Close plan preview" data-i18n="action.close">Close ✕</button>
+      </header>
+      <div class="modal-body" id="planDialogBody"></div>
+      <footer class="modal-footer">
+        <div class="apply-cmd-box">
+          <span class="apply-badge" data-i18n="plan.readonly">Read-only Preview</span>
+          <code id="planApplyCmd"></code>
+        </div>
+        <div class="apply-actions">
+          <label class="confirm-check" id="planConfirmWrap" hidden>
+            <input type="checkbox" id="chkConfirmApply">
+            <span data-i18n="plan.confirmLabel">Reviewed diff &amp; digest</span>
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="btnApplyPlan" disabled hidden data-i18n="plan.applyBtn">Apply with Digest</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnCopyApplyCmd" data-i18n="plan.copyCmd">Copy Apply Command</button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- Light-dismiss modal dialog for New Domain/System Scaffold Preview (plan new) -->
+  <dialog id="scaffoldDialog" class="modal-dialog" closedby="any" aria-labelledby="scaffoldDialogTitle">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div>
+          <h2 id="scaffoldDialogTitle" data-i18n="scaffold.title">New Module Scaffold Preview (appkit plan new)</h2>
+          <p class="modal-subtitle" data-i18n="scaffold.sub">Runs in an isolated temporary directory — zero files are written to your workspace.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCloseScaffoldDialog" data-i18n="action.close">Close ✕</button>
+      </header>
+      <div class="modal-body">
+        <div class="filter-bar">
+          <select id="scaffoldKind" class="select" aria-label="Module kind">
+            <option value="domain">domain</option>
+            <option value="system">system</option>
+          </select>
+          <input type="text" id="scaffoldName" class="input" value="billing" placeholder="e.g. billing" aria-label="New module name">
+          <label class="toggle-chip" id="scaffoldTenantWrap">
+            <input type="checkbox" id="scaffoldTenant" checked>
+            <span data-i18n="scaffold.tenantFlag">-tenant (RLS isolated)</span>
+          </label>
+          <button type="button" class="btn btn-primary" id="btnRunScaffoldPreview" data-i18n="scaffold.generateBtn">Preview Scaffold</button>
+        </div>
+        <div id="scaffoldPreviewBody"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Light-dismiss modal dialog for Global Quick Search (⌘K) -->
+  <dialog id="searchDialog" class="modal-dialog search-dialog" closedby="any" aria-labelledby="searchDialogLabel">
+    <div class="modal-shell">
+      <div class="search-dialog-head">
+        <label id="searchDialogLabel" for="globalSearchInput" class="visually-hidden">Quick jump search</label>
+        <input type="search" id="globalSearchInput" class="search-dialog-input" data-i18n-placeholder="search.placeholder" placeholder="Jump to domain, subsystem, route, RPC method, event, or SQL table…" autocomplete="off">
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCloseSearchDialog">Esc</button>
+      </div>
+      <div class="search-dialog-results" id="globalSearchResults"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
