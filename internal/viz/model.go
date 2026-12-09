@@ -142,31 +142,31 @@ type BindingInfo struct {
 }
 
 type RouteInfo struct {
-	ID          string          `json:"id"`
-	Repo        string          `json:"repo"`
-	Domain      string          `json:"domain"`
-	Category    string          `json:"category"`
-	Group       string          `json:"group"`
-	Method      string          `json:"method"`
-	Pattern     string          `json:"pattern"`
-	Handler     string          `json:"handler,omitempty"`
-	Security    string          `json:"security"` // "public" | "permission" | "api-auth" | "internal-service" | "auth" | "mount"
-	Permission  string          `json:"permission,omitempty"`
-	PermRaw     string          `json:"permRaw,omitempty"`
+	ID            string          `json:"id"`
+	Repo          string          `json:"repo"`
+	Domain        string          `json:"domain"`
+	Category      string          `json:"category"`
+	Group         string          `json:"group"`
+	Method        string          `json:"method"`
+	Pattern       string          `json:"pattern"`
+	Handler       string          `json:"handler,omitempty"`
+	Security      string          `json:"security"` // "public" | "permission" | "api-auth" | "internal-service" | "auth" | "mount"
+	Permission    string          `json:"permission,omitempty"`
+	PermRaw       string          `json:"permRaw,omitempty"`
 	AuthScheme    string          `json:"authScheme,omitempty"`
 	AuthPolicy    string          `json:"authPolicy,omitempty"`
 	AuthSchemeRaw string          `json:"authSchemeRaw,omitempty"`
 	AuthPolicyRaw string          `json:"authPolicyRaw,omitempty"`
-	File        string          `json:"file"`
-	Line        int             `json:"line"`
-	Summary     string          `json:"summary,omitempty"`
-	Description string          `json:"description,omitempty"`
-	Tag         string          `json:"tag,omitempty"`
-	Deprecated  string          `json:"deprecated,omitempty"`
-	DocStatus   string          `json:"docStatus,omitempty"` // "ok" | "missing" | "invalid" | "exempt"
-	DocStub     string          `json:"docStub,omitempty"`
-	DocIssues   []RouteDocIssue `json:"docIssues,omitempty"`
-	Spec        *RouteSpec      `json:"spec,omitempty"`
+	File          string          `json:"file"`
+	Line          int             `json:"line"`
+	Summary       string          `json:"summary,omitempty"`
+	Description   string          `json:"description,omitempty"`
+	Tag           string          `json:"tag,omitempty"`
+	Deprecated    string          `json:"deprecated,omitempty"`
+	DocStatus     string          `json:"docStatus,omitempty"` // "ok" | "missing" | "invalid" | "exempt"
+	DocStub       string          `json:"docStub,omitempty"`
+	DocIssues     []RouteDocIssue `json:"docIssues,omitempty"`
+	Spec          *RouteSpec      `json:"spec,omitempty"`
 }
 
 type RouteDocIssue struct {
