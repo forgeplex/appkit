@@ -49,6 +49,7 @@ const (
 	routeAuthenticated   routeSecurity = "authenticated"
 	routePermission      routeSecurity = "permission"
 	routeInternalService routeSecurity = "internal_service"
+	routeAuthScheme      routeSecurity = "auth_scheme"
 )
 
 // ServicePrincipal 是验签后的服务身份与委托快照。只有服务凭证验证中间件应
@@ -174,6 +175,8 @@ func (r *Registry) validateRouteSecurity(mode SecurityMode, pprof bool) error {
 			problems = append(problems, prefix+" 声明为 InternalService，但当前模式是 user_facing（需要 mixed 或 internal_service）")
 		case mode == SecurityInternalService && (m.security == routeAuthenticated || m.security == routePermission):
 			problems = append(problems, prefix+" 是用户身份路由，但当前模式是 internal_service（需要 mixed 或 user_facing）")
+		case mode == SecurityInternalService && m.security == routeAuthScheme:
+			problems = append(problems, prefix+" 是外部 API 鉴权路由（"+m.authScheme+"），但当前模式是 internal_service（需要 mixed 或 user_facing）")
 		}
 	}
 	if pprof && mode == SecurityUserFacing {
@@ -206,6 +209,7 @@ func identityBoundary(next http.Handler) http.Handler {
 		// 遮蔽可能由边界外代码带入的主体；后续验签器只能重新注入新值。
 		ctx = clearActor(ctx)
 		ctx = WithServicePrincipal(ctx, ServicePrincipal{})
+		ctx = clearAuthPrincipal(ctx)
 		ctx = WithIdentityExpiry(ctx, time.Time{})
 
 		clean := req.Clone(ctx)

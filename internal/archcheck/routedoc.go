@@ -172,7 +172,7 @@ func matchRouteMountCall(fset *token.FileSet, call *ast.CallExpr) (routeLabel, h
 		return "", "", false
 	}
 	switch sel.Sel.Name {
-	case "MountPublic", "MountPermission", "MountAuth", "MountAuthenticated", "Mount":
+	case "MountPublic", "MountPermission", "MountAuth", "MountAuthenticated", "MountAuthScheme", "Mount":
 		if len(call.Args) < 2 {
 			return "", "", false
 		}
@@ -183,6 +183,8 @@ func matchRouteMountCall(fset *token.FileSet, call *ast.CallExpr) (routeLabel, h
 		handlerArgIdx := 1
 		if sel.Sel.Name == "MountPermission" && len(call.Args) >= 3 {
 			handlerArgIdx = 2
+		} else if sel.Sel.Name == "MountAuthScheme" && len(call.Args) >= 4 {
+			handlerArgIdx = 3
 		}
 		return pat, astExprString(fset, call.Args[handlerArgIdx]), true
 	}

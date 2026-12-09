@@ -1908,7 +1908,7 @@ code, pre, .mono {
 
 .route-item-row.clickable {
   cursor: pointer;
-  grid-template-columns: 18px 64px minmax(220px, 1.55fr) 92px 170px minmax(150px, 1fr) 124px;
+  grid-template-columns: 18px 64px minmax(220px, 1.55fr) 92px 186px minmax(150px, 1fr) 124px;
   gap: 10px;
 }
 .route-item-row.clickable > * {
@@ -1945,6 +1945,30 @@ code, pre, .mono {
   padding: 12px 14px 14px;
   background: var(--bg);
   border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.route-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--cyan-border);
+  background: color-mix(in srgb, var(--cyan-soft) 45%, var(--surface));
+  font-size: 12px;
+}
+.route-auth-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.route-auth-kv {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
 }
 
 .route-split-grid {
