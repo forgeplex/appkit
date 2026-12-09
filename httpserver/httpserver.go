@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,13 +93,43 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+// AccessLogOptions 配置 AccessLogWithOptions 的可选行为。
+// 零值与 AccessLog 行为完全一致：跳过 /healthz、/readyz，不记录查询串。
+type AccessLogOptions struct {
+	// LogQuery 为 true 时，对非空查询串执行 RedactQuery 脱敏后写入 query 字段。
+	LogQuery bool
+
+	// SensitiveQueryKeys 在 RedactQuery 默认敏感键集基础上追加需要脱敏的参数名
+	// （大小写不敏感）。仅在 LogQuery 为 true 时生效。
+	SensitiveQueryKeys []string
+
+	// Skip 返回 true 时跳过该请求的访问日志。
+	// 为 nil 时默认跳过探针路径（/healthz、/readyz）；非 nil 时由调用方接管跳过策略。
+	Skip func(*http.Request) bool
+}
+
 // AccessLog 每请求记录一条访问日志：method/path/status/bytes/duration/request_id。
 // 探针路径（/healthz、/readyz）不记录。日志在 defer 里落，panic 上抛的请求
 // 也会留下记录（此时状态按 500 记——外层 Recover 会写 500）。
 func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
+	return AccessLogWithOptions(log, AccessLogOptions{})
+}
+
+// AccessLogWithOptions 是 AccessLog 的可配置变体，支持敏感查询串脱敏日志与自定义跳过规则。
+func AccessLogWithOptions(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.Handler {
+	if log == nil {
+		log = slog.Default()
+	}
+	skip := opts.Skip
+	if skip == nil {
+		skip = func(r *http.Request) bool { return isProbe(r.URL.Path) }
+	}
+	logQuery := opts.LogQuery
+	extraSensitive := buildSensitiveKeySet(opts.SensitiveQueryKeys)
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if isProbe(r.URL.Path) {
+			if skip(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -114,13 +145,20 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 						status = http.StatusInternalServerError
 					}
 				}
-				log.LogAttrs(r.Context(), slog.LevelInfo, "http access", withMeta(r,
+				attrs := make([]slog.Attr, 0, 9)
+				attrs = append(attrs,
 					slog.String("method", r.Method),
 					slog.String("path", r.URL.Path),
+				)
+				if logQuery && r.URL.RawQuery != "" {
+					attrs = append(attrs, slog.String("query", redactRawQuery(r.URL.RawQuery, extraSensitive)))
+				}
+				attrs = append(attrs,
 					slog.Int("status", status),
 					slog.Int64("bytes", sw.bytes),
 					slog.Duration("duration", time.Since(start)),
-				)...)
+				)
+				log.LogAttrs(r.Context(), slog.LevelInfo, "http access", withMeta(r, attrs...)...)
 			}()
 			next.ServeHTTP(sw, r)
 			panicking = false
@@ -216,10 +254,53 @@ func OTel() func(http.Handler) http.Handler {
 //
 // 建议放在 Base 链之后挂（appkit.Middleware 里追加），任何需要 IP 的
 // 中间件与 handler 之前。
+// ClientIPOptions 配置 ClientIPWithOptions 的可信代理网段与头提取策略。
+//
+// 仅当 TCP 对端（经 IPv4-mapped 归一后）落在 TrustedProxies 网段内时才采信请求头；
+// TrustedProxies 为空时一律使用 TCP 对端地址（安全默认）。
+//
+// 对端可信时的提取优先级：
+//  1. DirectHeaders（按顺序检查，首个含合法 IP 的单值头胜出，如 CF-Connecting-IP、X-Client-IP）
+//  2. X-Forwarded-For（当 TrustForwardedFor 为 true 时，合并同名多行头后从右往左取首个不可信地址；
+//     全链可信时取最左；遇到非法条目中止并回退）
+//  3. FallbackHeaders（按顺序检查，如 X-Real-IP，仅在前两步未命中时兜底）
+//  4. TCP 对端地址
+type ClientIPOptions struct {
+	// TrustedProxies 是可信代理 CIDR 网段列表（如负载均衡、内部反代网段）。
+	TrustedProxies []netip.Prefix
+
+	// DirectHeaders 是在 X-Forwarded-For 之前优先采信的单值 IP 请求头列表
+	// （如 []string{"CF-Connecting-IP"} 或 []string{"X-Client-IP", "X-Real-IP"}）。
+	DirectHeaders []string
+
+	// TrustForwardedFor 为 true 时，从右往左解析 X-Forwarded-For。
+	TrustForwardedFor bool
+
+	// FallbackHeaders 是在 X-Forwarded-For 缺席或无效时回退检查的单值 IP 请求头列表
+	// （如 []string{"X-Real-IP"}）。
+	FallbackHeaders []string
+}
+
 func ClientIP(trusted ...netip.Prefix) func(http.Handler) http.Handler {
+	return ClientIPWithOptions(ClientIPOptions{
+		TrustedProxies:    trusted,
+		DirectHeaders:     []string{headerClientIP},
+		TrustForwardedFor: true,
+	})
+}
+
+// ClientIPWithOptions 是 ClientIP 的可配置变体，支持自定义直出头（如 CF-Connecting-IP、
+// X-Client-IP）、回退头（如 X-Real-IP）以及显式开关 X-Forwarded-For 解析。
+func ClientIPWithOptions(opts ClientIPOptions) func(http.Handler) http.Handler {
+	cfg := ClientIPOptions{
+		TrustedProxies:    slices.Clone(opts.TrustedProxies),
+		DirectHeaders:     slices.Clone(opts.DirectHeaders),
+		TrustForwardedFor: opts.TrustForwardedFor,
+		FallbackHeaders:   slices.Clone(opts.FallbackHeaders),
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ip, ok := resolveClientIP(r, trusted); ok {
+			if ip, ok := resolveClientIPWithOptions(r, cfg); ok {
 				r = r.WithContext(callctx.WithClientIP(r.Context(), ip))
 			}
 			next.ServeHTTP(w, r)
@@ -232,40 +313,58 @@ func ClientIP(trusted ...netip.Prefix) func(http.Handler) http.Handler {
 // 本中间件接力。
 const headerClientIP = "X-Client-IP"
 
-func resolveClientIP(r *http.Request, trusted []netip.Prefix) (netip.Addr, bool) {
+func resolveClientIPWithOptions(r *http.Request, opts ClientIPOptions) (netip.Addr, bool) {
 	peer, ok := peerAddr(r.RemoteAddr)
 	if !ok {
 		return netip.Addr{}, false
 	}
-	if !containsAddr(trusted, peer) {
+	if !containsAddr(opts.TrustedProxies, peer) {
 		return peer, true
 	}
-	if h := r.Header.Get(headerClientIP); h != "" {
-		if ip, err := netip.ParseAddr(strings.TrimSpace(h)); err == nil {
+	if ip, ok := firstValidHeaderIP(r.Header, opts.DirectHeaders); ok {
+		return ip, true
+	}
+	if opts.TrustForwardedFor {
+		if ip, ok := xffClientHeaders(r.Header.Values("X-Forwarded-For"), opts.TrustedProxies); ok {
 			return ip, true
 		}
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if ip, ok := xffClient(xff, trusted); ok {
-			return ip, true
-		}
+	if ip, ok := firstValidHeaderIP(r.Header, opts.FallbackHeaders); ok {
+		return ip, true
 	}
 	// 可信代理本机发起、或没带可解析的转发头：对端就是它自己。
 	return peer, true
 }
 
-// xffClient 从右往左走 X-Forwarded-For：第一个不可信地址即客户端。
-// 途中遇到不可解析的条目即停——它右侧都是可信代理追加的，继续往左
-// 只会走进可被注入的区段。结果回退链：全链可信取最左（起点是可信
-// 代理）；一个都解析不出由调用方兜底。
-func xffClient(xff string, trusted []netip.Prefix) (netip.Addr, bool) {
-	parts := strings.Split(xff, ",")
+func firstValidHeaderIP(h http.Header, names []string) (netip.Addr, bool) {
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if raw := strings.TrimSpace(h.Get(name)); raw != "" {
+			if ip, err := netip.ParseAddr(raw); err == nil {
+				return ip.Unmap(), true
+			}
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// xffClientHeaders 合并同名 X-Forwarded-For 头并从右往左走：第一个不可信地址即客户端。
+// 途中遇到不可解析的条目即中止并返回 false——它右侧都是可信代理追加的，链在此处断裂后
+// 左边不再可信，交由调用方继续回退。全链可信时取最左（起点本身是可信代理）。
+func xffClientHeaders(values []string, trusted []netip.Prefix) (netip.Addr, bool) {
+	if len(values) == 0 {
+		return netip.Addr{}, false
+	}
+	parts := strings.Split(strings.Join(values, ","), ",")
 	leftmost := netip.Addr{}
 	for i := len(parts) - 1; i >= 0; i-- {
 		ip, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
 		if err != nil {
-			break
+			return netip.Addr{}, false
 		}
+		ip = ip.Unmap()
 		leftmost = ip
 		if !containsAddr(trusted, ip) {
 			return ip, true
@@ -274,22 +373,24 @@ func xffClient(xff string, trusted []netip.Prefix) (netip.Addr, bool) {
 	return leftmost, leftmost.IsValid()
 }
 
-// peerAddr 解析 RemoteAddr（host:port 形态，IPv6 带方括号）。
+// peerAddr 解析 RemoteAddr（host:port 形态，IPv6 带方括号），并将 IPv4-mapped IPv6
+// 归一为 IPv4，保证双栈监听下与 IPv4 可信网段一致匹配。
 func peerAddr(remote string) (netip.Addr, bool) {
-	host := remote
-	if h, _, err := net.SplitHostPort(remote); err == nil {
+	host := strings.TrimSpace(remote)
+	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	ip, err := netip.ParseAddr(strings.TrimSpace(host))
 	if err != nil {
 		return netip.Addr{}, false
 	}
-	return ip, true
+	return ip.Unmap(), true
 }
 
 func containsAddr(prefixes []netip.Prefix, ip netip.Addr) bool {
+	unmapped := ip.Unmap()
 	for _, p := range prefixes {
-		if p.Contains(ip) {
+		if p.Contains(unmapped) || p.Contains(ip) {
 			return true
 		}
 	}

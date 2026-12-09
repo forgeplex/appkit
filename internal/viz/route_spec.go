@@ -119,7 +119,11 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 	// Assign stable IDs to all routes
 	for i := range repo.Routes {
 		r := &repo.Routes[i]
-		r.ID = fmt.Sprintf("%s|%s|%s", repo.Name, r.Method, r.Pattern)
+		if r.Surface != "" {
+			r.ID = fmt.Sprintf("%s|%s|%s|%s", repo.Name, r.Surface, r.Method, r.Pattern)
+		} else {
+			r.ID = fmt.Sprintf("%s|%s|%s", repo.Name, r.Method, r.Pattern)
+		}
 	}
 
 	enums := collectRepoEnums(repoDir)

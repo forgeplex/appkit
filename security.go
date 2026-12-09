@@ -164,12 +164,22 @@ func requireService(next http.Handler) http.Handler {
 }
 
 func (r *Registry) validateRouteSecurity(mode SecurityMode, pprof bool) error {
+	return r.validateRouteSecurityForSurface("", mode, pprof)
+}
+
+func (r *Registry) validateRouteSecurityForSurface(surface string, mode SecurityMode, pprof bool) error {
 	if mode == SecurityDisabled {
 		return nil
 	}
 	var problems []string
 	for _, m := range r.mounts {
+		if m.surface != surface {
+			continue
+		}
 		prefix := fmt.Sprintf("模块 %q 的路由 %q", m.module, m.pattern)
+		if surface != "" {
+			prefix = fmt.Sprintf("模块 %q 在 Surface %q 的路由 %q", m.module, surface, m.pattern)
+		}
 		switch {
 		case mode == SecurityUserFacing && m.security == routeInternalService:
 			problems = append(problems, prefix+" 声明为 InternalService，但当前模式是 user_facing（需要 mixed 或 internal_service）")
@@ -180,7 +190,11 @@ func (r *Registry) validateRouteSecurity(mode SecurityMode, pprof bool) error {
 		}
 	}
 	if pprof && mode == SecurityUserFacing {
-		problems = append(problems, "pprof 只允许 internal_service/mixed 模式并按 InternalService 保护；user_facing 模式禁止挂载")
+		if surface != "" {
+			problems = append(problems, fmt.Sprintf("Surface %q 的 pprof 只允许 internal_service/mixed 模式并按 InternalService 保护；user_facing 模式禁止挂载", surface))
+		} else {
+			problems = append(problems, "pprof 只允许 internal_service/mixed 模式并按 InternalService 保护；user_facing 模式禁止挂载")
+		}
 	}
 	if len(problems) > 0 {
 		return errors.New("appkit: HTTP 路由安全配置不完整：\n  " + strings.Join(problems, "\n  "))

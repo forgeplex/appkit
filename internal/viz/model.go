@@ -40,6 +40,7 @@ type WorkspaceSummary struct {
 	ContractCount       int `json:"contractCount"`
 	MethodCount         int `json:"methodCount"`
 	RouteCount          int `json:"routeCount"`
+	SurfaceCount        int `json:"surfaceCount,omitempty"`
 	PermissionCount     int `json:"permissionCount"`
 	TableCount          int `json:"tableCount"`
 	RLSTableCount       int `json:"rlsTableCount"`
@@ -66,6 +67,7 @@ type RepoInfo struct {
 	Consumes          []BindingInfo    `json:"consumes"`
 	Routes            []RouteInfo      `json:"routes"`
 	RouteGroups       []RouteGroup     `json:"routeGroups"`
+	Surfaces          []SurfaceInfo    `json:"surfaces,omitempty"`
 	Permissions       []PermissionInfo `json:"permissions"`
 	AuthSchemes       []AuthSchemeInfo `json:"authSchemes,omitempty"`
 	AuthPolicies      []AuthPolicyInfo `json:"authPolicies,omitempty"`
@@ -141,11 +143,20 @@ type BindingInfo struct {
 	Line     int    `json:"line,omitempty"`
 }
 
+type SurfaceInfo struct {
+	Name       string `json:"name"`
+	Addr       string `json:"addr,omitempty"`
+	RouteCount int    `json:"routeCount"`
+	File       string `json:"file,omitempty"`
+	Line       int    `json:"line,omitempty"`
+}
+
 type RouteInfo struct {
 	ID            string          `json:"id"`
 	Repo          string          `json:"repo"`
 	Domain        string          `json:"domain"`
 	Category      string          `json:"category"`
+	Surface       string          `json:"surface,omitempty"`
 	Group         string          `json:"group"`
 	Method        string          `json:"method"`
 	Pattern       string          `json:"pattern"`

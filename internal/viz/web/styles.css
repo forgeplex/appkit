@@ -711,6 +711,7 @@ code, pre, .mono {
 .badge-err { background: var(--err-soft); border-color: var(--err-border); color: var(--err); }
 .badge-violet { background: var(--violet-soft); border-color: var(--violet-border); color: var(--violet); }
 .badge-cyan { background: var(--cyan-soft); border-color: var(--cyan-border); color: var(--cyan); }
+.badge-surface { background: var(--accent-soft, rgba(59, 130, 246, 0.12)); border-color: var(--accent-border, rgba(59, 130, 246, 0.35)); color: var(--accent); font-family: var(--font-mono); }
 
 .mini-list {
   list-style: none;

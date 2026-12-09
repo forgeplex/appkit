@@ -1523,6 +1523,20 @@ function renderInspector(nodeId) {
       </div>
     ` : ''}
 
+    ${(repo.surfaces || []).length ? `
+      <div class="insp-section">
+        <h4>${esc(t('insp.surfaces', { n: repo.surfaces.length }))}</h4>
+        <ul class="mini-list">
+          ${repo.surfaces.map((sf) => `
+            <li>
+              <span class="badge badge-surface">${esc(sf.name)}</span>
+              <span class="muted-note mono">${esc(sf.addr || '—')} · ${sf.routeCount}</span>
+            </li>
+          `).join('')}
+        </ul>
+      </div>
+    ` : ''}
+
     ${(repo.routeGroups || []).length ? `
       <div class="insp-section">
         <h4>${esc(t('insp.routeGroups', { n: (repo.routes || []).length }))}</h4>
@@ -1592,6 +1606,27 @@ function renderRoutesPanel(s) {
     domains.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
   domainSel.value = prev;
 
+  const surfSel = $('#routeSurfaceFilter');
+  if (surfSel) {
+    const prevSurf = surfSel.value;
+    const namedSurfaces = [...new Set(s.repos.flatMap((r) => [
+      ...(r.surfaces || []).map((sf) => sf.name),
+      ...(r.routes || []).map((rt) => rt.surface).filter(Boolean),
+    ]))].sort();
+    const hasDefaultRoutes = s.repos.some((r) => (r.routes || []).some((rt) => !rt.surface));
+    if (namedSurfaces.length > 0) {
+      surfSel.hidden = false;
+      const totalOpts = namedSurfaces.length + (hasDefaultRoutes ? 1 : 0);
+      surfSel.innerHTML = `<option value="">${esc(t('routes.allSurfaces', { n: totalOpts }))}</option>` +
+        (hasDefaultRoutes ? `<option value="__default__">${esc(t('routes.defaultSurface'))}</option>` : '') +
+        namedSurfaces.map((sf) => `<option value="${esc(sf)}">${esc(sf)}</option>`).join('');
+      surfSel.value = prevSurf;
+    } else {
+      surfSel.hidden = true;
+      surfSel.value = '';
+    }
+  }
+
   const pa = s.permAudit || {};
   const aa = s.authAudit || {};
   const banner = $('#permAuditBanner');
@@ -1629,6 +1664,7 @@ function renderRoutesPanel(s) {
     $$('[data-filter-perm]', banner).forEach((btn) => {
       btn.addEventListener('click', () => {
         $('#routeDomainFilter').value = '';
+        if ($('#routeSurfaceFilter')) $('#routeSurfaceFilter').value = '';
         $('#routeSecurityFilter').value = '';
         if ($('#routeDocFilter')) $('#routeDocFilter').value = '';
         $('#routeSearch').value = btn.dataset.filterPerm;
@@ -1688,19 +1724,22 @@ function updateRoutesView() {
   if (!s) return;
   const q = ($('#routeSearch').value || '').trim().toLowerCase();
   const dom = $('#routeDomainFilter').value;
+  const surf = $('#routeSurfaceFilter')?.value || '';
   const sec = $('#routeSecurityFilter').value;
   const docFilter = $('#routeDocFilter')?.value || '';
 
   const allRoutes = s.repos.flatMap((r) => r.routes || []);
   const filtered = allRoutes.filter((r) => {
     if (dom && (r.domain || r.repo) !== dom) return false;
+    if (surf === '__default__' && r.surface) return false;
+    if (surf && surf !== '__default__' && r.surface !== surf) return false;
     if (sec && r.security !== sec) return false;
     if (docFilter) {
       if (docFilter === 'missing' && r.docStatus !== 'missing' && r.docStatus !== 'invalid') return false;
       if (docFilter !== 'missing' && r.docStatus !== docFilter) return false;
     }
     if (q) {
-      const hay = `${r.domain} ${r.repo} ${r.method} ${r.pattern} ${r.permission || ''} ${r.authScheme || ''} ${r.authPolicy || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
+      const hay = `${r.domain} ${r.repo} ${r.surface || ''} ${r.method} ${r.pattern} ${r.permission || ''} ${r.authScheme || ''} ${r.authPolicy || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -2043,8 +2082,9 @@ function renderGroupedRoutes(routes) {
 
   const byDomain = new Map();
   for (const r of routes) {
-    const key = r.domain || r.repo;
-    if (!byDomain.has(key)) byDomain.set(key, { domain: key, repo: r.repo, category: r.category, prefixes: new Map(), total: 0 });
+    const domName = r.domain || r.repo;
+    const key = r.surface ? `${domName}::${r.surface}` : domName;
+    if (!byDomain.has(key)) byDomain.set(key, { domain: domName, surface: r.surface || '', repo: r.repo, category: r.category, prefixes: new Map(), total: 0 });
     const dg = byDomain.get(key);
     dg.total++;
     const pref = r.group || '/';
@@ -2090,6 +2130,7 @@ function renderGroupedRoutes(routes) {
         <summary class="route-domain-summary">
           <span class="route-domain-title">
             <span>▸ ${esc(dg.domain)}</span>
+            ${dg.surface ? `<span class="badge badge-surface">${esc(dg.surface)}</span>` : ''}
             <span class="badge">${esc(groupLabel(dg.category || 'infra'))}</span>
           </span>
           <span class="chip-list">
@@ -2132,7 +2173,7 @@ function renderFlatRoutesTable(filtered) {
     const specSum = routeSpecSummaryText(r);
     return `
       <tr class="table-route-row" data-toggle-route="${esc(rid)}">
-        <th scope="row" class="mono">${isOpen ? '▾ ' : '▸ '}${esc(r.domain || r.repo)}</th>
+        <th scope="row" class="mono">${isOpen ? '▾ ' : '▸ '}${esc(r.domain || r.repo)}${r.surface ? ` <span class="badge badge-surface">${esc(r.surface)}</span>` : ''}</th>
         <td><span class="method-pill method-${esc(r.method)}">${esc(r.method)}</span></td>
         <td class="mono">${esc(r.pattern)} ${specSum ? `<span class="badge" style="margin-left:6px">${esc(specSum)}</span>` : ''}</td>
         <td>${securityBadgeHTML(r.security)}</td>
@@ -3472,6 +3513,7 @@ $('#btnOutboxList').addEventListener('click', runOutboxQuery);
 $('#btnRescan').addEventListener('click', () => loadWorkspace(true));
 $('#routeSearch').addEventListener('input', updateRoutesView);
 $('#routeDomainFilter').addEventListener('change', updateRoutesView);
+$('#routeSurfaceFilter')?.addEventListener('change', updateRoutesView);
 $('#routeSecurityFilter').addEventListener('change', updateRoutesView);
 $('#routeDocFilter').addEventListener('change', updateRoutesView);
 $$('#routeViewSwitch .seg-btn').forEach((btn) => {

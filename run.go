@@ -58,6 +58,9 @@ func (a *App) runHost(host *RunningApp) error {
 			return err
 		}
 	}
+	if err := a.validateDeclaredSurfaces(); err != nil {
+		return err
+	}
 	cancelBus := a.registerBusLifecycle(ctx)
 	defer cancelBus()
 
@@ -84,6 +87,10 @@ func (a *App) runHost(host *RunningApp) error {
 	} else if err := a.validateHeadlessRoutes(); err != nil {
 		return err
 	}
+	activeSurfaces, err := a.validateActiveSurfaces(true)
+	if err != nil {
+		return err
+	}
 	if err := a.reg.validatePermBindings(); err != nil {
 		return err
 	}
@@ -92,21 +99,45 @@ func (a *App) runHost(host *RunningApp) error {
 	}
 	// 装配完成：全部合法写入到此为止，Registry 自此只读（并发契约见 Registry 注释）。
 	a.reg.frozen = true
+	a.surfaceState.setRoutes(a.reg.mounts)
 	if err := a.subscribeConsumers(); err != nil {
 		return err
 	}
 
-	var server *http.Server
+	var servers []*managedHTTPServer
+	var hasDefaultServer bool
 	if a.cfg.httpEnabled {
 		mux, err := a.buildMux()
 		if err != nil {
 			return err
 		}
-		server = a.buildServer(a.wrap(mux))
+		h := a.wrap(mux)
+		a.surfaceState.setDefaultHandler(h)
+		servers = append(servers, &managedHTTPServer{
+			server: a.buildServer(h),
+			health: a.reg.health,
+		})
+		hasDefaultServer = true
+	}
+	for _, s := range activeSurfaces {
+		mux, err := a.buildSurfaceMux(s)
+		if err != nil {
+			return err
+		}
+		h := a.wrapSurface(s, mux)
+		a.surfaceState.setSurfaceHandler(s.name, h)
+		if s.health != nil {
+			s.health.SetLogger(log)
+		}
+		servers = append(servers, &managedHTTPServer{
+			name:   s.name,
+			server: a.buildSurfaceServer(s, h),
+			health: s.effectiveHealth(a.reg.health),
+		})
 	}
 
 	host.setState(hostStarting)
-	maxStage, startErr := a.startHooks(ctx, server)
+	maxStage, startErr := a.startHooks(ctx, servers)
 	if startErr == nil {
 		startErr = host.startManagedServices(ctx)
 	}
@@ -121,15 +152,26 @@ func (a *App) runHost(host *RunningApp) error {
 		host.draining.Store(true)
 		host.setState(hostStopping)
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), a.cfg.shutdownTimeout)
-		shutdownErr := a.shutdown(server, maxStage, host, cleanupCtx)
+		shutdownErr := a.shutdownAll(servers, maxStage, host, cleanupCtx)
 		cancel()
 		return errors.Join(startErr, shutdownErr)
 	}
 
 	a.reg.health.SetReady(true)
-	if server != nil {
+	for _, srv := range servers {
+		if srv.health != nil && srv.health != a.reg.health {
+			srv.health.SetReady(true)
+		}
+	}
+	surfacesLog := formatActiveSurfacesLog(servers)
+	switch {
+	case hasDefaultServer && surfacesLog != "":
+		log.Info("appkit: 就绪", "addr", a.cfg.httpAddr, "surfaces", surfacesLog)
+	case hasDefaultServer:
 		log.Info("appkit: 就绪", "addr", a.cfg.httpAddr)
-	} else {
+	case surfacesLog != "":
+		log.Info("appkit: 就绪", "surfaces", surfacesLog)
+	default:
 		log.Info("appkit: 就绪", "profile", "headless")
 	}
 	host.markReady()
@@ -155,7 +197,7 @@ func (a *App) runHost(host *RunningApp) error {
 	host.draining.Store(true)
 	host.setState(hostDraining)
 	cleanupCtx, cancel := context.WithTimeout(cleanupParent, a.cfg.shutdownTimeout)
-	shutdownErr := a.shutdown(server, maxStage, host, cleanupCtx)
+	shutdownErr := a.shutdownAll(servers, maxStage, host, cleanupCtx)
 	cancel()
 	return errors.Join(triggerErr, shutdownErr, errors.Join(host.serviceExitErrorsSnapshot()...))
 }
@@ -301,16 +343,17 @@ func (a *App) validateHeadlessRoutes() error {
 	if a.cfg.pprof {
 		return errors.New("appkit: Headless 不支持 pprof；请启用业务 HTTP 或独立的受控诊断 Listener")
 	}
-	if len(a.reg.mounts) != 0 {
-		route := a.reg.mounts[0]
-		return fmt.Errorf("appkit: Headless 不支持 HTTP 路由 %q（模块 %q）", route.pattern, route.module)
+	for _, route := range a.reg.mounts {
+		if route.surface == "" {
+			return fmt.Errorf("appkit: Headless 不支持 HTTP 路由 %q（模块 %q）", route.pattern, route.module)
+		}
 	}
 	return nil
 }
 
 // buildMux 组装根路由：探针 + 各模块 Mount。重复 pattern 转为启动错误。
-func (a *App) buildMux() (mux *http.ServeMux, err error) {
-	mux = http.NewServeMux()
+func (a *App) buildMux() (*http.ServeMux, error) {
+	mux := http.NewServeMux()
 	mux.Handle("/healthz", a.reg.health.LiveHandler())
 	mux.Handle("/readyz", a.reg.health.ReadyHandler())
 	if a.cfg.pprof {
@@ -320,26 +363,46 @@ func (a *App) buildMux() (mux *http.ServeMux, err error) {
 		}
 		mountPprof(mux, guard)
 	}
+	if _, err := a.mountRoutesIntoMux(mux, ""); err != nil {
+		return nil, err
+	}
+	return mux, nil
+}
+
+func (a *App) mountRoutesIntoMux(mux *http.ServeMux, surface string) (hasRoot bool, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			err = fmt.Errorf("appkit: 路由挂载失败: %v", p)
+			if surface != "" {
+				err = fmt.Errorf("appkit: Surface %q 路由挂载失败: %v", surface, p)
+			} else {
+				err = fmt.Errorf("appkit: 路由挂载失败: %v", p)
+			}
 		}
 	}()
 	for _, m := range a.reg.mounts {
+		if m.surface != surface {
+			continue
+		}
 		h := m.handler
 		if m.security == routeAuthScheme {
 			wrap, wrapErr := a.reg.resolveAuthWrapper(m.module, m.authScheme)
 			if wrapErr != nil {
-				return nil, fmt.Errorf("路由 %q: %w", m.pattern, wrapErr)
+				if surface != "" {
+					return false, fmt.Errorf("Surface %q 路由 %q: %w", surface, m.pattern, wrapErr)
+				}
+				return false, fmt.Errorf("路由 %q: %w", m.pattern, wrapErr)
 			}
 			h = wrap(m.authPolicy, h)
 			if h == nil {
-				return nil, fmt.Errorf("appkit: 模块 %q 的 AuthScheme %q 包装路由 %q 时返回了 nil handler", m.module, m.authScheme, m.pattern)
+				return false, fmt.Errorf("appkit: 模块 %q 的 AuthScheme %q 包装路由 %q 时返回了 nil handler", m.module, m.authScheme, m.pattern)
 			}
+		}
+		if m.pattern == "/" {
+			hasRoot = true
 		}
 		mux.Handle(m.pattern, h)
 	}
-	return mux, nil
+	return hasRoot, nil
 }
 
 // mountPprof 挂标准 pprof 端点集。显式列举而非 import 副作用挂
@@ -390,16 +453,24 @@ const stageNone = math.MinInt
 
 // startHooks 按 (stage, 注册序) 执行启动钩子；HTTP 启用时在 StageServer 插入监听。
 // 返回实际开始执行过的最高 stage（关停时更高 stage 的 OnStop 会被跳过）。
-func (a *App) startHooks(ctx context.Context, server *http.Server) (maxStage int, err error) {
+func (a *App) startHooks(ctx context.Context, servers []*managedHTTPServer) (maxStage int, err error) {
 	maxStage = stageNone
 	hooks := make([]startHook, len(a.reg.starts))
 	copy(hooks, a.reg.starts)
-	if server != nil {
+	for _, srv := range servers {
+		if srv == nil || srv.server == nil {
+			continue
+		}
+		s := srv
+		mod := "appkit"
+		if s.name != "" {
+			mod = "appkit/surface:" + s.name
+		}
 		hooks = append(hooks, startHook{
 			stage:  StageServer,
 			seq:    len(hooks),
-			module: "appkit",
-			fn:     func(context.Context) error { return a.listen(server) },
+			module: mod,
+			fn:     func(context.Context) error { return a.listenManaged(s) },
 		})
 	}
 	sort.SliceStable(hooks, func(i, j int) bool {
@@ -420,26 +491,57 @@ func (a *App) startHooks(ctx context.Context, server *http.Server) (maxStage int
 	return maxStage, nil
 }
 
-// listen 同步绑定端口——绑定失败确定性地成为启动错误；随后异步 Serve，
+// listenManaged 同步绑定端口——绑定失败确定性地成为启动错误；随后异步 Serve，
 // 运行期错误写入带缓冲的 serverErr，由 Run 的阻塞点消费。
-func (a *App) listen(server *http.Server) error {
-	ln, err := net.Listen("tcp", server.Addr)
+func (a *App) listenManaged(srv *managedHTTPServer) error {
+	ln, err := net.Listen("tcp", srv.server.Addr)
 	if err != nil {
-		return fmt.Errorf("appkit: 监听 %s: %w", server.Addr, err)
+		if srv.name != "" {
+			return fmt.Errorf("appkit: 监听 Surface %q (%s): %w", srv.name, srv.server.Addr, err)
+		}
+		return fmt.Errorf("appkit: 监听 %s: %w", srv.server.Addr, err)
+	}
+	srv.ln = ln
+	srv.boundAddr = ln.Addr().String()
+	srv.started = true
+	if srv.name == "" {
+		a.surfaceState.setDefaultAddr(srv.boundAddr)
+	} else {
+		a.surfaceState.setSurfaceAddr(srv.name, srv.boundAddr)
 	}
 	go func() {
-		if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			a.runtime.serverErr <- err
+		if err := srv.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if srv.name != "" {
+				err = fmt.Errorf("Surface %q: %w", srv.name, err)
+			}
+			select {
+			case a.runtime.serverErr <- err:
+			default:
+			}
 		}
 	}()
 	return nil
 }
 
-// shutdown 执行优雅关停：撤销 readiness；HTTP Shutdown 与 ManagedService Drain
+// shutdown 保留单 Server 内部入口，供已有单测与简化调用使用。
+func (a *App) shutdown(server *http.Server, maxStartedStage int, host *RunningApp, ctx context.Context) error {
+	var servers []*managedHTTPServer
+	if server != nil {
+		servers = []*managedHTTPServer{{server: server, health: a.reg.health, started: true}}
+	}
+	return a.shutdownAll(servers, maxStartedStage, host, ctx)
+}
+
+// shutdownAll 执行优雅关停：撤销 readiness；全部 HTTP Server Shutdown 与 ManagedService Drain
 // 并行开始；反序 Drain 全部服务后取消 Service Run Context、等待退出、反序 Close，
 // 最后 OnStop 按启动逆序。ctx 是总关停预算；maxStartedStage 之上的 OnStop 跳过。
-func (a *App) shutdown(server *http.Server, maxStartedStage int, host *RunningApp, ctx context.Context) error {
+func (a *App) shutdownAll(servers []*managedHTTPServer, maxStartedStage int, host *RunningApp, ctx context.Context) error {
 	a.reg.health.SetReady(false)
+	for _, srv := range servers {
+		if srv != nil && srv.health != nil && srv.health != a.reg.health {
+			srv.health.SetReady(false)
+		}
+	}
 	// 先撤销 readiness，再取消普通 Worker Context；ManagedService 使用独立
 	// Run Context，保持到全部 Drain 完成后才由 cancelServices 取消。
 	host.cancelRun()
@@ -457,11 +559,7 @@ func (a *App) shutdown(server *http.Server, maxStartedStage int, host *RunningAp
 	// Shutdown 立即关闭 Listener/新连接，同时与 ManagedService Drain 并行等待
 	// 在途 HTTP 请求；Drain 时 Service Run Context 仍保持有效。Headless 没有
 	// appkit HTTP server，仍执行服务与 OnStop 清理。
-	var serverDone chan error
-	if server != nil {
-		serverDone = make(chan error, 1)
-		go func() { serverDone <- server.Shutdown(ctx) }()
-	}
+	serversDone := shutdownServers(ctx, servers)
 
 	for i := len(host.services) - 1; i >= 0; i-- {
 		service := host.services[i]
@@ -506,23 +604,8 @@ func (a *App) shutdown(server *http.Server, maxStartedStage int, host *RunningAp
 		}
 	}
 
-	if server != nil {
-		select {
-		case err := <-serverDone:
-			if err != nil {
-				errs = append(errs, fmt.Errorf("appkit: HTTP 关停: %w", err))
-				if closeErr := server.Close(); closeErr != nil && !errors.Is(closeErr, http.ErrServerClosed) {
-					errs = append(errs, fmt.Errorf("appkit: HTTP 强制关闭: %w", closeErr))
-				}
-			}
-		case <-ctx.Done():
-			if closeErr := server.Close(); closeErr != nil && !errors.Is(closeErr, http.ErrServerClosed) {
-				errs = append(errs, fmt.Errorf("appkit: HTTP 强制关闭: %w", closeErr))
-			}
-			if err := <-serverDone; err != nil {
-				errs = append(errs, fmt.Errorf("appkit: HTTP 关停: %w", err))
-			}
-		}
+	if err := <-serversDone; err != nil {
+		errs = append(errs, err)
 	}
 
 	stops := make([]stopHook, len(a.reg.stops))
