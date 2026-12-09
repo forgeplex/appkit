@@ -1817,6 +1817,8 @@ func extractModuleWiring(
 					permRaw := ""
 					authScheme := ""
 					authPolicy := ""
+					authSchemeRaw := ""
+					authPolicyRaw := ""
 					handlerExpr := ""
 					switch method {
 					case "MountPublic":
@@ -1848,17 +1850,15 @@ func extractModuleWiring(
 					case "MountAuthScheme":
 						sec = "api-auth"
 						if len(call.Args) >= 2 {
+							authSchemeRaw = exprString(fset, call.Args[1])
 							if v, ok := resolveStringExpr(call.Args[1], pf.pkg, constMap); ok {
 								authScheme = v
-							} else {
-								authScheme = exprString(fset, call.Args[1])
 							}
 						}
 						if len(call.Args) >= 3 {
+							authPolicyRaw = exprString(fset, call.Args[2])
 							if v, ok := resolveStringExpr(call.Args[2], pf.pkg, constMap); ok {
 								authPolicy = v
-							} else {
-								authPolicy = exprString(fset, call.Args[2])
 							}
 						}
 						if len(call.Args) >= 4 {
@@ -1869,24 +1869,26 @@ func extractModuleWiring(
 							handlerExpr = shortHandlerName(fset, call.Args[1])
 						}
 					}
-					rkey := sec + "|" + httpMethod + "|" + cleanPat + "|" + perm + "|" + authScheme + "|" + authPolicy
+					rkey := sec + "|" + httpMethod + "|" + cleanPat + "|" + perm + "|" + authScheme + "|" + authPolicy + "|" + authSchemeRaw + "|" + authPolicyRaw
 					if !routeSeen[rkey] {
 						routeSeen[rkey] = true
 						repo.Routes = append(repo.Routes, RouteInfo{
-							Repo:       repo.Name,
-							Domain:     inferRouteDomain(repo, pf.rel),
-							Category:   repo.Category,
-							Group:      routePrefixGroup(cleanPat),
-							Method:     httpMethod,
-							Pattern:    cleanPat,
-							Handler:    handlerExpr,
-							Security:   sec,
-							Permission: perm,
-							PermRaw:    permRaw,
-							AuthScheme: authScheme,
-							AuthPolicy: authPolicy,
-							File:       pf.rel,
-							Line:       pos.Line,
+							Repo:          repo.Name,
+							Domain:        inferRouteDomain(repo, pf.rel),
+							Category:      repo.Category,
+							Group:         routePrefixGroup(cleanPat),
+							Method:        httpMethod,
+							Pattern:       cleanPat,
+							Handler:       handlerExpr,
+							Security:      sec,
+							Permission:    perm,
+							PermRaw:       permRaw,
+							AuthScheme:    authScheme,
+							AuthPolicy:    authPolicy,
+							AuthSchemeRaw: authSchemeRaw,
+							AuthPolicyRaw: authPolicyRaw,
+							File:          pf.rel,
+							Line:          pos.Line,
 						})
 					}
 				}

@@ -153,8 +153,10 @@ type RouteInfo struct {
 	Security    string          `json:"security"` // "public" | "permission" | "api-auth" | "internal-service" | "auth" | "mount"
 	Permission  string          `json:"permission,omitempty"`
 	PermRaw     string          `json:"permRaw,omitempty"`
-	AuthScheme  string          `json:"authScheme,omitempty"`
-	AuthPolicy  string          `json:"authPolicy,omitempty"`
+	AuthScheme    string          `json:"authScheme,omitempty"`
+	AuthPolicy    string          `json:"authPolicy,omitempty"`
+	AuthSchemeRaw string          `json:"authSchemeRaw,omitempty"`
+	AuthPolicyRaw string          `json:"authPolicyRaw,omitempty"`
 	File        string          `json:"file"`
 	Line        int             `json:"line"`
 	Summary     string          `json:"summary,omitempty"`

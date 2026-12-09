@@ -59,6 +59,11 @@ func Policies() []appkit.AuthPolicyDecl {
 func Register(reg *appkit.Registry) {
 	// @route Create payment intent
 	reg.MountAuthScheme("POST /v1/payment_intents", SchemeMerchantAPI, PolicyPayinCreate, Idempotent("collection", handleCreate))
+	// @route Route with dynamic policy variable (must not false-positive)
+	mountDynamic := func(schemeVar, policyVar string) {
+		reg.MountAuthScheme("POST /v1/dynamic", schemeVar, policyVar, http.HandlerFunc(handleCreate))
+	}
+	mountDynamic(SchemeMerchantAPI, PolicyPayinCreate)
 	// @route Route with undeclared policy
 	reg.MountAuthScheme("POST /v1/typo", SchemeMerchantAPI, "missing_policy", http.HandlerFunc(handleCreate))
 	// @route Legacy public v1 route
@@ -108,6 +113,9 @@ func handleCreate(w http.ResponseWriter, r *http.Request) {}
 	rep := BuildUnifiedLintReport(snap, LintOptions{})
 	var sawUndeclaredPolicy, sawPublicAPI bool
 	for _, iss := range rep.Issues {
+		if iss.Target == "POST /v1/dynamic" && (iss.Rule == "auth-undeclared-scheme" || iss.Rule == "auth-undeclared-policy") {
+			t.Fatalf("dynamic scheme/policy variable must not trigger false-positive error: %+v", iss)
+		}
 		if iss.Rule == "auth-undeclared-policy" && iss.Severity == "error" {
 			sawUndeclaredPolicy = true
 		}

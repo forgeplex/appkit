@@ -231,7 +231,7 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 		for _, r := range snap.Repos {
 			for _, rt := range r.Routes {
 				if rt.Security == "api-auth" {
-					if rt.AuthScheme == "" || !declaredSchemes[rt.AuthScheme] {
+					if rt.AuthScheme != "" && !declaredSchemes[rt.AuthScheme] {
 						if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
 							addIssue(UnifiedLintIssue{
 								Severity: "error",
@@ -246,7 +246,7 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 								Fix:      fmt.Sprintf("Declare reg.AuthScheme(appkit.AuthSchemeDecl{Name: %q, DisplayName: \"...\", Mechanism: \"...\"}, wrap) in Register.", rt.AuthScheme),
 							})
 						}
-					} else if rt.AuthPolicy == "" || !declaredPolicies[rt.AuthScheme+"/"+rt.AuthPolicy] {
+					} else if rt.AuthScheme != "" && rt.AuthPolicy != "" && !declaredPolicies[rt.AuthScheme+"/"+rt.AuthPolicy] {
 						if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
 							addIssue(UnifiedLintIssue{
 								Severity: "error",

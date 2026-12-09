@@ -2184,9 +2184,11 @@ function routePolicyCellHTML(r) {
   if (r.permission) {
     return `<span class="badge badge-accent">${esc(r.permission)}</span>`;
   }
-  if (r.authPolicy) {
-    const title = r.authScheme ? `${r.authScheme} / ${r.authPolicy}` : r.authPolicy;
-    return `<span class="badge badge-cyan" title="${esc(title)}">${esc(r.authPolicy)}</span>`;
+  const policyLabel = r.authPolicy || r.authPolicyRaw;
+  if (policyLabel) {
+    const schemeLabel = r.authScheme || r.authSchemeRaw || '';
+    const title = schemeLabel ? `${schemeLabel} / ${policyLabel}` : policyLabel;
+    return `<span class="badge badge-cyan" title="${esc(title)}">${esc(policyLabel)}</span>`;
   }
   return '<span class="muted-note">—</span>';
 }
