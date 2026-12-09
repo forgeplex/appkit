@@ -2,6 +2,20 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.18.0（2026-12-09）
+
+v0.18.0: 一等公民外部/API 认证路由安全模型（AuthScheme / MountAuthScheme）与 AppKit Studio 可视化审计
+
+实质变更：
+- 根包新增第 5 类 HTTP 路由安全边界 `MountAuthScheme`（`routeAuthScheme`）以及声明式 `AuthScheme` / `AuthPolicies` / `RouteAuthWrapper` / `AuthPrincipal`：
+  - 面向商户开放 API（如 HMAC-SHA256 / Ed25519 签名 + 防重放 + IP 白名单）或入站 Webhook 验签等非 SSO 外部路由不再被迫挂载为 `MountPublic`；
+  - 启动期强校验：每条 `MountAuthScheme` 路由必须绑定已声明的 `(scheme, policy)` 且能解析唯一明确的 `RouteAuthWrapper`，`buildMux` 自动套用运行时鉴权包装器，杜绝“声明了策略却忘了挂中间件”；
+  - `SecurityInternalService` 模式显式拒绝 `MountAuthScheme` 路由；`identityBoundary` 入口强制清空外部伪造的 `AuthPrincipal`；
+  - 支持多模块以一致的 `AuthSchemeDecl` 同进程共存并各自绑定独立 `RouteAuthWrapper`（如 `collectiongw` + `payoutgw` 合并网关进程）。
+- `appkit check`（`archcheck/routedoc`）与 `appkit viz`（扫描器、统一治理 Lint 与 Studio Web UI）全面支持 `MountAuthScheme`：
+  - 新增 `auth-undeclared-scheme`（ERROR）、`auth-undeclared-policy`（ERROR）与 `route-public-api-path`（WARNING，提示外网 `/v1/*` 勿误用 `MountPublic`）；
+  - AppKit Studio 路由面板新增独立的青色 `API 鉴权`（`api-auth`）徽章、筛选器、策略列展示与展开后的方案/机制/Scope/安全约束详情卡片。
+
 ## v0.17.12（2026-12-09）
 
 v0.17.12: 新增 appkit viz 可视化工作台与统一治理 Lint，archcheck 补齐单仓 @route 注释校验
