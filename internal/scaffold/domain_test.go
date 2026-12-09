@@ -214,7 +214,7 @@ func TestDomainScaffold(t *testing.T) {
 			// （internal/<功能>），静默逃出 depguard / arch-lint / archcheck 的
 			// internal/<domain>/** 圈定；不写「不按层拆」DDD 楼阁就会回魂。
 			"<功能>_service.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包",
-			"make lint")
+			"make lint", "appkit viz", "// @route")
 		if agents := readFile(t, dir, "AGENTS.md"); strings.Contains(agents, "`rawmount`") || !strings.Contains(agents, "make verify") {
 			t.Error("AGENTS.md 应指向真实的验证入口，不复述已删除规则")
 		}

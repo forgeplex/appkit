@@ -127,7 +127,9 @@ AI 编码代理的工作入口。先沿用现有模块写法，改完跑 `make v
 
 - **HTTP**：组合根负责显式 `security.mode`；`user_facing` 用 `security.oidc` 或
   `UserVerifier`；`internal_service/mixed` 用 `security.service` 或 ServiceVerifier，缺配置
-  fail closed。模块选择路由分类，从 `callctx.From(ctx)` 取可信身份。
+  fail closed。模块选择路由分类，从 `callctx.From(ctx)` 取可信身份。新增/修改非豁免 HTTP
+  路由时，在 `reg.Mount*` 或 Handler 上方写 `// @route <摘要>`（可选 `req:`/`res:`/`query:`/`enum:`），
+  `make check` 校验语法并提示缺漏，`appkit viz -lint -changed` 可输出建议模板。
 - **金额与错误**：用 `decimal.Decimal` 或 `money.Money`，边界传字符串，入站用
   `money.ParseCanonical`。用 `apperr` 表达域错误，靠错误码判定，原始错误用 `WithCause`。
 - **写接口**：需要重试与回放保证的写端点使用 `idem.ProtectWrite`，要求客户端传
@@ -154,6 +156,7 @@ make test       # 全部测试（集成测试需 TEST_DATABASE_URL，缺省自�
 appkit dev      # 联调本地未发布的 appkit（生成 go.work，不提交）
 appkit sync     # 升级 appkit 后刷新 lint/CI 配置
 appkit doctor   # 环境体检（GOPRIVATE/git 凭据/工作区）
+appkit viz -root .. -lint -changed -fail-on warning  # 增量治理自检（权限目录 / RLS / @route，按 diff hunk 过滤）
 ```
 
 ## 测试要求（三层，新功能三层都要有）

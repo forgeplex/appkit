@@ -42,8 +42,13 @@ make run        # 配好 database.url 后以 -target=all 单体起服
 make run-minimal # 显式无 DB 最小模式（仅 dev）
 appkit dev -root ..   # 生成 go.work 联调各本地仓库（不提交）
 appkit doctor   # 环境体检
+appkit viz -root .. -lint -changed -fail-on warning  # 增量治理自检（跨仓权限绑定 / RLS / @route，按 diff hunk 过滤）
+appkit viz -root .. -lint -fail-on error            # 全工作区阻断级门禁（未声明权限 / 缺 ENABLE RLS / 非法 @route）
+appkit viz -root .. -addr 127.0.0.1:4317            # 本地可视化工作台（拓扑 / 路由与入出参 / Schema RLS / 契约）
 go build ./...  # 装配正确性由启动期 fail-fast 兜底：缺契约绑定/缺 Bus 起不来
 ```
+
+- 组合层新增/修改 HTTP 路由时，在路由挂载行或 Handler 上方写 `// @route <摘要>`（支持 `desc:`、`req:`、`res:`、`query:`、`enum:`），并通过 `appkit viz -lint -changed -fail-on warning` 自检。
 
 ## 完成的定义
 

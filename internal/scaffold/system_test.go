@@ -89,7 +89,8 @@ func TestSystemScaffold(t *testing.T) {
 			"appkit.outbox.oldest_pending.age")
 		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
 			"HTTP 身份边界", "security.mode", "disabled", "user_facing",
-			"internal_service", "mixed", "security.oidc", "UserVerifier", "pprof")
+			"internal_service", "mixed", "security.oidc", "UserVerifier", "pprof",
+			"appkit viz", "// @route")
 		mustContain(t, "README.md", readFile(t, dir, "README.md"),
 			"security.mode: disabled", "user_facing", "internal_service/mixed", "fail closed",
 			"NewSecureClient", "ServiceVerifier", "security.service")

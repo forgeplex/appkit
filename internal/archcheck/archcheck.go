@@ -167,5 +167,10 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		return nil, nil, err
 	}
 	all = append(all, vs...)
+	vs, err = checkRouteDocs(dir, &advice)
+	if err != nil {
+		return nil, nil, err
+	}
+	all = append(all, vs...)
 	return all, advice, nil
 }
