@@ -31,13 +31,14 @@ type Registry struct {
 	contributions         map[bindingKey]*binding
 	contributionsResolved bool
 
-	mounts     []mountReg
-	setups     []namedHook
-	migrations []MigrationSet
-	consumers  []ConsumerReg
-	health     *health.Registry
-	starts     []startHook
-	stops      []stopHook
+	mounts             []mountReg
+	surfaceMiddlewares map[string][]surfaceMiddlewareReg
+	setups             []namedHook
+	migrations         []MigrationSet
+	consumers          []ConsumerReg
+	health             *health.Registry
+	starts             []startHook
+	stops              []stopHook
 
 	// 权限码声明与端点绑定：声明只在 Register 阶段收集（registered 置位
 	// 后拒绝迟到声明），绑定在 Register/Setup 阶段都可能产生（模块内部
@@ -84,6 +85,7 @@ type binding struct {
 }
 
 type mountReg struct {
+	surface    string
 	pattern    string
 	handler    http.Handler
 	module     string
@@ -143,15 +145,16 @@ type ConsumerReg struct {
 
 func newRegistry() *Registry {
 	return &Registry{
-		bindings:      make(map[bindingKey]*binding),
-		remotes:       make(map[bindingKey]*binding),
-		contributions: make(map[bindingKey]*binding),
-		health:        health.NewRegistry(),
-		startStages:   make(map[string]int),
-		runtime:       &registryRuntime{workerErr: make(chan error, 1)},
-		permDecls:     make(map[string]permDeclReg),
-		authSchemes:   make(map[string]*authSchemeReg),
-		authPolicies:  make(map[authPolicyKey]authPolicyReg),
+		bindings:           make(map[bindingKey]*binding),
+		remotes:            make(map[bindingKey]*binding),
+		contributions:      make(map[bindingKey]*binding),
+		health:             health.NewRegistry(),
+		startStages:        make(map[string]int),
+		runtime:            &registryRuntime{workerErr: make(chan error, 1)},
+		permDecls:          make(map[string]permDeclReg),
+		authSchemes:        make(map[string]*authSchemeReg),
+		authPolicies:       make(map[authPolicyKey]authPolicyReg),
+		surfaceMiddlewares: make(map[string][]surfaceMiddlewareReg),
 	}
 }
 
@@ -165,12 +168,16 @@ func (r *Registry) guardWritable(op string) {
 }
 
 func (r *Registry) mount(pattern string, h http.Handler, security routeSecurity, permission string) {
+	r.mountOn("", pattern, h, security, permission)
+}
+
+func (r *Registry) mountOn(surface, pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.guardWritable(fmt.Sprintf("挂载路由 %q", pattern))
 	if h == nil {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	r.mounts = append(r.mounts, mountReg{
-		pattern: pattern, handler: h, module: r.current,
+		surface: surface, pattern: pattern, handler: h, module: r.current,
 		security: security, permission: permission,
 	})
 }

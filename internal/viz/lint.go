@@ -180,6 +180,7 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 					continue
 				}
 				catPrefix := strings.SplitN(rt.Permission, ":", 2)[0]
+				target := formatLintRouteTarget(rt)
 				addIssue(UnifiedLintIssue{
 					Severity: "error",
 					Category: "permission",
@@ -188,8 +189,8 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 					Domain:   rt.Domain,
 					File:     rt.File,
 					Line:     rt.Line,
-					Target:   fmt.Sprintf("%s %s", rt.Method, rt.Pattern),
-					Message:  fmt.Sprintf("route %s %s binds permission %q which is not declared in any PermissionCatalog()", rt.Method, rt.Pattern, rt.Permission),
+					Target:   target,
+					Message:  fmt.Sprintf("route %s binds permission %q which is not declared in any PermissionCatalog()", target, rt.Permission),
 					Fix:      fmt.Sprintf("Declare appkit.PermissionDecl{Code: %q, Name: \"...\", Category: %q} in the owning domain's permission.go / PermissionCatalog(), or fix the constant bound on this route.", rt.Permission, catPrefix),
 				})
 			}
@@ -230,6 +231,7 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 		}
 		for _, r := range snap.Repos {
 			for _, rt := range r.Routes {
+				target := formatLintRouteTarget(rt)
 				if rt.Security == "api-auth" {
 					if rt.AuthScheme != "" && !declaredSchemes[rt.AuthScheme] {
 						if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
@@ -241,8 +243,8 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 								Domain:   rt.Domain,
 								File:     rt.File,
 								Line:     rt.Line,
-								Target:   fmt.Sprintf("%s %s", rt.Method, rt.Pattern),
-								Message:  fmt.Sprintf("route %s %s binds AuthScheme %q which is not declared via appkit.AuthSchemeDecl", rt.Method, rt.Pattern, rt.AuthScheme),
+								Target:   target,
+								Message:  fmt.Sprintf("route %s binds AuthScheme %q which is not declared via appkit.AuthSchemeDecl", target, rt.AuthScheme),
 								Fix:      fmt.Sprintf("Declare reg.AuthScheme(appkit.AuthSchemeDecl{Name: %q, DisplayName: \"...\", Mechanism: \"...\"}, wrap) in Register.", rt.AuthScheme),
 							})
 						}
@@ -256,8 +258,8 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 								Domain:   rt.Domain,
 								File:     rt.File,
 								Line:     rt.Line,
-								Target:   fmt.Sprintf("%s %s", rt.Method, rt.Pattern),
-								Message:  fmt.Sprintf("route %s %s binds AuthPolicy (%q, %q) which is not declared via appkit.AuthPolicyDecl", rt.Method, rt.Pattern, rt.AuthScheme, rt.AuthPolicy),
+								Target:   target,
+								Message:  fmt.Sprintf("route %s binds AuthPolicy (%q, %q) which is not declared via appkit.AuthPolicyDecl", target, rt.AuthScheme, rt.AuthPolicy),
 								Fix:      fmt.Sprintf("Declare appkit.AuthPolicyDecl{Scheme: %q, Code: %q, Name: \"...\", Category: \"...\"} via reg.AuthPolicies(...).", rt.AuthScheme, rt.AuthPolicy),
 							})
 						}
@@ -265,6 +267,10 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 				}
 				if rt.Security == "public" && strings.HasPrefix(rt.Pattern, "/v1/") && !strings.Contains(rt.Pattern, "/public/") && !strings.HasSuffix(rt.Pattern, "/ping") {
 					if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "warning", false) {
+						mountFix := fmt.Sprintf("Replace reg.MountPublic(%q, ...) with reg.MountAuthScheme(%q, scheme, policy, handler).", rt.Method+" "+rt.Pattern, rt.Method+" "+rt.Pattern)
+						if rt.Surface != "" {
+							mountFix = fmt.Sprintf("Replace reg.Surface(%q).MountPublic(%q, ...) with reg.Surface(%q).MountAuthScheme(%q, scheme, policy, handler).", rt.Surface, rt.Method+" "+rt.Pattern, rt.Surface, rt.Method+" "+rt.Pattern)
+						}
 						addIssue(UnifiedLintIssue{
 							Severity: "warning",
 							Category: "permission",
@@ -273,9 +279,9 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 							Domain:   rt.Domain,
 							File:     rt.File,
 							Line:     rt.Line,
-							Target:   fmt.Sprintf("%s %s", rt.Method, rt.Pattern),
-							Message:  fmt.Sprintf("route %s %s is mounted via MountPublic on an external /v1/* API path; use MountAuthScheme for authenticated APIs or move truly anonymous endpoints under /public/*", rt.Method, rt.Pattern),
-							Fix:      fmt.Sprintf("Replace reg.MountPublic(%q, ...) with reg.MountAuthScheme(%q, scheme, policy, handler).", rt.Method+" "+rt.Pattern, rt.Method+" "+rt.Pattern),
+							Target:   target,
+							Message:  fmt.Sprintf("route %s is mounted via MountPublic on an external /v1/* API path; use MountAuthScheme for authenticated APIs or move truly anonymous endpoints under /public/*", target),
+							Fix:      mountFix,
 						})
 					}
 				}
@@ -450,6 +456,13 @@ func FormatUnifiedLintText(rep UnifiedLintReport, showFix bool) string {
 		fmt.Fprintf(&buf, "rules: %s\n", strings.Join(parts, ", "))
 	}
 	return buf.String()
+}
+
+func formatLintRouteTarget(rt RouteInfo) string {
+	if rt.Surface != "" {
+		return fmt.Sprintf("[%s] %s %s", rt.Surface, rt.Method, rt.Pattern)
+	}
+	return fmt.Sprintf("%s %s", rt.Method, rt.Pattern)
 }
 
 func describeLintScope(opts LintOptions) string {

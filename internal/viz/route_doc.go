@@ -322,6 +322,9 @@ func applyRouteDocAndLint(
 
 	// Evaluate lint rules
 	routeLabel := fmt.Sprintf("%s %s", r.Method, r.Pattern)
+	if r.Surface != "" {
+		routeLabel = fmt.Sprintf("[%s] %s %s", r.Surface, r.Method, r.Pattern)
+	}
 	if isRouteDocExempt(r) {
 		r.DocStatus = "exempt"
 		return

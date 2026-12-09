@@ -475,6 +475,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 			sum.DomainCount++
 		}
 		sum.RouteCount += len(r.Routes)
+		sum.SurfaceCount += len(r.Surfaces)
 		recordTables(r.Name, r.Domain, r.Tables)
 	}
 	sum.PermissionCount = len(allDeclaredPermSet)
@@ -1179,6 +1180,7 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 	authSchemeSeen := map[string]bool{}
 	authPolicySeen := map[string]bool{}
 	routeSeen := map[string]bool{}
+	surfaceMap := map[string]*SurfaceInfo{}
 	healthSeen := map[string]bool{}
 	provideSeen := map[string]bool{}
 	consumeSeen := map[string]bool{}
@@ -1200,7 +1202,30 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 		}
 
 		isModuleFile := strings.Contains(pf.rel, "internal/module/") || pf.pkg == "module"
-		extractModuleWiring(fset, pf, repo, constMap, isModuleFile, provideSeen, consumeSeen, routeSeen, healthSeen, workerSeen, subTopicSet, pubTopicSet)
+		extractModuleWiring(fset, pf, repo, constMap, isModuleFile, provideSeen, consumeSeen, routeSeen, surfaceMap, healthSeen, workerSeen, subTopicSet, pubTopicSet)
+	}
+	scanCmdSurfaces(repoDir, constMap, surfaceMap)
+
+	for _, rt := range repo.Routes {
+		if rt.Surface == "" {
+			continue
+		}
+		si, ok := surfaceMap[rt.Surface]
+		if !ok {
+			si = &SurfaceInfo{Name: rt.Surface, File: rt.File, Line: rt.Line}
+			surfaceMap[rt.Surface] = si
+		}
+		si.RouteCount++
+	}
+	if len(surfaceMap) > 0 {
+		names := make([]string, 0, len(surfaceMap))
+		for name := range surfaceMap {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			repo.Surfaces = append(repo.Surfaces, *surfaceMap[name])
+		}
 	}
 
 	sort.Strings(repo.ErrorCodes)
@@ -1221,6 +1246,76 @@ type parsedGoFile struct {
 	rel  string
 	pkg  string
 	file *ast.File
+}
+
+// scanCmdSurfaces scans cmd/**/*.go for appkit.Surface(name, addr, ...) declarations
+// so composition roots that declare named HTTP surfaces in cmd/main.go populate repo.Surfaces.
+func scanCmdSurfaces(repoDir string, constMap map[string]string, surfaceMap map[string]*SurfaceInfo) {
+	cmdDir := filepath.Join(repoDir, "cmd")
+	fset := token.NewFileSet()
+	_ = filepath.WalkDir(cmdDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(repoDir, path)
+		pkg := f.Name.Name
+		collectStringConsts(f, pkg, constMap)
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) < 1 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Surface" {
+				return true
+			}
+			xid, ok := sel.X.(*ast.Ident)
+			if !ok || xid.Name != "appkit" {
+				return true
+			}
+			sname, ok := resolveStringExpr(call.Args[0], pkg, constMap)
+			if !ok || sname == "" {
+				return true
+			}
+			addr := ""
+			if len(call.Args) >= 2 {
+				if v, ok := resolveStringExpr(call.Args[1], pkg, constMap); ok {
+					addr = v
+				} else {
+					rawAddr := strings.TrimSpace(exprString(fset, call.Args[1]))
+					if len(rawAddr) <= 48 && !strings.Contains(rawAddr, "\n") {
+						addr = rawAddr
+					}
+				}
+			}
+			pos := fset.Position(call.Pos())
+			if si, exists := surfaceMap[sname]; !exists {
+				surfaceMap[sname] = &SurfaceInfo{
+					Name: sname,
+					Addr: addr,
+					File: filepath.ToSlash(rel),
+					Line: pos.Line,
+				}
+			} else if si.Addr == "" && addr != "" {
+				si.Addr = addr
+			}
+			return true
+		})
+		return nil
+	})
 }
 
 func collectStringConsts(f *ast.File, pkg string, constMap map[string]string) {
@@ -1585,11 +1680,13 @@ func extractModuleWiring(
 	provideSeen map[string]bool,
 	consumeSeen map[string]bool,
 	routeSeen map[string]bool,
+	surfaceMap map[string]*SurfaceInfo,
 	healthSeen map[string]bool,
 	workerSeen map[string]bool,
 	subTopicSet map[string]bool,
 	pubTopicSet map[string]bool,
 ) {
+	surfaceVars, surfaceParams := collectSurfaceVars(pf.file, pf.pkg, constMap)
 	ast.Inspect(pf.file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -1713,6 +1810,33 @@ func extractModuleWiring(
 
 		if pkgOrRecv == "appkit" {
 			switch method {
+			case "Surface":
+				if len(call.Args) >= 1 {
+					if sname, ok := resolveStringExpr(call.Args[0], pf.pkg, constMap); ok && sname != "" {
+						addr := ""
+						if len(call.Args) >= 2 {
+							if v, ok := resolveStringExpr(call.Args[1], pf.pkg, constMap); ok {
+								addr = v
+							} else {
+								rawAddr := strings.TrimSpace(exprString(fset, call.Args[1]))
+								if len(rawAddr) <= 48 && !strings.Contains(rawAddr, "\n") {
+									addr = rawAddr
+								}
+							}
+						}
+						si, exists := surfaceMap[sname]
+						if !exists {
+							surfaceMap[sname] = &SurfaceInfo{
+								Name: sname,
+								Addr: addr,
+								File: pf.rel,
+								Line: pos.Line,
+							}
+						} else if si.Addr == "" && addr != "" {
+							si.Addr = addr
+						}
+					}
+				}
 			case "Provide", "ProvideValue":
 				tStr := ""
 				if len(typeArgs) > 0 {
@@ -1777,7 +1901,30 @@ func extractModuleWiring(
 			}
 		}
 
-		if isModuleFile || pkgOrRecv == "reg" || pkgOrRecv == "r" {
+		surfaceName := ""
+		isSurfaceCall := false
+		if innerCall, ok := sel.X.(*ast.CallExpr); ok {
+			if innerSel, ok := innerCall.Fun.(*ast.SelectorExpr); ok && innerSel.Sel.Name == "Surface" && len(innerCall.Args) >= 1 {
+				isSurfaceCall = true
+				if v, ok := resolveStringExpr(innerCall.Args[0], pf.pkg, constMap); ok {
+					surfaceName = v
+				} else {
+					raw := strings.TrimSpace(exprString(fset, innerCall.Args[0]))
+					if len(raw) <= 48 && !strings.Contains(raw, "\n") {
+						surfaceName = raw
+					}
+				}
+			}
+		} else if pkgOrRecv != "" {
+			if sn, ok := surfaceVars[pkgOrRecv]; ok {
+				isSurfaceCall = true
+				surfaceName = sn
+			} else if surfaceParams[pkgOrRecv] {
+				isSurfaceCall = true
+			}
+		}
+
+		if isModuleFile || pkgOrRecv == "reg" || pkgOrRecv == "r" || isSurfaceCall {
 			switch method {
 			case "Migrations":
 				repo.Features.HasMigrations = true
@@ -1802,7 +1949,7 @@ func extractModuleWiring(
 						subTopicSet[topic] = true
 					}
 				}
-			case "MountPublic", "MountInternalService", "MountPermission", "MountAuth", "Mount", "MountAuthenticated", "MountAuthScheme":
+			case "MountPublic", "MountInternalService", "MountInternal", "MountPermission", "MountAuth", "Mount", "MountAuthenticated", "MountAuthScheme":
 				if len(call.Args) >= 1 {
 					rawPat, ok := resolveStringExpr(call.Args[0], pf.pkg, constMap)
 					if !ok {
@@ -1826,9 +1973,14 @@ func extractModuleWiring(
 						if len(call.Args) >= 2 {
 							handlerExpr = shortHandlerName(fset, call.Args[1])
 						}
-					case "MountInternalService":
+					case "MountInternalService", "MountInternal":
 						sec = "internal-service"
 						handlerExpr = "contract.HTTPHandler"
+						if len(call.Args) >= 2 {
+							if hName := shortHandlerName(fset, call.Args[1]); hName != "" && !strings.Contains(hName, "NewHTTPHandler") {
+								handlerExpr = hName
+							}
+						}
 					case "MountAuth", "MountAuthenticated":
 						sec = "auth"
 						if len(call.Args) >= 2 {
@@ -1869,13 +2021,14 @@ func extractModuleWiring(
 							handlerExpr = shortHandlerName(fset, call.Args[1])
 						}
 					}
-					rkey := sec + "|" + httpMethod + "|" + cleanPat + "|" + perm + "|" + authScheme + "|" + authPolicy + "|" + authSchemeRaw + "|" + authPolicyRaw
+					rkey := surfaceName + "|" + sec + "|" + httpMethod + "|" + cleanPat + "|" + perm + "|" + authScheme + "|" + authPolicy + "|" + authSchemeRaw + "|" + authPolicyRaw
 					if !routeSeen[rkey] {
 						routeSeen[rkey] = true
 						repo.Routes = append(repo.Routes, RouteInfo{
 							Repo:          repo.Name,
 							Domain:        inferRouteDomain(repo, pf.rel),
 							Category:      repo.Category,
+							Surface:       surfaceName,
 							Group:         routePrefixGroup(cleanPat),
 							Method:        httpMethod,
 							Pattern:       cleanPat,
@@ -1897,6 +2050,76 @@ func extractModuleWiring(
 
 		return true
 	})
+}
+
+// collectSurfaceVars collects local variables bound to reg.Surface("name") and
+// function parameters typed as *appkit.SurfaceRegistry so Mount* calls on them are scanned.
+func collectSurfaceVars(f *ast.File, pkg string, constMap map[string]string) (map[string]string, map[string]bool) {
+	vars := map[string]string{}
+	params := map[string]bool{}
+	extractSurfaceName := func(expr ast.Expr) (string, bool) {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok || len(call.Args) < 1 {
+			return "", false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Surface" {
+			return "", false
+		}
+		// Avoid matching appkit.Surface(...) option constructors.
+		if xid, ok := sel.X.(*ast.Ident); ok && xid.Name == "appkit" {
+			return "", false
+		}
+		if v, ok := resolveStringExpr(call.Args[0], pkg, constMap); ok && v != "" {
+			return v, true
+		}
+		return "", true
+	}
+	isSurfaceRegistryType := func(expr ast.Expr) bool {
+		if star, ok := expr.(*ast.StarExpr); ok {
+			expr = star.X
+		}
+		switch t := expr.(type) {
+		case *ast.SelectorExpr:
+			return t.Sel.Name == "SurfaceRegistry"
+		case *ast.Ident:
+			return t.Name == "SurfaceRegistry"
+		}
+		return false
+	}
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			for i := 0; i < len(node.Lhs) && i < len(node.Rhs); i++ {
+				id, ok := node.Lhs[i].(*ast.Ident)
+				if !ok || id.Name == "_" {
+					continue
+				}
+				if name, ok := extractSurfaceName(node.Rhs[i]); ok {
+					vars[id.Name] = name
+				}
+			}
+		case *ast.ValueSpec:
+			for i := 0; i < len(node.Names) && i < len(node.Values); i++ {
+				if name, ok := extractSurfaceName(node.Values[i]); ok {
+					vars[node.Names[i].Name] = name
+				}
+			}
+		case *ast.FuncType:
+			if node.Params != nil {
+				for _, field := range node.Params.List {
+					if isSurfaceRegistryType(field.Type) {
+						for _, nm := range field.Names {
+							params[nm.Name] = true
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	return vars, params
 }
 
 func shortHandlerName(fset *token.FileSet, expr ast.Expr) string {

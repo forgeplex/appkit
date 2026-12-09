@@ -669,3 +669,167 @@ func TestClientIPDefaultTrustsPeer(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestClientIPWithOptions(t *testing.T) {
+	t.Parallel()
+
+	lb := mustPrefix(t, "10.0.0.0/8")
+	cdn := mustPrefix(t, "198.51.100.0/24")
+
+	tests := []struct {
+		name      string
+		opts      ClientIPOptions
+		remote    string
+		headers   map[string][]string
+		want      string
+		wantValid bool
+	}{
+		{
+			name: "platform direct header preferred over XFF when peer trusted",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb},
+				DirectHeaders:     []string{"CF-Connecting-IP"},
+				TrustForwardedFor: true,
+				FallbackHeaders:   []string{"X-Real-IP"},
+			},
+			remote: "10.0.0.9:1234",
+			headers: map[string][]string{
+				"CF-Connecting-IP": {"198.51.100.23"},
+				"X-Forwarded-For":  {"1.2.3.4, 10.0.0.1"},
+				"X-Real-IP":        {"203.0.113.8"},
+			},
+			want:      "198.51.100.23",
+			wantValid: true,
+		},
+		{
+			name: "platform direct header ignored when peer untrusted",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb},
+				DirectHeaders:     []string{"CF-Connecting-IP"},
+				TrustForwardedFor: true,
+			},
+			remote: "203.0.113.99:1",
+			headers: map[string][]string{
+				"CF-Connecting-IP": {"1.2.3.4"},
+			},
+			want:      "203.0.113.99",
+			wantValid: true,
+		},
+		{
+			name: "IPv4-mapped peer matches IPv4 trusted CIDR",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb},
+				TrustForwardedFor: true,
+			},
+			remote: "[::ffff:10.0.0.9]:1",
+			headers: map[string][]string{
+				"X-Forwarded-For": {"203.0.113.50"},
+			},
+			want:      "203.0.113.50",
+			wantValid: true,
+		},
+		{
+			name:      "IPv4-mapped direct peer is normalized to IPv4",
+			opts:      ClientIPOptions{},
+			remote:    "[::ffff:203.0.113.7]:1",
+			want:      "203.0.113.7",
+			wantValid: true,
+		},
+		{
+			name: "malformed XFF falls back to peer",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb},
+				TrustForwardedFor: true,
+			},
+			remote: "10.0.0.9:1",
+			headers: map[string][]string{
+				"X-Forwarded-For": {"not-an-ip, 10.0.0.1"},
+			},
+			want:      "10.0.0.9",
+			wantValid: true,
+		},
+		{
+			name: "multiple XFF header lines merged right-to-left",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb, cdn},
+				TrustForwardedFor: true,
+			},
+			remote: "10.0.0.9:1",
+			headers: map[string][]string{
+				"X-Forwarded-For": {"6.6.6.6", "203.0.113.50, 198.51.100.7", "10.0.0.1"},
+			},
+			want:      "203.0.113.50",
+			wantValid: true,
+		},
+		{
+			name: "FallbackHeaders used when XFF absent",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb},
+				DirectHeaders:     []string{"CF-Connecting-IP"},
+				TrustForwardedFor: true,
+				FallbackHeaders:   []string{"X-Real-IP"},
+			},
+			remote: "10.0.0.9:1",
+			headers: map[string][]string{
+				"X-Real-IP": {"203.0.113.44"},
+			},
+			want:      "203.0.113.44",
+			wantValid: true,
+		},
+		{
+			name: "DirectHeaders without TrustForwardedFor ignores XFF",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb},
+				DirectHeaders:     []string{"X-Client-IP", "X-Real-IP"},
+				TrustForwardedFor: false,
+			},
+			remote: "10.0.0.9:1",
+			headers: map[string][]string{
+				"X-Forwarded-For": {"1.2.3.4"},
+				"X-Real-IP":       {"198.51.100.88"},
+			},
+			want:      "198.51.100.88",
+			wantValid: true,
+		},
+		{
+			name: "invalid direct header value skipped in favor of next valid header",
+			opts: ClientIPOptions{
+				TrustedProxies:    []netip.Prefix{lb},
+				DirectHeaders:     []string{"X-Client-IP", "X-Real-IP"},
+				TrustForwardedFor: false,
+			},
+			remote: "10.0.0.9:1",
+			headers: map[string][]string{
+				"X-Client-IP": {"garbage"},
+				"X-Real-IP":   {"198.51.100.88"},
+			},
+			want:      "198.51.100.88",
+			wantValid: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var got netip.Addr
+			h := ClientIPWithOptions(tt.opts)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				got = callctx.ClientIP(r.Context())
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/x", nil)
+			req.RemoteAddr = tt.remote
+			for k, vals := range tt.headers {
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
+			}
+			h.ServeHTTP(httptest.NewRecorder(), req)
+
+			if got.IsValid() != tt.wantValid {
+				t.Fatalf("valid = %v (%v), want %v", got.IsValid(), got, tt.wantValid)
+			}
+			if tt.wantValid && got != netip.MustParseAddr(tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

@@ -13,10 +13,11 @@ import (
 // 其余契约落到 Remote 绑定。同一镜像以不同 -target 部署即得
 // modular monolith ↔ 微服务切换（Loki 模式）。
 type App struct {
-	cfg     appConfig
-	reg     *Registry
-	modules []Module
-	runtime *appRuntime
+	cfg          appConfig
+	reg          *Registry
+	modules      []Module
+	runtime      *appRuntime
+	surfaceState *surfaceRuntime
 }
 
 type appConfig struct {
@@ -35,6 +36,7 @@ type appConfig struct {
 	bus               Subscriber
 	httpServerOpts    []func(*http.Server)
 	pprof             bool
+	surfaces          []surfaceConfig
 }
 
 // Option 配置 App。
@@ -157,7 +159,8 @@ func New(modules []Module, opts ...Option) *App {
 	}
 	return &App{
 		cfg: cfg, reg: newRegistry(), modules: modules,
-		runtime: &appRuntime{serverErr: make(chan error, 1)},
+		runtime:      &appRuntime{serverErr: make(chan error, 1)},
+		surfaceState: newSurfaceRuntime(),
 	}
 }
 

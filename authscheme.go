@@ -215,6 +215,10 @@ func (r *Registry) AuthPolicyDecls() []AuthPolicyDecl {
 // 入站 Webhook 验签路由）。启动期强制校验 scheme 与 policy 均已声明，并在
 // buildMux 阶段自动套用对应方案的 RouteAuthWrapper。
 func (r *Registry) MountAuthScheme(pattern, scheme, policy string, h http.Handler) {
+	r.mountAuthSchemeOn("", pattern, scheme, policy, h)
+}
+
+func (r *Registry) mountAuthSchemeOn(surface, pattern, scheme, policy string, h http.Handler) {
 	r.guardWritable(fmt.Sprintf("挂载路由 %q", pattern))
 	scheme = strings.TrimSpace(scheme)
 	policy = strings.TrimSpace(policy)
@@ -228,6 +232,7 @@ func (r *Registry) MountAuthScheme(pattern, scheme, policy string, h http.Handle
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	r.mounts = append(r.mounts, mountReg{
+		surface:    surface,
 		pattern:    pattern,
 		handler:    h,
 		module:     r.current,
@@ -270,12 +275,16 @@ func (r *Registry) validateAuthSchemes() error {
 		if m.security != routeAuthScheme {
 			continue
 		}
+		routePrefix := fmt.Sprintf("路由 %q", m.pattern)
+		if m.surface != "" {
+			routePrefix = fmt.Sprintf("Surface %q 路由 %q", m.surface, m.pattern)
+		}
 		if _, err := r.resolveAuthWrapper(m.module, m.authScheme); err != nil {
-			return fmt.Errorf("路由 %q: %w", m.pattern, err)
+			return fmt.Errorf("%s: %w", routePrefix, err)
 		}
 		if _, ok := r.authPolicies[authPolicyKey{scheme: m.authScheme, code: m.authPolicy}]; !ok {
-			return fmt.Errorf("appkit: 模块 %q 的路由 %q 绑定了未声明的认证策略 (%q, %q)——请在 Register 阶段用 reg.AuthPolicies 声明",
-				m.module, m.pattern, m.authScheme, m.authPolicy)
+			return fmt.Errorf("appkit: 模块 %q 的%s绑定了未声明的认证策略 (%q, %q)——请在 Register 阶段用 reg.AuthPolicies 声明",
+				m.module, routePrefix, m.authScheme, m.authPolicy)
 		}
 	}
 	return nil
