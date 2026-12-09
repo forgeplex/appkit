@@ -2,6 +2,26 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.18.1（2026-12-09）
+
+v0.18.1: 新增具名多 HTTP Surface、出站 SSRF 防护、httpserver 安全中间件与零依赖令牌桶限流
+
+本版本为严格向后兼容的增量补丁发版（零破坏性变更、零新增第三方依赖），提供 4 组通用原语以支撑单进程多监听面（如公网 / 管理面 / OIDC）、安全出站请求与 HTTP 接入治理：
+
+1. **具名 HTTP Surfaces 与 `appkit viz` 多监听面支持**：
+   - 根包新增 `Surface(name, addr, opts...)`、`SurfaceRegistry`（`reg.Surface(name)`）及全套按面隔离选项（`SurfaceMiddleware` / `SurfaceSecurityMode` / 超时 / `SurfaceProbes` / `SurfacePprof` / `SurfaceHealth` / `SurfaceAlwaysServe` / `SurfaceFallback` / `SurfaceHTTPServer`），与 `identityBoundary`、路由安全校验和 `Headless()` 语义一致，并具备多监听启动失败原子回滚与 `Routes()` / `SurfaceRoutes()` 路由内省；
+   - `internal/viz` 扫描器、统一治理 Lint 与 Studio Web UI 同步支持多 Surface 路由识别、展示与按面校验。
+
+2. **出站 SSRF 防护（`outbound`）**：
+   - 新增 `IsPublicAddr`（涵盖 IPv4-mapped 解包、scoped IPv6 拒绝及回环/私网/链路本地/CGNAT/保留与过渡段）、`NewSafeDialer`（连接期 `net.Dialer.Control` 校验 TCP/端口白名单/公网 IP）、`NewSafeClient` / `SafeOptions` / `HostFilter` / `DoWithHostFilter`，并在 `Options` 增量支持 `BlockPrivateNetworks` / `AllowHTTP` / `AllowedPorts` / `MaxRedirects` / `MaxBodyBytes` / `UserAgent`；
+   - 强制禁用代理（`Proxy: nil`）、逐跳重定向复检 URL/协议/端口/`HostFilter`、限制响应体大小，并对拦截错误脱敏（不泄露目标 IP 或查询串）。
+
+3. **`httpserver` 安全与接入中间件扩展**：
+   - 新增 `SecurityHeaders`、`CORS`（含无条件去重 `Vary: Origin`）、`MaxBodyBytes`、`RedactQuery` / `DefaultSensitiveQueryKeys`、`AccessLogWithOptions`、`ResolveHostTenant`（含 `HostTenantOrigin` 与自定义域名端口规范化）以及 `ClientIPWithOptions`。
+
+4. **零第三方依赖令牌桶限流（`ratelimit`）**：
+   - 新增纯标准库 `ratelimit` 包，提供 `Limiter` / `Rule` / `Result` / `Dimension` / `ScriptRunner`、基于 Redis `TIME` 的 `TokenBucketScript`、后端异常 fail-open 策略以及并发安全的内存实现 `MemoryRunner`（`NewMemoryLimiter` / `NewMemoryRunnerWithClock`）。
+
 ## v0.18.0（2026-12-09）
 
 v0.18.0: 一等公民外部/API 认证路由安全模型（AuthScheme / MountAuthScheme）与 AppKit Studio 可视化审计
