@@ -3,7 +3,6 @@ package bootstrap
 import (
 	"cmp"
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit"
-	"github.com/forgeplex/appkit/authn"
 	"github.com/forgeplex/appkit/config"
 	"github.com/forgeplex/appkit/health"
 	"github.com/forgeplex/appkit/httpserver"
@@ -56,6 +54,7 @@ type ProfileDeps struct {
 	Log          *slog.Logger
 	Base         Base
 	Pool         *pgxpool.Pool
+	LockPool     *pgxpool.Pool
 	Bus          EventBus
 	Config       config.Options
 	Capabilities Capabilities
@@ -66,14 +65,13 @@ type ProfileDeps struct {
 type ProfileOptions struct {
 	Service                string
 	EnvPrefix              string
+	DisableEnvOverride     bool
 	DefaultAddr            string
 	ConfigFile             string
 	Target                 string
 	Modules                func(ProfileDeps) ([]appkit.Module, error)
 	AppOptions             func(ProfileDeps) []appkit.Option
 	Security               SecurityOptions
-	AuthnPublicKey         ed25519.PublicKey
-	AuthnIssuer            string
 	NewBus                 func() EventBus
 	AllowDirectBusForSplit bool
 	PoolOptions            []pgtx.PoolOption
@@ -91,6 +89,7 @@ type Core struct {
 	securityMode appkit.SecurityMode
 	telemetry    *telemetry.Telemetry
 	pool         *pgxpool.Pool
+	lockPool     *pgxpool.Pool
 	used         bool
 	starting     bool
 	closed       bool
@@ -162,9 +161,13 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 	if options.Target == "" {
 		options.Target = "all"
 	}
+	envPrefix := cmp.Or(options.EnvPrefix, strings.ToUpper(options.Service))
+	if options.DisableEnvOverride {
+		envPrefix = ""
+	}
 	copts := config.Options{
 		Files:     []string{options.ConfigFile},
-		EnvPrefix: cmp.Or(options.EnvPrefix, strings.ToUpper(options.Service)),
+		EnvPrefix: envPrefix,
 		Optional:  true,
 	}
 	base, err := config.Load[Base](copts)
@@ -186,24 +189,24 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 		}
 	}
 	security := options.Security
-	if options.Capabilities.BusinessHTTP && securityConfig.Security.Service != nil {
-		if security.ServiceVerifier != nil {
-			return nil, fmt.Errorf("%s: security.service 与 SecurityOptions.ServiceVerifier 不能同时配置", options.Service)
+	if options.Capabilities.BusinessHTTP && securityConfig.Security.OIDC != nil {
+		if security.UserVerifier != nil {
+			return nil, fmt.Errorf("%s: security.oidc 与 SecurityOptions.UserVerifier 不能同时配置", options.Service)
 		}
-		security.ServiceVerifier, err = securityConfig.Security.Service.verifier()
+		security.UserVerifier, err = securityConfig.Security.OIDC.verifier(base.Env)
 		if err != nil {
-			return nil, fmt.Errorf("%s: security.service 配置无效: %w", options.Service, err)
+			return nil, fmt.Errorf("%s: security.oidc 配置无效: %w", options.Service, err)
+		}
+	}
+	if options.Capabilities.BusinessHTTP {
+		if err := applyDeclarativeServiceSecurity(options.Service, securityConfig.Security.Service, &security); err != nil {
+			return nil, err
 		}
 	}
 	options.Security = security
 	securityMode := securityConfig.Security.Mode
-	legacyOptions := Options{
-		Service:        options.Service,
-		AuthnPublicKey: options.AuthnPublicKey,
-		AuthnIssuer:    options.AuthnIssuer,
-	}
 	if options.Capabilities.BusinessHTTP {
-		if err := validateHTTPSecurityWithOptions(legacyOptions, base.Env, securityMode, copts.EnvPrefix, false, security); err != nil {
+		if err := validateHTTPSecurityWithOptions(Options{Service: options.Service}, base.Env, securityMode, copts.EnvPrefix, false, security); err != nil {
 			return nil, err
 		}
 	}
@@ -224,16 +227,33 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 	}
 	core.addCleanup("Telemetry", tel.Shutdown)
 	if options.Capabilities.PostgreSQL {
-		pool, err := pgtx.NewPool(ctx, base.Database.URL, options.PoolOptions...)
+		poolOpts, optErr := poolOptionsFromDatabase(base.Database, options.PoolOptions)
+		if optErr != nil {
+			return nil, errors.Join(fmt.Errorf("%s: database 配置无效: %w", options.Service, optErr), core.closeResources(context.Background()))
+		}
+		pool, err := pgtx.NewPool(ctx, base.Database.URL, poolOpts...)
 		if err != nil {
 			safeErr := redactedProfileError{message: "PostgreSQL 初始化失败", cause: err}
 			return nil, errors.Join(fmt.Errorf("%s: PostgreSQL 初始化失败；检查 database.url 与数据库可达性: %w", options.Service, safeErr), core.closeResources(context.Background()))
 		}
 		core.pool = pool
+		core.lockPool = pool
 		core.addCleanup("PostgreSQL", func(context.Context) error {
 			pool.Close()
 			return nil
 		})
+		if directDSN := strings.TrimSpace(base.Database.DirectURL); directDSN != "" {
+			dp, derr := pgtx.NewPool(ctx, directDSN, pgtx.WithMaxConns(4))
+			if derr != nil {
+				safeErr := redactedProfileError{message: "PostgreSQL 直连池初始化失败", cause: derr}
+				return nil, errors.Join(fmt.Errorf("%s: PostgreSQL 直连池（database.direct_url）初始化失败: %w", options.Service, safeErr), core.closeResources(context.Background()))
+			}
+			core.lockPool = dp
+			core.addCleanup("PostgreSQLDirect", func(context.Context) error {
+				dp.Close()
+				return nil
+			})
+		}
 	}
 	var bus EventBus
 	if options.Capabilities.Bus {
@@ -248,11 +268,11 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 
 	profileBase := base
 	if !options.Capabilities.PostgreSQL {
-		profileBase.Database.URL = ""
+		profileBase.Database = Database{}
 	}
 	capabilities := options.Capabilities
 	core.deps = ProfileDeps{
-		Log: tel.Logger, Base: profileBase, Pool: core.pool, Bus: bus,
+		Log: tel.Logger, Base: profileBase, Pool: core.pool, LockPool: core.lockPool, Bus: bus,
 		Config: copts, Capabilities: capabilities,
 	}
 	return core, nil
@@ -309,11 +329,7 @@ func (c *Core) Start(ctx context.Context) (*RunningProfile, error) {
 			appkit.Middleware(httpserver.Base(c.deps.Log)...),
 		)
 		if c.securityMode == appkit.SecurityUserFacing || c.securityMode == appkit.SecurityMixed {
-			if len(c.options.Security.UserIssuers) != 0 {
-				appOptions = append(appOptions, appkit.Middleware(authn.MultiIssuer(c.options.Security.UserIssuers)))
-			} else {
-				appOptions = append(appOptions, appkit.Middleware(authn.Middleware(c.options.AuthnPublicKey, c.options.AuthnIssuer)))
-			}
+			appOptions = append(appOptions, appkit.Middleware(c.options.Security.UserVerifier.Middleware))
 		}
 		if c.securityMode == appkit.SecurityInternalService || c.securityMode == appkit.SecurityMixed {
 			appOptions = append(appOptions, appkit.Middleware(c.options.Security.ServiceVerifier.Middleware))
@@ -339,7 +355,7 @@ func (c *Core) Start(ctx context.Context) (*RunningProfile, error) {
 		appOptions = append(appOptions, appkit.Bus(nil))
 	}
 	if c.options.Capabilities.Migrations {
-		appOptions = append(appOptions, appkit.Migrator(pgmigrate.Runner(c.pool)))
+		appOptions = append(appOptions, appkit.Migrator(pgmigrate.Runner(c.lockPool)))
 	} else {
 		appOptions = append(appOptions, appkit.DisableMigrations())
 	}
@@ -396,6 +412,10 @@ func (r *Runner) Run(ctx context.Context) error {
 // Execute 以无监听、无 OS Signal 的 One-shot Profile 启动 App，执行 fn 后
 // 优雅关停。fn 的错误与关停/Telemetry 错误通过 errors.Join 保留。
 func (c *Core) Execute(ctx context.Context, fn func(context.Context, ProfileDeps) error) error {
+	return c.executeWithShutdownTimeout(ctx, fn, 20*time.Second)
+}
+
+func (c *Core) executeWithShutdownTimeout(ctx context.Context, fn func(context.Context, ProfileDeps) error, shutdownTimeout time.Duration) error {
 	if c == nil {
 		return errors.New("bootstrap: Core 不能为空")
 	}
@@ -412,11 +432,23 @@ func (c *Core) Execute(ctx context.Context, fn func(context.Context, ProfileDeps
 	if err != nil {
 		return err
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-	defer cancel()
-	defer func() { _ = running.Shutdown(shutdownCtx) }()
+	shutDown := false
+	doShutdown := func() error {
+		if shutDown {
+			return nil
+		}
+		shutDown = true
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+		defer cancel()
+		return running.Shutdown(shutdownCtx)
+	}
+	defer func() {
+		if !shutDown {
+			_ = doShutdown()
+		}
+	}()
 	fnErr := fn(ctx, c.deps)
-	return errors.Join(fnErr, running.Shutdown(shutdownCtx))
+	return errors.Join(fnErr, doShutdown())
 }
 
 // Close 关闭尚未启动的 Core；若 Host 已启动，则先请求优雅关停。Start 期间

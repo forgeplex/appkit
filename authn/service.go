@@ -33,12 +33,11 @@ const (
 )
 
 // ServiceDelegation is the explicitly authorized data scope of one service call.
-// Empty fields do not mean all tenants/merchants/partitions. MerchantID stays in
+// Empty fields do not mean all tenants/merchants. MerchantID stays in
 // ServicePrincipal; it is deliberately not added to callctx's propagation list.
 type ServiceDelegation struct {
 	TenantID   string
 	MerchantID string
-	Partition  string
 }
 
 // ServiceDelegationPolicy authorizes the complete requested scope after signature
@@ -46,6 +45,21 @@ type ServiceDelegation struct {
 // The callback must be concurrency-safe and honor ctx cancellation. It receives a
 // detached principal snapshot; changing it cannot change the verified identity.
 type ServiceDelegationPolicy func(context.Context, appkit.ServicePrincipal, ServiceDelegation) error
+
+// ServiceDelegationAuthorizer is the comparable interface counterpart to
+// ServiceDelegationPolicy for structs (such as bootstrap.SecurityOptions) that
+// preserve Go comparability across releases.
+type ServiceDelegationAuthorizer interface {
+	AuthorizeDelegation(context.Context, appkit.ServicePrincipal, ServiceDelegation) error
+}
+
+// ServiceDelegationAuthorizerFunc adapts a function to ServiceDelegationAuthorizer.
+type ServiceDelegationAuthorizerFunc func(context.Context, appkit.ServicePrincipal, ServiceDelegation) error
+
+// AuthorizeDelegation invokes f.
+func (f ServiceDelegationAuthorizerFunc) AuthorizeDelegation(ctx context.Context, p appkit.ServicePrincipal, scope ServiceDelegation) error {
+	return f(ctx, p, scope)
+}
 
 // ServiceIssuer is a static trust entry. Keys are selected by the exact iss+kid
 // pair; Subjects is a nonempty allowlist. Neither token-provided URLs nor dynamic
@@ -124,7 +138,6 @@ type serviceClaims struct {
 	Purpose    string `json:"purpose"`
 	TenantID   string `json:"tid,omitempty"`
 	MerchantID string `json:"mid,omitempty"`
-	Partition  string `json:"partition,omitempty"`
 }
 
 type serviceScopeKey struct{}
@@ -134,7 +147,7 @@ type serviceScopeKey struct{}
 // guards decide whether authentication is required. Invalid credentials fail even
 // on public application routes, except the built-in health/readiness probes.
 // In mixed mode install user authentication first. Both credentials must agree on
-// the exact tenant and partition, including empty scope. No user Actor is created.
+// the exact tenant, including empty scope. No user Actor is created.
 func (v *ServiceVerifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := v.Validate(); err != nil {
@@ -168,11 +181,11 @@ func (v *ServiceVerifier) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		meta := callctx.From(r.Context())
-		if actor, ok := appkit.ActorFrom(r.Context()); ok && (actor.TenantID != scope.TenantID || meta.Partition != scope.Partition) {
+		if actor, ok := appkit.ActorFrom(r.Context()); ok && actor.TenantID != scope.TenantID {
 			writeInvalid(w, errors.New("user and service identity scopes conflict"))
 			return
 		}
-		meta.Caller, meta.TenantID, meta.Partition = principal.Subject, scope.TenantID, scope.Partition
+		meta.Caller, meta.TenantID = principal.Subject, scope.TenantID
 		ctx := callctx.With(appkit.WithServicePrincipal(r.Context(), principal), meta)
 		ctx = context.WithValue(ctx, serviceScopeKey{}, scope)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -214,7 +227,7 @@ func (v *ServiceVerifier) verify(ctx context.Context, raw string) (appkit.Servic
 	if span <= 0 || span > v.maxTTL {
 		return zero, noScope, errors.New("service token lifetime exceeds policy")
 	}
-	scope := ServiceDelegation{TenantID: claims.TenantID, MerchantID: claims.MerchantID, Partition: claims.Partition}
+	scope := ServiceDelegation{TenantID: claims.TenantID, MerchantID: claims.MerchantID}
 	p := appkit.ServicePrincipal{Subject: claims.Subject, Issuer: claims.Issuer, Audience: slices.Clone(claims.Audience), KeyID: kid, IssuedAt: claims.IssuedAt.Time, ExpiresAt: claims.ExpiresAt.Time, TenantID: scope.TenantID, MerchantID: scope.MerchantID}
 	if err := authorizeServiceScope(ctx, v.policy, p, scope); err != nil {
 		return zero, noScope, err
@@ -226,7 +239,7 @@ func authorizeServiceScope(ctx context.Context, policy ServiceDelegationPolicy, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, id := range []string{scope.TenantID, scope.MerchantID, scope.Partition} {
+	for _, id := range []string{scope.TenantID, scope.MerchantID} {
 		if id != "" && !serviceIdentifier(id) {
 			return errors.New("invalid service delegation scope")
 		}
@@ -248,7 +261,7 @@ func authorizeServiceScope(ctx context.Context, policy ServiceDelegationPolicy, 
 }
 
 func checkServiceHeaders(h http.Header, p appkit.ServicePrincipal, scope ServiceDelegation) error {
-	for name, want := range map[string]string{callctx.HeaderCaller: p.Subject, callctx.HeaderTenantID: scope.TenantID, callctx.HeaderPartition: scope.Partition, "X-Merchant-Id": scope.MerchantID} {
+	for name, want := range map[string]string{callctx.HeaderCaller: p.Subject, callctx.HeaderTenantID: scope.TenantID, "X-Merchant-Id": scope.MerchantID} {
 		values := headerValues(h, name)
 		if len(values) > 1 || (len(values) == 1 && values[0] != want) {
 			return errors.New("unsigned identity header conflicts with service credential")
@@ -281,7 +294,7 @@ func checkServiceEncoding(raw string) error {
 	if len(parts) != 3 {
 		return errors.New("invalid service JWT encoding")
 	}
-	for i, allowed := range []string{"alg typ kid", "iss sub aud exp iat nbf jti purpose tid mid partition"} {
+	for i, allowed := range []string{"alg typ kid", "iss sub aud exp iat nbf jti purpose tid mid"} {
 		data, err := base64.RawURLEncoding.DecodeString(parts[i])
 		if err != nil || !utf8.Valid(data) {
 			return errors.New("invalid service JWT JSON encoding")
@@ -373,7 +386,7 @@ func (s *ServiceSigner) SignWithExpiry(ctx context.Context, audience string, sco
 	if err := authorizeServiceScope(ctx, s.policy, p, scope); err != nil {
 		return "", time.Time{}, err
 	}
-	claims := serviceClaims{RegisteredClaims: jwt.RegisteredClaims{Issuer: s.issuer, Subject: s.subject, Audience: jwt.ClaimStrings{audience}, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(exp)}, Purpose: servicePurpose, TenantID: scope.TenantID, MerchantID: scope.MerchantID, Partition: scope.Partition}
+	claims := serviceClaims{RegisteredClaims: jwt.RegisteredClaims{Issuer: s.issuer, Subject: s.subject, Audience: jwt.ClaimStrings{audience}, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(exp)}, Purpose: servicePurpose, TenantID: scope.TenantID, MerchantID: scope.MerchantID}
 	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
 	tok.Header["typ"], tok.Header["kid"] = serviceTokenType, s.kid
 	raw, err := tok.SignedString(s.key)

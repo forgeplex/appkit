@@ -20,31 +20,31 @@ func TestRunRequiresExplicitSecurityMode(t *testing.T) {
 	}
 }
 
-func TestStrictModeRejectsUnclassifiedRoute(t *testing.T) {
+func TestStrictModeRejectsIncompatibleRoute(t *testing.T) {
 	m := ModuleFunc("files", func(reg *Registry) error {
-		reg.Mount("GET /files", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		reg.MountInternalService("GET /files", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		return nil
 	})
 	app := New([]Module{m}, Security(SecurityUserFacing), HTTPAddr("127.0.0.1:0"))
 	err := app.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), `模块 "files" 的路由 "GET /files"`) ||
-		!strings.Contains(err.Error(), "MountPublic") {
-		t.Fatalf("裸 Mount 应被点名并拒绝，实际 %v", err)
+		!strings.Contains(err.Error(), "InternalService") {
+		t.Fatalf("不兼容路由应被点名并拒绝，实际 %v", err)
 	}
 }
 
-func TestStrictModeRejectsRouteMountedDuringSetup(t *testing.T) {
+func TestStrictModeRejectsIncompatibleRouteMountedDuringSetup(t *testing.T) {
 	m := ModuleFunc("late", func(reg *Registry) error {
 		reg.Setup(func(context.Context) error {
-			reg.Mount("GET /late", http.NotFoundHandler())
+			reg.MountInternalService("GET /late", http.NotFoundHandler())
 			return nil
 		})
 		return nil
 	})
-	app := New([]Module{m}, Security(SecurityMixed), HTTPAddr("127.0.0.1:0"))
+	app := New([]Module{m}, Security(SecurityUserFacing), HTTPAddr("127.0.0.1:0"))
 	err := app.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), `模块 "late" 的路由 "GET /late"`) {
-		t.Fatalf("Setup 期挂的裸路由也应在监听前拒绝，实际 %v", err)
+		t.Fatalf("Setup 期挂的不兼容路由也应在监听前拒绝，实际 %v", err)
 	}
 }
 
@@ -80,10 +80,7 @@ func TestRouteSecurityModeMatrix(t *testing.T) {
 		{"mixed accepts user", SecurityMixed, func(r *Registry) { r.MountAuthenticated("GET /x", ok) }, false, ""},
 		{"mixed accepts permission", SecurityMixed, func(r *Registry) { r.MountPermission("GET /x", "x:read", ok) }, false, ""},
 		{"mixed accepts internal", SecurityMixed, func(r *Registry) { r.MountInternalService("GET /x", ok) }, false, ""},
-		{"user rejects legacy mount", SecurityUserFacing, func(r *Registry) { r.Mount("GET /x", ok) }, false, "未声明安全分类"},
-		{"internal rejects legacy mount", SecurityInternalService, func(r *Registry) { r.Mount("GET /x", ok) }, false, "未声明安全分类"},
-		{"mixed rejects legacy mount", SecurityMixed, func(r *Registry) { r.Mount("GET /x", ok) }, false, "未声明安全分类"},
-		{"disabled keeps legacy mount", SecurityDisabled, func(r *Registry) { r.Mount("GET /x", ok) }, true, ""},
+		{"disabled accepts pprof", SecurityDisabled, func(r *Registry) { r.MountPublic("GET /x", ok) }, true, ""},
 		{"user rejects pprof", SecurityUserFacing, func(*Registry) {}, true, "pprof"},
 	}
 	for _, tc := range tests {
@@ -181,12 +178,10 @@ func TestIdentityBoundaryDropsUnverifiedIdentityAndAllowsVerifiedRebuild(t *test
 			_, hasService := ServicePrincipalFrom(r.Context())
 			_, hasExpiry := IdentityExpiryFrom(r.Context())
 			m := callctx.From(r.Context())
-			verifierSawUntrusted = hasActor || hasService || hasExpiry || m.Partition != "" || m.TenantID != "" || m.Caller != "" ||
-				r.Header.Get(callctx.HeaderPartition) != "" ||
+			verifierSawUntrusted = hasActor || hasService || hasExpiry || m.TenantID != "" || m.Caller != "" ||
 				r.Header.Get(callctx.HeaderTenantID) != "" || r.Header.Get(callctx.HeaderCaller) != "" ||
 				r.Header.Get("X-Merchant-Id") != ""
 
-			m.Partition = "verified-partition"
 			m.TenantID = "verified-tenant"
 			ctx := callctx.With(WithIdentityExpiry(WithActor(r.Context(), Actor{UserID: "verified-user", TenantID: m.TenantID}), verifiedExpiry), m)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -208,12 +203,11 @@ func TestIdentityBoundaryDropsUnverifiedIdentityAndAllowsVerifiedRebuild(t *test
 	h := app.wrap(target)
 
 	req := httptest.NewRequest(http.MethodGet, "/private", nil)
-	req.Header.Set(callctx.HeaderPartition, "forged-header-partition")
 	req.Header.Set(callctx.HeaderTenantID, "forged-header-tenant")
 	req.Header.Set(callctx.HeaderCaller, "forged-caller")
 	req.Header.Set("X-Merchant-Id", "forged-merchant")
 	ctx := callctx.With(req.Context(), callctx.Meta{
-		RequestID: "req-1", Partition: "forged-context-partition", TenantID: "forged-context-tenant", Caller: "forged-context-caller",
+		RequestID: "req-1", TenantID: "forged-context-tenant", Caller: "forged-context-caller",
 	})
 	ctx = WithActor(ctx, Actor{UserID: "forged-user"})
 	ctx = WithServicePrincipal(ctx, ServicePrincipal{Subject: "forged-service"})
@@ -228,7 +222,7 @@ func TestIdentityBoundaryDropsUnverifiedIdentityAndAllowsVerifiedRebuild(t *test
 	if verifierSawUntrusted {
 		t.Fatal("验签中间件看到 unsigned header 或边界外预置 principal")
 	}
-	if !gotActorOK || gotActor.UserID != "verified-user" || gotMeta.Partition != "verified-partition" || gotMeta.TenantID != "verified-tenant" {
+	if !gotActorOK || gotActor.UserID != "verified-user" || gotMeta.TenantID != "verified-tenant" {
 		t.Fatalf("验签中间件应能在边界内重建身份，actor=%+v ok=%v meta=%+v", gotActor, gotActorOK, gotMeta)
 	}
 	if !gotExpiryOK || !gotExpiry.Equal(verifiedExpiry) {
@@ -239,29 +233,40 @@ func TestIdentityBoundaryDropsUnverifiedIdentityAndAllowsVerifiedRebuild(t *test
 	}
 }
 
-func TestDisabledModeDoesNotApplyIdentityBoundary(t *testing.T) {
+func TestDisabledModeAppliesIdentityBoundary(t *testing.T) {
 	var gotMeta callctx.Meta
-	var gotActor Actor
-	var gotActorOK bool
-	var gotTenantHeader string
+	var gotActorOK, gotServiceOK, gotExpiryOK bool
+	var gotTenantHeader, gotCallerHeader, gotMerchantHeader string
 	target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMeta = callctx.From(r.Context())
-		gotActor, gotActorOK = ActorFrom(r.Context())
+		_, gotActorOK = ActorFrom(r.Context())
+		_, gotServiceOK = ServicePrincipalFrom(r.Context())
+		_, gotExpiryOK = IdentityExpiryFrom(r.Context())
 		gotTenantHeader = r.Header.Get(callctx.HeaderTenantID)
+		gotCallerHeader = r.Header.Get(callctx.HeaderCaller)
+		gotMerchantHeader = r.Header.Get("X-Merchant-Id")
 		w.WriteHeader(http.StatusNoContent)
 	})
 	app := New(nil, Security(SecurityDisabled))
 	req := httptest.NewRequest(http.MethodGet, "/dev", nil)
 	req.Header.Set(callctx.HeaderTenantID, "dev-tenant")
-	ctx := callctx.With(req.Context(), callctx.Meta{TenantID: "dev-tenant", Caller: "dev-caller"})
-	req = req.WithContext(WithActor(ctx, Actor{UserID: "dev-user"}))
+	req.Header.Set(callctx.HeaderCaller, "dev-caller")
+	req.Header.Set("X-Merchant-Id", "dev-merchant")
+	ctx := callctx.With(req.Context(), callctx.Meta{
+		RequestID: "req-1", TenantID: "dev-tenant", Caller: "dev-caller",
+	})
+	ctx = WithActor(ctx, Actor{UserID: "dev-user"})
+	ctx = WithServicePrincipal(ctx, ServicePrincipal{Subject: "dev-svc"})
+	ctx = WithIdentityExpiry(ctx, time.Now().Add(time.Hour))
+	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
 	app.wrap(target).ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNoContent || !gotActorOK || gotActor.UserID != "dev-user" ||
-		gotMeta.TenantID != "dev-tenant" || gotMeta.Caller != "dev-caller" || gotTenantHeader != "dev-tenant" {
-		t.Fatalf("disabled 应保留兼容行为，status=%d actor=%+v/%v meta=%+v header=%q",
-			rec.Code, gotActor, gotActorOK, gotMeta, gotTenantHeader)
+	if rec.Code != http.StatusNoContent || gotActorOK || gotServiceOK || gotExpiryOK ||
+		gotMeta.RequestID != "req-1" || gotMeta.TenantID != "" || gotMeta.Caller != "" ||
+		gotTenantHeader != "" || gotCallerHeader != "" || gotMerchantHeader != "" {
+		t.Fatalf("disabled 模式也必须强制执行 identityBoundary，status=%d actor=%v svc=%v exp=%v meta=%+v headers=(%q,%q,%q)",
+			rec.Code, gotActorOK, gotServiceOK, gotExpiryOK, gotMeta, gotTenantHeader, gotCallerHeader, gotMerchantHeader)
 	}
 }
 
@@ -285,7 +290,7 @@ func TestHTTPServerOptionCannotReplaceProtectedHandler(t *testing.T) {
 	}
 }
 
-func TestDisabledModePreservesHTTPServerHandlerOverride(t *testing.T) {
+func TestDisabledModeCannotReplaceProtectedHandler(t *testing.T) {
 	app := New(nil,
 		Security(SecurityDisabled),
 		HTTPServer(func(server *http.Server) {
@@ -294,11 +299,14 @@ func TestDisabledModePreservesHTTPServerHandlerOverride(t *testing.T) {
 			})
 		}),
 	)
-	server := app.buildServer(http.NotFoundHandler())
+	protected := app.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server := app.buildServer(protected)
 	rec := httptest.NewRecorder()
 	server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusTeapot {
-		t.Fatalf("disabled 应保留 HTTPServer Handler 历史覆盖行为，实际 %d", rec.Code)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("disabled 模式下 HTTPServer 回调也不得替换安全 handler，实际 %d", rec.Code)
 	}
 }
 

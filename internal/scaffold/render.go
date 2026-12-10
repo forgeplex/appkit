@@ -59,16 +59,10 @@ func RenderSystem(o Options) (map[string][]byte, error) {
 }
 
 func domainSpecs(o Options) []fileSpec {
-	switch {
-	case o.Partitioned && o.Tenant:
-		return swapTemplate(domainFiles, "module.go.tmpl", "module_partitioned_tenant.go.tmpl")
-	case o.Partitioned:
-		return swapTemplate(domainFiles, "module.go.tmpl", "module_partitioned.go.tmpl")
-	case o.Tenant:
+	if o.Tenant {
 		return swapTemplate(domainFiles, "module.go.tmpl", "module_tenant.go.tmpl")
-	default:
-		return domainFiles
 	}
+	return domainFiles
 }
 
 func writeRenderedFiles(dir string, files map[string][]byte) error {

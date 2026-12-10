@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -238,7 +239,7 @@ func TestLocalStreamRejectsConcurrentSendAndRecv(t *testing.T) {
 
 func TestLocalStreamContextFirewallPreservesWhitelist(t *testing.T) {
 	type privateKey struct{}
-	meta := callctx.Meta{RequestID: "local-stream", Partition: "region-a", TenantID: "tenant-a", Caller: "gateway"}
+	meta := callctx.Meta{RequestID: "local-stream", TenantID: "tenant-a", Caller: "gateway"}
 	deadline := time.Now().Add(time.Minute)
 	outer, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
@@ -416,4 +417,81 @@ func cancelledContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
+}
+
+func TestSingleUnavailableWrappingOnTimeoutAndCancel(t *testing.T) {
+	assertSingleUnavailable := func(t *testing.T, err error) {
+		t.Helper()
+		if !apperr.Is(err, apperr.CodeUnavailable) {
+			t.Fatalf("expected UNAVAILABLE, got %v", err)
+		}
+		if count := strings.Count(err.Error(), apperr.CodeUnavailable); count != 1 {
+			t.Fatalf("expected single UNAVAILABLE wrap, got count=%d in %q", count, err.Error())
+		}
+	}
+
+	t.Run("nested contract.Call timeout does not double-wrap", func(t *testing.T) {
+		_, err := contract.Call(context.Background(), "outer", "Op", 25*time.Millisecond,
+			func(ctx context.Context) (int, error) {
+				return contract.Call(ctx, "inner", "Sub", time.Second, func(ctx context.Context) (int, error) {
+					<-ctx.Done()
+					return 0, ctx.Err()
+				})
+			})
+		assertSingleUnavailable(t, err)
+	})
+
+	t.Run("stream MaxDuration timeout wraps once", func(t *testing.T) {
+		s, err := openLocalStream(context.Background(), contract.StreamConfig{
+			MaxDuration:  25 * time.Millisecond,
+			CloseTimeout: time.Second,
+		}, func(ctx context.Context, _ contract.Stream[streamResponse, streamRequest]) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if err != nil {
+			t.Fatalf("OpenLocal: %v", err)
+		}
+		_, recvErr := s.Recv(context.Background())
+		assertSingleUnavailable(t, recvErr)
+		_ = s.Close()
+	})
+
+	t.Run("stream IdleTimeout wraps once", func(t *testing.T) {
+		s, err := openLocalStream(context.Background(), contract.StreamConfig{
+			MaxDuration:  time.Second,
+			IdleTimeout:  25 * time.Millisecond,
+			CloseTimeout: time.Second,
+		}, func(ctx context.Context, _ contract.Stream[streamResponse, streamRequest]) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if err != nil {
+			t.Fatalf("OpenLocal: %v", err)
+		}
+		_, recvErr := s.Recv(context.Background())
+		assertSingleUnavailable(t, recvErr)
+		_ = s.Close()
+	})
+
+	t.Run("stream ctx cancel wraps once", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		started := make(chan struct{})
+		s, err := openLocalStream(ctx, contract.StreamConfig{
+			MaxDuration:  time.Second,
+			CloseTimeout: time.Second,
+		}, func(sctx context.Context, _ contract.Stream[streamResponse, streamRequest]) error {
+			close(started)
+			<-sctx.Done()
+			return sctx.Err()
+		})
+		if err != nil {
+			t.Fatalf("OpenLocal: %v", err)
+		}
+		<-started
+		cancel()
+		_, recvErr := s.Recv(context.Background())
+		assertSingleUnavailable(t, recvErr)
+		_ = s.Close()
+	})
 }

@@ -72,22 +72,6 @@ func TestMigrationSQL(t *testing.T) {
 	}
 }
 
-func TestMigrationSQLUpgrade(t *testing.T) {
-	t.Parallel()
-	for name, sql := range map[string]string{
-		"schema": MigrationSQLUpgrade("ledger"),
-		"bare":   MigrationSQLBareUpgrade(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(sql, "DROP CONSTRAINT IF EXISTS idempotency_keys_state_check") ||
-				!strings.Contains(sql, "ADD CONSTRAINT idempotency_keys_state_check") ||
-				!strings.Contains(sql, "'executed'") {
-				t.Fatalf("升级 DDL 未放开 executed 终态:\n%s", sql)
-			}
-		})
-	}
-}
-
 func TestMiddlewarePassThroughWithoutKey(t *testing.T) {
 	t.Parallel()
 	// pool 为 nil：无幂等键的请求绝不能碰数据库，碰了就 panic 即测试失败。
@@ -332,7 +316,7 @@ func doReq(t *testing.T, h http.Handler, method, path, key, body string) *httpte
 func TestFirstExecuteThenReplay(t *testing.T) {
 	_, store := testStore(t)
 	var runs atomic.Int32
-	h := Middleware(store, slog.New(slog.DiscardHandler))(
+	h := ProtectWrite(store, slog.New(slog.DiscardHandler),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			runs.Add(1)
 			b, _ := io.ReadAll(r.Body) // 断言中间件回填了 body
@@ -961,5 +945,37 @@ func TestKeyScopeIsolatesKeySpace(t *testing.T) {
 	}
 	if p := decodeProblem(t, ctrlRec.Body); p.Code != apperr.CodeInvalidArgument {
 		t.Fatalf("problem code = %q, want %q", p.Code, apperr.CodeInvalidArgument)
+	}
+}
+
+func TestWithRequiredRejectsMissingKey(t *testing.T) {
+	var runs atomic.Int32
+	h := Middleware(nil, slog.New(slog.DiscardHandler), WithRequired())(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			runs.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+	req := httptest.NewRequest(http.MethodPost, "/pay", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if p := decodeProblem(t, rec.Body); p.Code != apperr.CodeInvalidArgument {
+		t.Fatalf("problem code = %q, want %q", p.Code, apperr.CodeInvalidArgument)
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("handler must not execute when key is required and missing")
+	}
+}
+
+func TestProtectWriteRequiresKeyBeforeHandler(t *testing.T) {
+	h := ProtectWrite(nil, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("没有幂等键不应执行业务 handler")
+	}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/users", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d, body=%s", w.Code, w.Body)
 	}
 }

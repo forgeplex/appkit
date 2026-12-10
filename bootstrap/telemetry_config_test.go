@@ -124,3 +124,49 @@ func TestInitTelemetryAutomaticallyExportsFromServiceYAML(t *testing.T) {
 		t.Fatal("service YAML 没有自动导出 trace 到 fake collector")
 	}
 }
+
+func TestInitTelemetryMissingBlockStaysNoopWithOTLPEndpointEnv(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	prevMP := otel.GetMeterProvider()
+	prevProp := otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetMeterProvider(prevMP)
+		otel.SetTextMapPropagator(prevProp)
+	})
+
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", srv.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(path, []byte("env: test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := config.Options{Files: []string{path}, EnvPrefix: "APPKITTEST"}
+	tel, err := initTelemetry(context.Background(), options, "svc", "test", "info", "json")
+	if err != nil {
+		t.Fatalf("initTelemetry: %v", err)
+	}
+	if otel.GetTracerProvider() != prevTP {
+		t.Fatal("missing telemetry block should keep global TracerProvider noop")
+	}
+	if otel.GetMeterProvider() != prevMP {
+		t.Fatal("missing telemetry block should keep global MeterProvider noop")
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := tel.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("missing telemetry block sent %d OTLP requests", requests.Load())
+	}
+}

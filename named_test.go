@@ -277,6 +277,34 @@ func TestNamedConstructorFailurePreservesCause(t *testing.T) {
 	}
 }
 
+func TestResolveOptionalNamed(t *testing.T) {
+	reg := newRegistry()
+	if _, _, err := ResolveOptionalNamed[greeter](reg, "INVALID"); err == nil {
+		t.Fatal("invalid binding name must return error")
+	}
+	if v, ok, err := ResolveOptionalNamed[greeter](reg, "missing"); ok || err != nil || v != nil {
+		t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", v, ok, err)
+	}
+	_, directErr := ResolveNamed[greeter](reg, "missing")
+	if !errors.Is(directErr, ErrNotProvided) {
+		t.Fatalf("direct ResolveNamed err = %v, want ErrNotProvided", directErr)
+	}
+
+	ProvideValueNamed[greeter](reg, "primary", localGreeter{from: "named"})
+	v, ok, err := ResolveOptionalNamed[greeter](reg, "primary")
+	if err != nil || !ok || v.Greet() != "hello from named" {
+		t.Fatalf("got (%v, %v, %v)", v, ok, err)
+	}
+
+	ProvideNamed(reg, "broken", func(r *Registry) (svcA, error) {
+		_, err := ResolveNamed[svcB](r, "missing_dep")
+		return nil, err
+	})
+	if _, ok, err := ResolveOptionalNamed[svcA](reg, "broken"); ok || !errors.Is(err, ErrNotProvided) {
+		t.Fatalf("missing transitive named dep must fail, got ok=%v err=%v", ok, err)
+	}
+}
+
 func namedMustPanic(t *testing.T, fn func()) {
 	t.Helper()
 	defer func() {

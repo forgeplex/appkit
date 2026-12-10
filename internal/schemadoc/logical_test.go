@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -21,45 +20,15 @@ import (
 	"github.com/forgeplex/appkit/pgtx"
 )
 
-func TestRenderLogicalTemplateLabels(t *testing.T) {
-	for _, tables := range [][]Table{nil, {{Name: "probe", Kind: KindTable, Columns: []Column{{Name: "id", Type: "bigint"}}}}} {
-		s := Schema{Name: "sample", Tables: tables, Enums: []Enum{{Name: "state", Values: []string{"ready"}}}}
-		plain, err := Render(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.LogicalTemplate = true
-		logical, err := Render(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(logical) != len(plain) {
-			t.Fatal("mode changed output paths")
-		}
-		for name, content := range logical {
-			if !strings.Contains(content, "logical-template") || !strings.Contains(content, "代表 schema") || !strings.Contains(content, "运行时分区") {
-				t.Errorf("%s lacks logical-template scope: %s", name, content)
-			}
-			if strings.Contains(plain[name], "logical-template") {
-				t.Errorf("nonpartitioned output changed: %s", name)
-			}
-		}
-		again, err := Render(s)
-		if err != nil || !reflect.DeepEqual(logical, again) {
-			t.Fatalf("logical rendering not deterministic: %v", err)
-		}
-	}
-}
-
-func TestIntrospectCapturedPartitionedTenantPostgres(t *testing.T) {
+func TestIntrospectCapturedTenantPostgres(t *testing.T) {
 	dsn := schemaTestDSN(t)
 	snapshot := fstest.MapFS{
-		"0001.sql": {Data: []byte(pgtx.TenantScopeSQLBare() + `
-CREATE TYPE state AS ENUM ('ready', 'done');
-CREATE TABLE probe (id bigint PRIMARY KEY, tenant_id text NOT NULL, state state NOT NULL DEFAULT 'ready');
-COMMENT ON TABLE probe IS 'logical fixture';
-` + pgtx.TenantPolicySQLBare("probe"))},
-		"0002.sql": {Data: []byte("ALTER TABLE probe ADD COLUMN note text;")},
+		"0001.sql": {Data: []byte(pgtx.TenantScopeSQL("sample") + `
+CREATE TYPE sample.state AS ENUM ('ready', 'done');
+CREATE TABLE sample.probe (id bigint PRIMARY KEY, tenant_id text NOT NULL, state sample.state NOT NULL DEFAULT 'ready');
+COMMENT ON TABLE sample.probe IS 'captured fixture';
+` + pgtx.TenantPolicySQL("sample", "probe"))},
+		"0002.sql": {Data: []byte("ALTER TABLE sample.probe ADD COLUMN note text;")},
 	}
 	// Dir is deliberately unusable. Supplied migrations must be the only source,
 	// and the caller's bytes must not be modified by rendering/introspection.
@@ -70,12 +39,12 @@ COMMENT ON TABLE probe IS 'logical fixture';
 		t.Fatal(err)
 	}
 	before = append([]byte(nil), before...)
-	s, err := Introspect(t.Context(), Options{Dir: dir, DSN: dsn, Schema: "logical_sample", Partitioned: true, Migrations: snapshot})
+	s, err := Introspect(t.Context(), Options{Dir: dir, DSN: dsn, Schema: "sample", Migrations: snapshot})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Name != "logical_sample" || !s.LogicalTemplate {
-		t.Fatalf("wrong representative model: %+v", s)
+	if s.Name != "sample" {
+		t.Fatalf("wrong schema model: %+v", s)
 	}
 	var probe Table
 	for _, table := range s.Tables {
@@ -84,7 +53,7 @@ COMMENT ON TABLE probe IS 'logical fixture';
 		}
 	}
 	if probe.Name == "" || probe.RLS == nil || !probe.RLS.Enabled || !probe.RLS.Force || len(probe.RLS.Policies) != 2 {
-		t.Fatalf("logical tenant policies not captured: %+v", probe)
+		t.Fatalf("tenant policies not captured: %+v", probe)
 	}
 	if colOf(t, probe, "note").Type != "text" || len(s.Enums) != 1 || len(s.Functions) < 2 {
 		t.Fatalf("snapshot migrations/catalog incomplete: %+v", s)
@@ -93,27 +62,19 @@ COMMENT ON TABLE probe IS 'logical fixture';
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"logical-template", "CREATE TABLE logical_sample.probe", "FORCE ROW LEVEL SECURITY", "tenant_isolation_read_all"} {
+	for _, want := range []string{"CREATE TABLE sample.probe", "FORCE ROW LEVEL SECURITY", "tenant_isolation_read_all"} {
 		if !strings.Contains(files["db/schema/probe.sql"], want) {
-			t.Errorf("logical SQL missing %q", want)
+			t.Errorf("SQL missing %q", want)
 		}
 	}
 	after, _ := fs.ReadFile(snapshot, "0001.sql")
 	if string(before) != string(after) {
 		t.Fatal("introspection mutated captured migrations")
 	}
-	plain, err := Introspect(t.Context(), Options{Dir: dir, DSN: dsn, Schema: s.Name, Migrations: snapshot})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.LogicalTemplate = false
-	if !reflect.DeepEqual(s, plain) {
-		t.Fatal("logical mode changed the migration/catalog model beyond labeling")
-	}
 }
 
 func TestIntrospectEmptyMigrationSnapshotPostgres(t *testing.T) {
-	s, err := Introspect(t.Context(), Options{DSN: schemaTestDSN(t), Schema: "empty_sample", Partitioned: true, Migrations: fstest.MapFS{}})
+	s, err := Introspect(t.Context(), Options{DSN: schemaTestDSN(t), Schema: "empty_sample", Migrations: fstest.MapFS{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +82,8 @@ func TestIntrospectEmptyMigrationSnapshotPostgres(t *testing.T) {
 		t.Fatalf("empty migrations should have only framework history: %+v", s)
 	}
 	files, err := Render(s)
-	if err != nil || !strings.Contains(files[docFile], "0 张业务表") || !strings.Contains(files[docFile], "logical-template") {
-		t.Fatalf("empty logical overview: %v %v", files, err)
+	if err != nil || !strings.Contains(files[docFile], "0 张业务表") {
+		t.Fatalf("empty overview: %v %v", files, err)
 	}
 }
 
@@ -231,7 +192,7 @@ func TestIntrospectCancellationCleansScratchDatabasePostgres(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := Introspect(ctx, Options{DSN: dsn, Schema: "cancel_sample", Partitioned: true, Migrations: snapshot})
+		_, err := Introspect(ctx, Options{DSN: dsn, Schema: "cancel_sample", Migrations: snapshot})
 		done <- err
 	}()
 	finished := false

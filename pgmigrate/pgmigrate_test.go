@@ -372,9 +372,9 @@ func TestRunnerConcurrentReplicas(t *testing.T) {
 	}
 }
 
-func storedChecksum(t *testing.T, pool *pgxpool.Pool, schema, version string) *string {
+func storedChecksum(t *testing.T, pool *pgxpool.Pool, schema, version string) string {
 	t.Helper()
-	var sum *string
+	var sum string
 	if err := pool.QueryRow(context.Background(),
 		"SELECT checksum FROM "+pgx.Identifier{schema, "schema_migrations"}.Sanitize()+
 			" WHERE version = $1", version).Scan(&sum); err != nil {
@@ -438,8 +438,8 @@ func TestRunnerRejectsModifiedMigration(t *testing.T) {
 	}
 }
 
-// 旧版本 appkit 写入的历史行没有 checksum：回填而非报错，升级不需人工干预。
-func TestRunnerBackfillsLegacyChecksum(t *testing.T) {
+// schema_migrations.checksum 必须直接声明为 NOT NULL，且应用迁移后立即写入 sha256 摘要。
+func TestRunnerSchemaMigrationsChecksumNotNull(t *testing.T) {
 	pool := testPool(t)
 	schema := testSchema(t, pool)
 	run := pgmigrate.Runner(pool)
@@ -451,15 +451,18 @@ func TestRunnerBackfillsLegacyChecksum(t *testing.T) {
 	if err := run(context.Background(), sets); err != nil {
 		t.Fatalf("首次应用: %v", err)
 	}
-	if _, err := pool.Exec(context.Background(),
-		"UPDATE "+pgx.Identifier{schema, "schema_migrations"}.Sanitize()+
-			" SET checksum = NULL"); err != nil {
-		t.Fatalf("模拟旧版本历史行: %v", err)
+
+	var isNullable string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT is_nullable FROM information_schema.columns
+		 WHERE table_schema = $1 AND table_name = 'schema_migrations' AND column_name = 'checksum'`,
+		schema).Scan(&isNullable); err != nil {
+		t.Fatalf("查询 checksum 列约束: %v", err)
 	}
-	if err := run(context.Background(), sets); err != nil {
-		t.Fatalf("老库应放行: %v", err)
+	if isNullable != "NO" {
+		t.Fatalf("checksum is_nullable = %q, want NO", isNullable)
 	}
-	if got := storedChecksum(t, pool, schema, "001_init.sql"); got == nil {
-		t.Fatal("checksum 应被回填")
+	if got := storedChecksum(t, pool, schema, "001_init.sql"); len(got) != 64 {
+		t.Fatalf("checksum = %q, want 64 位 sha256 hex", got)
 	}
 }

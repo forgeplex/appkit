@@ -41,13 +41,6 @@ func TenantScopeSQL(schema string) string {
 	return tenantScopeSQL(quoteIdent(schema) + ".")
 }
 
-// TenantScopeSQLBare 是 TenantScopeSQL 的无前缀形态，给「分区 + 行级」
-// 双层隔离的域用（NewRoutedTenant）：函数建在每个分区 schema 里，落位由
-// 迁移期的 search_path 决定，与分区域域的基础迁移同一纪律。
-func TenantScopeSQLBare() string {
-	return tenantScopeSQL("")
-}
-
 func tenantScopeSQL(prefix string) string {
 	var b strings.Builder
 	b.WriteString("-- 租户上下文函数：RLS 策略据此取当前租户与读全部模式（appkit pgtx.TenantScopeSQL 生成）。\n")
@@ -89,11 +82,37 @@ func TenantPolicySQL(schema, table string) string {
 	return tenantPolicySQL(quoteIdent(schema)+".", quoteIdent(table))
 }
 
-// TenantPolicySQLBare 是 TenantPolicySQL 的无前缀形态（配 TenantScopeSQLBare
-// 与 NewRoutedTenant）：表名与函数名都不带 schema，由迁移期的 search_path
-// 落位到当前分区。
-func TenantPolicySQLBare(table string) string {
-	return tenantPolicySQL("", quoteIdent(table))
+// EnsurePartitionRLSSQL 生成 `appkit_apply_tenant_rls(target_table regclass)` 函数，
+// 供动态建分区（如 PG 18 日分区子表）复用框架单一事实源策略名与上下文函数，
+// 不必在业务迁移里硬编码 `tenant_isolation` / `appkit_current_tenant()`。
+func EnsurePartitionRLSSQL(schema string) string {
+	return ensurePartitionRLSSQL(quoteIdent(schema) + ".")
+}
+
+func ensurePartitionRLSSQL(prefix string) string {
+	var b strings.Builder
+	b.WriteString("-- 动态分区表 RLS 同步函数（appkit pgtx.EnsurePartitionRLSSQL 生成）。\n")
+	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %sappkit_apply_tenant_rls(target_table regclass) RETURNS void\n", prefix)
+	b.WriteString("LANGUAGE plpgsql AS $$\n")
+	b.WriteString("DECLARE\n")
+	b.WriteString("    v_schema text;\n")
+	b.WriteString("    v_table  text;\n")
+	b.WriteString("BEGIN\n")
+	b.WriteString("    SELECT n.nspname, c.relname INTO v_schema, v_table\n")
+	b.WriteString("      FROM pg_class c\n")
+	b.WriteString("      JOIN pg_namespace n ON n.oid = c.relnamespace\n")
+	b.WriteString("     WHERE c.oid = target_table AND c.relkind IN ('r', 'p');\n")
+	b.WriteString("    IF NOT FOUND THEN\n")
+	b.WriteString("        RETURN;\n")
+	b.WriteString("    END IF;\n")
+	b.WriteString("    EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', v_schema, v_table);\n")
+	b.WriteString("    EXECUTE format('ALTER TABLE %I.%I FORCE ROW LEVEL SECURITY', v_schema, v_table);\n")
+	fmt.Fprintf(&b, "    EXECUTE format('DROP POLICY IF EXISTS %s ON %%I.%%I', v_schema, v_table);\n", policyIsolation)
+	fmt.Fprintf(&b, "    EXECUTE format('CREATE POLICY %s ON %%I.%%I USING (tenant_id = %sappkit_current_tenant()) WITH CHECK (tenant_id = %sappkit_current_tenant())', v_schema, v_table);\n", policyIsolation, prefix, prefix)
+	fmt.Fprintf(&b, "    EXECUTE format('DROP POLICY IF EXISTS %s ON %%I.%%I', v_schema, v_table);\n", policyReadAll)
+	fmt.Fprintf(&b, "    EXECUTE format('CREATE POLICY %s ON %%I.%%I FOR SELECT USING (%sappkit_read_all_tenants())', v_schema, v_table);\n", policyReadAll, prefix)
+	b.WriteString("END;\n$$;\n")
+	return b.String()
 }
 
 func tenantPolicySQL(prefix, table string) string {
@@ -134,7 +153,6 @@ func quoteIdent(name string) string {
 //
 // 基础设施表（outbox/idem/audit）没有 tenant_id 列，天然不在校验视野。
 // 一个租户表都没有时是 no-op——刚生成还没写业务表的域不受角色约束打搅。
-// 「分区 + 行级」的域对每个分区 schema 各调一次。
 func VerifyTenantRLS(ctx context.Context, db DB, schema string) error {
 	if !schemaRe.MatchString(schema) {
 		return fmt.Errorf("pgtx: VerifyTenantRLS 的 schema 名 %q 不合法", schema)
@@ -151,7 +169,7 @@ FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id'
                    AND a.attnum > 0 AND NOT a.attisdropped
-WHERE n.nspname = $1 AND c.relkind = 'r'
+WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
 ORDER BY c.relname`
 	rows, err := db.Query(ctx, q, schema, policyIsolation, policyReadAll)
 	if err != nil {

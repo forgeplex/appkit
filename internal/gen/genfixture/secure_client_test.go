@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func TestSecureGeneratedClientStrictAppAndLocalBoundary(t *testing.T) {
 	}
 	policy := func(_ context.Context, p appkit.ServicePrincipal, scope authn.ServiceDelegation) error {
 		if p.Subject != "caller-service" || len(p.Audience) != 1 || p.Audience[0] != "greet" ||
-			(scope != (authn.ServiceDelegation{}) && scope != (authn.ServiceDelegation{Partition: "partition-1", TenantID: "tenant-1"})) {
+			(scope != (authn.ServiceDelegation{}) && scope != (authn.ServiceDelegation{TenantID: "tenant-1"})) {
 			return errors.New("fixture delegation denied")
 		}
 		return nil
@@ -88,7 +89,7 @@ func TestSecureGeneratedClientStrictAppAndLocalBoundary(t *testing.T) {
 		if _, ok := appkit.ActorFrom(ctx); ok {
 			t.Error("credential provider received a user actor")
 		}
-		raw, exp, err := signer.SignWithExpiry(ctx, scope.Audience, authn.ServiceDelegation{Partition: scope.Partition, TenantID: scope.TenantID})
+		raw, exp, err := signer.SignWithExpiry(ctx, scope.Audience, authn.ServiceDelegation{TenantID: scope.TenantID})
 		return contract.ServiceCredential{Token: raw, ExpiresAt: exp}, err
 	})
 	remote, err := NewSecureClient(srv.URL, contract.SecureClientOptions{Audience: "greet", Credentials: provider, HTTPClient: srv.Client()})
@@ -96,7 +97,7 @@ func TestSecureGeneratedClientStrictAppAndLocalBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(remote.hc.CloseIdleConnections)
-	meta := callctx.Meta{RequestID: "request-1", Partition: "partition-1", TenantID: "tenant-1", Caller: "caller-service"}
+	meta := callctx.Meta{RequestID: "request-1", TenantID: "tenant-1", Caller: "caller-service"}
 	ctx := callctx.With(context.WithValue(context.Background(), secureSecretKey{}, "user credential must not survive"), meta)
 	ctx = appkit.WithActor(ctx, appkit.Actor{UserID: "user-1", TenantID: "tenant-1"})
 	for _, binding := range []struct {
@@ -175,14 +176,24 @@ func TestSecureGeneratedClientStrictAppAndLocalBoundary(t *testing.T) {
 			}
 		})
 	}
-	// A compatibility client has no service credential and must not gain access
-	// merely by carrying unsigned tenant/partition/caller headers.
-	legacy := NewClient(srv.URL, "caller-service", srv.Client())
-	if _, err := legacy.Greet(ctx, GreetRequest{Name: "Ada"}); !apperr.Is(err, apperr.CodeUnauthenticated) {
-		t.Fatalf("legacy unsigned client entered an internal route: %v", err)
+	// A raw HTTP request without a service credential must not gain access
+	// merely by carrying unsigned tenant/caller headers.
+	unsignedReq, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/greet", strings.NewReader(`{"name":"Ada"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsignedReq.Header.Set("Content-Type", "application/json")
+	callctx.Inject(callctx.Meta{RequestID: "req-1", TenantID: "tenant-1", Caller: "caller-service"}, unsignedReq.Header.Set)
+	unsignedResp, err := srv.Client().Do(unsignedReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsignedResp.Body.Close()
+	if unsignedResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unsigned HTTP request entered an internal route: status=%d", unsignedResp.StatusCode)
 	}
 	before := providerCalls.Load()
-	denied := callctx.With(ctx, callctx.Meta{Partition: "other-partition", TenantID: "tenant-1"})
+	denied := callctx.With(ctx, callctx.Meta{TenantID: "other-tenant"})
 	if _, err := remote.Greet(denied, GreetRequest{Name: "Ada"}); !apperr.Is(err, apperr.CodeUnauthenticated) {
 		t.Fatalf("provider delegation denial not fail-closed: %v", err)
 	}
@@ -212,7 +223,7 @@ func startSecureGeneratedApp(t *testing.T, svc Service, verifier *authn.ServiceV
 		appkit.HTTPServer(func(server *http.Server) {
 			server.BaseContext = func(listener net.Listener) context.Context {
 				listening <- "http://" + listener.Addr().String()
-				ctx := callctx.With(context.Background(), callctx.Meta{TenantID: "forged", Partition: "forged", Caller: "forged"})
+				ctx := callctx.With(context.Background(), callctx.Meta{TenantID: "forged", Caller: "forged"})
 				ctx = appkit.WithActor(ctx, appkit.Actor{UserID: "forged", TenantID: "forged"})
 				return appkit.WithServicePrincipal(ctx, appkit.ServicePrincipal{Subject: "forged"})
 			}

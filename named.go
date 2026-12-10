@@ -10,6 +10,7 @@ import "fmt"
 // 名字用于组合根的实例选择，不是租户、商户或请求的身份，也不提供按消费方路由。
 // 契约实现应使用 ProvideContractNamed，以确保生成的边界 wrapper 被应用。
 func ProvideNamed[T any](reg *Registry, name string, ctor func(*Registry) (T, error)) {
+	reg.guardWritable(fmt.Sprintf("ProvideNamed[%s, %q]", typeOf[T](), name))
 	if err := validateBindingName(name); err != nil {
 		panic(err)
 	}
@@ -66,6 +67,23 @@ func ResolveNamed[T any](reg *Registry, name string) (T, error) {
 		return zero, nil
 	}
 	return v.(T), nil
+}
+
+// ResolveOptionalNamed 尝试解析具名可选依赖 (T, name)：若 name 非法返回错误；
+// 若未注册返回 (zero, false, nil)；若已注册则构造并返回或透传构造错误。
+func ResolveOptionalNamed[T any](reg *Registry, name string) (T, bool, error) {
+	var zero T
+	if err := validateBindingName(name); err != nil {
+		return zero, false, err
+	}
+	v, ok, err := reg.resolveOptional(bindingKey{typ: typeOf[T](), name: name})
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	if v == nil {
+		return zero, true, nil
+	}
+	return v.(T), true, nil
 }
 
 // MustResolveNamed 是 ResolveNamed 的 panic 版本，供 Setup 回调内使用。

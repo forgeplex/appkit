@@ -13,10 +13,9 @@ import (
 )
 
 const (
-	PlanAPIVersion        = "appkit.dev/workspace-plan/v1alpha1"
-	GuardedPlanAPIVersion = "appkit.dev/workspace-plan/v1alpha2"
-	PlanKind              = "WorkspacePlan"
-	MaxPlanDocumentBytes  = 16 << 20
+	PlanAPIVersion       = "appkit.dev/workspace-plan/v1alpha2"
+	PlanKind             = "WorkspacePlan"
+	MaxPlanDocumentBytes = 16 << 20
 )
 
 var (
@@ -70,7 +69,6 @@ func MarshalPlan(plan Plan) ([]byte, error) {
 		Changes: make([]planChangeDocument, len(plan.changes)),
 	}
 	if len(plan.guards) > 0 {
-		document.APIVersion = GuardedPlanAPIVersion
 		document.DirectoryGuards = plan.DirectoryGuards()
 	}
 	for index, change := range plan.changes {
@@ -114,9 +112,8 @@ func ParsePlan(data []byte) (Plan, error) {
 		}
 		return Plan{}, fmt.Errorf("%w: trailing input: %w", ErrInvalidPlanDocument, err)
 	}
-	legacy := document.APIVersion == PlanAPIVersion && len(document.DirectoryGuards) == 0
-	guarded := document.APIVersion == GuardedPlanAPIVersion && len(document.DirectoryGuards) > 0 && len(document.DirectoryGuards) <= MaxDirectoryGuards
-	if (!legacy && !guarded) || document.Kind != PlanKind ||
+	if document.APIVersion != PlanAPIVersion || document.Kind != PlanKind ||
+		len(document.DirectoryGuards) > MaxDirectoryGuards ||
 		len(document.Changes) == 0 || len(document.Changes) > MaxPlanChanges {
 		return Plan{}, fmt.Errorf("%w: unsupported header or change count", ErrInvalidPlanDocument)
 	}

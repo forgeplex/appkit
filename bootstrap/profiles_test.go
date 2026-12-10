@@ -284,7 +284,7 @@ func TestProbeRejectsBusinessRoutesAndPprof(t *testing.T) {
 	options.Probe = &ProbeOptions{Addr: "127.0.0.1:0"}
 	options.Modules = func(ProfileDeps) ([]appkit.Module, error) {
 		return []appkit.Module{profileTestModule{name: "business", register: func(reg *appkit.Registry) error {
-			reg.Mount("/private", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			reg.MountPublic("/private", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 			return nil
 		}}}, nil
 	}
@@ -472,4 +472,38 @@ func TestCoreCleanupStackRunsReverseAndContinuesAfterErrors(t *testing.T) {
 
 func osWriteFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0600)
+}
+
+func TestOneShotExecuteShutdownBudgetStartsAfterFn(t *testing.T) {
+	stopped := false
+	options := profileTestOptions(t)
+	options.Modules = func(ProfileDeps) ([]appkit.Module, error) {
+		return []appkit.Module{profileTestModule{name: "one-shot-shutdown", register: func(reg *appkit.Registry) error {
+			reg.OnStart(appkit.StageInfra, func(context.Context) error { return nil })
+			reg.OnStop(func(stopCtx context.Context) error {
+				select {
+				case <-time.After(10 * time.Millisecond):
+					stopped = true
+					return nil
+				case <-stopCtx.Done():
+					return stopCtx.Err()
+				}
+			})
+			return nil
+		}}}, nil
+	}
+	core, err := NewCore(t.Context(), options)
+	if err != nil {
+		t.Fatalf("NewCore: %v", err)
+	}
+	err = core.executeWithShutdownTimeout(t.Context(), func(context.Context, ProfileDeps) error {
+		time.Sleep(120 * time.Millisecond)
+		return nil
+	}, 60*time.Millisecond)
+	if err != nil {
+		t.Fatalf("executeWithShutdownTimeout = %v, want nil", err)
+	}
+	if !stopped {
+		t.Fatalf("expected OnStop hook to complete cleanly (stopped=true)")
+	}
 }

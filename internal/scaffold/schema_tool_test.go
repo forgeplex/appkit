@@ -48,15 +48,12 @@ func TestSchemaToolRefusesDirectoryLink(t *testing.T) {
 }
 
 func TestSchemaToolScaffoldModes(t *testing.T) {
-	for _, mode := range []struct{ partitioned, tenant bool }{{}, {tenant: true}, {partitioned: true}, {partitioned: true, tenant: true}} {
-		files, err := RenderDomain(Options{Name: "probe", AppkitVersion: "(devel)", Partitioned: mode.partitioned, Tenant: mode.tenant, WorkflowRef: "0123456789abcdef0123456789abcdef01234567"})
+	for _, mode := range []struct{ tenant bool }{{}, {tenant: true}} {
+		files, err := RenderDomain(Options{Name: "probe", AppkitVersion: "(devel)", Tenant: mode.tenant, WorkflowRef: "0123456789abcdef0123456789abcdef01234567"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := "./internal/postgres/schematool -domain probe"
-		if mode.partitioned {
-			want += " -partitioned"
-		}
 		if !bytes.Contains(files["Makefile"], []byte(want+" -check")) {
 			t.Fatalf("mode=%+v: wrong tool invocation", mode)
 		}

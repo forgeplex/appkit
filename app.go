@@ -13,10 +13,11 @@ import (
 // 其余契约落到 Remote 绑定。同一镜像以不同 -target 部署即得
 // modular monolith ↔ 微服务切换（Loki 模式）。
 type App struct {
-	cfg     appConfig
-	reg     *Registry
-	modules []Module
-	runtime *appRuntime
+	cfg          appConfig
+	reg          *Registry
+	modules      []Module
+	runtime      *appRuntime
+	surfaceState *surfaceRuntime
 }
 
 type appConfig struct {
@@ -35,6 +36,7 @@ type appConfig struct {
 	bus               Subscriber
 	httpServerOpts    []func(*http.Server)
 	pprof             bool
+	surfaces          []surfaceConfig
 }
 
 // Option 配置 App。
@@ -113,8 +115,8 @@ func Bus(s Subscriber) Option {
 
 // HTTPServer 在框架默认值（ReadTimeout 60s、WriteTimeout 60s、IdleTimeout 120s、
 // ReadHeaderTimeout 10s）之上调整 http.Server。可多次注册，按序应用。
-// 严格安全模式下 Handler 由框架固定为已分类路由与身份边界，回调对它的
-// 修改不会生效；SecurityDisabled 保留历史行为。
+// 所有安全模式下 Handler 都由框架固定为已分类路由与身份边界，回调对它的
+// 修改不会生效。
 func HTTPServer(fn func(*http.Server)) Option {
 	return func(c *appConfig) { c.httpServerOpts = append(c.httpServerOpts, fn) }
 }
@@ -157,7 +159,8 @@ func New(modules []Module, opts ...Option) *App {
 	}
 	return &App{
 		cfg: cfg, reg: newRegistry(), modules: modules,
-		runtime: &appRuntime{serverErr: make(chan error, 1)},
+		runtime:      &appRuntime{serverErr: make(chan error, 1)},
+		surfaceState: newSurfaceRuntime(),
 	}
 }
 

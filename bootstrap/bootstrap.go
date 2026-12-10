@@ -12,7 +12,6 @@ package bootstrap
 import (
 	"cmp"
 	"context"
-	"crypto/ed25519"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -49,6 +48,14 @@ type Database struct {
 	// 留空时默认拒绝启动；本地零依赖试跑必须显式传 -minimal。
 	// 生产部署必须配置。
 	URL string `koanf:"url"`
+	// DirectURL 可选：直连 PostgreSQL 的 DSN（绕过 PgBouncer transaction pooling）。
+	// 配置后用于需要 session 级状态的迁移与 job.Every advisory lock（Deps.LockPool），
+	// 留空时 Deps.LockPool 复用 Pool。
+	DirectURL string `koanf:"direct_url"`
+	// MaxConns 可选：覆盖主连接池的最大连接数（>0 时生效；可被 Options.PoolOptions 覆盖）。
+	MaxConns int32 `koanf:"max_conns"`
+	// QueryExecMode 可选：覆盖 pgx DefaultQueryExecMode（如 PgBouncer 下的 simple_protocol）。
+	QueryExecMode string `koanf:"query_exec_mode"`
 }
 
 // Log 是日志配置。
@@ -71,6 +78,7 @@ type Debug struct {
 // 镜像以不同 target 部署时必须由运行环境显式选择。
 type httpSecurityConfig struct {
 	Mode    appkit.SecurityMode    `koanf:"mode"`
+	OIDC    *oidcVerifierConfig    `koanf:"oidc"`
 	Service *serviceVerifierConfig `koanf:"service"`
 }
 
@@ -96,6 +104,9 @@ type Deps struct {
 	Base Base
 	// Pool 是数据库连接池；最小模式下为 nil。
 	Pool *pgxpool.Pool
+	// LockPool 是用于 session 级 advisory lock（如 job.Every）的直连连接池；
+	// 配置了 database.direct_url 时指向独立直连池，否则等于 Pool；最小模式下为 nil。
+	LockPool *pgxpool.Pool
 	// Bus 是事件总线；最小模式下为 nil。
 	Bus EventBus
 	// Config 复现框架加载配置时的入参。需要额外配置项时：
@@ -112,6 +123,9 @@ type Options struct {
 	Service string
 	// EnvPrefix 覆盖环境变量前缀，默认 strings.ToUpper(Service)。
 	EnvPrefix string
+	// DisableEnvOverride 为 true 时关闭隐式 <EnvPrefix>_* 环境变量覆盖，
+	// 仅通过 YAML 配置文件（及其内部显式 ${VAR} 占位符）加载配置。
+	DisableEnvOverride bool
 	// DefaultAddr 覆盖默认监听地址，默认 ":8080"。
 	DefaultAddr string
 	// Modules 声明本进程可装配的模块全集（实际启用集由 -target 决定）。
@@ -135,16 +149,6 @@ type Options struct {
 	// 此前域要给池加钩子只能整个自建池绕开 bootstrap——迁移/outbox/
 	// 幂等装配全部重写一遍，正是这条例外最不该存在的地方。
 	PoolOptions []pgtx.PoolOption
-	// AuthnPublicKey 是访问令牌的 Ed25519 验签公钥（组合根只持公钥，
-	// 私钥在鉴权提供方）。security.mode=user_facing 时必填，并在根链
-	// Base 之后挂 authn.Middleware：
-	// 验签结果（appkit.Actor）注入 ctx，reg.Require / appkit.Check 据此
-	// 判定。disabled 模式不得同时提供；内部服务身份由独立配置负责。
-	AuthnPublicKey ed25519.PublicKey
-	// AuthnIssuer 是期望的令牌 iss（提供方按分区签发，如 "rbac-demo"）。
-	// user_facing 模式必填，缺了启动报错——没有 iss 约束的验签
-	// 会接受任何持私钥者签的令牌。
-	AuthnIssuer string
 }
 
 // RunOptions 是运行期参数，对应 Main 解析出的命令行 flag。
@@ -192,18 +196,22 @@ func Run(ctx context.Context, o Options, r RunOptions) error {
 	return RunWithSecurity(ctx, o, r, SecurityOptions{})
 }
 
-// SecurityOptions 是可选的服务身份及多用户签发方装配。独立于既有 Options/Base，避免给
+// SecurityOptions 是可选的服务身份与用户验签器装配。独立于既有 Options/Base，避免给
 // 已导出的结构体增加字段而破坏无键字面量调用方。
 type SecurityOptions struct {
 	ServiceVerifier *authn.ServiceVerifier
-	// UserIssuers 用于单进程多用户签发方/分区，与 Options.AuthnPublicKey /
-	// AuthnIssuer 互斥。密钥与 Partition 均来自可信组合根，不从请求选配置。
-	UserIssuers map[string]authn.Issuer
+	// ServiceDelegationAuthorizer 可选：为声明式 security.service 注入动态委托授权回调
+	// （如按运行期租户目录授权），与静态 delegations 互斥。
+	ServiceDelegationAuthorizer authn.ServiceDelegationAuthorizer
+	// UserVerifier 用于校验来自 forgeplex/sso 等多 Realm OIDC 提供方的用户访问令牌，
+	// 与声明式 security.oidc 互斥。
+	UserVerifier *authn.OIDCVerifier
 }
 
 // RunWithSecurity 在连接数据库、模块装配或监听端口前验证安全配置。
-// internal_service 要求有效 ServiceVerifier；mixed 还要求 Options 的单用户
-// 签发方或 SecurityOptions.UserIssuers。没有凭证的请求只可访问显式公开路由及探针。
+// internal_service 要求有效 ServiceVerifier；user_facing 要求有效用户验签配置
+// （UserVerifier / security.oidc）；mixed 同时要求两者。
+// 没有凭证的请求只可访问显式公开路由及探针。
 func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security SecurityOptions) error {
 	if o.Service == "" {
 		return fmt.Errorf("bootstrap: Options.Service 不能为空")
@@ -215,9 +223,13 @@ func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security Secu
 		return fmt.Errorf("%s: -target=%q 是拆分部署，禁止隐式使用进程内 DirectBus；请通过 Options.NewBus 配置外部 Broker，或明确设置 AllowDirectBusForSplit", o.Service, r.Target)
 	}
 
+	envPrefix := cmp.Or(o.EnvPrefix, strings.ToUpper(o.Service))
+	if o.DisableEnvOverride {
+		envPrefix = ""
+	}
 	copts := config.Options{
 		Files:     []string{r.ConfigFile},
-		EnvPrefix: cmp.Or(o.EnvPrefix, strings.ToUpper(o.Service)),
+		EnvPrefix: envPrefix,
 		Optional:  true,
 	}
 	base, err := config.Load[Base](copts)
@@ -240,13 +252,18 @@ func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security Secu
 	if r.Minimal && base.Env != "dev" {
 		return fmt.Errorf("%s: -minimal 仅允许 env=dev，当前 env=%s", o.Service, base.Env)
 	}
-	if !r.MigrateOnly && securityConfig.Security.Service != nil {
-		if security.ServiceVerifier != nil {
-			return fmt.Errorf("%s: security.service 与 SecurityOptions.ServiceVerifier 不能同时配置", o.Service)
+	if !r.MigrateOnly && securityConfig.Security.OIDC != nil {
+		if security.UserVerifier != nil {
+			return fmt.Errorf("%s: security.oidc 与 SecurityOptions.UserVerifier 不能同时配置", o.Service)
 		}
-		security.ServiceVerifier, err = securityConfig.Security.Service.verifier()
+		security.UserVerifier, err = securityConfig.Security.OIDC.verifier(base.Env)
 		if err != nil {
-			return fmt.Errorf("%s: security.service 配置无效: %w", o.Service, err)
+			return fmt.Errorf("%s: security.oidc 配置无效: %w", o.Service, err)
+		}
+	}
+	if !r.MigrateOnly {
+		if err := applyDeclarativeServiceSecurity(o.Service, securityConfig.Security.Service, &security); err != nil {
+			return err
 		}
 	}
 	if err := validateHTTPSecurityWithOptions(o, base.Env, securityMode, copts.EnvPrefix, r.MigrateOnly, security); err != nil {
@@ -277,11 +294,7 @@ func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security Secu
 	if !r.MigrateOnly && (securityMode == appkit.SecurityUserFacing || securityMode == appkit.SecurityMixed) {
 		// 验签挂在 Base 之后（内一层）：RequestID/AccessLog 在外层，
 		// 401 响应也进访问日志。
-		if len(security.UserIssuers) != 0 {
-			opts = append(opts, appkit.Middleware(authn.MultiIssuer(security.UserIssuers)))
-		} else {
-			opts = append(opts, appkit.Middleware(authn.Middleware(o.AuthnPublicKey, o.AuthnIssuer)))
-		}
+		opts = append(opts, appkit.Middleware(security.UserVerifier.Middleware))
 	}
 	if securityMode == appkit.SecurityInternalService || securityMode == appkit.SecurityMixed {
 		// 用户验签先执行，服务验签器可检查 mixed 模式下两份已验证委托范围。
@@ -307,27 +320,44 @@ func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security Secu
 	} else if base.Database.URL == "" {
 		// 迁移模式没有数据库可迁，明确报错而不是"最小模式跑完什么也没做"地成功退出——
 		// 那会让 initContainer 绿着、服务对着空库起来。
-		if r.MigrateOnly {
-			return fmt.Errorf("%s: -migrate 需要 database.url（配置文件的 database.url 或环境变量 %s_DATABASE__URL）",
-				o.Service, copts.EnvPrefix)
+		hint := "（请在配置文件的 database.url 配置）"
+		if copts.EnvPrefix != "" {
+			hint = fmt.Sprintf("（配置文件的 database.url 或环境变量 %s_DATABASE__URL）", copts.EnvPrefix)
 		}
-		return fmt.Errorf("%s: 未配置 database.url（配置文件的 database.url 或环境变量 %s_DATABASE__URL）；"+
+		if r.MigrateOnly {
+			return fmt.Errorf("%s: -migrate 需要 database.url%s", o.Service, hint)
+		}
+		return fmt.Errorf("%s: 未配置 database.url%s；"+
 			"本地零依赖试跑请显式传 -minimal",
-			o.Service, copts.EnvPrefix)
+			o.Service, hint)
 	} else {
-		pool, perr := pgtx.NewPool(ctx, base.Database.URL, o.PoolOptions...)
+		poolOpts, optErr := poolOptionsFromDatabase(base.Database, o.PoolOptions)
+		if optErr != nil {
+			return fmt.Errorf("%s: database 配置无效: %w", o.Service, optErr)
+		}
+		pool, perr := pgtx.NewPool(ctx, base.Database.URL, poolOpts...)
 		if perr != nil {
 			return fmt.Errorf("%s: 连接数据库（本地开发可先 make dev-db）: %w", o.Service, perr)
 		}
 		defer pool.Close()
+		lockPool := pool
+		if directDSN := strings.TrimSpace(base.Database.DirectURL); directDSN != "" {
+			dp, derr := pgtx.NewPool(ctx, directDSN, pgtx.WithMaxConns(4))
+			if derr != nil {
+				return fmt.Errorf("%s: 连接直连数据库（database.direct_url）: %w", o.Service, derr)
+			}
+			defer dp.Close()
+			lockPool = dp
+		}
 		d.Pool = pool
+		d.LockPool = lockPool
 		d.Bus = newBus(o)
 
 		if modules, err = o.Modules(d); err != nil {
 			return fmt.Errorf("%s: 装配模块: %w", o.Service, err)
 		}
 		opts = append(opts,
-			appkit.Migrator(pgmigrate.Runner(pool)),
+			appkit.Migrator(pgmigrate.Runner(lockPool)),
 			appkit.Bus(d.Bus))
 	}
 	if o.AppOptions != nil {
@@ -354,32 +384,33 @@ func validateHTTPSecurityWithOptions(o Options, env string, mode appkit.Security
 	}
 	switch mode {
 	case appkit.SecurityUnspecified:
+		if envPrefix == "" {
+			return fmt.Errorf("%s: 未配置 security.mode（请在配置文件的 security.mode 配置）；"+
+				"必须显式选择 user_facing/internal_service/mixed，只有 env=dev 可选 disabled", o.Service)
+		}
 		return fmt.Errorf("%s: 未配置 security.mode（配置文件的 security.mode 或环境变量 %s_SECURITY__MODE）；"+
 			"必须显式选择 user_facing/internal_service/mixed，只有 env=dev 可选 disabled", o.Service, envPrefix)
 	case appkit.SecurityDisabled:
 		if env != "dev" {
 			return fmt.Errorf("%s: security.mode=disabled 仅允许 env=dev，当前 env=%s", o.Service, env)
 		}
-		if len(o.AuthnPublicKey) > 0 || o.AuthnIssuer != "" {
-			return fmt.Errorf("%s: security.mode=disabled 与 AuthnPublicKey/AuthnIssuer 冲突；要验证用户令牌请使用 user_facing", o.Service)
-		}
-		if security.ServiceVerifier != nil || len(security.UserIssuers) != 0 {
-			return fmt.Errorf("%s: security.mode=disabled 与 ServiceVerifier/UserIssuers 冲突", o.Service)
+		if security.ServiceVerifier != nil || security.UserVerifier != nil {
+			return fmt.Errorf("%s: security.mode=disabled 与 ServiceVerifier/UserVerifier 冲突", o.Service)
 		}
 		return nil
 	case appkit.SecurityUserFacing:
 		if security.ServiceVerifier != nil {
 			return fmt.Errorf("%s: security.mode=user_facing 与 ServiceVerifier 冲突；双身份入口须选择 mixed", o.Service)
 		}
-		return validateUserSecurity(o, mode, security.UserIssuers)
+		return validateUserSecurity(o, mode, security)
 	case appkit.SecurityInternalService, appkit.SecurityMixed:
 		if err := security.ServiceVerifier.Validate(); err != nil {
 			return fmt.Errorf("%s: security.mode=%s 需要有效的服务身份配置（ServiceVerifier）: %w", o.Service, mode, err)
 		}
 		if mode == appkit.SecurityMixed {
-			return validateUserSecurity(o, mode, security.UserIssuers)
+			return validateUserSecurity(o, mode, security)
 		}
-		if len(o.AuthnPublicKey) > 0 || o.AuthnIssuer != "" || len(security.UserIssuers) != 0 {
+		if security.UserVerifier != nil {
 			return fmt.Errorf("%s: security.mode=internal_service 与用户验签配置冲突；双身份入口须选择 mixed", o.Service)
 		}
 		return nil
@@ -388,23 +419,9 @@ func validateHTTPSecurityWithOptions(o Options, env string, mode appkit.Security
 	}
 }
 
-func validateUserSecurity(o Options, mode appkit.SecurityMode, issuers map[string]authn.Issuer) error {
-	if len(issuers) != 0 {
-		if len(o.AuthnPublicKey) != 0 || o.AuthnIssuer != "" {
-			return fmt.Errorf("%s: UserIssuers 与 AuthnPublicKey/AuthnIssuer 不能同时配置", o.Service)
-		}
-		for issuer, spec := range issuers {
-			if strings.TrimSpace(issuer) == "" || len(spec.Key) != ed25519.PublicKeySize {
-				return fmt.Errorf("%s: UserIssuers 需要非空 issuer 与有效 Ed25519 公钥", o.Service)
-			}
-		}
-		return nil
-	}
-	if len(o.AuthnPublicKey) != ed25519.PublicKeySize {
-		return fmt.Errorf("%s: security.mode=%s 需要 %d 字节 Ed25519 AuthnPublicKey", o.Service, mode, ed25519.PublicKeySize)
-	}
-	if strings.TrimSpace(o.AuthnIssuer) == "" {
-		return fmt.Errorf("%s: security.mode=%s 需要 AuthnIssuer——没有 iss 约束的验签会接受其他系统令牌", o.Service, mode)
+func validateUserSecurity(o Options, mode appkit.SecurityMode, security SecurityOptions) error {
+	if err := security.UserVerifier.Validate(); err != nil {
+		return fmt.Errorf("%s: security.mode=%s 需要有效的 OIDC 用户验签配置（UserVerifier / security.oidc）: %w", o.Service, mode, err)
 	}
 	return nil
 }
@@ -419,4 +436,50 @@ func newBus(o Options) EventBus {
 		return o.NewBus()
 	}
 	return outbox.NewDirectBus()
+}
+
+func poolOptionsFromDatabase(db Database, extra []pgtx.PoolOption) ([]pgtx.PoolOption, error) {
+	var opts []pgtx.PoolOption
+	if db.MaxConns > 0 {
+		opts = append(opts, pgtx.WithMaxConns(db.MaxConns))
+	}
+	if strings.TrimSpace(db.QueryExecMode) != "" {
+		mode, err := pgtx.ParseQueryExecMode(db.QueryExecMode)
+		if err != nil {
+			return nil, err
+		}
+		if mode != 0 {
+			opts = append(opts, pgtx.WithQueryExecMode(mode))
+		}
+	}
+	opts = append(opts, extra...)
+	return opts, nil
+}
+
+func applyDeclarativeServiceSecurity(serviceName string, cfg *serviceVerifierConfig, security *SecurityOptions) error {
+	if security.ServiceDelegationAuthorizer != nil {
+		if security.ServiceVerifier != nil {
+			return fmt.Errorf("%s: SecurityOptions.ServiceDelegationAuthorizer 与 SecurityOptions.ServiceVerifier 不能同时配置", serviceName)
+		}
+		if cfg == nil {
+			return fmt.Errorf("%s: SecurityOptions.ServiceDelegationAuthorizer 需要配合 security.service 配置使用", serviceName)
+		}
+		sv, err := cfg.verifierWithPolicy(security.ServiceDelegationAuthorizer.AuthorizeDelegation)
+		if err != nil {
+			return fmt.Errorf("%s: security.service 配置无效: %w", serviceName, err)
+		}
+		security.ServiceVerifier = sv
+		return nil
+	}
+	if cfg != nil {
+		if security.ServiceVerifier != nil {
+			return fmt.Errorf("%s: security.service 与 SecurityOptions.ServiceVerifier 不能同时配置", serviceName)
+		}
+		sv, err := cfg.verifier()
+		if err != nil {
+			return fmt.Errorf("%s: security.service 配置无效: %w", serviceName, err)
+		}
+		security.ServiceVerifier = sv
+	}
+	return nil
 }

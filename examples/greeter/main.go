@@ -58,12 +58,12 @@ func run(target string) error {
 		cfg.Addr = ":8080"
 	}
 
-	tel, err := telemetry.Init(ctx, telemetry.Config{
+	tel, err := telemetry.InitWithExportConfig(ctx, telemetry.Config{
 		ServiceName: "greeter",
 		Env:         "dev",
 		LogLevel:    cfg.Log.Level,
 		LogFormat:   cfg.Log.Format,
-	})
+	}, telemetry.ExportConfig{})
 	if err != nil {
 		return fmt.Errorf("greeter: 初始化遥测: %w", err)
 	}

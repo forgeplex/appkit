@@ -2,6 +2,332 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.18.1（2026-12-09）
+
+v0.18.1: 新增具名多 HTTP Surface、出站 SSRF 防护、httpserver 安全中间件与零依赖令牌桶限流
+
+本版本为严格向后兼容的增量补丁发版（零破坏性变更、零新增第三方依赖），提供 4 组通用原语以支撑单进程多监听面（如公网 / 管理面 / OIDC）、安全出站请求与 HTTP 接入治理：
+
+1. **具名 HTTP Surfaces 与 `appkit viz` 多监听面支持**：
+   - 根包新增 `Surface(name, addr, opts...)`、`SurfaceRegistry`（`reg.Surface(name)`）及全套按面隔离选项（`SurfaceMiddleware` / `SurfaceSecurityMode` / 超时 / `SurfaceProbes` / `SurfacePprof` / `SurfaceHealth` / `SurfaceAlwaysServe` / `SurfaceFallback` / `SurfaceHTTPServer`），与 `identityBoundary`、路由安全校验和 `Headless()` 语义一致，并具备多监听启动失败原子回滚与 `Routes()` / `SurfaceRoutes()` 路由内省；
+   - `internal/viz` 扫描器、统一治理 Lint 与 Studio Web UI 同步支持多 Surface 路由识别、展示与按面校验。
+
+2. **出站 SSRF 防护（`outbound`）**：
+   - 新增 `IsPublicAddr`（涵盖 IPv4-mapped 解包、scoped IPv6 拒绝及回环/私网/链路本地/CGNAT/保留与过渡段）、`NewSafeDialer`（连接期 `net.Dialer.Control` 校验 TCP/端口白名单/公网 IP）、`NewSafeClient` / `SafeOptions` / `HostFilter` / `DoWithHostFilter`，并在 `Options` 增量支持 `BlockPrivateNetworks` / `AllowHTTP` / `AllowedPorts` / `MaxRedirects` / `MaxBodyBytes` / `UserAgent`；
+   - 强制禁用代理（`Proxy: nil`）、逐跳重定向复检 URL/协议/端口/`HostFilter`、限制响应体大小，并对拦截错误脱敏（不泄露目标 IP 或查询串）。
+
+3. **`httpserver` 安全与接入中间件扩展**：
+   - 新增 `SecurityHeaders`、`CORS`（含无条件去重 `Vary: Origin`）、`MaxBodyBytes`、`RedactQuery` / `DefaultSensitiveQueryKeys`、`AccessLogWithOptions`、`ResolveHostTenant`（含 `HostTenantOrigin` 与自定义域名端口规范化）以及 `ClientIPWithOptions`。
+
+4. **零第三方依赖令牌桶限流（`ratelimit`）**：
+   - 新增纯标准库 `ratelimit` 包，提供 `Limiter` / `Rule` / `Result` / `Dimension` / `ScriptRunner`、基于 Redis `TIME` 的 `TokenBucketScript`、后端异常 fail-open 策略以及并发安全的内存实现 `MemoryRunner`（`NewMemoryLimiter` / `NewMemoryRunnerWithClock`）。
+
+## v0.18.0（2026-12-09）
+
+v0.18.0: 一等公民外部/API 认证路由安全模型（AuthScheme / MountAuthScheme）与 AppKit Studio 可视化审计
+
+实质变更：
+- 根包新增第 5 类 HTTP 路由安全边界 `MountAuthScheme`（`routeAuthScheme`）以及声明式 `AuthScheme` / `AuthPolicies` / `RouteAuthWrapper` / `AuthPrincipal`：
+  - 面向商户开放 API（如 HMAC-SHA256 / Ed25519 签名 + 防重放 + IP 白名单）或入站 Webhook 验签等非 SSO 外部路由不再被迫挂载为 `MountPublic`；
+  - 启动期强校验：每条 `MountAuthScheme` 路由必须绑定已声明的 `(scheme, policy)` 且能解析唯一明确的 `RouteAuthWrapper`，`buildMux` 自动套用运行时鉴权包装器，杜绝“声明了策略却忘了挂中间件”；
+  - `SecurityInternalService` 模式显式拒绝 `MountAuthScheme` 路由；`identityBoundary` 入口强制清空外部伪造的 `AuthPrincipal`；
+  - 支持多模块以一致的 `AuthSchemeDecl` 同进程共存并各自绑定独立 `RouteAuthWrapper`（如 `collectiongw` + `payoutgw` 合并网关进程）。
+- `appkit check`（`archcheck/routedoc`）与 `appkit viz`（扫描器、统一治理 Lint 与 Studio Web UI）全面支持 `MountAuthScheme`：
+  - 新增 `auth-undeclared-scheme`（ERROR）、`auth-undeclared-policy`（ERROR）与 `route-public-api-path`（WARNING，提示外网 `/v1/*` 勿误用 `MountPublic`）；
+  - AppKit Studio 路由面板新增独立的青色 `API 鉴权`（`api-auth`）徽章、筛选器、策略列展示与展开后的方案/机制/Scope/安全约束详情卡片。
+
+## v0.17.12（2026-12-09）
+
+v0.17.12: 新增 appkit viz 可视化工作台与统一治理 Lint，archcheck 补齐单仓 @route 注释校验
+
+多仓 AppKit 工作区（组合根 + 数十个业务域与共享域）此前缺少统一的静态架构视角
+与跨仓治理入口：排查路由归属与入出参、核对跨仓权限绑定与目录声明一致性、审计
+租户表 ENABLE/FORCE RLS 缺口，都需要跨仓库人工翻代码或等服务启动期暴露。
+
+本版本新增零第三方依赖的官方子命令 `appkit viz`（纯标准库 + embed Web UI），
+并在 `appkit check` 中补齐单仓 `@route` 路由注释检查：
+
+1. **新增 `appkit viz` 可视化工作台与统一治理 Lint**：
+   - `appkit viz -root <ws> -addr 127.0.0.1:4317`：本地 loopback 启动工作台，
+     提供拓扑泳道与 5 层下钻、全工作区路由与 Request/Response/枚举展开、权限审计、
+     契约与事件拓扑及兼容检查、全量本地与共享域 Schema/RLS 审计、Checks/Plan 与
+     Runtime/Outbox 诊断（支持中英双语与暗/亮色主题）。
+   - `appkit viz -root <ws> -lint`：一站式汇总权限绑定一致性（含 `$GOMODCACHE`
+     共享域权限目录）、租户表 RLS 隔离与 `@route` 注释；每条告警附带 `file:line`
+     与可执行 `fix:` 建议；支持 `-changed`（error 级整文件检查，warning/advisory
+     按 `git diff` 行级 hunk 过滤，修改大文件零历史噪音）、`-repo`、`-category`、
+     `-fail-on <none|error|warning>` 与 `-json`。
+
+2. **`appkit check` 新增单仓 `@route` 注释检查（渐进式不破坏存量）**：
+   - 校验 HTTP 路由挂载行或 Handler 上方的 `// @route` 注释：拼错指令名或空摘要
+     作为阻断性违规报错；非豁免路由缺少 `// @route <摘要>` 仅输出非阻断建议
+     （`建议，不阻断`），`/ping` 与 `MountInternalService` 自动豁免，升级不会卡住
+     任何存量仓库。
+
+3. **更新脚手架 `AGENTS.md` 模板**：
+   - `appkit new domain` / `appkit new system` 生成的 `AGENTS.md` 同步收录
+     `appkit viz -lint -changed -fail-on warning` 与 `// @route` 注释规范。
+
+无导出 API 签名变化，无新增外部依赖（`go.mod` / `go.sum` 无变更）。域仓库与组合根
+按需升级即可；不升级也不会引入新的不兼容面。
+
+## v0.17.11（2026-12-07）
+
+v0.17.11: Registry 装配完成后冻结为只读，迟到写入大声失败
+
+Registry 的「贡献只在装配期声明」此前只是注释约定，没有任何守卫：运行期
+迟到的 Provide/Mount/Setup/Consumer，或对从未消费过的 Remote 绑定发起的
+惰性 Resolve，都会静默写共享状态（binding 的 resolved/inflight/value、
+解析栈）——等第一个运行期调用者撞出 data race 才暴露，且现场已是并发损坏。
+
+现在装配完成（全部 Setup 与安全/权限校验之后、HTTP 监听之前）框架将
+Registry 冻结为只读：此后的写入 panic 并指明哪个入口、应改到 Register
+或 Setup 阶段；对尚未实例化绑定的惰性解析返回错误而不是运行期构造。
+冻结后 Resolve 已实例化的绑定仍然安全，这是文档化的运行期读取模式
+（Worker/handler 里取启动期装配好的依赖不受影响）。
+
+行为变更：装配完成后写 Registry 的代码现在会失败而不是静默竞态。这正是
+修复本身——但如果某段代码此前「靠竞态活着」，升级后会在第一次违反处
+暴露：把对应声明挪进 Module.Register 或 Setup 即可，正常写法无需迁移。
+框架内部全部写入点已逐一审计，均发生在冻结点之前。
+
+附带（不影响使用方的开发工具改进）：make test 在未配置 TEST_DATABASE_URL
+时显性列出 14 个 DB 集成测试被 skip 的包，「make check 全绿」不再隐含
+未验证的缺口；make tag 对抬升 minor 号的发版强制要求 tag 正文含
+「实质变更：」段落，把 AGENTS.md 的版本号纪律做成机检。
+
+无导出 API 签名变化。域仓库按需升级；不升级也不会因此版本引入新的
+不兼容面。
+
+## v0.17.10（2026-12-07）
+
+v0.17.10: 为不可改写的历史迁移提供独立 DDL 审查记录
+
+已发布的迁移不能补写注释：改变原始字节会使已应用该迁移的数据库报 MIGRATION_DRIFT。appkit check 现在可读取 db/migration-reviews/ 下与迁移对应的 JSON 审查记录，用原始 SQL 的 SHA-256、具体行号和书面理由绑定已审查的单表 DROP TABLE。
+
+只接纳该行恰好为一条带 schema 且不含 CASCADE 的单表 DROP TABLE，继续检查其他语句。记录不证明发布来源、审查身份或数据迁移安全性；仍须在 PR 中审查。运行时迁移校验不变。
+
+此功能按需采用。现有域仓库不必随本版本升级。采用时用同版本 CLI 同步规则集，不改写已发布的 SQL。详见 GUIDE「已发布迁移的 DROP TABLE 审查记录」。
+
+## v0.17.9（2026-12-07）
+
+v0.17.9: 测试替身包不再被当成业务包
+
+`internal/files/filestest` 这类包是给其他包测试用的内存假件，只被 `_test.go` 引用。它位于 `internal/<domain>/` 之下，因而命中业务包作用域，`timenow` 便要求这个假件注入时钟——可假件读墙钟正是它的职责（模拟时间流逝）。
+
+`prodfiles` 只能剔除 `_test.go` 文件，剔不掉以普通 `.go` 形式存在的测试替身，所以按包名在 `domainpath` 补一道：末段匹配 `*test`、`testutil`/`testkit`、`fake(s)`、`mock(s)` 的包不计入业务作用域。`postgres` 组件判定不受影响。
+
+影响面：升级后 `domain-files` 的 11 条误报消失；其余仓库实测无变化。
+
+## v0.17.8（2026-12-06）
+
+v0.17.8: 域仓 CI 的 Go 版本改为跟随本仓 go.mod
+
+`domain-ci.yml` 的 `go-version` 之前硬编码默认 `1.26`。域仓库声明 `go 1.27.4` 时，CI 实际用 1.26 跑 gofmt，而 gofmt 的格式规则随 Go 版本变化——`domain-split` 因此被判定「某文件未格式化」，同一 commit 在本地（1.27.4）却干净，且每次重跑都稳定复现，排查成本极高。
+
+现默认值留空，由 `setup-go` 回落到 `go-version-file: go.mod`，与本框架自身 CI 的做法一致。调用方仍可显式传 `go-version` 固定版本。
+
+守护测试同步调整：原断言要求默认值等于框架版本（把硬编码当成正确做法），现改为断言默认值为空且必须包含 `go-version-file: go.mod`。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync` 刷新规则集，即可让 CI 使用自己声明的 Go 版本。
+
+## v0.17.7（2026-12-06）
+
+v0.17.7: lint 存量基线、moneyfloat 排除开关，并把检查扩到组合仓库
+
+- **lint 存量基线（棘轮）**：新增 `.appkit-lint-baseline.json` 机制。条目键为 analyzer + 文件 + 消息 + 次数，不含行号（行号会被无关改动推移，基线随即失效，团队就会养成批量刷新，棘轮形同虚设）。同一文件同一消息按登记次数放行，超出照旧报错。生成与检查分别用 `appkit-lint-baseline` 和 `appkit-lint -baseline`。基线是偿还清单，不是免检名单。
+- **`-moneyfloat.skip`**：`scope` 只能正向圈定包，而 Go regexp（RE2）不支持负向断言，写不出「除指标包以外」。新增 skip 正则整包排除，优先于 scope，默认为空（现有仓库行为不变）。规则集统一排除指标/遥测/基准包——它们只有延迟、速率、分位数，不是金额。
+- **组合仓库可用**：`kind: system` 的仓库此前不跑 `appkit-lint`，金额约束在这层长期无人看守。现在可接入，靠基线冻结存量。
+
+同时修掉两个在实测中暴露的缺陷：基线额度表在并行驱动下有数据竞态（`-race` 实测 DATA RACE），以及同一诊断重复上报会重复扣额度；脚手架 Makefile 里正则值携带引号导致本地排除静默失效而 CI 正常。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync` 刷新规则集（`domain-ci.yml` 会带上 `-moneyfloat.skip`），再跑 `make check && make lint && make test`。要接入检查的组合仓库请先生成基线。
+
+## v0.17.6（2026-12-06）
+
+v0.17.6: 域仓 CI 可以拉取同组织其他私有 module
+
+`domain-ci.yml` 之前只对 `$GITHUB_REPOSITORY` 配置认证，而 `GITHUB_TOKEN` 作用域仅限本仓，读不到兄弟私有仓。依赖跨仓私有 module 的域（如 domain-recon 依赖 domain-ledger/contract）会在 `go build` 处失败，且失败发生在所有其他步骤之前，因此这类仓库的 CI 从未跑完过。
+
+reusable workflow 现声明可选 `FORGEPLEX_MODULES_TOKEN`，checkout 后一次性配置 git insteadOf；生成的 ci.yml 附带 `secrets: inherit`，调用方无需逐个接线。未配置该 secret 时保持原行为，只影响不依赖跨仓 module 的域。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync`，再跑 `make check && make lint && make test`。依赖跨仓私有 module 的仓库需要配置 `FORGEPLEX_MODULES_TOKEN`（建议用组织级 secret，可见性 All repositories）。
+
+## v0.17.5（2026-12-06）
+
+v0.17.5: 跨 schema 检查不再把 sqlc 宏当成 schema
+
+`appkit check` 的跨 schema 检测把 `IS NOT DISTINCT FROM sqlc.narg(x)` 当成 `FROM sqlc.`，于是使用该 sqlc 惯用法的域仓库会在完全合法的查询上报红。sqlc 不是 Postgres schema，而是生成器的宏命名空间，现已放行。
+
+已在 domain-risk 上确认：pristine main 即有 4 处此类误报。真跨域引用仍会被拦住（有反向用例）。
+
+同时修掉一处流一致性测试的自竞态：该用例让客户端与服务端各自用同一个 MaxDuration 计时，却只接受客户端先到期时的错误形态，负载下会随调度抖动失败。
+
+升级提示：域仓库升级 AppKit 后运行 `appkit sync`，再跑 `make check && make lint && make test`。
+
+## v0.17.4（2026-12-06）
+
+v0.17.4: 进程内契约不再要求两种形态的一致性测试
+
+`mode: inprocess` 的契约只生成进程内 wrapper，没有 remote 绑定。`appkit check` 现在只对存在非 inprocess（或无法判定）契约声明的域要求 apptest.Conform/ConformWithMeta 测试；找不到或解析不了 contract.yaml 时仍按需要处理，规则不能被静默绕过。已有域仓库升级并运行 appkit sync。
+
+## v0.17.3（2026-12-05）
+
+v0.17.3: 契约一致性检查识别 ConformWithMeta
+
+appkit check 现在把 apptest.ConformWithMeta 与 apptest.Conform 等同处理，仍只认可有效 Go 测试入口中对真实 AppKit 包的调用。解决需要显式租户元数据的域被误报的问题。已有域仓库升级并运行 appkit sync；此前为规避该误报添加的 contract-conform 注解可移除。
+
+## v0.17.2（2026-12-05）
+
+v0.17.2: 让域 CI 支持修补后的 Go 工具链
+
+框架与共享 CI 固定 Go 1.27.4；golangci-lint 升至 v2.15.0，自研 lint 的 x/tools 升至 v0.52.0，govulncheck 升至 v1.5.0，保留原检查和失败条件。已有域仓库升级并运行 appkit sync；若 Makefile 仍固定旧 golangci-lint，更新到 v2.15.0。
+
+## v0.17.1（2026-12-05）
+
+v0.17.1: 修复域 CI 的 Go 工具链兼容性
+
+域 CI 默认使用与 AppKit 规则集测试一致的 Go 1.27.1，避免自动选择 Go 1.27.4 后固定版本的 golangci-lint 无法读取编译器导出数据。不改变 lint 规则和门禁。域仓库升级并运行 appkit sync，即可引用修复后的共享工作流。
+
+## v0.17.0（2026-12-05）
+
+v0.17.0: 把域仓库约束交给 lint，提供统一验证入口
+
+- **默认检查变更**：`appkit-lint` 会在 `.appkit.yml` 声明的核心业务包检查直接调用 `errors.New`、`fmt.Errorf` 和 `time.Now()`，并在域的 `internal/postgres` 检查已识别的 pgx 调用中内联拼接的动态 SQL。使用 `apperr` 表达域错误，注入时钟，SQL 值用参数、动态标识符用 `pgx.Identifier.Sanitize()`；必要例外写明理由。
+- **契约与架构**：`appkit check` 要求注册契约的域至少有一个调用 `apptest.Conform` 的测试入口；实际绑定覆盖仍由测试保证。顶层 SELECT 的 OFFSET 和超过 400 行的业务/HTTP 文件只给建议。
+- **显式幂等**：`idem.ProtectWrite` 为需要回放保护的端点强制要求 `Idempotency-Key`，不改变现有路由与 `idem.Middleware` 的默认行为。
+- **降低维护成本**：新域骨架提供 `make verify`，精简 AGENTS.md，并通过测试防止 lint 清单、指南命令引用和框架建表 SQL 漂移。
+- **升级提示**：Go 工具链对齐至 1.27.1。域仓库升级 AppKit 后运行 `appkit sync`，再跑 `make check && make lint && make test`；现有仓库的 Makefile 和 AGENTS.md 不会被 sync 覆盖。新检查可能指出已有代码中需处理的用法。
+
+## v0.16.0（2026-12-04）
+
+feat!: remove historical compatibility paths and upgrade helpers
+
+- **`pgmigrate`**: Declare `schema_migrations.checksum text NOT NULL` directly at table creation; remove `ALTER TABLE ... ADD COLUMN IF NOT EXISTS checksum text` and `NULL` checksum backfill (`verifyChecksum` now compares `string` strictly).
+- **`idem` / `outbox`**: Remove `MigrationSQLUpgrade` helpers (`idem.MigrationSQLUpgrade`, `outbox.MigrationSQLUpgrade`) and update base migration header templates and documentation.
+- **`telemetry` / `bootstrap`**: Remove legacy `telemetry.Init` implicit `OTEL_EXPORTER_OTLP_ENDPOINT` activation; `InitWithExportConfig` is now the sole public entrypoint and missing `telemetry:` YAML blocks initialize logger-only noop exporters.
+- **Runtime Security & Consumer Dispatch (`run.go`)**: Remove `SecurityDisabled` exemptions so `HTTPServer` cannot replace the root handler and `identityBoundary` applies uniformly across all modes; fail fast when a `NamedConsumer` is registered on a bus that does not implement `appkit.NamedSubscriber`.
+- **`internal/workspace`**: Drop legacy `appkit.dev/workspace-plan/v1alpha1` plan document support; keep `appkit.dev/workspace-plan/v1alpha2` as the canonical format (`PlanAPIVersion`).
+
+## v0.15.1（2026-12-04）
+
+v0.15.1: 修复 contract UNAVAILABLE 重复包装与 bootstrap One-shot 关停超时计时
+
+- **contract**（#132）：
+  - `normalize` 在 `ctx.Err() != nil` 时若错误本身已包含 `apperr.CodeUnavailable`，直接返回原 `*apperr.Error`，避免嵌套 `contract.Call` 超时时被重复包装为双层 `UNAVAILABLE`
+  - `contract/stream.go` 中各 `localSession.finish(...)` 调用点统一直接传入原始 `err` / `ctx.Err()`，由 `finishWithTimeout` 单次调用 `normalize`，消除流 `MaxDuration` 超时、`IdleTimeout` 超时及根 `ctx` 取消路径上的重复包装
+  - 新增回归测试 `TestSingleUnavailableWrappingOnTimeoutAndCancel`
+- **bootstrap**（#133）：
+  - 修复 `(*Core).Execute` 在执行 `fn` 之前即创建 20s `shutdownCtx` 的问题，改为在 `fn` 返回（或 panic 触发 `defer`）开始关停时才开始计时，并防止正常返回后 `defer` 重复调用 `Shutdown`
+  - 新增回归测试 `TestOneShotExecuteShutdownBudgetStartsAfterFn`
+- **兼容性**：纯 bugfix，公开 API 零变更，相对 `v0.15.0` 完全向后兼容
+
+## v0.15.0（2026-12-03）
+
+feat!: remove SaaS platform partition isolation in favor of single-schema + RLS
+
+- **`callctx` / `security` / `contract` / `apptest`**: Removed `Meta.Partition`, `HeaderPartition` (`X-Partition`), `KeyPartition`, `ServiceScope.Partition`, `"x-partition"` outbound header stripping, and `Partition` fields from `metaDiff`.
+- **`authn` / `bootstrap`**: Removed `OIDCRealm.Partition`, `(*OIDCVerifier).PartitionForIssuer`, `ServiceDelegation.Partition`, JWT `"partition"` claim, and `PartitionDelegations`; `(*OIDCVerifier).Verify` now returns `(appkit.Actor, error)` (retaining `Realms []OIDCRealm`).
+- **`pgtx`**: Removed `NewRouted`, `NewRoutedTenant`, `IsRouted`, dynamic `SET LOCAL search_path` routing, and bare DDL helpers (`TenantScopeSQLBare`, `TenantPolicySQLBare`, `EnsurePartitionRLSSQLBare`).
+- **`outbox` / `idem` / `audit`**: Removed `MigrationSQLBare*`, `RoutedPublisher`, `RoutedMiddleware`, `WithStoreTTL`, `RoutedRecorder`, `busEventPayload.Partition`, `ArchiveRecord.Partition`, and `audit_archive.events.partition_key`.
+- **Tooling / CLI / Scaffold / Checkers**: Removed `-partitioned`, `partitioned: true`, `logical-template` schema mode, `module_partitioned*.go.tmpl`, `authheader` `X-Partition` rule, and flipped `archcheck` SQL rules to enforce explicit `<domain>.` schema prefixes uniformly.
+
+- Row-level merchant isolation (`callctx.Meta.TenantID`, `pgtx.NewTenant`, `pgtx.VerifyTenantRLS`, `tx.WithReadAllTenants`, `TenantScopeSQL`, `TenantPolicySQL`, `-tenant` scaffold).
+- PostgreSQL native table partitioning (`pgpartition/`, `pgtx.EnsurePartitionRLSSQL(schema)`, daily `RANGE`-partitioned `audit.ArchiveMigrationSQL`, and `relispartition` catalog guards).
+- `natsbus` topic routing and `examples/refsorder`.
+
+1. Remove `partitioned: true` from `.appkit.yml` and replace `Options.Schemas` / `routePartition` with fixed `const Schema = "<domain>"`.
+2. Switch `pgtx.NewRoutedTenant` -> `pgtx.NewTenant` (and `NewRouted` -> `pgtx.New`), `outbox.NewRoutedPublisher` -> `outbox.NewPublisher(pool, Schema)`, `InboxWithTransactor(..., "", ...)` -> `InboxWithTransactor(..., Schema, ...)`.
+3. Qualify domain migrations (`CREATE SCHEMA IF NOT EXISTS "<domain>";` + `"<domain>".` DDL) and `db/queries/*.sql` with `<domain>.`, then re-run `sqlc generate`, `appkit schema-tool`, and `appkit sync`.
+4. Update `OIDCVerifier.Verify` callers for `(appkit.Actor, error)` and remove `ServiceDelegation.Partition` / `partition` config keys.
+
+## v0.14.0（2026-11-30）
+
+v0.14.0：KMS 信封加密与轮换 + Broker 无关的命名消费者隔离与死信机制
+
+- **kms**：新增可插拔信封加密与零停机密钥轮换支持（#127）。
+- **根包（appkit）**：新增 `ConsumerOptions`、`NamedSubscriber` 与 `Registry.NamedConsumer`，支持同进程内按消费组名隔离并发、重试与消费进度（NATS 映射独立 Durable，Kafka 映射独立 ConsumerGroup），未实现 `NamedSubscriber` 的总线自动回退 `Subscribe`。
+- **outbox**：新增 `Permanent(err)` / `IsPermanent(err)` 不可重试错误标记、`MetaEventKey` / `WithEventKey` 分区保序键约定，以及 `DirectBus.SubscribeNamed` 与 `SetDeadLetterHandler`。
+- **natsbus**：按 `NamedConsumer` 创建独立 JetStream Durable（`<ConsumerGroup>_<name>`）与独立并发信号量；遇到 `Permanent` 错误或耗尽 `MaxDeliver` 时自动 `Term` 并写入 `DeadLetterPrefix` / 触发 `OnDeadLetter` 回调。
+
+## v0.13.1（2026-11-29）
+
+v0.13.1: OIDC 验签支持 RFC 6761 *.localhost 回环子域与开发环境显式 HTTP JWKS
+
+- **OIDC 本地多租户与容器内联调支持**：
+  - `authn.NewOIDCVerifier` 与 `internal/archcheck.CheckConfigs` 的 loopback 判断支持 RFC 6761 `*.localhost` 子域（如 `http://dev.localhost:8081/.well-known/jwks.json`），同时继续拒绝伪装主机名（如 `notlocalhost`）
+  - `authn.OIDCVerifierOptions` 新增显式 opt-in 字段 `AllowInsecureHTTP`，`bootstrap` 声明式配置 `security.oidc` 新增 `allow_insecure_http`（仅 `env=dev` 允许，非 `dev` 环境由 `bootstrap` 启动期校验与 `archcheck` 静态检查双重拒绝），方便本地 Kiri / Docker Compose 容器内直接拉取明文 JWKS，无需额外部署自签代理
+- **兼容性**：纯加法变更，相对 `v0.13.0` 公开 API 零 incompatible，非 `dev` 环境默认安全策略不变
+
+## v0.13.0（2026-11-29）
+
+v0.13.0: 沉淀多域运行时增强、PG 分区管理、审计归档与独立 NATS 总线子模块
+
+- **核心运行时与配置**：
+  - 根包新增 `ErrNotProvided` 与可选依赖解析 `ResolveOptional[T]` / `ResolveOptionalNamed[T]`
+  - `config` 支持 YAML AST 级 `${VAR}` / `${VAR:-default}` 环境变量展开（含嵌套切片与映射）
+  - `bootstrap` 新增 `ProfileOptions.DisableEnvOverride`、`Database.{DirectURL,MaxConns,QueryExecMode}` 及 `Deps.LockPool` / `ProfileDeps.LockPool`
+- **服务间安全通信与鉴权**：
+  - `contract.SecureClientOptions` 新增 `AllowInsecureHTTP`（集群内明文 HTTP 显式 opt-in，保留 origin 锁定、禁重定向、`Firewall` 与强制服务 JWT）
+  - `authn` 新增 `ServiceDelegationAuthorizer`、`ServiceDelegationAuthorizerFunc`、`ParseServicePublicKey`、`ParseEd25519PrivateKeyPEM`、`LoadEd25519PrivateKey` 与 `CachingServiceCredentialProvider`
+  - `bootstrap` 新增声明式 `security.service.partition_delegations` 与 `SecurityOptions.ServiceDelegationAuthorizer`
+- **PostgreSQL 事务、RLS 与分区治理**：
+  - `pgtx` 优化 `applyScope` 为单次 RTT 批量设置，新增 `WithQueryExecMode` / `ParseQueryExecMode`
+  - `pgtx.VerifyTenantRLS` 兼容分区父表（`relkind IN ('r', 'p')`），新增 `EnsurePartitionRLSSQL` / `EnsurePartitionRLSSQLBare`
+  - 新增 `pgpartition` 通用 PostgreSQL 按日 RANGE 分区管理器与 `PropagateTenantRLS`、`NewModule`
+- **Outbox、幂等与审计归档**：
+  - `outbox` 新增 `RoutedPublisher`、`WithConcurrency` 与 `WithDeleteOnPublish`
+  - `idem` 新增 `WithRequired`、`WithStoreTTL` 与 `RoutedMiddleware`
+  - `audit` 新增 `Sink`、`RoutedRecorder`、`NoopSink`、`BusSink`、`PGArchiveSink`、`FileArchiveSink`、`Batcher`、`NewArchiveHandler` 与 `ArchiveMigrationSQL`
+- **独立嵌套子模块 `natsbus/`**：
+  - 新增独立 Go module `github.com/forgeplex/appkit/natsbus`（`natsbus/v0.13.0`），基于 NATS JetStream 实现 `outbox.Bus` / `appkit.ManagedSubscriber` 并支持多 Stream 路由及 subject 重叠校验，根 `go.mod` 保持零 NATS 依赖
+
+## v0.12.0（2026-11-27）
+
+v0.12.0: 清理旧兼容 API、补齐 lint/archcheck/CI 静态门禁并上提公共 money 原语
+
+- **破坏性清理（0.x 兼容面收口）**：
+  - 移除已废弃的 `money/pgxmoney` 包（NUMERIC 持久化统一走 `decimal.Decimal` 原生编解码）
+  - 移除旧版静态 Ed25519 用户验签（`authn.Middleware` / `authn.MultiIssuer` / `authn.Issuer` / `authn.HeaderStepUp`）与 `bootstrap` 旧字段（`Options.AuthnPublicKey` / `AuthnIssuer`、`SecurityOptions.UserIssuers`、`ProfileOptions.AuthnPublicKey` / `AuthnIssuer`）；用户面统一走 OIDC（`security.oidc` / `authn.NewOIDCVerifier` / `SecurityOptions.UserVerifier`）
+  - 移除未分类根路由挂载 `(*appkit.Registry).Mount`（根路由分类升至编译器级，改用 `MountPublic` / `MountAuthenticated` / `MountPermission` / `MountInternalService`），并移除已冗余的 `lint/rawmount`
+  - 移除旧 `outbox.Inbox`（统一走 `outbox.InboxWithTransactor`）
+  - 移除无界 `httpserver.NewWebSocketHub`（统一走 `httpserver.NewWebSocketHubWithLimits`）
+  - 契约代码生成仅保留 `NewSecureClient` / `NewSecureClientV2`，移除无认证 `NewClient` / `NewClientV2`
+- **新增 lint、archcheck、框架自检与 CI 门禁**：
+  - `ruleset`（golangci-lint 模板）启用 `bidichk`、`bodyclose`、`contextcheck`、`durationcheck`、`errchkjson`、`errorlint`、`exhaustive`、`fatcontext`、`gosec`、`modernize`、`nilerr`、`nilnil`、`noctx`、`rowserrcheck`、`sloglint`、`sqlclosecheck`，扩展 `forbidigo` 禁裸 ticker/HTTP/Exit/ListenAndServe/signal
+  - `internal/archcheck` 新增目录结构守卫（`layout`）、高危 DDL 检查（禁 `CREATE INDEX CONCURRENTLY`、浮点金额列、无默认值的 `ADD COLUMN ... NOT NULL`、`ALTER COLUMN TYPE`、`DROP TABLE`/`TRUNCATE`）、高危查询检查（禁 `SELECT *`、缺顶层 `WHERE` 的 `UPDATE`/`DELETE`）以及非 dev 配置安全检查（禁 PEM 私钥、`disabled`、`user_facing+pprof`、非 loopback HTTP OIDC）
+  - `lint/`（`appkit-lint`）新增统一豁免指令 `//appkit:ignore <name> -- <reason>` 及 9 个新 analyzer：`nogoroutine`、`authheader`、`errcmp`、`pgtxbypass`、`jsonany`、`timenow`（opt-in）、`canonicalmoney`、`txparam`、`callctxwrite`
+  - 新增 `stdlib_only_test.go` 守卫根包与 `tx` 包零第三方依赖；`ci.yml` 0.x 阶段将 `apidiff` 调整为非阻断变更报告；`domain-ci.yml` 新增 PR 迁移不可变检查并钉版 `govulncheck@v1.1.4`
+- **上提公共金额原语到 `money`**：
+  - 新增 `CodeInvalidAssetCode`、`CodeScaleExceeded`、`ParseCanonicalDecimal`、`ParsePositiveDecimal`、`ParseNonNegativeDecimal`、`ValidCurrency`、`ValidateCurrency`、`ValidAssetCode`、`ValidateAssetCode`、`CheckScale`、`FormatAmount`，供各业务域直接复用
+
+## v0.11.0（2026-11-25）
+
+v0.11.0: 新增多 Realm OIDC 用户令牌验签器（OIDCVerifier / security.oidc）
+
+- authn 新增多 Realm OIDC/OAuth2 访问令牌验签器 `authn.OIDCVerifier`（`NewOIDCVerifier` / `OIDCRealm` / `OIDCVerifierOptions`），支持 RS256/ES256/EdDSA JWKS 自动拉取缓存与静态公钥、org_id 租户映射、Partition 绑定与 MFA step-up（`auth_time` 边界校验 + `amr`/`acr`）、非 loopback 禁止明文 HTTP JWKS；保留既有 `Middleware` / `MultiIssuer` / `Issuer` / `HeaderStepUp`（标记 Deprecated）保证 100% 向后兼容
+- bootstrap 新增声明式 `security.oidc` 配置与 `SecurityOptions.UserVerifier`（同时支持 `RunWithSecurity` 与可组合 `NewCore` Profile，非 dev 环境禁止 HTTP JWKS），与既有 `UserIssuers` / `AuthnPublicKey` 互斥并严格 fail closed
+
+## v0.10.1（2026-11-25）
+
+v0.10.1: 修复私有域仓库嵌套 contract/go.mod 的 domain-ci.yml
+
+- domain-ci.yml 嵌套 contract 工作区改用 `go work init .` + `go work edit -replace "${cmod}=./contract"`，并隔离 `contract/` 独立检查（`GOWORK=off`），避免 CI 拉取未发布或私有远端契约
+- `go.mod 整洁检查` 清理 `go.work.sum` 并仅针对当前仓库注入 `GOPRIVATE` 与 `GIT_CONFIG_*` `GITHUB_TOKEN` 认证头（保持 `contents: read` 最小权限）
+
+## v0.10.0（2026-11-25）
+
+v0.10.0 — nested contract submodules, in-process contracts, and outbound client foundation
+
+This minor release adds first-class support for single-repo nested `contract/go.mod` submodules and in-process contract generation, alongside controlled outbound HTTP clients, YAML-configured telemetry exporters, and shared ARC CI runner updates since `v0.9.9`.
+
+- Support single-repo nested `contract/go.mod` submodules across `archcheck`, `appkit dev`, and reusable `domain-ci.yml`: allow `github.com/forgeplex/<repo>/contract` imports/requires while keeping `contract/go.mod` isolated from root domain packages, `pgx`, and `gin`.
+- Update `.go-arch-lint.yml` template (`ruleset`) from `workdir: internal` to repository-root analysis with `root` and `contract` components (reserving `contract` and `root` domain names) so nested `*/contract` submodules pass `go-arch-lint` cleanly.
+- Add optional `mode: inprocess` to V1 `contract.yaml` code generation (`appkit gen contract`), generating only `service.gen.go` and `wrap.gen.go` without unused HTTP client/server/OpenAPI artifacts, checking for unexpected RPC files on `-check`, and preserving upgrade compatibility (`inprocess -> full`).
+- Add controlled outbound HTTP client foundation and streaming conformance/acceptance coverage (`#97`, `#99`, `#103`, `#106`), YAML-configured OTLP telemetry exporters (`#101`), dependency updates, and ARC CI PostgreSQL runner checks.
+
+Migration note: After upgrading to `v0.10.0`, run `appkit sync` in downstream domain repositories to refresh `.go-arch-lint.yml` (which moves from `workdir: internal` to repository root with `root` and `contract` components) and `.github/workflows/ci.yml`.
+
 ## v0.9.9（2026-09-25）
 
 v0.9.9 — stability policy candidate and documentation corrections

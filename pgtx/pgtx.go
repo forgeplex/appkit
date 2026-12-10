@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,6 +48,38 @@ func WithAfterConnect(fn func(context.Context, *pgx.Conn) error) PoolOption {
 // WithMaxConns 设置连接池上限。按 DESIGN §8，连接池按数据库共享而非按模块独占。
 func WithMaxConns(n int32) PoolOption {
 	return func(c *pgxpool.Config) { c.MaxConns = n }
+}
+
+// WithQueryExecMode 设置连接的默认 SQL 执行模式（如 PgBouncer transaction pooling
+// 下通常需要 pgx.QueryExecModeSimpleProtocol 或 pgx.QueryExecModeExec）。
+func WithQueryExecMode(mode pgx.QueryExecMode) PoolOption {
+	return func(c *pgxpool.Config) {
+		if mode != 0 {
+			c.ConnConfig.DefaultQueryExecMode = mode
+		}
+	}
+}
+
+// ParseQueryExecMode 把配置字符串解析为 pgx.QueryExecMode。
+// 空字符串返回 (0, nil) 表示沿用 pgx 默认；其余支持 simple_protocol、exec、
+// describe_exec、cache_statement、cache_describe（不区分大小写）。
+func ParseQueryExecMode(raw string) (pgx.QueryExecMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return 0, nil
+	case "simple_protocol":
+		return pgx.QueryExecModeSimpleProtocol, nil
+	case "exec":
+		return pgx.QueryExecModeExec, nil
+	case "describe_exec":
+		return pgx.QueryExecModeDescribeExec, nil
+	case "cache_statement":
+		return pgx.QueryExecModeCacheStatement, nil
+	case "cache_describe":
+		return pgx.QueryExecModeCacheDescribe, nil
+	default:
+		return 0, fmt.Errorf("pgtx: 未知 query_exec_mode %q（允许 simple_protocol|exec|describe_exec|cache_statement|cache_describe）", raw)
+	}
 }
 
 // NewPool 解析 DSN、应用选项并建池，随即 Ping 一次——配置错误与数据库不可达
@@ -101,18 +134,9 @@ func (queryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Trac
 // Transactor 实现 tx.Transactor。
 type Transactor struct {
 	pool *pgxpool.Pool
-	// route 收在指针后面：函数不可比较，平铺进结构体会把 Transactor 变成
-	// 不可比较类型（相对存量 tag 的 apidiff incompatible）。idem.mwConfig
-	// 的 injectedOptions 是同款取舍。
-	route *router
 	// tenant 标记 NewTenant 构造：Do 开事务后把 callctx 里的租户身份落成
 	// 事务级 GUC，供 RLS 策略读取（见 NewTenant 与 tenant.go）。
 	tenant bool
-}
-
-// router 包一层路由函数以保持 Transactor 可比较（见 Transactor.route）。
-type router struct {
-	fn func(ctx context.Context) (string, error)
 }
 
 var _ tx.Transactor = (*Transactor)(nil)
@@ -120,20 +144,6 @@ var _ tx.Transactor = (*Transactor)(nil)
 // New 构造 Transactor。
 func New(pool *pgxpool.Pool) *Transactor {
 	return &Transactor{pool: pool}
-}
-
-// NewRouted 构造分区域 Transactor：每次 Do 在开启事务后调用 route 解析本次
-// 落在哪个 schema，并 SET LOCAL search_path（事务结束自动还原，连接归还池
-// 时是干净的）。route 通常从 callctx 的租户身份查组合根注入的分区映射。
-//
-// 返回错误即本次 Do 失败（事务回滚）——「查无分区」要让调用响亮地失败，
-// 而不是静默落到默认 search_path 上把表不存在的错误甩给最里面那条查询。
-// 返回空 schema 同样报错：想表达「不路由」就别用 NewRouted。
-func NewRouted(pool *pgxpool.Pool, route func(ctx context.Context) (string, error)) *Transactor {
-	if route == nil {
-		panic("pgtx: NewRouted 的 route 为 nil——不需要路由时用 New")
-	}
-	return &Transactor{pool: pool, route: &router{fn: route}}
 }
 
 // NewTenant 构造租户隔离 Transactor（单 schema 域、按行隔离的形态）：
@@ -154,30 +164,6 @@ func NewTenant(pool *pgxpool.Pool) *Transactor {
 	return &Transactor{pool: pool, tenant: true}
 }
 
-// NewRoutedTenant 构造「分区 + 行级」双层隔离的 Transactor：每次 Do 先按
-// route 把事务路由到分区 schema（NewRouted 的语义），再把租户身份落成
-// 事务级 GUC（NewTenant 的语义）。这是「运营平台 + 多商户、每个平台一套
-// 数据」的形态：分区键（callctx.Meta.Partition）决定落哪个 schema，
-// 租户（callctx.Meta.TenantID）决定看哪些行——两个维度各走各的字段，
-// route 读分区键、GUC 落租户，互不串。
-//
-// 分区内的迁移用无前缀 DDL（TenantScopeSQLBare / TenantPolicySQLBare），
-// 与分区域域的基础迁移同一纪律。
-func NewRoutedTenant(pool *pgxpool.Pool, route func(ctx context.Context) (string, error)) *Transactor {
-	if route == nil {
-		panic("pgtx: NewRoutedTenant 的 route 为 nil——不需要路由时用 NewTenant")
-	}
-	return &Transactor{pool: pool, route: &router{fn: route}, tenant: true}
-}
-
-// IsRouted 报告 Do 是否会按当前 ctx 的分区身份设置事务级 search_path。
-// 基础设施包装器（例如 outbox.InboxWithTransactor）据此选择无前缀表名，
-// 让同一个 handler 能随事件路由到当前分区；普通/tenant Transactor 则仍
-// 使用调用方提供的 schema 限定表名。
-func (t *Transactor) IsRouted() bool {
-	return t != nil && t.route != nil
-}
-
 // transactionScope is the complete transaction-local state pgtx can change.
 // PostgreSQL SET LOCAL persists after a nested savepoint is released, therefore
 // every nested Do must derive exactly the same state as its outer transaction.
@@ -186,8 +172,6 @@ type transactionScope struct {
 	tenant   bool
 	tenantID string
 	readAll  bool
-	routed   bool
-	schema   string
 }
 
 type transactionMarker struct {
@@ -217,44 +201,32 @@ func sameTx(a, b pgx.Tx) bool {
 }
 
 func (t *Transactor) deriveScope(ctx context.Context) (transactionScope, error) {
-	s := transactionScope{tenant: t.tenant, readAll: tx.ReadsAllTenants(ctx), routed: t.route != nil}
+	s := transactionScope{tenant: t.tenant, readAll: tx.ReadsAllTenants(ctx)}
 	if t.tenant {
 		s.tenantID = callctx.From(ctx).TenantID
 	}
-	if t.route == nil {
-		return s, nil
-	}
-	schema, err := t.route.fn(ctx)
-	if err != nil {
-		return transactionScope{}, err
-	}
-	if !schemaRe.MatchString(schema) {
-		return transactionScope{}, fmt.Errorf("pgtx: 路由返回的 schema 名 %q 不合法（须匹配 %s）", schema, schemaRe)
-	}
-	s.schema = schema
 	return s, nil
 }
 
-// applyScope installs the already checked, transaction-local state. Values are
-// parameters; only the validated schema identifier is interpolated.
+// applyScope installs the already checked, transaction-local state in at most
+// one round-trip. Values are passed as query parameters.
 func applyScope(ctx context.Context, ptx pgx.Tx, s transactionScope) error {
-	if s.routed {
-		if _, err := ptx.Exec(ctx, "SET LOCAL search_path TO "+pgx.Identifier{s.schema}.Sanitize()); err != nil {
-			return fmt.Errorf("pgtx: 设置 search_path: %w", err)
+	var exprs []string
+	var args []any
+	if s.tenant {
+		if s.tenantID != "" {
+			args = append(args, s.tenantID)
+			exprs = append(exprs, fmt.Sprintf("set_config('%s', $%d, true)", tenantGUC, len(args)))
+		}
+		if s.readAll {
+			exprs = append(exprs, "set_config('"+tenantScopeGUC+"', 'all', true)")
 		}
 	}
-	if !s.tenant {
+	if len(exprs) == 0 {
 		return nil
 	}
-	if s.tenantID != "" {
-		if _, err := ptx.Exec(ctx, "SELECT set_config('"+tenantGUC+"', $1, true)", s.tenantID); err != nil {
-			return fmt.Errorf("pgtx: 设置租户 GUC: %w", err)
-		}
-	}
-	if s.readAll {
-		if _, err := ptx.Exec(ctx, "SELECT set_config('"+tenantScopeGUC+"', 'all', true)"); err != nil {
-			return fmt.Errorf("pgtx: 设置读全部租户 GUC: %w", err)
-		}
+	if _, err := ptx.Exec(ctx, "SELECT "+strings.Join(exprs, ", "), args...); err != nil {
+		return fmt.Errorf("pgtx: 设置事务作用域: %w", err)
 	}
 	return nil
 }
@@ -273,8 +245,8 @@ type beginner interface {
 // 其上开 savepoint。fn 返回错误或 panic 都会回滚（panic 回滚后继续抛出），
 // 否则提交。fn 收到的 ctx 携带事务句柄，经 From 取到的 DBTX 即该事务。
 //
-// 嵌套只接受 pgtx.Do 建立的原事务 ctx，且租户模式、tenant ID、读全部模式
-// 与实际路由 schema 必须相同。手工注入 raw pgx.Tx 或替换 ctx 的事务句柄
+// 嵌套只接受 pgtx.Do 建立的原事务 ctx，且租户模式、tenant ID 与读全部模式
+// 必须相同。手工注入 raw pgx.Tx 或替换 ctx 的事务句柄
 // 无法验证作用域，直接拒绝；应由最外层 pgtx.Do 建立事务并传递 callback ctx。
 // 不同 Transactor 可在同一有效作用域内嵌套，仍使用 savepoint。
 //
@@ -308,7 +280,7 @@ func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error)
 			return errors.New("pgtx: ctx 的事务句柄与已建立的嵌套事务作用域不匹配")
 		}
 		if outer.scope != scope {
-			return errors.New("pgtx: 嵌套事务内切换作用域——tenant、route 与读全部模式必须在最外层 Do 之前确定" +
+			return errors.New("pgtx: 嵌套事务内切换作用域——tenant 与读全部模式必须在最外层 Do 之前确定" +
 				"（SET LOCAL 延续到外层事务结束，savepoint 内切换会改变外层事务）")
 		}
 	}
@@ -371,10 +343,6 @@ var (
 // From 返回当前应使用的 DBTX：ctx 携带事务句柄（Do 之内）返回该 pgx.Tx，
 // 否则返回 pool。句柄不是 pgx.Tx 时 panic 而非静默落回 pool——静默落回会把
 // 本应在事务内的写悄悄漏出事务边界。
-//
-// 分区域域（NewRouted）的查询必须经 Do：search_path 是事务级的，From 直查
-// 落在池连接的默认 search_path 上，表不存在即报错——失败响亮，不会静默
-// 读写错误的分区，但分区域的业务查询一律包进事务是硬纪律。
 func From(ctx context.Context, pool *pgxpool.Pool) DB {
 	if h := tx.Value(ctx); h != nil {
 		ptx, ok := h.(pgx.Tx)

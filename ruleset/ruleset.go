@@ -16,8 +16,12 @@ import (
 // 「本地绿、CI 红」，而这正是规则集物化要消灭的那类事故。
 // 两处一致由 ruleset 的 TestLinterVersionsMatchCI 守住；升级改这里。
 const (
-	GolangciLintVersion = "v2.13.2"
+	GolangciLintVersion = "v2.15.0"
 	ArchLintVersion     = "v1.18.0"
+	// GovulncheckVersion 同时被 AppKit 自身 CI 与域仓库共享 CI 使用：
+	// 框架给下游装了漏洞门禁，自己必须跑同一个版本，否则「框架干净、
+	// 下游全红」或反过来都会发生。
+	GovulncheckVersion = "v1.5.0"
 )
 
 //go:embed templates/*.tmpl
@@ -46,6 +50,7 @@ var domainRE = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 // 与 arch-lint 组件名冲突的保留字，不能用作 domain。
 var reservedDomains = map[string]bool{
 	"domain": true, "postgres": true, "http": true, "inbox": true, "module": true,
+	"contract": true, "root": true,
 }
 
 func (c Config) validate() error {

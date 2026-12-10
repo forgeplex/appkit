@@ -116,6 +116,31 @@ func TestRender_域名与模块替换(t *testing.T) {
 			"net/http",
 			"!**/internal/postgres/**",
 			`'^fmt\.Print.*$'`,
+			`'^time\.(NewTicker|Tick)$'`,
+			`'^http\.Error$'`,
+			`'^http\.(Get|Post|PostForm|Head|DefaultClient|DefaultTransport)$'`,
+			`'^os\.Exit$'`,
+			`'^log\.(Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)$'`,
+			`'^http\.ListenAndServe.*$'`,
+			`'^signal\.Notify.*$'`,
+			"bidichk",
+			"bodyclose",
+			"contextcheck",
+			"durationcheck",
+			"errchkjson",
+			"errorlint",
+			"exhaustive",
+			"fatcontext",
+			"gosec",
+			"modernize",
+			"nilerr",
+			"nilnil",
+			"noctx",
+			"rowserrcheck",
+			"sloglint",
+			"sqlclosecheck",
+			"no-global: all",
+			"default-signifies-exhaustive: true",
 			"require-explanation: true",
 			"require-specific: true",
 			"wrapcheck",
@@ -132,8 +157,9 @@ func TestRender_域名与模块替换(t *testing.T) {
 			`^ledger\.`,
 		}},
 		{".go-arch-lint.yml", []string{
-			`"ledger"`,
-			`"ledger/**"`,
+			`"internal/ledger"`,
+			`"internal/ledger/**"`,
+			"contract/**",
 			"mayDependOn",
 			// deepScan 会把组合根的依赖注入判成 domain → postgres，必须关掉。
 			"deepScan: false",
@@ -167,6 +193,12 @@ func TestRender_CI固定到Appkit版本(t *testing.T) {
 	}
 	if !strings.Contains(ci, "permissions:\n  contents: read") {
 		t.Fatalf("生成的 CI 缺少最小权限:\n%s", ci)
+	}
+	// reusable workflow 拿不到调用方的 secrets。域仓一旦 require 同组织的其他
+	// 私有 module（recon 依赖 domain-ledger/contract 就是例子），没有 inherit
+	// 就会在 go build 处因拉不到 module 而失败——这类缺口只有真跑 CI 才暴露。
+	if !strings.Contains(ci, "secrets: inherit") {
+		t.Fatalf("生成的 CI 必须继承 secrets，否则依赖跨仓私有 module 的域仓拉不到模块:\n%s", ci)
 	}
 }
 
@@ -271,16 +303,16 @@ func TestDomainCI_隔离数据库满足域测试安全契约(t *testing.T) {
 	s := string(body)
 	for _, required := range []string{
 		"TEST_DATABASE_URL: postgres://postgres:appkit@127.0.0.1:55499/appkit_test?sslmode=disable",
-		"mktemp -d /tmp/webhook-db-test.XXXXXXXX",
+		"/tmp/webhook-db-test\\.[A-Za-z0-9]{8}/socket",
 		"WEBHOOK_TEST_DATABASE_URL=postgresql:///appkit_test?host=",
 		"WEBHOOK_TEST_DISPOSABLE=1",
-		"--publish 127.0.0.1:55499:5432",
-		"--tmpfs /var/lib/postgresql:rw,noexec,nosuid,size=512m",
-		"shared_preload_libraries=pg_stat_statements",
+		"SHOW listen_addresses",
+		"== 127.0.0.1",
+		"SHOW data_directory",
+		"== /arc-data/db",
+		"$2 == \"/arc-data\" && $3 == \"tmpfs\"",
+		"nosuid noexec size=524288k",
 		"CREATE EXTENSION pg_stat_statements",
-		"if: ${{ always() }}",
-		"unlink -- \"$entry\"",
-		"rmdir -- \"$APPKIT_TEST_DB_ROOT/socket\" \"$APPKIT_TEST_DB_ROOT\"",
 	} {
 		if !strings.Contains(s, required) {
 			t.Errorf("domain-ci.yml 缺少数据库隔离条件 %q", required)
@@ -326,6 +358,7 @@ func TestLinterVersionsMatchCI(t *testing.T) {
 	}{
 		{"golangci-lint", "golangci-lint@" + ruleset.GolangciLintVersion + " "},
 		{"go-arch-lint", "go-arch-lint@" + ruleset.ArchLintVersion + " "},
+		{"govulncheck", "govulncheck@" + ruleset.GovulncheckVersion + " "},
 	}
 	for _, tt := range tests {
 		if !strings.Contains(string(body), tt.want) {
@@ -369,10 +402,93 @@ func TestArchLintEveryComponentAllowsItself(t *testing.T) {
 	}
 }
 
+func TestDomainCI_嵌套Contract工作区与私有仓库认证(t *testing.T) {
+	body, err := os.ReadFile("../.github/workflows/domain-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(body)
+	for _, want := range []string{
+		`go work edit -replace "${cmod}=./contract"`,
+		"GOWORK=off go vet ./...",
+		"rm -f go.work go.work.sum",
+		"GH_TOKEN: ${{ github.token }}",
+		`GOPRIVATE="github.com/${GITHUB_REPOSITORY},github.com/${GITHUB_REPOSITORY}/*`,
+		`http.https://github.com/${GITHUB_REPOSITORY}.extraheader`,
+		`http.https://github.com/${GITHUB_REPOSITORY}.git.extraheader`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("domain-ci.yml 缺少 %q", want)
+		}
+	}
+	if strings.Contains(s, "go work init . ./contract") {
+		t.Error("domain-ci.yml 不应直接使用 go work init . ./contract")
+	}
+}
+
 func firstLine(b []byte) string {
 	s := string(b)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		return s[:i]
 	}
 	return s
+}
+
+func TestDomainCIToolchainDefaultMatchesFramework(t *testing.T) {
+	mod, err := os.ReadFile("../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version string
+	for _, line := range strings.Split(string(mod), "\n") {
+		if v, ok := strings.CutPrefix(line, "go "); ok {
+			version = v
+			break
+		}
+	}
+	if version == "" {
+		t.Fatal("missing Go version in go.mod")
+	}
+	body, err := os.ReadFile("../.github/workflows/domain-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		On struct {
+			Call struct {
+				Inputs map[string]struct {
+					Default string `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal(body, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	// 不再要求默认值等于框架版本：硬编码默认值正是漂移的来源。要求默认值为空，
+	// 让 setup-go 回落到各仓库自己的 go.mod——这样域仓库声明的 Go 版本才真正
+	// 生效。domain-split 就是反例：声明 1.27.4 而工作流默认 1.26，gofmt 规则
+	// 差异让 CI 判某个文件未格式化、本地却干净。
+	if got := workflow.On.Call.Inputs["go-version"].Default; got != "" {
+		t.Fatalf("domain CI 的 go-version 默认值必须为空（由 go.mod 决定），当前为 %q；"+
+			"硬编码会与域仓库声明的 %s 漂移", got, version)
+	}
+	if !strings.Contains(string(body), "go-version-file: go.mod") {
+		t.Fatal("domain CI 必须用 go-version-file 读取仓库自己的 go.mod，否则 Go 版本会漂移")
+	}
+}
+
+// TestFrameworkRunsDomainVulnerabilityGate 守住「框架自己也跑下游的漏洞门禁」。
+// appkit 经 MVS 给全部域仓库定依赖下限：只在 domain-ci.yml 里跑 govulncheck，
+// 框架就会把可达漏洞发给下游而自己查不到——这正是 v0.17.4 的状态。
+func TestFrameworkRunsDomainVulnerabilityGate(t *testing.T) {
+	body, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "govulncheck@" + ruleset.GovulncheckVersion + " "
+	if !strings.Contains(string(body), want) {
+		t.Fatalf("AppKit 自身 ci.yml 未跑域仓库同一个漏洞门禁：缺 %q\n"+
+			"（下游每个仓库都跑，框架不跑就等于把漏洞发出去）", want)
+	}
 }

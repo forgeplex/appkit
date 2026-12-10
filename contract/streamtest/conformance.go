@@ -254,7 +254,7 @@ func Verify[Send, Receive any](
 		}
 
 		type privateKey struct{}
-		meta := callctx.Meta{RequestID: "streamtest", Partition: "region-a", TenantID: "test-tenant", Caller: "conformance-client"}
+		meta := callctx.Meta{RequestID: "streamtest", TenantID: "test-tenant", Caller: "conformance-client"}
 		deadline := time.Now().Add(time.Second)
 		outer, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()
@@ -370,8 +370,16 @@ func Verify[Send, Receive any](
 		}
 		defer ignoreClose(s)
 		_, err = s.Recv(context.Background())
-		if !apperr.Is(err, apperr.CodeUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("max-duration terminal = %v, want deadline UNAVAILABLE", err)
+		if !apperr.Is(err, apperr.CodeUnavailable) {
+			t.Fatalf("max-duration terminal = %v, want UNAVAILABLE", err)
+		}
+		// 两侧各有一个 MaxDuration 计时器：客户端 streamCtx 与服务端流各自
+		// 到期，谁先赢这个竞态决定错误形态。客户端先到期 -> Unavailable(ctx.Err())
+		// 带 deadline cause；服务端先到期 -> 收到 error 帧，只剩 wire code，没有
+		// cause。两者都是正确的 max-duration 终止，契约只保证 UNAVAILABLE；
+		// 因此仅在 cause 存在时要求它是 deadline，否则测试会随调度抖动。
+		if cause := errors.Unwrap(err); cause != nil && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("max-duration terminal = %v, want deadline cause when present", err)
 		}
 		waitForHandlerExit(t, handlerDone, "maximum-duration timeout")
 	})

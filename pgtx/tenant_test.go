@@ -35,19 +35,6 @@ func TestTenantScopeSQLGolden(t *testing.T) {
 			t.Errorf("TenantScopeSQL 缺少 %q：\n%s", want, got)
 		}
 	}
-	// 无前缀形态：函数名不带 schema，落位交给迁移期的 search_path。
-	bare := pgtx.TenantScopeSQLBare()
-	for _, want := range []string{
-		"CREATE OR REPLACE FUNCTION appkit_read_all_tenants() RETURNS boolean",
-		"CREATE OR REPLACE FUNCTION appkit_current_tenant() RETURNS text",
-	} {
-		if !strings.Contains(bare, want) {
-			t.Errorf("TenantScopeSQLBare 缺少 %q：\n%s", want, bare)
-		}
-	}
-	if strings.Contains(bare, `"`) {
-		t.Errorf("TenantScopeSQLBare 不应出现任何限定名：\n%s", bare)
-	}
 }
 
 func TestTenantPolicySQLGolden(t *testing.T) {
@@ -68,18 +55,6 @@ func TestTenantPolicySQLGolden(t *testing.T) {
 			t.Errorf("TenantPolicySQL 缺少 %q：\n%s", want, got)
 		}
 	}
-	bare := pgtx.TenantPolicySQLBare("documents")
-	for _, want := range []string{
-		`ALTER TABLE "documents" FORCE ROW LEVEL SECURITY;`,
-		`CREATE POLICY tenant_isolation ON "documents"`,
-		`USING (tenant_id = appkit_current_tenant())`,
-		`CREATE POLICY tenant_isolation_read_all ON "documents" FOR SELECT`,
-		`USING (appkit_read_all_tenants())`,
-	} {
-		if !strings.Contains(bare, want) {
-			t.Errorf("TenantPolicySQLBare 缺少 %q：\n%s", want, bare)
-		}
-	}
 }
 
 func TestTenantDLIBadIdentifiers(t *testing.T) {
@@ -92,7 +67,6 @@ func TestTenantDLIBadIdentifiers(t *testing.T) {
 		{"schema 大写", func() { pgtx.TenantScopeSQL("Files") }, "Files"},
 		{"schema 带引号注入", func() { pgtx.TenantScopeSQL(`f"; DROP SCHEMA x`) }, "DROP SCHEMA"},
 		{"table 带分号注入", func() { pgtx.TenantPolicySQL("files", `t; DROP TABLE x`) }, "DROP TABLE"},
-		{"bare table 带分号注入", func() { pgtx.TenantPolicySQLBare(`t; DROP TABLE x`) }, "DROP TABLE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -564,120 +538,76 @@ func TestTenantNestedScopeMismatch(t *testing.T) {
 	}
 }
 
-func TestNewRoutedTenantNilRoutePanics(t *testing.T) {
-	t.Parallel()
-	defer func() {
-		if recover() == nil {
-			t.Fatal("NewRoutedTenant(pool, nil) 应当 panic")
-		}
-	}()
-	pgtx.NewRoutedTenant(nil, nil)
-}
-
-// bareTenantSchema 建一个分区 schema 并以无前缀 DDL 应用租户表与策略——
-// 与 pgmigrate 对分区域域的做法一致：事务内 SET LOCAL search_path 再跑
-// 无前缀文件。
-func bareTenantSchema(t *testing.T, pool *pgxpool.Pool, prefix string) string {
-	t.Helper()
-	schema := dbtest.Schema(t, pool, prefix, nil)
-	ctx := context.Background()
-	ptx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ptx.Rollback(context.WithoutCancel(ctx)) }()
-	ddl := "SET LOCAL search_path TO " + pgx.Identifier{schema}.Sanitize() + ";\n" +
-		"CREATE TABLE documents (id text PRIMARY KEY, tenant_id text NOT NULL, body text);\n" +
-		pgtx.TenantScopeSQLBare() + pgtx.TenantPolicySQLBare("documents")
-	if _, err := ptx.Exec(ctx, ddl); err != nil {
-		t.Fatalf("应用无前缀迁移: %v", err)
-	}
-	if err := ptx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return schema
-}
-
-// TestNewRoutedTenant 验「分区 + 行级」双层：分区键选 schema，租户选行，
-// 读全部只放开本分区内的全部租户——跨分区的行连表都碰不到。
-func TestNewRoutedTenant(t *testing.T) {
+func TestVerifyTenantRLSPartitionedTables(t *testing.T) {
 	pool := dbtest.Pool(t)
-	a := bareTenantSchema(t, pool, "pgtx_rt_a")
-	b := bareTenantSchema(t, pool, "pgtx_rt_b")
-	setRole := nonBypassRole(t, pool, a, b)
-	schemas := map[string]string{"a": a, "b": b}
-	txr := pgtx.NewRoutedTenant(pool, func(ctx context.Context) (string, error) {
-		s, ok := schemas[callctx.From(ctx).Partition]
-		if !ok {
-			return "", fmt.Errorf("未知分区 %q", callctx.From(ctx).Partition)
-		}
-		return s, nil
+	ctx := context.Background()
+	schema := fmt.Sprintf("pgtx_part_%d", time.Now().UnixNano())
+	role := fmt.Sprintf("pgtx_part_app_%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schema))
 	})
-	at := func(partition, tenant string) context.Context {
-		return callctx.With(context.Background(), callctx.Meta{Partition: partition, TenantID: tenant})
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s NOLOGIN`, role)); err != nil {
+		t.Fatal(err)
 	}
-	insert := func(ctx context.Context, id string) error {
-		return txr.Do(ctx, func(ctx context.Context) error {
-			db := pgtx.From(ctx, pool)
-			if _, err := db.Exec(ctx, setRole); err != nil {
-				return err
-			}
-			_, err := db.Exec(ctx, "INSERT INTO documents VALUES ($1, current_setting('app.tenant_id'), '')", id)
-			return err
-		})
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(`DROP ROLE IF EXISTS %s`, role))
+	})
+
+	if _, err := pool.Exec(ctx, pgtx.TenantScopeSQL(schema)); err != nil {
+		t.Fatal(err)
 	}
-	count := func(ctx context.Context) int {
-		var n int
-		err := txr.Do(ctx, func(ctx context.Context) error {
-			db := pgtx.From(ctx, pool)
-			if _, err := db.Exec(ctx, setRole); err != nil {
-				return err
-			}
-			return db.QueryRow(ctx, "SELECT count(*) FROM documents").Scan(&n)
-		})
-		if err != nil {
-			t.Fatalf("count: %v", err)
-		}
-		return n
+	if _, err := pool.Exec(ctx, pgtx.EnsurePartitionRLSSQL(schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %s.events (
+			id text NOT NULL,
+			tenant_id text NOT NULL,
+			occurred_at timestamptz NOT NULL,
+			PRIMARY KEY (id, occurred_at)
+		) PARTITION BY RANGE (occurred_at)`, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s; GRANT ALL ON ALL TABLES IN SCHEMA %s TO %s`, schema, role, schema, role)); err != nil {
+		t.Fatal(err)
 	}
 
-	for _, in := range []struct{ p, t, id string }{
-		{"a", "a1", "x1"}, {"a", "a1", "x2"}, {"a", "a2", "x3"}, {"b", "b1", "y1"},
-	} {
-		if err := insert(at(in.p, in.t), in.id); err != nil {
-			t.Fatalf("写 %s/%s: %v", in.p, in.t, err)
-		}
-	}
-	// 商户只见自己：a1 两行、a2 一行、b1 一行。
-	if n := count(at("a", "a1")); n != 2 {
-		t.Errorf("a/a1 应见 2 行，实际 %d", n)
-	}
-	if n := count(at("a", "a2")); n != 1 {
-		t.Errorf("a/a2 应见 1 行，实际 %d", n)
-	}
-	// 运营读全部：a 的全部 = 3，b 的全部 = 1——两个分区各看各的。
-	if n := count(tx.WithReadAllTenants(at("a", "platform"))); n != 3 {
-		t.Errorf("a 分区读全部应见 3 行，实际 %d", n)
-	}
-	if n := count(tx.WithReadAllTenants(at("b", "platform"))); n != 1 {
-		t.Errorf("b 分区读全部应见 1 行，实际 %d", n)
-	}
-	// 未知分区响亮失败。
-	if err := insert(at("c", "c1"), "z"); err == nil || !strings.Contains(err.Error(), "未知分区") {
-		t.Errorf("未知分区应报错，实际 %v", err)
-	}
-	// 每个分区各自过校验（普通角色下）。
-	role := strings.TrimPrefix(setRole, "SET LOCAL ROLE ")
-	for _, s := range []string{a, b} {
-		err := pool.AcquireFunc(context.Background(), func(c *pgxpool.Conn) error {
+	verifyAsRole := func() error {
+		return pool.AcquireFunc(ctx, func(c *pgxpool.Conn) error {
 			defer func() { _, _ = c.Exec(context.Background(), "RESET ROLE") }()
-			if _, err := c.Exec(context.Background(), "SET ROLE "+role); err != nil {
+			if _, err := c.Exec(ctx, "SET ROLE "+role); err != nil {
 				return err
 			}
-			return pgtx.VerifyTenantRLS(context.Background(), c, s)
+			return pgtx.VerifyTenantRLS(ctx, c, schema)
 		})
-		if err != nil {
-			t.Errorf("分区 %s 的校验应放行: %v", s, err)
-		}
+	}
+
+	// Partitioned parent without RLS fails even with zero child partitions.
+	if err := verifyAsRole(); err == nil || !strings.Contains(err.Error(), "events") {
+		t.Fatalf("expected partitioned parent missing RLS to fail, got %v", err)
+	}
+
+	// Apply RLS to parent, then add child partition without RLS -> child fails.
+	if _, err := pool.Exec(ctx, pgtx.TenantPolicySQL(schema, "events")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %s.events_p20261129 PARTITION OF %s.events
+		FOR VALUES FROM ('2026-11-29T00:00:00Z') TO ('2026-11-30T00:00:00Z')`, schema, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAsRole(); err == nil || !strings.Contains(err.Error(), "events_p20261129") {
+		t.Fatalf("expected child partition missing RLS to fail, got %v", err)
+	}
+
+	// Apply RLS to child partition via appkit_apply_tenant_rls -> passes!
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`SELECT %s.appkit_apply_tenant_rls('%s.events_p20261129'::regclass)`, schema, schema)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyAsRole(); err != nil {
+		t.Fatalf("expected partitioned parent + child with RLS to pass, got %v", err)
 	}
 }

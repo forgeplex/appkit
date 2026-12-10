@@ -24,6 +24,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
+
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -73,33 +75,6 @@ const (
 func MigrationSQL(schema string) string {
 	tbl := pgx.Identifier{schema, "idempotency_keys"}.Sanitize()
 	return migrationSQLFor(tbl)
-}
-
-// MigrationSQLBare 返回无 schema 前缀的幂等表 DDL，供分区域域
-// （appkit new domain -partitioned）的迁移使用：目标 schema 由 pgmigrate
-// 在应用时经 SET LOCAL search_path 落位。两版的列定义必须保持一致。
-func MigrationSQLBare() string {
-	return migrationSQLFor("idempotency_keys")
-}
-
-// MigrationSQLUpgrade 返回已应用旧版基础迁移升级幂等终态所需的 DDL。
-// 历史迁移不可改；已有域必须把本函数输出写入新的版本迁移，再与代码一起发布。
-// 语句可重复执行，schema 仅作为标识符转义，不承担运行时输入。
-func MigrationSQLUpgrade(schema string) string {
-	tbl := pgx.Identifier{schema, "idempotency_keys"}.Sanitize()
-	return upgradeSQLFor(tbl)
-}
-
-// MigrationSQLBareUpgrade 是 MigrationSQLUpgrade 的分区域版本，目标表由
-// pgmigrate 当前 search_path 决定。
-func MigrationSQLBareUpgrade() string {
-	return upgradeSQLFor("idempotency_keys")
-}
-
-func upgradeSQLFor(tbl string) string {
-	return `ALTER TABLE ` + tbl + ` DROP CONSTRAINT IF EXISTS idempotency_keys_state_check;
-ALTER TABLE ` + tbl + ` ADD CONSTRAINT idempotency_keys_state_check CHECK (state IN ('in_progress', 'completed', 'executed'));
-COMMENT ON TABLE ` + tbl + ` IS '幂等键：claim 先行占位防双重执行，完成后缓存响应供重放；不可回放的已执行请求进入 executed 终态。';`
 }
 
 func migrationSQLFor(tbl string) string {
@@ -298,6 +273,8 @@ var (
 		"请求体超过幂等中间件允许的上限")
 	errKeyPartInvalid = apperr.New(apperr.CodeInvalidArgument, http.StatusBadRequest,
 		"幂等键或作用域含控制字符（HTTP 头值不允许，RFC 7230）")
+	errKeyRequired = apperr.New(apperr.CodeInvalidArgument, http.StatusBadRequest,
+		"缺少必填请求头 Idempotency-Key")
 )
 
 // Option 调整 Middleware 的行为。
@@ -314,11 +291,18 @@ type mwConfig struct {
 type injectedOptions struct {
 	canonicalizer Canonicalizer
 	keyScope      KeyScope
+	required      bool
 }
 
 // WithMaxRequestBytes 调整带幂等键请求的请求体上限（默认 DefaultMaxRequestBytes）。
 func WithMaxRequestBytes(n int64) Option {
 	return func(c *mwConfig) { c.maxRequestBytes = n }
+}
+
+// WithRequired 要求请求必须携带非空 Idempotency-Key 头；缺失时直接返回 400。
+// 适用于不允许无幂等键重试的强写入口（如支付下单/退款）。
+func WithRequired() Option {
+	return func(c *mwConfig) { c.inject().required = true }
 }
 
 // Canonicalizer 把请求体规范化为幂等指纹的输入材料。默认恒等（原始字节），
@@ -411,7 +395,8 @@ var nonReplayableHeader = map[string]bool{
 }
 
 // Middleware 返回幂等中间件，置于 Recover 之内、业务 handler 之外
-// （DESIGN §6 的链位）。无 Idempotency-Key 头的请求直接放行。
+// （DESIGN §6 的链位）。默认无 Idempotency-Key 头的请求直接放行；
+// 传入 WithRequired() 时缺失该头直接返回 400。
 func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handler) http.Handler {
 	cfg := mwConfig{
 		maxRequestBytes: DefaultMaxRequestBytes,
@@ -424,6 +409,10 @@ func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handle
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := r.Header.Get(HeaderKey)
 			if key == "" {
+				if cfg.injected != nil && cfg.injected.required {
+					apperr.WriteProblem(w, errKeyRequired)
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -593,4 +582,14 @@ func (w *captureWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// ProtectWrite wraps a write handler whose API requires replay protection.
+// A missing Idempotency-Key is always rejected, regardless of optional settings.
+// Use the protected handler as the argument to the appropriate Registry mount;
+// authorization stays outside replay. Not every POST is a business write (e.g.
+// login or read-only RPC), so ordinary route registration does not infer this
+// policy from the HTTP verb.
+func ProtectWrite(store *Store, log *slog.Logger, next http.Handler, opts ...Option) http.Handler {
+	return Middleware(store, log, append(slices.Clone(opts), WithRequired())...)(next)
 }

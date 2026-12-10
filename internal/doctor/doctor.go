@@ -111,11 +111,11 @@ func checkGoVersion(v string) Check {
 	case !ok:
 		c.Status = Warn
 		c.Detail = fmt.Sprintf("无法解析 go 版本 %q", v)
-	case major > 1 || (major == 1 && minor >= 26):
+	case major > 1 || (major == 1 && minor >= 27):
 		c.Status = OK
 	default:
 		c.Status = Fail
-		c.Fix = "appkit 需要 Go 1.26+，请升级工具链"
+		c.Fix = "appkit 需要 Go 1.27+，请升级工具链"
 	}
 	return c
 }

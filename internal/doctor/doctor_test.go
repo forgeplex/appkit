@@ -16,7 +16,7 @@ func fakeOpts(t *testing.T, mutate func(*Options), files map[string]string) Opti
 		Home:   "/home/u",
 		GoEnv: func(string, ...string) (map[string]string, error) {
 			return map[string]string{
-				"GOVERSION": "go1.26.6",
+				"GOVERSION": "go1.27.1",
 				"GOPRIVATE": "github.com/forgeplex/*",
 				"GOWORK":    "",
 			}, nil
@@ -78,7 +78,7 @@ func TestGoPrivate(t *testing.T) {
 			o := fakeOpts(t, func(o *Options) {
 				gp := tc.goprivate
 				o.GoEnv = func(string, ...string) (map[string]string, error) {
-					return map[string]string{"GOVERSION": "go1.26.6", "GOPRIVATE": gp}, nil
+					return map[string]string{"GOVERSION": "go1.27.1", "GOPRIVATE": gp}, nil
 				}
 			}, nil)
 			c := byName(t, Run(o), "GOPRIVATE")
@@ -97,8 +97,8 @@ func TestGoVersion(t *testing.T) {
 		v    string
 		want Status
 	}{
-		{"go1.26.6", OK}, {"go1.27.0", OK}, {"go2.0.0", OK},
-		{"go1.25.3", Fail}, {"weird", Warn},
+		{"go1.27.1", OK}, {"go1.28.0", OK}, {"go2.0.0", OK},
+		{"go1.26.6", Fail}, {"go1.25.3", Fail}, {"weird", Warn},
 	}
 	for _, tc := range cases {
 		if c := checkGoVersion(tc.v); c.Status != tc.want {
@@ -159,7 +159,7 @@ func TestWorkspace(t *testing.T) {
 				o.Dir = dir
 				o.GoEnv = func(string, ...string) (map[string]string, error) {
 					return map[string]string{
-						"GOVERSION": "go1.26.6", "GOPRIVATE": "github.com/forgeplex/*", "GOWORK": gw,
+						"GOVERSION": "go1.27.1", "GOPRIVATE": "github.com/forgeplex/*", "GOWORK": gw,
 					}, nil
 				}
 			}, files)

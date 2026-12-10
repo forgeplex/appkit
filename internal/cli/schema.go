@@ -17,7 +17,7 @@ import (
 func init() {
 	register(Command{
 		Name:    "schema",
-		Summary: "从迁移生成 schema 文档与 ER 图（支持分区逻辑模板；-check 检查漂移）",
+		Summary: "从迁移生成 schema 文档与 ER 图（-check 检查漂移）",
 		Run:     runSchema,
 	})
 }
@@ -27,7 +27,7 @@ func runSchema(args []string) error {
 	dir := fs.String("dir", ".", "仓库根目录（须含 .appkit.yml）")
 	dsn := fs.String("dsn", "", "Postgres 连接串，缺省取 $TEST_DATABASE_URL")
 	check := fs.Bool("check", false, "只比对不写入，漂移时报错")
-	mode := fs.String("mode", "auto", "文档模式断言：auto|schema|logical-template（须与 partitioned 配置一致）")
+	mode := fs.String("mode", "auto", "文档模式断言：auto|schema")
 	timeout := fs.Duration("timeout", 2*time.Minute, "临时库迁移与 catalog 检查的超时（清理另有短时限）")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -35,8 +35,8 @@ func runSchema(args []string) error {
 	if fs.NArg() != 0 || *timeout <= 0 {
 		return errors.New("schema 不接受位置参数，且 -timeout 必须为正数")
 	}
-	if *mode != "auto" && *mode != "schema" && *mode != "logical-template" {
-		return errors.New("-mode 只允许 auto、schema 或 logical-template")
+	if *mode != "auto" && *mode != "schema" {
+		return errors.New("-mode 只允许 auto 或 schema")
 	}
 	cfg, err := archcheck.LoadConfig(*dir)
 	if err != nil {
@@ -45,13 +45,6 @@ func runSchema(args []string) error {
 	if cfg.Kind == archcheck.KindSystem {
 		// 组合仓库没有自己的迁移，schema 归各域仓库自己维护。
 		return errors.New("组合仓库没有 db/migrations，schema 文档由各域仓库自己生成")
-	}
-	actualMode := "schema"
-	if cfg.Partitioned {
-		actualMode = "logical-template"
-	}
-	if *mode != "auto" && *mode != actualMode {
-		return fmt.Errorf("-mode=%s 与仓库 partitioned=%t 不匹配（应为 %s）", *mode, cfg.Partitioned, actualMode)
 	}
 	// 启用门先问、DSN 后要：未启用的仓库不该为了被告知「未启用」而先准备一个数据库。
 	if *check {
@@ -75,10 +68,7 @@ func runSchema(args []string) error {
 		return errors.New("缺少数据库连接串：加 -dsn 或设置 TEST_DATABASE_URL（本地可用 make dev-db 起一个）")
 	}
 
-	o := schemadoc.Options{Dir: *dir, DSN: *dsn, Schema: cfg.Domain, Partitioned: cfg.Partitioned}
-	if cfg.Partitioned {
-		fmt.Printf("schema 文档模式：logical-template（逻辑模板；代表 schema %s；不检查运行时分区）\n", cfg.Domain)
-	}
+	o := schemadoc.Options{Dir: *dir, DSN: *dsn, Schema: cfg.Domain}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, *timeout)

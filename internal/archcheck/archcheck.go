@@ -34,10 +34,6 @@ type Config struct {
 	Module        string   `yaml:"module"`
 	Contracts     string   `yaml:"contracts"`
 	AllowRequires []string `yaml:"allowRequires"`
-	// Partitioned 标记分区域域（appkit new domain -partitioned）：一套代码、
-	// N 份数据分区，schema 由调用方经事务级 search_path 路由确定。该形态下
-	// SQL 的前缀规则翻转（见 CheckSQL），schema 文档暂不支持（appkit schema 明确报错）。
-	Partitioned bool `yaml:"partitioned"`
 }
 
 // Violation 是一条违规。File 为相对仓库根目录的斜杠路径；
@@ -106,37 +102,75 @@ func modulePathFromGoMod(dir string) string {
 	return modfile.ModulePath(data)
 }
 
-// Run 读取 .appkit.yml 后依次执行四类检查，返回全部违规。
-// kind: system 跳过 Requires 与 SQL 检查，Imports 内部只保留结构性规则。
+// Run 读取 .appkit.yml 后依次执行架构检查（依赖、目录拓扑、import 边界、
+// SQL 跨 schema、迁移序号与 DDL 风险），返回全部违规。
+// kind: system 跳过 Requires / Layout / SQL 检查，Imports 内部只保留结构性规则。
 func Run(dir string) ([]Violation, error) {
 	cfg, err := LoadConfig(dir)
 	if err != nil {
 		return nil, err
 	}
+	violations, _, err := RunWithAdvice(dir, cfg)
+	return violations, err
+}
+
+// RunWithAdvice reports blocking rules and non-blocking recommendations separately.
+func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err error) {
 	var all []Violation
 	if cfg.Kind == KindDomain {
 		vs, err := CheckRequires(dir, cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		all = append(all, vs...)
 	}
-	vs, err := CheckImports(dir, cfg)
+	vs, err := CheckLayout(dir, cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	all = append(all, vs...)
+	vs, err = CheckImports(dir, cfg)
+	if err != nil {
+		return nil, nil, err
 	}
 	all = append(all, vs...)
 	if cfg.Kind == KindDomain {
 		vs, err := CheckSQL(dir, cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		all = append(all, vs...)
+		vs, err = checkQueries(dir, &advice)
+		if err != nil {
+			return nil, nil, err
+		}
+		all = append(all, vs...)
+		findings, hints, err := checkDomainSources(dir, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		all = append(all, findings...)
+		advice = append(advice, hints...)
 	}
 	vs, err = CheckMigrations(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all = append(all, vs...)
-	return all, nil
+	vs, err = checkMigrationDDL(dir, &advice)
+	if err != nil {
+		return nil, nil, err
+	}
+	all = append(all, vs...)
+	vs, err = CheckConfigs(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	all = append(all, vs...)
+	vs, err = checkRouteDocs(dir, &advice)
+	if err != nil {
+		return nil, nil, err
+	}
+	all = append(all, vs...)
+	return all, advice, nil
 }

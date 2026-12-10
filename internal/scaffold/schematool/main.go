@@ -38,11 +38,10 @@ const snapshotPath = "db/schema.sql"
 const lockPath = "db/schema.lock.json"
 
 type manifest struct {
-	Format      int               `json:"format"`
-	Domain      string            `json:"domain"`
-	Partitioned bool              `json:"partitioned"`
-	Sources     map[string]string `json:"sources"`
-	Snapshot    string            `json:"snapshot_sha256"`
+	Format   int               `json:"format"`
+	Domain   string            `json:"domain"`
+	Sources  map[string]string `json:"sources"`
+	Snapshot string            `json:"snapshot_sha256"`
 }
 
 func main() {
@@ -56,7 +55,6 @@ func command(args []string) error {
 	f := flag.NewFlagSet("schema", flag.ContinueOnError)
 	dir := f.String("dir", ".", "domain repository root")
 	domain := f.String("domain", "", "logical domain name")
-	partitioned := f.Bool("partitioned", false, "prefixless partition template")
 	dsn := f.String("dsn", "", "scratch database server; defaults to TEST_DATABASE_URL")
 	check := f.Bool("check", false, "regenerate in a scratch database and compare without writing")
 	offline := f.Bool("check-source", false, "verify migration, tool and snapshot hashes without a database")
@@ -70,7 +68,7 @@ func command(args []string) error {
 		return errors.New("-check and -check-source are mutually exclusive")
 	}
 	if *offline {
-		return checkSource(*dir, *domain, *partitioned)
+		return checkSource(*dir, *domain)
 	}
 	if *dsn == "" {
 		*dsn = os.Getenv("TEST_DATABASE_URL")
@@ -82,7 +80,7 @@ func command(args []string) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	return generate(ctx, *dir, *domain, *partitioned, *dsn, *check)
+	return generate(ctx, *dir, *domain, *dsn, *check)
 }
 
 func digest(b []byte) string {
@@ -179,7 +177,7 @@ func readRepoFile(dir, rel string) ([]byte, error) {
 	return readRegular(filepath.Join(dir, filepath.FromSlash(rel)))
 }
 
-func validateConfig(dir, domain string, partitioned bool) error {
+func validateConfig(dir, domain string) error {
 	b, err := readRepoFile(dir, ".appkit.yml")
 	if err != nil {
 		return err
@@ -188,8 +186,8 @@ func validateConfig(dir, domain string, partitioned bool) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Domain != domain || cfg.Partitioned != partitioned {
-		return errors.New("-domain/-partitioned must match .appkit.yml")
+	if cfg.Domain != domain {
+		return errors.New("-domain must match .appkit.yml")
 	}
 	return nil
 }
@@ -331,8 +329,8 @@ func usesSnapshotSQLC(document map[string]any) bool {
 	return false
 }
 
-func checkSource(dir, domain string, partitioned bool) error {
-	if err := validateConfig(dir, domain, partitioned); err != nil {
+func checkSource(dir, domain string) error {
+	if err := validateConfig(dir, domain); err != nil {
 		return err
 	}
 	if err := validateSQLC(dir, false); err != nil {
@@ -350,7 +348,7 @@ func checkSource(dir, domain string, partitioned bool) error {
 	if err := json.Unmarshal(b, &lock); err != nil {
 		return fmt.Errorf("invalid schema lock: %w", err)
 	}
-	if lock.Format != 1 || lock.Domain != domain || lock.Partitioned != partitioned || len(lock.Sources) != len(hashes) {
+	if lock.Format != 1 || lock.Domain != domain || len(lock.Sources) != len(hashes) {
 		return errors.New("schema source/config drift; run make schema-sqlc")
 	}
 	for name, hash := range hashes {
@@ -368,8 +366,8 @@ func checkSource(dir, domain string, partitioned bool) error {
 	return nil
 }
 
-func generate(ctx context.Context, dir, domain string, partitioned bool, dsn string, check bool) error {
-	if err := validateConfig(dir, domain, partitioned); err != nil {
+func generate(ctx context.Context, dir, domain string, dsn string, check bool) error {
+	if err := validateConfig(dir, domain); err != nil {
 		return err
 	}
 	if err := validateSQLC(dir, !check); err != nil {
@@ -380,23 +378,15 @@ func generate(ctx context.Context, dir, domain string, partitioned bool, dsn str
 		return err
 	}
 	schema := domain
-	if partitioned {
-		// sqlc resolves unqualified names against public. This is a compile-time
-		// representative, NOT a runtime partition or a cross-domain namespace.
-		schema = "public"
-	}
 	body, err := fromScratch(ctx, dsn, schema, source)
 	if err != nil {
 		return err
 	}
 	mode := "fixed domain schema"
-	if partitioned {
-		mode = "logical partition template in sqlc's public namespace; runtime routing remains prefixless"
-	}
 	sql := []byte(snapshotHeader + "-- Source: db/migrations. " + mode + ".\n" +
 		"-- Current DDL for code generation/review, not a deployment script or database backup.\n" +
 		"-- Ownership, grants and sequence runtime state are intentionally not exported.\n\n" + body)
-	lock, err := json.MarshalIndent(manifest{Format: 1, Domain: domain, Partitioned: partitioned, Sources: hashes, Snapshot: digest(sql)}, "", "  ")
+	lock, err := json.MarshalIndent(manifest{Format: 1, Domain: domain, Sources: hashes, Snapshot: digest(sql)}, "", "  ")
 	if err != nil {
 		return err
 	}

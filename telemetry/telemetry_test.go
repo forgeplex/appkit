@@ -87,9 +87,9 @@ func TestInitConfigErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(envEndpoint, "")
-			_, err := Init(context.Background(), tt.cfg)
+			_, err := InitWithExportConfig(context.Background(), tt.cfg, ExportConfig{})
 			if err == nil {
-				t.Fatal("期望 Init 报错")
+				t.Fatal("期望 InitWithExportConfig 报错")
 			}
 			if !apperr.Is(err, apperr.CodeInvalidArgument) {
 				t.Errorf("错误码不是 INVALID_ARGUMENT: %v", err)
@@ -144,9 +144,9 @@ func TestInitNoEndpoint(t *testing.T) {
 	prevTP := otel.GetTracerProvider()
 	prevMP := otel.GetMeterProvider()
 
-	tm, err := Init(context.Background(), Config{ServiceName: "svc", Env: "test"})
+	tm, err := InitWithExportConfig(context.Background(), Config{ServiceName: "svc", Env: "test"}, ExportConfig{})
 	if err != nil {
-		t.Fatalf("Init: %v", err)
+		t.Fatalf("InitWithExportConfig: %v", err)
 	}
 	if tm.Logger == nil {
 		t.Fatal("Logger 为 nil")
@@ -182,9 +182,12 @@ func TestInitWithEndpoint(t *testing.T) {
 		otel.SetTextMapPropagator(prevProp)
 	})
 
-	tm, err := Init(context.Background(), Config{ServiceName: "svc", Env: "test"})
+	tm, err := InitWithExportConfig(context.Background(), Config{ServiceName: "svc", Env: "test"}, ExportConfig{
+		Traces:  OTLPExportConfig{Enabled: true},
+		Metrics: OTLPExportConfig{Enabled: true},
+	})
 	if err != nil {
-		t.Fatalf("Init: %v", err)
+		t.Fatalf("InitWithExportConfig: %v", err)
 	}
 	if tm.traces == nil || tm.metrics == nil {
 		t.Fatal("有 endpoint 时应装 trace/metric SDK")

@@ -235,7 +235,7 @@ func validateDirectory(snapshot DirectorySnapshot) error {
 // BuildPlanWithGuards binds captured directory snapshots and derives their final
 // membership from changes. Each supplied snapshot is compared with live state;
 // additions made after input enumeration therefore cannot disappear from a plan.
-// An empty guard list has exactly BuildPlan's legacy digest and wire encoding.
+// An empty guard list produces the same PlanAPIVersion plan without directoryGuards as BuildPlan.
 func BuildPlanWithGuards(root string, changes []Change, before []DirectorySnapshot) (result Plan, resultErr error) {
 	if len(before) == 0 {
 		return BuildPlan(root, changes)

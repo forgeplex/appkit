@@ -243,7 +243,7 @@ func (d *streamDirection[T]) closeSend(ctx context.Context, session *localSessio
 		case <-session.done:
 			return session.terminalError()
 		case <-session.ctx.Done():
-			session.finish(normalize(session.ctx, session.ctx.Err()))
+			session.finish(session.ctx.Err())
 			return session.terminalError()
 		case <-session.force:
 			return session.terminalError()
@@ -301,7 +301,7 @@ func (s *localSession) currentTerminal() error {
 		return s.terminalError()
 	}
 	if err := s.ctx.Err(); err != nil {
-		s.finish(normalize(s.ctx, err))
+		s.finish(err)
 		return s.terminalError()
 	}
 	return nil
@@ -345,7 +345,7 @@ func (s *localSession) finishWithTimeout(err error, timedOut bool) {
 func (s *localSession) watch(idleTimeout time.Duration) {
 	if idleTimeout <= 0 {
 		<-s.ctx.Done()
-		s.finish(normalize(s.ctx, s.ctx.Err()))
+		s.finish(s.ctx.Err())
 		return
 	}
 	timer := time.NewTimer(idleTimeout)
@@ -353,7 +353,7 @@ func (s *localSession) watch(idleTimeout time.Duration) {
 	for {
 		select {
 		case <-s.ctx.Done():
-			s.finish(normalize(s.ctx, s.ctx.Err()))
+			s.finish(s.ctx.Err())
 			return
 		case <-s.touch:
 			remaining := idleTimeout - (time.Since(s.started) - time.Duration(s.lastActivity.Load()))
@@ -449,7 +449,7 @@ func (s *localStream[Send, Receive]) Send(ctx context.Context, value Send) error
 		case <-s.session.done:
 			return s.session.terminalError()
 		case <-s.session.ctx.Done():
-			s.session.finish(normalize(s.session.ctx, s.session.ctx.Err()))
+			s.session.finish(s.session.ctx.Err())
 			return s.session.terminalError()
 		case <-s.session.force:
 			return s.session.terminalError()
@@ -475,7 +475,7 @@ func (s *localStream[Send, Receive]) Send(ctx context.Context, value Send) error
 	case <-s.session.done:
 		return s.session.terminalError()
 	case <-s.session.ctx.Done():
-		s.session.finish(normalize(s.session.ctx, s.session.ctx.Err()))
+		s.session.finish(s.session.ctx.Err())
 		return s.session.terminalError()
 	case <-s.session.force:
 		return s.session.terminalError()
@@ -532,7 +532,7 @@ func (s *localStream[Send, Receive]) Recv(ctx context.Context) (Receive, error) 
 		case <-s.session.done:
 			continue
 		case <-s.session.ctx.Done():
-			s.session.finish(normalize(s.session.ctx, s.session.ctx.Err()))
+			s.session.finish(s.session.ctx.Err())
 			continue
 		case <-s.session.force:
 			continue

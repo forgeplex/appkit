@@ -19,19 +19,17 @@ import (
 
 var validSchema = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
+// Sink 是审计写通道的统一抽象（事务内 PG、异步总线、或 noop）。
+type Sink interface {
+	Record(ctx context.Context, e Entry) error
+}
+
 // MigrationSQL 返回审计表 DDL（幂等），域 repo 把它并入自己的基础迁移。
 func MigrationSQL(schema string) string {
 	if !validSchema.MatchString(schema) {
 		panic(fmt.Sprintf("audit: 非法 schema 名 %q", schema))
 	}
 	return migrationSQLFor(`"` + schema + `".`)
-}
-
-// MigrationSQLBare 返回无 schema 前缀的审计表 DDL，供分区域域
-// （appkit new domain -partitioned）的迁移使用：目标 schema 由 pgmigrate
-// 在应用时经 SET LOCAL search_path 落位。两版的列定义必须保持一致。
-func MigrationSQLBare() string {
-	return migrationSQLFor("")
 }
 
 func migrationSQLFor(prefix string) string {
@@ -72,6 +70,8 @@ type Recorder struct {
 	schema string
 }
 
+var _ Sink = (*Recorder)(nil)
+
 func NewRecorder(pool *pgxpool.Pool, schema string) *Recorder {
 	if !validSchema.MatchString(schema) {
 		panic(fmt.Sprintf("audit: 非法 schema 名 %q", schema))
@@ -82,6 +82,10 @@ func NewRecorder(pool *pgxpool.Pool, schema string) *Recorder {
 // Record 在当前事务内写入一条审计。必须在事务内调用——审计脱离业务事务
 // 就失去了"与事实同生共死"的意义。
 func (r *Recorder) Record(ctx context.Context, e Entry) error {
+	return recordToSchema(ctx, r.pool, r.schema, e)
+}
+
+func recordToSchema(ctx context.Context, pool *pgxpool.Pool, schema string, e Entry) error {
 	if !tx.HasTx(ctx) {
 		return apperr.New(apperr.CodeTxBoundary, 500,
 			"审计必须与业务写在同一事务内（在 tx.Do 中调用 Record）")
@@ -102,9 +106,9 @@ func (r *Recorder) Record(ctx context.Context, e Entry) error {
 		return fmt.Errorf("audit: 序列化 meta: %w", err)
 	}
 
-	db := pgtx.From(ctx, r.pool)
+	db := pgtx.From(ctx, pool)
 	_, err = db.Exec(ctx,
-		`INSERT INTO "`+r.schema+`".audit_log (actor, action, entity, entity_id, before, after, meta)
+		`INSERT INTO "`+schema+`".audit_log (actor, action, entity, entity_id, before, after, meta)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		e.Actor, e.Action, e.Entity, e.EntityID, before, after, meta)
 	if err != nil {

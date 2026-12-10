@@ -108,7 +108,6 @@ func Introspect(ctx context.Context, o Options) (result Schema, resultErr error)
 	}
 	result, resultErr = readCatalog(ctx, pool, o.Schema)
 	resultErr = redactConnectionFailure("读取临时库 "+tmp+" 的结构", resultErr)
-	result.LogicalTemplate = o.Partitioned
 	return result, resultErr
 }
 

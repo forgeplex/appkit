@@ -59,7 +59,7 @@ func TestDirectoryGuardMembershipAndReplay(t *testing.T) {
 		t.Fatalf("getter exposed mutable plan state: %v", err)
 	}
 	encoded, err := MarshalPlan(plan)
-	if err != nil || !bytes.Contains(encoded, []byte(GuardedPlanAPIVersion)) {
+	if err != nil || !bytes.Contains(encoded, []byte(PlanAPIVersion)) {
 		t.Fatalf("guarded wire: %s %v", encoded, err)
 	}
 	parsed, err := ParsePlan(encoded)
@@ -169,10 +169,10 @@ func TestDirectoryRootAndMissingOutput(t *testing.T) {
 	}
 }
 
-func TestDirectoryGuardsLegacyPlansUnchanged(t *testing.T) {
+func TestDirectoryGuardsEmptyGuardsMatchesBuildPlan(t *testing.T) {
 	root := t.TempDir()
 	changes := []Change{{Path: "out.txt", Operation: OperationCreate, Content: []byte("data"), Mode: 0o644}}
-	legacy, err := BuildPlan(root, changes)
+	plain, err := BuildPlan(root, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,10 +180,19 @@ func TestDirectoryGuardsLegacyPlansUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ := MarshalPlan(legacy)
-	b, _ := MarshalPlan(optional)
-	if legacy.Digest() != optional.Digest() || !bytes.Equal(a, b) || bytes.Contains(b, []byte("directoryGuards")) || !bytes.Contains(b, []byte(PlanAPIVersion)) {
-		t.Fatal("no-guard plan changed legacy encoding or digest")
+	a, err := MarshalPlan(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := MarshalPlan(optional)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Digest() != optional.Digest() || !bytes.Equal(a, b) || bytes.Contains(b, []byte("directoryGuards")) || !bytes.Contains(b, []byte(PlanAPIVersion)) {
+		t.Fatal("no-guard plan changed canonical encoding or digest")
+	}
+	if _, err := ParsePlan(b); err != nil {
+		t.Fatalf("ParsePlan no-guard v1alpha2 plan: %v", err)
 	}
 }
 
@@ -194,7 +203,7 @@ func TestDirectoryGuardsRejectMalformedAndTamperedDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, modified := range [][]byte{
-		bytes.Replace(encoded, []byte(GuardedPlanAPIVersion), []byte(PlanAPIVersion), 1),
+		bytes.Replace(encoded, []byte(PlanAPIVersion), []byte("appkit.dev/workspace-plan/v1alpha1"), 1),
 		bytes.Replace(encoded, []byte(`"path":"old.md"`), []byte(`"path":"different.md"`), 1),
 		bytes.Replace(encoded, []byte(`"kind":"file"`), []byte(`"kind":"socket"`), 1),
 		bytes.Replace(encoded, []byte(`"directoryGuards":`), []byte(`"unknownGuards":`), 1),

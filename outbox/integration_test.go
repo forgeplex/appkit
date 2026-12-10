@@ -362,7 +362,7 @@ func TestInboxIntegration(t *testing.T) {
 					return nil
 				})
 			}
-			h := outbox.Inbox(pool, schema, "ledger", next)
+			h := outbox.InboxWithTransactor(pool, pgtx.New(pool), schema, "ledger", next)
 			evt := appkit.Event{ID: uuid.NewString(), Topic: "ledger.entry_posted"}
 
 			err1 := h(ctx, evt)
@@ -403,7 +403,7 @@ func TestInboxIntegration(t *testing.T) {
 }
 
 // TestInboxWithTransactorScopes 锁住 Inbox → Service → nested Do 的作用域组合：
-// Inbox 不得把 raw pgx.Tx 伪装进 ctx；同一套 plain/tenant/routed/routed+tenant
+// Inbox 不得把 raw pgx.Tx 伪装进 ctx；同一套 plain/tenant
 // Transactor 都必须能在真实业务层继续开 savepoint，并让占位与业务写同事务提交。
 func TestInboxWithTransactorScopes(t *testing.T) {
 	pool := dbtest.Pool(t)
@@ -444,104 +444,6 @@ func TestInboxWithTransactorScopes(t *testing.T) {
 			t.Fatalf("tenant handler 调用次数 = %d, want 1", got)
 		}
 	})
-
-	t.Run("routed", func(t *testing.T) {
-		a := dbtest.Schema(t, pool, "outbox_inbox_route_a", outbox.MigrationSQL)
-		b := dbtest.Schema(t, pool, "outbox_inbox_route_b", outbox.MigrationSQL)
-		for _, schema := range []string{a, b} {
-			if _, err := pool.Exec(context.Background(), `CREATE TABLE `+schema+`.inbox_side (id text PRIMARY KEY)`); err != nil {
-				t.Fatalf("建 routed 业务表 %s: %v", schema, err)
-			}
-		}
-		route := func(ctx context.Context) (string, error) {
-			switch callctx.From(ctx).Partition {
-			case "a":
-				return a, nil
-			case "b":
-				return b, nil
-			default:
-				return "", fmt.Errorf("unknown partition %q", callctx.From(ctx).Partition)
-			}
-		}
-		txr := pgtx.NewRouted(pool, route)
-		next := func(ctx context.Context, evt appkit.Event) error {
-			return txr.Do(ctx, func(ctx context.Context) error {
-				_, err := pgtx.From(ctx, pool).Exec(ctx, `INSERT INTO inbox_side (id) VALUES ($1)`, evt.ID)
-				return err
-			})
-		}
-		h := outbox.InboxWithTransactor(pool, txr, "", "routed-consumer", next)
-		for _, tc := range []struct {
-			partition, schema string
-		}{
-			{partition: "a", schema: a},
-			{partition: "b", schema: b},
-		} {
-			evt := appkit.Event{ID: uuid.NewString(), Topic: "routed.created"}
-			ctx := callctx.With(context.Background(), callctx.Meta{Partition: tc.partition})
-			if err := h(ctx, evt); err != nil {
-				t.Fatalf("routed %s Inbox: %v", tc.partition, err)
-			}
-			if err := h(ctx, evt); err != nil {
-				t.Fatalf("routed %s duplicate Inbox: %v", tc.partition, err)
-			}
-			if got := countRows(t, pool, `SELECT count(*) FROM `+tc.schema+`.inbox_side`); got != 1 {
-				t.Fatalf("routed %s 业务行数 = %d, want 1", tc.partition, got)
-			}
-		}
-	})
-
-	t.Run("routed+tenant", func(t *testing.T) {
-		a := dbtest.Schema(t, pool, "outbox_inbox_rt_a", outbox.MigrationSQL)
-		b := dbtest.Schema(t, pool, "outbox_inbox_rt_b", outbox.MigrationSQL)
-		for _, schema := range []string{a, b} {
-			if _, err := pool.Exec(context.Background(), `CREATE TABLE `+schema+`.inbox_side (
-				id text PRIMARY KEY, tenant_id text NOT NULL
-			)`); err != nil {
-				t.Fatalf("建 routed+tenant 业务表 %s: %v", schema, err)
-			}
-			if _, err := pool.Exec(context.Background(), pgtx.TenantScopeSQL(schema)+pgtx.TenantPolicySQL(schema, "inbox_side")); err != nil {
-				t.Fatalf("建 routed+tenant RLS %s: %v", schema, err)
-			}
-		}
-		route := func(ctx context.Context) (string, error) {
-			switch callctx.From(ctx).Partition {
-			case "a":
-				return a, nil
-			case "b":
-				return b, nil
-			default:
-				return "", fmt.Errorf("unknown partition %q", callctx.From(ctx).Partition)
-			}
-		}
-		txr := pgtx.NewRoutedTenant(pool, route)
-		next := func(ctx context.Context, evt appkit.Event) error {
-			return txr.Do(ctx, func(ctx context.Context) error {
-				_, err := pgtx.From(ctx, pool).Exec(ctx,
-					`INSERT INTO inbox_side (id, tenant_id) VALUES ($1, current_setting('app.tenant_id'))`, evt.ID)
-				return err
-			})
-		}
-		h := outbox.InboxWithTransactor(pool, txr, "", "routed-tenant-consumer", next)
-		for _, tc := range []struct {
-			partition, tenant, schema string
-		}{
-			{partition: "a", tenant: "tenant-a", schema: a},
-			{partition: "b", tenant: "tenant-b", schema: b},
-		} {
-			ctx := callctx.With(context.Background(), callctx.Meta{Partition: tc.partition, TenantID: tc.tenant})
-			evt := appkit.Event{ID: uuid.NewString(), Topic: "routed.tenant.created"}
-			if err := h(ctx, evt); err != nil {
-				t.Fatalf("routed+tenant %s Inbox: %v", tc.partition, err)
-			}
-			if err := h(ctx, evt); err != nil {
-				t.Fatalf("routed+tenant %s duplicate Inbox: %v", tc.partition, err)
-			}
-			if got := countRows(t, pool, `SELECT count(*) FROM `+tc.schema+`.inbox_side WHERE tenant_id = $1`, tc.tenant); got != 1 {
-				t.Fatalf("routed+tenant %s 业务行数 = %d, want 1", tc.partition, got)
-			}
-		}
-	})
 }
 
 // 端到端：事务发布 → relay → DirectBus → Inbox 去重消费。
@@ -553,7 +455,7 @@ func TestOutboxEndToEnd(t *testing.T) {
 
 	var calls atomic.Int64
 	bus := outbox.NewDirectBus()
-	bus.Subscribe(topic, outbox.Inbox(pool, schema, "ledger", func(context.Context, appkit.Event) error {
+	bus.Subscribe(topic, outbox.InboxWithTransactor(pool, tr, schema, "ledger", func(context.Context, appkit.Event) error {
 		calls.Add(1)
 		return nil
 	}))
@@ -595,7 +497,7 @@ func TestRelaySingleConnPoolNoDeadlock(t *testing.T) {
 
 	var calls atomic.Int64
 	bus := outbox.NewDirectBus()
-	bus.Subscribe(topic, outbox.Inbox(pool, schema, "ledger", func(context.Context, appkit.Event) error {
+	bus.Subscribe(topic, outbox.InboxWithTransactor(pool, pgtx.New(pool), schema, "ledger", func(context.Context, appkit.Event) error {
 		calls.Add(1)
 		return nil
 	}))
@@ -745,11 +647,11 @@ func TestInboxMultiConsumers(t *testing.T) {
 
 	var emailCalls, auditCalls atomic.Int64
 	bus := outbox.NewDirectBus()
-	bus.Subscribe(topic, outbox.Inbox(pool, schema, "email", func(context.Context, appkit.Event) error {
+	bus.Subscribe(topic, outbox.InboxWithTransactor(pool, pgtx.New(pool), schema, "email", func(context.Context, appkit.Event) error {
 		emailCalls.Add(1)
 		return nil
 	}))
-	bus.Subscribe(topic, outbox.Inbox(pool, schema, "audit", func(context.Context, appkit.Event) error {
+	bus.Subscribe(topic, outbox.InboxWithTransactor(pool, pgtx.New(pool), schema, "audit", func(context.Context, appkit.Event) error {
 		auditCalls.Add(1)
 		return nil
 	}))

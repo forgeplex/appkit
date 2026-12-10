@@ -5,12 +5,14 @@
 
 ## 不可破坏的承诺
 
-1. **公开 API 向后兼容**：appkit 经 MVS 依赖钻石被全部域仓库共享，破坏性
-   变更 = 全域联动升级。CI 有 apidiff 门禁（基线 = 最新发版 tag）。
-   新能力用「新增」表达，不改已有签名/语义。
+1. **公开 API 演进纪律**：appkit 经 MVS 依赖钻石被全部域仓库共享。0.x 阶段
+   在清理旧兼容面时允许通过 minor 版本做显式破坏性清理（CI 的 `apidiff`
+   以非阻断报告呈现变更明细，发版说明须写清迁移指引）；日常新能力仍优先
+   用「新增」表达，避免无必要的签名震荡。
 2. **根包只依赖标准库**：appkit.go/registry.go/app.go/run.go 的 API 面
    不得出现 gin/pgx/otel 等第三方类型（http.Handler、fs.FS、context 级抽象）。
-   `tx` 包同样零驱动依赖（pgx 实现在 `pgtx`）。
+   `tx` 包同样零驱动依赖（pgx 实现在 `pgtx`）。由 `stdlib_only_test.go` 在
+   `make check` 中自动守卫。
 3. **约束左移**：新增架构规则时按 编译器 > 代码生成 > 运行时守卫 > lint/CI >
    约定 的顺序找落点，并在 docs/DESIGN.md §7 的对照表里诚实标注强度。
 4. **进程内 ≠ 裸调用**：contract 边界的四件套（事务守卫/ctx 防火墙/超时/
@@ -20,7 +22,7 @@
 
 - 运行时：根包（Module/Registry/Run）、`contract`、`config`、`apperr`、
   `health`、`telemetry`、`httpserver`、`authn`、`tx`/`pgtx`（含租户
-  RLS 机制件与分区路由）、`pgmigrate`、`outbox`、`idem`、`money`、`audit`
+  RLS 机制件）、`pgmigrate`、`outbox`、`idem`、`money`、`audit`
 - 工具链：`cmd/appkit` + `internal/cli`（薄壳）+ `internal/{scaffold,archcheck,gen,doctor}`
 - 规则分发：`ruleset`（golangci/arch-lint/CI 模板，appkit sync 物化到各仓库）
   ——appkit 只生产、自己不消费，golden 测试只锁「模板文本没变」，锁不住
@@ -29,15 +31,14 @@
 - `internal/scaffold/templates/`：生成骨架的模板——**改模板必改
   internal/scaffold 的测试**，且生成物必须自身通过 appkit check 与编译
 
-## 关键纪律
+## 规则入口
 
-- 基础设施表 DDL 的唯一事实源是库函数（`outbox.MigrationSQL` 等），
-  模板/文档里不落 DDL 副本；
-- 错误一律 `*apperr.Error`，错误身份 = 错误码；SQL 标识符拼接必须过
-  白名单校验或 `pgx.Identifier` 转义；
-- 金额禁 float；事务经 `tx.Do` 回调、句柄藏 ctx；
-- 生成物（sqlc/golden）禁手改，CI 做 drift check；
-- 文档改动要与行为同步：GUIDE 里每条命令都必须真实可执行。
+- 规则及其覆盖边界见 [DESIGN §7](docs/DESIGN.md#7-约束落地对照表诚实分级)，
+  检查器清单见 [lint/README.md](lint/README.md#检查器)，无需在这里重复维护。
+- 基础设施表 DDL 从 `MigrationSQL` 生成，禁止在模板/文档中复制建表定义。
+  `make check` 会检查这类副本及 GUIDE 中受支持的 `make` / `appkit` 命令引用；
+  外部依赖和示例的行为仍需要实际验证。
+- 生成物（sqlc/golden）禁手改，CI 检查漂移。
 
 ## 验证
 
@@ -82,5 +83,6 @@ Release 正文，发布后验证主 module 与 lint module 均能按版本解析
 语义、或值得每个升级者读一遍说明的节点**（v0.5.0 焊金额边界是例），
 纯加法的可选注入口（新 Option 字段、新运维命令）、内部重构与修 bug
 一律 patch——每个小注入口都 minor 会让号虚涨，读者看到 minor 该期待
-实质节点。apidiff 门禁保证向后兼容，正常不会出现需要 major 的破坏性
-变更。
+实质节点。`make tag` 对抬升 minor 号的发版强制要求 tag 正文含
+「实质变更：」段落，把这条纪律做成机检。apidiff 门禁保证向后兼容，
+正常不会出现需要 major 的破坏性变更。

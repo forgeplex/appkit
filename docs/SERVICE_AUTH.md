@@ -7,9 +7,10 @@
 ## 接收端
 
 标准 bootstrap 在连接数据库、装配模块、监听端口之前检查配置。`user_facing`
-仍使用 `Options.AuthnPublicKey/AuthnIssuer`；`internal_service` 要求服务验签器；
-`mixed` 两种都要。单进程多用户签发方使用 `MainWithSecurity` / `RunWithSecurity`
-的 `SecurityOptions.UserIssuers`，不能同时配置旧的单签发方字段。
+要求 `security.oidc` 配置或 `SecurityOptions.UserVerifier`；`internal_service`
+要求服务验签器（`security.service` 或 `SecurityOptions.ServiceVerifier`）；
+`mixed` 两种都要。旧版静态公钥用户验签字段（`AuthnPublicKey` / `AuthnIssuer`
+/ `UserIssuers`）已移除，用户面统一走 OIDC。
 
 以下配置使用占位公钥，必须换成签发方的真实 **Ed25519 公钥**才能启动；接收端
 不需要私钥。公钥允许标准 base64 的 32 字节原始公钥，或单个 PKIX `PUBLIC KEY`
@@ -32,7 +33,6 @@ security:
       - issuer: service-ca
         subject: notification
         tenant_id: merchant-a
-        partition: eu
 ```
 
 `bootstrap.Main` / `Run` 自动读取 `security.service`。需要数据库/外部策略等自定义
@@ -40,11 +40,11 @@ security:
 `SecurityOptions.ServiceVerifier` 注入；不能与文件中的 `security.service` 同时提供。
 构造器返回错误；nil/零值验证器不能让内部模式通过启动检查。
 
-配置委托规则是精确的 **issuer + subject + tenant + merchant + partition** 元组，
+配置委托规则是精确的 **issuer + subject + tenant + merchant** 元组，
 不是字段分别匹配的多组集合，也没有通配符。没有规则时只允许无委托的服务身份。
-空 tenant/partition 不是“全部”：租户业务入口还必须拒绝缺失 scope，并检查请求中的
+空 tenant 不是“全部”：租户业务入口还必须拒绝缺失 scope，并检查请求中的
 资源、body/query tenant 与已验证 scope 一致。全局数据、后台任务与账本 ID 不应被
-框架擅自改写为租户模型；是否采用 RLS、如何分区由业务域决定。
+框架擅自改写为租户模型；是否采用 RLS 由业务域决定。
 
 内部 HTTP 契约用 `reg.MountInternalService` 挂载；面向用户的路由继续使用
 `MountAuthenticated` / `MountPermission`。`MountPublic` 只用于真正公开的入口；
@@ -59,7 +59,7 @@ security:
 以及可信公钥的 `kid`。最长生命周期为 5 分钟；可用 MaxTTL 收紧，ClockSkew
 最多 30 秒且不扩大 `exp-iat`。签发默认 1 分钟，私钥与配置均在构造时复制。
 
-`tid`、`mid`、`partition` 都是可选的签名委托。自定义
+`tid` 与 `mid` 都是可选的签名委托。自定义
 `ServiceDelegationPolicy` 在验签之后执行；签发端也应配置独立的授权策略。
 nil policy 拒绝任何非空委托，提供自定义 policy 时还可拒绝空委托。策略必须并发
 安全并响应 context 取消，不应从请求携带的元数据本身推断授权。
@@ -70,19 +70,20 @@ nil policy 拒绝任何非空委托，提供自定义 policy 时还可拒绝空�
 算法的设计遵循 [JWT 安全最佳实践 RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html)。
 
 严格 App 边界先清掉所有 unsigned 身份头和预置 Actor/ServicePrincipal。只保留
-4 项不可信身份头的隔离快照供验签器检查冲突；它不包含令牌、不进入可信 meta、
-也不穿过契约防火墙。有效服务令牌遇到不同或重复的 tenant/partition/caller/merchant
+不可信身份头的隔离快照供验签器检查冲突；它不包含令牌、不进入可信 meta、
+也不穿过契约防火墙。有效服务令牌遇到不同或重复的 tenant/caller/merchant
 头会被拒绝。Caller 仅来自验签后的 sub。在 mixed 中同时出示两类凭证时，tenant
-和 partition 必须完全一致，空与非空也视为不一致。
+必须完全一致，空与非空也视为不一致。
 
 ## 出站客户端
 
-重新运行 `appkit gen contract` 后，生成物同时提供：
+重新运行 `appkit gen contract` 后，生成物仅提供安全客户端构造器（旧无认证
+`NewClient` / `NewClientV2` 已移除）：
 
-- `NewClient(base, caller, hc)`：保留兼容，供显式 legacy/dev 和契约单元测试；
-  它不建立服务身份，不能作为生产内部调用的认证方案。
-- `NewSecureClient(base, contract.SecureClientOptions)`：返回 `(*Client, error)`；
-  必须提供 HTTPS、Audience 与 ServiceCredentialProvider。
+- `NewSecureClient(base, contract.SecureClientOptions)`（以及 v2 契约的
+  `NewSecureClientV2`）：返回 `(*Client, error)`；必须提供 HTTPS、Audience
+  与 `ServiceCredentialProvider`（本地测试可通过 `AllowInsecureHTTP` +
+  测试 `ServiceCredentialProvider` 构造）。
 
 将签发器连接到 provider 的核心装配如下（`signer` 由可信组合根构造，私钥不进代码库）：
 
@@ -90,7 +91,6 @@ nil policy 拒绝任何非空委托，提供自定义 policy 时还可拒绝空�
 provider := contract.ServiceCredentialProviderFunc(func(ctx context.Context, scope contract.ServiceScope) (contract.ServiceCredential, error) {
     token, expires, err := signer.SignWithExpiry(ctx, scope.Audience, authn.ServiceDelegation{
         TenantID: scope.TenantID,
-        Partition: scope.Partition,
     })
     return contract.ServiceCredential{Token: token, ExpiresAt: expires}, err
 })
@@ -102,7 +102,7 @@ client, err := emailv1.NewSecureClient("https://email.internal", contract.Secure
 
 出站层在每次 HTTP 尝试时获取凭证，检查到期时间，先经过 ctx 防火墙再向 provider
 传入显式 scope；不缓存令牌，不转发用户 Authorization、cookie 或上一跳服务凭证。
-RequestID 可以明文传播，tenant/partition 必须由 provider 授权后签入新 JWT。
+RequestID 可以明文传播，tenant 必须由 provider 授权后签入新 JWT。
 框架提供的签发器不会自动读取 ctx 并签发；provider 同样是受信应用代码，不是沙箱。
 
 安全客户端锁定 origin 和 TLS 主机名，要求 TLS 1.2+，禁止跳过证书验证、任意
@@ -125,9 +125,9 @@ RoundTripper、自定义 TLS dialer、cookie jar、密钥日志与重定向。�
 
 ## 验证入口
 
-需要合法业务租户/分区的认证绑定，使用 `apptest.ConformWithMeta` 给全部调用
-提供同一组有效元数据，provider 与接收端仍独立授权这些值。它还检查 Partition
-传播；原 `Conform` 的签名和默认哨兵保持不变，Caller 可按每跳服务身份变化。
+需要合法业务租户的认证绑定，使用 `apptest.ConformWithMeta` 给全部调用
+提供同一组有效元数据，provider 与接收端仍独立授权这些值；
+原 `Conform` 的签名和默认哨兵保持不变，Caller 可按每跳服务身份变化。
 
 ```sh
 go test -race ./authn ./bootstrap ./contract ./internal/gen

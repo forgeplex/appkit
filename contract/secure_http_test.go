@@ -104,7 +104,7 @@ func TestSecureHTTPRejectsUnsafeConfiguration(t *testing.T) {
 
 func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 	type secretKey struct{}
-	meta := callctx.Meta{RequestID: "request-1", Partition: "partition-1", TenantID: "tenant-1", Caller: "previous-hop"}
+	meta := callctx.Meta{RequestID: "request-1", TenantID: "tenant-1", Caller: "previous-hop"}
 	var traceID trace.TraceID
 	traceID[0] = 1
 	var spanID trace.SpanID
@@ -120,7 +120,7 @@ func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 		if got := r.Header.Get(contract.HeaderServiceAuthorization); got != "Bearer token-"+strconv.FormatInt(n, 10) {
 			t.Errorf("service token = %q", got)
 		}
-		for _, name := range []string{"Authorization", "X-Step-Up", "Cookie", "Proxy-Authorization", "X-Tenant-Id", "X-Partition", "X-Caller", "X-Merchant-Id"} {
+		for _, name := range []string{"Authorization", "X-Step-Up", "Cookie", "Proxy-Authorization", "X-Tenant-Id", "X-Caller", "X-Merchant-Id"} {
 			if value := r.Header.Get(name); value != "" {
 				t.Errorf("unexpected unsigned identity %s=%q", name, value)
 			}
@@ -141,7 +141,7 @@ func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 	}))
 	defer srv.Close()
 	provider := contract.ServiceCredentialProviderFunc(func(ctx context.Context, scope contract.ServiceScope) (contract.ServiceCredential, error) {
-		if ctx.Value(secretKey{}) != nil || scope != (contract.ServiceScope{Audience: "target", Partition: meta.Partition, TenantID: meta.TenantID}) {
+		if ctx.Value(secretKey{}) != nil || scope != (contract.ServiceScope{Audience: "target", TenantID: meta.TenantID}) {
 			t.Errorf("provider bypassed firewall or trusted headers: scope=%+v secret=%v", scope, ctx.Value(secretKey{}))
 		}
 		return contract.ServiceCredential{Token: "token-" + strconv.FormatInt(calls.Add(1), 10), ExpiresAt: time.Now().Add(time.Minute)}, nil
@@ -160,7 +160,7 @@ func TestSecureHTTPFreshCredentialsFirewallAndRequestIsolation(t *testing.T) {
 	// Noncanonical keys must be scrubbed as well as ordinary Header.Set values.
 	req.Header = http.Header{"authorization": {"Bearer user-secret"}, "Authorization": {"Bearer other-secret"},
 		"Cookie": {"session=secret"}, "X-Step-Up": {"user-step-up-proof"}, "Proxy-Authorization": {"secret"}, "X-Service-Authorization": {"stale-token"},
-		"X-Partition": {"forged-partition"}, "X-Tenant-Id": {"forged-tenant"}, "X-Merchant-Id": {"forged-merchant"},
+		"X-Tenant-Id": {"forged-tenant"}, "X-Merchant-Id": {"forged-merchant"},
 		"X-Caller": {"forged-caller"}, "X-Request-Id": {"forged-request"},
 		"Traceparent": {"forged-traceparent"}, "Tracestate": {"forged=tracestate"}, "Baggage": {"user=secret"}}
 	before := req.Header.Clone()
@@ -399,5 +399,73 @@ func TestSecureHTTPRejectsCredentialTrailersBeforeSend(t *testing.T) {
 	}
 	if hits.Load() != 0 || issued.Load() != 0 {
 		t.Fatalf("trailer-bearing request reached server/provider: hits=%d issued=%d", hits.Load(), issued.Load())
+	}
+}
+
+func TestSecureHTTPAllowInsecureHTTPClusterMode(t *testing.T) {
+	var seenAuth, seenReqID, seenCaller string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/other", http.StatusFound)
+			return
+		}
+		seenAuth = r.Header.Get(contract.HeaderServiceAuthorization)
+		seenReqID = r.Header.Get(callctx.HeaderRequestID)
+		seenCaller = r.Header.Get(callctx.HeaderCaller)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	// Default fails closed on http://
+	if _, err := contract.NewSecureHTTPClient(srv.URL, contract.SecureClientOptions{
+		Audience:    "target",
+		Credentials: freshProvider(),
+	}); !apperr.Is(err, apperr.CodeInvalidArgument) {
+		t.Fatalf("expected InvalidArgument on http:// without opt-in, got %v", err)
+	}
+
+	hc, err := contract.NewSecureHTTPClient(srv.URL, contract.SecureClientOptions{
+		Audience:          "target",
+		Credentials:       freshProvider(),
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hc.CloseIdleConnections()
+
+	ctx := callctx.With(t.Context(), callctx.Meta{
+		RequestID: "req-123",
+		TenantID:  "t-1",
+		Caller:    "untrusted-caller",
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/ok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer user-leak")
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatalf("http request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if seenAuth != "Bearer service.jwt.token" || seenReqID != "req-123" || seenCaller != "" {
+		t.Fatalf("auth=%q reqID=%q caller=%q", seenAuth, seenReqID, seenCaller)
+	}
+
+	// Still refuses redirects, mismatched origins, and trailers.
+	if _, err := hc.Get(srv.URL + "/redirect"); !apperr.Is(err, apperr.CodePermissionDenied) {
+		t.Fatalf("expected redirect refusal, got %v", err)
+	}
+	if _, err := hc.Get("https://127.0.0.1:443/ok"); !apperr.Is(err, apperr.CodePermissionDenied) {
+		t.Fatalf("expected scheme/origin mismatch refusal, got %v", err)
+	}
+	reqTrail, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/ok", strings.NewReader("x"))
+	reqTrail.Header.Set("Trailer", "X-Foo")
+	if _, err := hc.Do(reqTrail); !apperr.Is(err, apperr.CodeInvalidArgument) {
+		t.Fatalf("expected trailer refusal, got %v", err)
 	}
 }

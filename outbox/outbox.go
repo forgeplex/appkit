@@ -96,34 +96,6 @@ func MigrationSQL(schema string) string {
 	return fmt.Sprintf(migrationTemplate, ident(schema)+".")
 }
 
-// MigrationSQLUpgrade 返回已应用旧版基础迁移升级 outbox fencing 所需的 DDL。
-// 历史迁移不可改；已有域必须把本函数输出写入新的版本迁移，再与代码一起发布。
-// 语句可重复执行，schema 不合法时 panic。
-func MigrationSQLUpgrade(schema string) string {
-	mustSchema(schema)
-	return fmt.Sprintf(
-		`ALTER TABLE %soutbox ADD COLUMN IF NOT EXISTS claim_token uuid;
-COMMENT ON COLUMN %soutbox.claim_token IS 'relay claim 的 fencing 令牌；收尾更新必须匹配当前 owner。';
-`, ident(schema)+".", ident(schema)+".")
-}
-
-// MigrationSQLBare 返回无 schema 前缀的 outbox/inbox DDL，供分区域域
-// （appkit new domain -partitioned）的迁移使用：目标 schema 由 pgmigrate
-// 在应用时经 SET LOCAL search_path 落位（见 pgmigrate包文档）。带前缀版
-// 是单 schema 域的事实源；两版的列定义必须保持一致。
-func MigrationSQLBare() string {
-	return fmt.Sprintf(migrationTemplate, "")
-}
-
-// MigrationSQLBareUpgrade 是 MigrationSQLUpgrade 的分区域版本：目标表由
-// pgmigrate 当前 search_path 决定。已有分区域域也必须新增迁移文件，而不能改已应用的
-// 基础迁移。
-func MigrationSQLBareUpgrade() string {
-	return `ALTER TABLE outbox ADD COLUMN IF NOT EXISTS claim_token uuid;
-COMMENT ON COLUMN outbox.claim_token IS 'relay claim 的 fencing 令牌；收尾更新必须匹配当前 owner。';
-`
-}
-
 // errNoTx：Publish 的运行时守卫。与 contract 的「事务内禁跨模块调用」互为镜像：
 // 事件落表必须在业务事务内，同码便于两类边界违规统一告警。
 var errNoTx = apperr.New(apperr.CodeTxBoundary, http.StatusInternalServerError,

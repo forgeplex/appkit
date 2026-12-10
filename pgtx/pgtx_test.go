@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/forgeplex/appkit/callctx"
 	"github.com/forgeplex/appkit/internal/dbtest"
 	"github.com/forgeplex/appkit/pgtx"
 	"github.com/forgeplex/appkit/tx"
@@ -109,6 +107,35 @@ func TestDoForeignHandleErrors(t *testing.T) {
 	err := pgtx.New(nil).Do(ctx, func(context.Context) error { return nil })
 	if err == nil {
 		t.Fatal("Do 遇到异质事务句柄应当报错")
+	}
+}
+
+func TestParseQueryExecModeAndOption(t *testing.T) {
+	t.Parallel()
+	cases := map[string]pgx.QueryExecMode{
+		"":                0,
+		"simple_protocol": pgx.QueryExecModeSimpleProtocol,
+		"EXEC":            pgx.QueryExecModeExec,
+		"describe_exec":   pgx.QueryExecModeDescribeExec,
+		"cache_statement": pgx.QueryExecModeCacheStatement,
+		"cache_describe":  pgx.QueryExecModeCacheDescribe,
+	}
+	for raw, want := range cases {
+		got, err := pgtx.ParseQueryExecMode(raw)
+		if err != nil || got != want {
+			t.Fatalf("ParseQueryExecMode(%q) = (%v, %v), want (%v, nil)", raw, got, err, want)
+		}
+	}
+	if _, err := pgtx.ParseQueryExecMode("bogus"); err == nil {
+		t.Fatal("expected invalid query_exec_mode to fail")
+	}
+	cfg, err := pgxpool.ParseConfig("postgres://u:p@127.0.0.1:5432/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgtx.WithQueryExecMode(pgx.QueryExecModeSimpleProtocol)(cfg)
+	if cfg.ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("DefaultQueryExecMode = %v", cfg.ConnConfig.DefaultQueryExecMode)
 	}
 }
 
@@ -407,210 +434,5 @@ func TestFromSendBatch(t *testing.T) {
 	}
 	if !visible(t, pool, table, "a") || !visible(t, pool, table, "b") {
 		t.Fatal("批处理两行都应提交可见")
-	}
-}
-
-// ---- 分区域 Transactor（NewRouted）----
-
-func TestNewRoutedNilRoutePanics(t *testing.T) {
-	t.Parallel()
-	defer func() {
-		if recover() == nil {
-			t.Fatal("NewRouted(pool, nil) 应当 panic")
-		}
-	}()
-	pgtx.NewRouted(nil, nil)
-}
-
-// routedSchemas 建两个随机 schema，各建一张同名表 routed_v。建表用显式
-// 限定名的 DDL——绕开被测的路由逻辑本身，让落位断言有独立的锚点。
-func routedSchemas(t *testing.T, pool *pgxpool.Pool) (string, string) {
-	t.Helper()
-	a := dbtest.Schema(t, pool, "pgtx_route_a", nil)
-	b := dbtest.Schema(t, pool, "pgtx_route_b", nil)
-	for _, s := range []string{a, b} {
-		tbl := pgx.Identifier{s, "routed_v"}.Sanitize()
-		if _, err := pool.Exec(context.Background(), "CREATE TABLE "+tbl+" (v text NOT NULL)"); err != nil {
-			t.Fatalf("建 %s: %v", tbl, err)
-		}
-	}
-	return a, b
-}
-
-func routedCount(t *testing.T, pool *pgxpool.Pool, schema, v string) int {
-	t.Helper()
-	var n int
-	tbl := pgx.Identifier{schema, "routed_v"}.Sanitize()
-	if err := pool.QueryRow(context.Background(),
-		"SELECT count(*) FROM "+tbl+" WHERE v = $1", v).Scan(&n); err != nil {
-		t.Fatalf("查询 %s: %v", tbl, err)
-	}
-	return n
-}
-
-func TestRoutedPlacement(t *testing.T) {
-	pool := dbtest.Pool(t)
-	a, b := routedSchemas(t, pool)
-
-	// 分区身份经闭包变量模拟：真实形态是 route 从 callctx 的租户身份查
-	// 组合根注入的映射，对 Transactor 只是 (ctx) -> schema 的纯函数。
-	which := ""
-	tr := pgtx.NewRouted(pool, func(context.Context) (string, error) { return which, nil })
-
-	for _, tc := range []struct{ tenant, schema string }{
-		{tenant: "merchant", schema: a},
-		{tenant: "agent", schema: b},
-	} {
-		which = tc.schema
-		err := tr.Do(context.Background(), func(ctx context.Context) error {
-			_, err := pgtx.From(ctx, pool).Exec(ctx, "INSERT INTO routed_v (v) VALUES ($1)", tc.tenant)
-			return err
-		})
-		if err != nil {
-			t.Fatalf("路由 %s: %v", tc.tenant, err)
-		}
-	}
-
-	// 同一份无前缀 SQL，落位只由 route 决定：两分区各只有自己的行。
-	if got := routedCount(t, pool, a, "merchant"); got != 1 {
-		t.Errorf("a 分区 merchant 行数 = %d, want 1", got)
-	}
-	if got := routedCount(t, pool, b, "merchant"); got != 0 {
-		t.Errorf("b 分区 merchant 行数 = %d, want 0——串分区了", got)
-	}
-	if got := routedCount(t, pool, b, "agent"); got != 1 {
-		t.Errorf("b 分区 agent 行数 = %d, want 1", got)
-	}
-
-	// 默认 search_path 上无前缀表不存在：From 直查（事务外）报错而非读错
-	// 分区——失败响亮，这是分区域域「查询必须经 Do」纪律的安全网。
-	var n int
-	if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM routed_v").Scan(&n); err == nil {
-		t.Fatal("默认 search_path 上应查不到 routed_v——分区域域的池直查必须失败")
-	}
-}
-
-func TestRoutedNestedDo(t *testing.T) {
-	pool := dbtest.Pool(t)
-	a, _ := routedSchemas(t, pool)
-
-	tr := pgtx.NewRouted(pool, func(context.Context) (string, error) { return a, nil })
-	err := tr.Do(context.Background(), func(ctx context.Context) error {
-		if _, err := pgtx.From(ctx, pool).Exec(ctx, "INSERT INTO routed_v (v) VALUES ('outer')"); err != nil {
-			return err
-		}
-		// 嵌套 Do 是 savepoint：同一 ctx 再解析一次、再 SET 一遍同值，应幂等。
-		return tr.Do(ctx, func(ctx context.Context) error {
-			_, err := pgtx.From(ctx, pool).Exec(ctx, "INSERT INTO routed_v (v) VALUES ('inner')")
-			return err
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, v := range []string{"outer", "inner"} {
-		if got := routedCount(t, pool, a, v); got != 1 {
-			t.Errorf("嵌套写入 %q 行数 = %d, want 1", v, got)
-		}
-	}
-}
-
-// TestRoutedNestedScopeMismatch prevents a nested savepoint from replacing the
-// outer search_path. The same resolved schema remains composable even when a
-// separately constructed Transactor owns the nested call.
-func TestRoutedNestedScopeMismatch(t *testing.T) {
-	pool := dbtest.Pool(t)
-	a, b := routedSchemas(t, pool)
-	route := func(ctx context.Context) (string, error) {
-		if callctx.From(ctx).Partition == "b" {
-			return b, nil
-		}
-		return a, nil
-	}
-	outer := pgtx.NewRouted(pool, route)
-	other := pgtx.NewRouted(pool, route)
-	base := callctx.With(context.Background(), callctx.Meta{Partition: "a"})
-
-	ranRejected := false
-	err := outer.Do(base, func(ctx context.Context) error {
-		inner := callctx.With(ctx, callctx.Meta{Partition: "b"})
-		innerErr := outer.Do(inner, func(context.Context) error {
-			ranRejected = true
-			return nil
-		})
-		if innerErr == nil || !strings.Contains(innerErr.Error(), "嵌套事务内切换作用域") {
-			return fmt.Errorf("nested route rebind should fail, got %v", innerErr)
-		}
-		var schema string
-		if err := pgtx.From(ctx, pool).QueryRow(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
-			return err
-		}
-		if schema != a {
-			return fmt.Errorf("outer search_path changed to %q", schema)
-		}
-		return nil
-	})
-	if err != nil || ranRejected {
-		t.Fatalf("nested route rebind must not run callback or alter outer scope: err=%v ran=%v", err, ranRejected)
-	}
-
-	ran := false
-	err = outer.Do(base, func(ctx context.Context) error {
-		return other.Do(ctx, func(context.Context) error { ran = true; return nil })
-	})
-	if err != nil || !ran {
-		t.Fatalf("same routed scope across transactors should use a savepoint: err=%v ran=%v", err, ran)
-	}
-
-	plain := pgtx.New(pool)
-	err = plain.Do(context.Background(), func(ctx context.Context) error {
-		return outer.Do(callctx.With(ctx, callctx.Meta{Partition: "a"}), func(context.Context) error { return nil })
-	})
-	if err == nil || !strings.Contains(err.Error(), "嵌套事务内切换作用域") {
-		t.Fatalf("plain to routed nested upgrade should fail, got %v", err)
-	}
-	err = outer.Do(base, func(ctx context.Context) error {
-		return plain.Do(ctx, func(context.Context) error { return nil })
-	})
-	if err == nil || !strings.Contains(err.Error(), "嵌套事务内切换作用域") {
-		t.Fatalf("routed to plain nested downgrade should fail, got %v", err)
-	}
-}
-
-func TestRoutedRouteFailure(t *testing.T) {
-	pool := dbtest.Pool(t)
-	errBoom := errors.New("route boom")
-
-	tests := []struct {
-		name     string
-		route    func(context.Context) (string, error)
-		isErr    error  // errors.Is 断言（可空）
-		contains string // 错误文本包含断言（可空）
-	}{
-		{name: "route 报错", route: func(context.Context) (string, error) { return "", errBoom }, isErr: errBoom},
-		{name: "空 schema", route: func(context.Context) (string, error) { return "", nil }, contains: "不合法"},
-		{name: "非法 schema 名", route: func(context.Context) (string, error) { return "Bad; DROP SCHEMA", nil }, contains: "不合法"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			tr := pgtx.NewRouted(pool, tc.route)
-			ran := false
-			err := tr.Do(context.Background(), func(context.Context) error {
-				ran = true
-				return nil
-			})
-			if err == nil {
-				t.Fatal("路由失败时 Do 应当报错")
-			}
-			if ran {
-				t.Error("路由失败时 fn 不应执行")
-			}
-			if tc.isErr != nil && !errors.Is(err, tc.isErr) {
-				t.Errorf("Do = %v, want %v", err, tc.isErr)
-			}
-			if tc.contains != "" && !strings.Contains(err.Error(), tc.contains) {
-				t.Errorf("错误 = %q, 应包含 %q", err.Error(), tc.contains)
-			}
-		})
 	}
 }

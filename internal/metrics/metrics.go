@@ -113,7 +113,7 @@ type instruments struct {
 	hostStateCallback  metric.Registration
 }
 
-// inst 懒初始化：telemetry.Init 在装配全局 MeterProvider 后会显式预热；
+// inst 懒初始化：telemetry.InitWithExportConfig 在装配全局 MeterProvider 后会显式预热；
 // 未使用该初始化入口的调用方则在首次埋点时绑定当时的全局 provider。
 var inst = sync.OnceValue(func() *instruments {
 	m := otel.Meter(scope)
@@ -162,7 +162,7 @@ var inst = sync.OnceValue(func() *instruments {
 })
 
 // Initialize eagerly binds instruments to the current global MeterProvider.
-// telemetry.Init calls this immediately after installing its provider.
+// telemetry.InitWithExportConfig calls this immediately after installing its provider.
 func Initialize() { _ = inst() }
 
 func observeManagedServiceState(m metric.Meter) (metric.Int64ObservableGauge, metric.Registration) {

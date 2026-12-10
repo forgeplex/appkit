@@ -45,11 +45,11 @@ func validateSecurityMode(mode SecurityMode) error {
 type routeSecurity string
 
 const (
-	routeUnclassified    routeSecurity = "unclassified"
 	routePublic          routeSecurity = "public"
 	routeAuthenticated   routeSecurity = "authenticated"
 	routePermission      routeSecurity = "permission"
 	routeInternalService routeSecurity = "internal_service"
+	routeAuthScheme      routeSecurity = "auth_scheme"
 )
 
 // ServicePrincipal 是验签后的服务身份与委托快照。只有服务凭证验证中间件应
@@ -77,7 +77,7 @@ type untrustedIdentityHeadersKey struct{}
 
 // UntrustedIdentityHeadersFrom 返回严格 HTTP 边界剥离的原始身份头副本。
 // 这些值始终不可信，只供服务验签器拒绝 header 与签名声明冲突，绝不能据此
-// 授予身份或租户权限。只保存 partition/tenant/caller/merchant，既不包含
+// 授予身份或租户权限。只保存 tenant/caller/merchant，既不包含
 // 凭证，也不穿过 contract 的 ctx 防火墙。返回值可修改，不会改变边界快照。
 func UntrustedIdentityHeadersFrom(ctx context.Context) http.Header {
 	h, _ := ctx.Value(untrustedIdentityHeadersKey{}).(http.Header)
@@ -164,23 +164,37 @@ func requireService(next http.Handler) http.Handler {
 }
 
 func (r *Registry) validateRouteSecurity(mode SecurityMode, pprof bool) error {
+	return r.validateRouteSecurityForSurface("", mode, pprof)
+}
+
+func (r *Registry) validateRouteSecurityForSurface(surface string, mode SecurityMode, pprof bool) error {
 	if mode == SecurityDisabled {
 		return nil
 	}
 	var problems []string
 	for _, m := range r.mounts {
+		if m.surface != surface {
+			continue
+		}
 		prefix := fmt.Sprintf("模块 %q 的路由 %q", m.module, m.pattern)
+		if surface != "" {
+			prefix = fmt.Sprintf("模块 %q 在 Surface %q 的路由 %q", m.module, surface, m.pattern)
+		}
 		switch {
-		case m.security == routeUnclassified:
-			problems = append(problems, prefix+" 未声明安全分类——使用 MountPublic/MountAuthenticated/MountPermission/MountInternalService")
 		case mode == SecurityUserFacing && m.security == routeInternalService:
 			problems = append(problems, prefix+" 声明为 InternalService，但当前模式是 user_facing（需要 mixed 或 internal_service）")
 		case mode == SecurityInternalService && (m.security == routeAuthenticated || m.security == routePermission):
 			problems = append(problems, prefix+" 是用户身份路由，但当前模式是 internal_service（需要 mixed 或 user_facing）")
+		case mode == SecurityInternalService && m.security == routeAuthScheme:
+			problems = append(problems, prefix+" 是外部 API 鉴权路由（"+m.authScheme+"），但当前模式是 internal_service（需要 mixed 或 user_facing）")
 		}
 	}
 	if pprof && mode == SecurityUserFacing {
-		problems = append(problems, "pprof 只允许 internal_service/mixed 模式并按 InternalService 保护；user_facing 模式禁止挂载")
+		if surface != "" {
+			problems = append(problems, fmt.Sprintf("Surface %q 的 pprof 只允许 internal_service/mixed 模式并按 InternalService 保护；user_facing 模式禁止挂载", surface))
+		} else {
+			problems = append(problems, "pprof 只允许 internal_service/mixed 模式并按 InternalService 保护；user_facing 模式禁止挂载")
+		}
 	}
 	if len(problems) > 0 {
 		return errors.New("appkit: HTTP 路由安全配置不完整：\n  " + strings.Join(problems, "\n  "))
@@ -195,7 +209,7 @@ func identityBoundary(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		untrusted := make(http.Header)
 		for name, values := range req.Header {
-			for _, identity := range []string{callctx.HeaderPartition, callctx.HeaderTenantID, callctx.HeaderCaller, "X-Merchant-Id"} {
+			for _, identity := range []string{callctx.HeaderTenantID, callctx.HeaderCaller, "X-Merchant-Id"} {
 				if strings.EqualFold(name, identity) {
 					key := http.CanonicalHeaderKey(identity)
 					untrusted[key] = append(untrusted[key], values...)
@@ -203,13 +217,13 @@ func identityBoundary(next http.Handler) http.Handler {
 			}
 		}
 		meta := callctx.From(req.Context())
-		meta.Partition = ""
 		meta.TenantID = ""
 		meta.Caller = ""
 		ctx := context.WithValue(callctx.With(req.Context(), meta), untrustedIdentityHeadersKey{}, untrusted)
 		// 遮蔽可能由边界外代码带入的主体；后续验签器只能重新注入新值。
 		ctx = clearActor(ctx)
 		ctx = WithServicePrincipal(ctx, ServicePrincipal{})
+		ctx = clearAuthPrincipal(ctx)
 		ctx = WithIdentityExpiry(ctx, time.Time{})
 
 		clean := req.Clone(ctx)

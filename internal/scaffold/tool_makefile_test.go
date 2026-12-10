@@ -110,7 +110,12 @@ func main() { fmt.Printf("tool=%s mode=%%s dependency=%%s GOWORK=%%s GOFLAGS=%%s
 				output, err := runToolMake(t, makeBinary, dir, env, args...)
 				wantMode, wantTool := mode, "appkit"
 				if mode == "lint" {
-					wantMode, wantTool = "./...", "appkit-lint"
+					// moneyfloat 的 -skip 与 CI 同值：指标/遥测/基准包不处理金额。
+					// fixture 工具只打印 os.Args[1]，因此这里只断言第一个实参。
+					// 断言**不带引号**：值若带引号，引号会成为正则的字面字符，
+					// 本地排除会静默失效而 CI 正常。这条断言就是这个回归的守卫。
+					wantMode = "-moneyfloat.skip=(?:^|[-/])(?:bizmetrics|metrics|metricsprobe|telemetry|observability|benchmark)(?:/|$)"
+					wantTool = "appkit-lint"
 				}
 				want := "tool=" + wantTool + " mode=" + wantMode + " dependency=extra-tool-dependency GOWORK=off GOFLAGS=-mod=readonly"
 				if err != nil || !strings.Contains(output, want) {

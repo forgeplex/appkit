@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -60,7 +61,7 @@ func serviceMapClaims() jwt.MapClaims {
 
 func TestServiceSignerAndVerifier(t *testing.T) {
 	v, signer, _, _ := serviceFixture(t, allowServiceScope)
-	scope := ServiceDelegation{TenantID: "tenant", MerchantID: "merchant", Partition: "partition"}
+	scope := ServiceDelegation{TenantID: "tenant", MerchantID: "merchant"}
 	raw, exp, err := signer.SignWithExpiry(t.Context(), "ledger", scope)
 	if err != nil {
 		t.Fatal(err)
@@ -185,17 +186,17 @@ func TestServiceRejectsAmbiguousJSON(t *testing.T) {
 
 func TestServiceDelegationAndCancellation(t *testing.T) {
 	v, signer, _, key := serviceFixture(t, nil)
-	for _, scope := range []ServiceDelegation{{TenantID: "t"}, {MerchantID: "m"}, {Partition: "p"}} {
+	for _, scope := range []ServiceDelegation{{TenantID: "t"}, {MerchantID: "m"}} {
 		if _, err := signer.Sign(t.Context(), "ledger", scope); err == nil {
 			t.Fatalf("signer accepted unauthorised scope %+v", scope)
 		}
 		claims := serviceMapClaims()
-		claims["tid"], claims["mid"], claims["partition"] = scope.TenantID, scope.MerchantID, scope.Partition
+		claims["tid"], claims["mid"] = scope.TenantID, scope.MerchantID
 		if _, _, err := v.verify(t.Context(), signedService(t, key, claims, nil)); err == nil {
 			t.Fatalf("verifier accepted unauthorised scope %+v", scope)
 		}
 	}
-	ctx := callctx.With(t.Context(), callctx.Meta{TenantID: "untrusted", Partition: "untrusted"})
+	ctx := callctx.With(t.Context(), callctx.Meta{TenantID: "untrusted"})
 	raw, err := signer.Sign(ctx, "ledger", ServiceDelegation{})
 	if err != nil {
 		t.Fatal(err)
@@ -385,20 +386,27 @@ func TestServicePolicyCannotMutateVerifiedPrincipal(t *testing.T) {
 
 func TestUserIssuerSnapshotAndCrossTokenRejection(t *testing.T) {
 	pub, key, _ := ed25519.GenerateKey(nil)
-	issuers := map[string]Issuer{"services": {Key: pub, Partition: "p"}}
+	staticKeys := map[string]crypto.PublicKey{"k1": pub}
+	uv, err := NewOIDCVerifier(OIDCVerifierOptions{
+		Realms: []OIDCRealm{{
+			Issuer:     "https://services.example.com/",
+			Audience:   "ledger",
+			StaticKeys: staticKeys,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	called := false
-	h := MultiIssuer(issuers)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := uv.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
-		if callctx.From(r.Context()).Partition != "p" {
-			t.Error("issuer partition changed after construction")
-		}
 	}))
-	userClaims := jwt.MapClaims{"iss": "services", "sub": "user", "exp": time.Now().Add(time.Hour).Unix()}
-	user := sign(t, key, userClaims)
+	userClaims := jwt.MapClaims{"iss": "https://services.example.com/", "aud": "ledger", "sub": "user", "exp": time.Now().Add(time.Hour).Unix()}
+	user := signUserEdDSA(t, key, userClaims)
 	for i := range pub {
 		pub[i]++
 	}
-	issuers["services"] = Issuer{Partition: "attacker"}
+	staticKeys["k1"] = ed25519.PublicKey(make([]byte, ed25519.PublicKeySize))
 	for _, tc := range []struct {
 		name, raw string
 		status    int
@@ -406,7 +414,7 @@ func TestUserIssuerSnapshotAndCrossTokenRejection(t *testing.T) {
 		{"user-snapshot", user, 200},
 		{"service-token", signedService(t, key, serviceMapClaims(), nil), 401},
 		{"service-with-user-type", signedService(t, key, serviceMapClaims(), func(h map[string]any) { h["typ"] = "JWT" }), 401},
-		{"stepup-as-access", sign(t, key, jwt.MapClaims{"iss": "services", "sub": "user", "purpose": "step-up", "exp": time.Now().Add(time.Hour).Unix()}), 401},
+		{"stepup-as-access", signUserEdDSA(t, key, jwt.MapClaims{"iss": "https://services.example.com/", "aud": "ledger", "sub": "user", "purpose": "step-up", "exp": time.Now().Add(time.Hour).Unix()}), 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called = false
@@ -423,12 +431,25 @@ func TestUserIssuerSnapshotAndCrossTokenRejection(t *testing.T) {
 
 func TestServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 	v, signer, pub, key := serviceFixture(t, allowServiceScope)
-	scope := ServiceDelegation{TenantID: "tenant", Partition: "p", MerchantID: "merchant"}
+	scope := ServiceDelegation{TenantID: "tenant", MerchantID: "merchant"}
 	raw, err := signer.Sign(t.Context(), "ledger", scope)
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := sign(t, key, jwt.MapClaims{"iss": "services", "sub": "user", "tid": "tenant", "exp": time.Now().Add(time.Hour).Unix()})
+	user := signUserEdDSA(t, key, jwt.MapClaims{
+		"iss": "https://services.example.com/", "aud": "ledger",
+		"sub": "user", "org_id": "tenant", "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	uv, err := NewOIDCVerifier(OIDCVerifierOptions{
+		Realms: []OIDCRealm{{
+			Issuer:     "https://services.example.com/",
+			Audience:   "ledger",
+			StaticKeys: map[string]crypto.PublicKey{"k1": pub},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, order := range []string{"user-first", "service-first"} {
 		t.Run(order, func(t *testing.T) {
 			called := false
@@ -441,7 +462,7 @@ func TestServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 				_, hasActor = appkit.ActorFrom(r.Context())
 				p, _ = appkit.ServicePrincipalFrom(r.Context())
 			})
-			u := MultiIssuer(map[string]Issuer{"services": {Key: pub, Partition: "p"}})
+			u := uv.Middleware
 			h := u(v.Middleware(next))
 			if order == "service-first" {
 				h = v.Middleware(u(next))
@@ -453,10 +474,9 @@ func TestServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 			}{
 				{name: "service-only", service: raw, want: 200},
 				{name: "mixed", service: raw, user: user, want: 200},
-				{name: "unsigned-match", service: raw, head: http.Header{"X-Caller": {"orders"}, "X-Tenant-Id": {"tenant"}, "X-Partition": {"p"}, "X-Merchant-Id": {"merchant"}}, want: 200},
+				{name: "unsigned-match", service: raw, head: http.Header{"X-Caller": {"orders"}, "X-Tenant-Id": {"tenant"}, "X-Merchant-Id": {"merchant"}}, want: 200},
 				{name: "caller-conflict", service: raw, head: http.Header{"X-Caller": {"forged"}}, want: 401},
 				{name: "tenant-conflict", service: raw, head: http.Header{"X-Tenant-Id": {"forged"}}, want: 401},
-				{name: "partition-conflict", service: raw, head: http.Header{"X-Partition": {"forged"}}, want: 401},
 				{name: "merchant-conflict", service: raw, head: http.Header{"X-Merchant-Id": {"forged"}}, want: 401},
 				{name: "duplicate-hint", service: raw, head: http.Header{"X-Caller": {"orders", "orders"}}, want: 401},
 				{name: "user-as-service", service: user, want: 401},
@@ -480,12 +500,12 @@ func TestServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 					if rec.Code != tc.want || called != (tc.want == 200) {
 						t.Fatalf("status=%d called=%v body=%s", rec.Code, called, rec.Body)
 					}
-					if tc.want == 200 && (meta.Caller != "orders" || meta.TenantID != "tenant" || meta.Partition != "p" || hasActor != (tc.user != "") || p.Subject != "orders") {
+					if tc.want == 200 && (meta.Caller != "orders" || meta.TenantID != "tenant" || hasActor != (tc.user != "") || p.Subject != "orders") {
 						t.Fatalf("scope/principal mismatch: %+v %+v actor=%v", meta, p, hasActor)
 					}
 				})
 			}
-			for _, badScope := range []ServiceDelegation{{}, {TenantID: "other", Partition: "p"}, {TenantID: "tenant"}, {TenantID: "tenant", Partition: "other"}} {
+			for _, badScope := range []ServiceDelegation{{}, {TenantID: "other"}} {
 				token, _ := signer.Sign(t.Context(), "ledger", badScope)
 				req := httptest.NewRequest(http.MethodGet, "/x", nil)
 				req.Header.Set("Authorization", "Bearer "+user)
@@ -502,7 +522,7 @@ func TestServiceMiddlewareMixedAndHeaderConflicts(t *testing.T) {
 
 func TestStrictServiceAppLoopback(t *testing.T) {
 	v, signer, _, _ := serviceFixture(t, allowServiceScope)
-	raw, err := signer.Sign(t.Context(), "ledger", ServiceDelegation{TenantID: "tenant", Partition: "p", MerchantID: "merchant"})
+	raw, err := signer.Sign(t.Context(), "ledger", ServiceDelegation{TenantID: "tenant", MerchantID: "merchant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,8 +536,8 @@ func TestStrictServiceAppLoopback(t *testing.T) {
 		want              int
 	}{
 		{name: "signed", path: "/internal", token: raw, want: 200},
-		{name: "signed-matching-wire", path: "/internal", token: raw, head: http.Header{"X-Tenant-Id": {"tenant"}, "X-Partition": {"p"}, "X-Caller": {"orders"}, "X-Merchant-Id": {"merchant"}}, want: 200},
-		{name: "boundary-preserves-conflict-evidence", path: "/internal", token: raw, head: http.Header{"X-Partition": {"forged"}}, want: 401},
+		{name: "signed-matching-wire", path: "/internal", token: raw, head: http.Header{"X-Tenant-Id": {"tenant"}, "X-Caller": {"orders"}, "X-Merchant-Id": {"merchant"}}, want: 200},
+		{name: "boundary-preserves-conflict-evidence", path: "/internal", token: raw, head: http.Header{"X-Tenant-Id": {"forged"}}, want: 401},
 		{name: "boundary-preserves-duplicate-evidence", path: "/internal", token: raw, head: http.Header{"X-Caller": {"orders", "orders"}}, want: 401},
 		{name: "unsigned-only", path: "/internal", head: http.Header{"X-Caller": {"orders"}}, want: 401},
 		{name: "service-not-user", path: "/private", token: raw, want: 401},
@@ -549,7 +569,7 @@ func TestStrictServiceAppLoopback(t *testing.T) {
 				if err := json.Unmarshal(body, &got); err != nil {
 					t.Fatal(err)
 				}
-				if !got.HasService || got.HasActor || got.Meta.Caller != "orders" || got.Meta.Partition != "p" || got.Meta.TenantID != "tenant" || got.Headers.Caller != "" || got.Headers.Partition != "" || got.Merchant != "" {
+				if !got.HasService || got.HasActor || got.Meta.Caller != "orders" || got.Meta.TenantID != "tenant" || got.Headers.Caller != "" || got.Merchant != "" {
 					t.Fatalf("strict service identity=%+v", got)
 				}
 			}

@@ -45,10 +45,10 @@ func TestSchemaValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctors := map[string]func(){
-				"MigrationSQL": func() { outbox.MigrationSQL(tc.schema) },
-				"NewRelay":     func() { outbox.NewRelay(nil, tc.schema, outbox.NewDirectBus()) },
-				"NewPublisher": func() { outbox.NewPublisher(nil, tc.schema) },
-				"Inbox":        func() { outbox.Inbox(nil, tc.schema, "c", nil) },
+				"MigrationSQL":        func() { outbox.MigrationSQL(tc.schema) },
+				"NewRelay":            func() { outbox.NewRelay(nil, tc.schema, outbox.NewDirectBus()) },
+				"NewPublisher":        func() { outbox.NewPublisher(nil, tc.schema) },
+				"InboxWithTransactor": func() { outbox.InboxWithTransactor(nil, pgtx.New(nil), tc.schema, "c", nil) },
 			}
 			for name, fn := range ctors {
 				if got := panics(fn); got != tc.wantPanic {
@@ -98,20 +98,6 @@ func TestMigrationSQL(t *testing.T) {
 				if !strings.Contains(sql, w) {
 					t.Errorf("MigrationSQL(%q) 缺少 %q:\n%s", tc.schema, w, sql)
 				}
-			}
-		})
-	}
-}
-
-func TestMigrationSQLUpgrade(t *testing.T) {
-	t.Parallel()
-	for name, sql := range map[string]string{
-		"schema": outbox.MigrationSQLUpgrade("ledger"),
-		"bare":   outbox.MigrationSQLBareUpgrade(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(sql, "ADD COLUMN IF NOT EXISTS claim_token uuid") {
-				t.Fatalf("升级 DDL 未添加 relay fencing token:\n%s", sql)
 			}
 		})
 	}
@@ -169,7 +155,7 @@ func TestPublishGuards(t *testing.T) {
 
 func TestInboxRejectsMissingID(t *testing.T) {
 	t.Parallel()
-	h := outbox.Inbox(nil, "s", "c", func(context.Context, appkit.Event) error {
+	h := outbox.InboxWithTransactor(nil, pgtx.New(nil), "s", "c", func(context.Context, appkit.Event) error {
 		t.Fatal("不应调用 next")
 		return nil
 	})
@@ -182,31 +168,14 @@ func TestInboxRejectsMissingID(t *testing.T) {
 // consumer 为空时去重维度缺失，构造期必须 fail-fast。
 func TestInboxRejectsEmptyConsumer(t *testing.T) {
 	t.Parallel()
-	if !panics(func() { outbox.Inbox(nil, "s", "", nil) }) {
-		t.Fatal("Inbox 空 consumer 应 panic")
+	if !panics(func() { outbox.InboxWithTransactor(nil, pgtx.New(nil), "s", "", nil) }) {
+		t.Fatal("InboxWithTransactor 空 consumer 应 panic")
 	}
 }
 
 func TestInboxTransactorSchemaMode(t *testing.T) {
 	t.Parallel()
-	routed := pgtx.NewRouted(nil, func(context.Context) (string, error) { return "partition_a", nil })
-	if !routed.IsRouted() {
-		t.Fatal("NewRouted transactor 应报告 routed 模式")
-	}
-	if panics(func() {
-		outbox.InboxWithTransactor(nil, routed, "partition_a", "c", nil)
-	}) == false {
-		t.Fatal("routed Inbox 传固定 schema 应 panic，避免去重与业务落在不同分区")
-	}
-	if panics(func() {
-		outbox.InboxWithTransactor(nil, routed, "", "c", nil)
-	}) {
-		t.Fatal("routed Inbox 传空 schema 应使用 search_path，不应 panic")
-	}
 	plain := pgtx.New(nil)
-	if plain.IsRouted() {
-		t.Fatal("New transactor 不应报告 routed 模式")
-	}
 	if panics(func() {
 		outbox.InboxWithTransactor(nil, plain, "", "c", nil)
 	}) == false {
