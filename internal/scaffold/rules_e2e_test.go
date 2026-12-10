@@ -368,7 +368,8 @@ func TestFrameworkChecksWiredIntoCI(t *testing.T) {
 		{"../../.github/workflows/ci.yml", []string{"run: make ci"}},
 		{"../../Makefile", []string{
 			"GO_VERSION ?= $(shell sed -n 's/^go //p' go.mod)",
-			"GO_TOOLCHAIN ?= go$(GO_VERSION)",
+			"GO_TOOLCHAIN_LINE ?= $(shell sed -n 's/^toolchain //p' go.mod)",
+			"GO_TOOLCHAIN ?= $(if $(GO_TOOLCHAIN_LINE),$(GO_TOOLCHAIN_LINE),go$(GO_VERSION))",
 			"GOFMT ?= $(shell GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) env GOROOT)/bin/gofmt",
 			"out=$$($(GOFMT) -l .)",
 			"$(MAKE) check GO_TEST_FLAGS=-race",

@@ -2,9 +2,12 @@
 # 域仓库的 Makefile 由脚手架生成，与本文件无关。
 
 GO ?= go
-# go 和 gofmt 均按 go.mod 的精确版本运行，避免较新宿主工具造成格式漂移。
+# go 和 gofmt 均按 go.mod 声明的精确版本运行，避免较新宿主工具造成格式漂移。
+# 工具链以 toolchain 指令为准（缺省回落 go 指令）：go.mod 钉了 toolchain 时，
+# Makefile 固定它而不是 go 指令版本，否则验证入口会停在带已知漏洞的旧工具链上。
 GO_VERSION ?= $(shell sed -n 's/^go //p' go.mod)
-GO_TOOLCHAIN ?= go$(GO_VERSION)
+GO_TOOLCHAIN_LINE ?= $(shell sed -n 's/^toolchain //p' go.mod)
+GO_TOOLCHAIN ?= $(if $(GO_TOOLCHAIN_LINE),$(GO_TOOLCHAIN_LINE),go$(GO_VERSION))
 GO_CMD = GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO)
 GOFMT ?= $(shell GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) env GOROOT)/bin/gofmt
 GO_TEST_FLAGS ?=
