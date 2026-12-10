@@ -1,0 +1,275 @@
+package cache
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// Loader fetches the authoritative value for key on a cache miss. It is called
+// at most once per key at a time (see [Cache.Get] singleflight behaviour). A
+// loader returning ok=false is treated as a miss and not cached.
+type Loader[V any] func(ctx context.Context, key string) (V, bool, error)
+
+// Clock returns the current time. Injectable for deterministic tests; defaults
+// to time.Now.
+type Clock func() time.Time
+
+// Stats is a snapshot of L1 cache health, exposed so that "admitting on stale
+// data" is observable (ADR-0049 §4).
+type Stats struct {
+	// Entries is the number of live (non-expired) entries currently held.
+	Entries int
+	// Hits is the cumulative number of L1 hits.
+	Hits int64
+	// Misses is the cumulative number of L1 misses that invoked the loader.
+	Misses int64
+	// Invalidations is the cumulative number of successful invalidations.
+	Invalidations int64
+	// OldestEntryAge is the age of the oldest live entry, i.e. an upper bound
+	// on how stale a hit can be right now. Zero when there are no entries.
+	OldestEntryAge time.Duration
+}
+
+// entry is one cached value with its expiry and insertion time.
+type entry[V any] struct {
+	val       V
+	expiresAt time.Time
+	storedAt  time.Time
+}
+
+// Cache is an L1 in-process TTL cache with singleflight de-duplication and an
+// invalidation hook. It is the mechanism skeleton; TTL, invalidation policy,
+// and whether to cache at all are domain decisions (ADR-0049 §5).
+//
+// A Cache is safe for concurrent use.
+type Cache[V any] struct {
+	mu      sync.Mutex
+	entries map[string]entry[V]
+
+	ttl time.Duration
+	now Clock
+	max int // maximum entries; 0 means unbounded
+
+	// onStats is an optional metric hook invoked after hits/misses/
+	// invalidations. It must not block; implementations should be cheap.
+	onStats func(hit, miss, invalidate bool, oldestAge time.Duration)
+
+	// inflight de-duplicates concurrent loads of the same key.
+	inflight sync.Map // key -> *call[V]
+
+	// counters track cumulative activity for Stats without contending on mu.
+	counters counters
+}
+
+// call represents one in-flight load shared by concurrent waiters.
+type call[V any] struct {
+	done chan struct{}
+	val  V
+	ok   bool
+	err  error
+}
+
+// Config configures a [Cache]. Zero values select safe defaults only where the
+// mechanism itself requires one; TTL is intentionally required (no default) so
+// that a domain cannot accidentally cache forever or with an implicit lifetime.
+type Config[V any] struct {
+	// TTL is the lifetime of a cached value. Must be > 0.
+	TTL time.Duration
+	// MaxEntries bounds the L1 map. When exceeded, expired entries are swept
+	// first; if still full, the map is cleared (a coarse but cheap policy the
+	// skeleton can offer without presuming a domain eviction policy). 0 means
+	// unbounded.
+	MaxEntries int
+	// Now overrides the clock. Defaults to time.Now.
+	Now Clock
+	// OnStats is an optional metric hook. May be nil.
+	OnStats func(hit, miss, invalidate bool, oldestAge time.Duration)
+}
+
+// New returns a Cache configured by cfg. It panics if cfg.TTL <= 0: the skeleton
+// refuses to invent a lifetime for the domain.
+func New[V any](cfg Config[V]) *Cache[V] {
+	if cfg.TTL <= 0 {
+		panic("cache: TTL must be > 0")
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Cache[V]{
+		entries: make(map[string]entry[V]),
+		ttl:     cfg.TTL,
+		now:     now,
+		max:     cfg.MaxEntries,
+		onStats: cfg.OnStats,
+	}
+}
+
+// Get returns the cached value for key, loading it via loader on a miss.
+//
+// Concurrent misses of the same key share a single loader invocation
+// (singleflight): only one caller runs loader while others wait for its result.
+// A loader returning ok=false is not cached. loader must be non-nil.
+func (c *Cache[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, error) {
+	var zero V
+	if c == nil {
+		return zero, ErrNilLoader
+	}
+	if loader == nil {
+		return zero, ErrNilLoader
+	}
+
+	// Fast path: live hit under read view.
+	if v, ok, age := c.lookup(key); ok {
+		c.recordStats(true, false, false, age)
+		return v, nil
+	}
+	c.recordStats(false, true, false, 0)
+
+	// Singleflight: join an existing in-flight load or start one.
+	for {
+		existing, loaded := c.inflight.LoadOrStore(key, &call[V]{done: make(chan struct{})})
+		if !loaded {
+			// We own this load.
+			cl := existing.(*call[V])
+			v, ok, err := loader(ctx, key)
+			cl.val, cl.ok, cl.err = v, ok, err
+			close(cl.done)
+			c.inflight.Delete(key)
+			if err != nil {
+				return zero, err
+			}
+			if ok {
+				c.store(key, v)
+			}
+			return v, nil
+		}
+		// Someone else is loading; wait for their result.
+		cl := existing.(*call[V])
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-cl.done:
+		}
+		if cl.err != nil {
+			return zero, cl.err
+		}
+		if cl.ok {
+			return cl.val, nil
+		}
+		// Owner found nothing and cached nothing; retry once to avoid a busy
+		// loop, then give up returning the zero value.
+		continue
+	}
+}
+
+// Invalidate removes key from L1. It is the invalidation entry point: the
+// transport that delivers invalidation events (outbox/Bus/etc.) belongs to the
+// domain, not to this package (ADR-0049 §3).
+func (c *Cache[V]) Invalidate(key string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	delete(c.entries, key)
+	c.mu.Unlock()
+	c.recordStats(false, false, true, 0)
+}
+
+// Len reports the number of live entries.
+func (c *Cache[V]) Len() int {
+	if c == nil {
+		return 0
+	}
+	n, _, _, _, _ := c.snapshotFull()
+	return n
+}
+
+// Stats returns an L1 health snapshot.
+func (c *Cache[V]) Stats() Stats {
+	n, hits, misses, inv, oldest := c.snapshotFull()
+	return Stats{
+		Entries:        n,
+		Hits:           hits,
+		Misses:         misses,
+		Invalidations:  inv,
+		OldestEntryAge: oldest,
+	}
+}
+
+// lookup returns a live entry value if present and not expired.
+func (c *Cache[V]) lookup(key string) (V, bool, time.Duration) {
+	var zero V
+	c.mu.Lock()
+	e, ok := c.entries[key]
+	c.mu.Unlock()
+	if !ok {
+		return zero, false, 0
+	}
+	now := c.now()
+	if !e.expiresAt.After(now) {
+		return zero, false, 0
+	}
+	return e.val, true, now.Sub(e.storedAt)
+}
+
+// store inserts a value with the configured TTL, sweeping if over capacity.
+func (c *Cache[V]) store(key string, v V) {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.max > 0 && len(c.entries) >= c.max {
+		c.sweepLocked(now)
+	}
+	c.entries[key] = entry[V]{val: v, expiresAt: now.Add(c.ttl), storedAt: now}
+}
+
+// sweepLocked removes expired entries; if still at capacity, clears the map.
+// Caller must hold c.mu.
+func (c *Cache[V]) sweepLocked(now time.Time) {
+	for k, e := range c.entries {
+		if !e.expiresAt.After(now) {
+			delete(c.entries, k)
+		}
+	}
+	if c.max > 0 && len(c.entries) >= c.max {
+		clear(c.entries)
+	}
+}
+
+// recordStats bumps cumulative counters and invokes the optional metric hook.
+func (c *Cache[V]) recordStats(hit, miss, invalidate bool, age time.Duration) {
+	switch {
+	case hit:
+		c.counters.addHit()
+	case miss:
+		c.counters.addMiss()
+	case invalidate:
+		c.counters.addInvalidation()
+	}
+	if c.onStats != nil {
+		c.onStats(hit, miss, invalidate, age)
+	}
+}
+
+// snapshotFull reports live entry count, cumulative counters, and the age of
+// the oldest live entry (upper bound on hit staleness).
+func (c *Cache[V]) snapshotFull() (entries int, hits, misses, inv int64, oldest time.Duration) {
+	if c == nil {
+		return 0, 0, 0, 0, 0
+	}
+	now := c.now()
+	c.mu.Lock()
+	entries = 0
+	for _, e := range c.entries {
+		if e.expiresAt.After(now) {
+			entries++
+			if age := now.Sub(e.storedAt); age > oldest {
+				oldest = age
+			}
+		}
+	}
+	c.mu.Unlock()
+	return entries, c.counters.hits.Load(), c.counters.misses.Load(), c.counters.invalidation.Load(), oldest
+}

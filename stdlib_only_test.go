@@ -12,7 +12,8 @@ import (
 
 // TestRootAndTxZeroThirdPartyDeps 守住 AGENTS.md 不可破坏承诺 #2：
 // 根包（appkit）只依赖标准库与本仓无驱动子包（apperr/callctx/health），
-// tx 包只依赖标准库——API 面不得引入 pgx / gin / otel 等第三方驱动。
+// tx 与 cache 包只依赖标准库（cache 额外允许 callctx 焊租户 key）——
+// API 面不得引入 pgx / gin / otel / redis 等第三方驱动。
 func TestRootAndTxZeroThirdPartyDeps(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -34,6 +35,15 @@ func TestRootAndTxZeroThirdPartyDeps(t *testing.T) {
 			name:         "tx package",
 			dir:          "tx",
 			allowedLocal: map[string]bool{},
+		},
+		{
+			// cache 是零驱动机制件（ADR-0049）：只允许标准库与 callctx
+			//（租户 key 焊入）。不得引入 redis / 消息 / KV 客户端。
+			name: "cache package",
+			dir:  "cache",
+			allowedLocal: map[string]bool{
+				"github.com/forgeplex/appkit/callctx": true,
+			},
 		},
 	}
 
