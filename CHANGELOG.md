@@ -2,6 +2,28 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.18.5（2026-12-12）
+
+v0.18.5: archcheck 放行 appkit/cache/redis 嵌套 module require
+
+本版本为严格向后兼容的增量补丁发版（apidiff 相对 v0.18.4 零破坏性变更）。
+
+1. **archcheck 域仓库 require 铁律放行 appkit/cache/redis**（#191）：
+   - 放行清单此前只硬编码 appkit 与 appkit/lint，漏了 appkit/cache/redis
+     ——ADR-0049 §一致性与 L2 启动的 Redis 共享锚点适配器是 appkit 自家
+     嵌套 module（与 appkit/lint 同类：锁步 tag、独立 go.mod、不污染主
+     模块依赖图），域仓库消费它不该算「域仓库互不依赖」违规。
+   - Wen review P1 修复：放行不泄漏到嵌套 contract 子模块——给嵌套检查
+     传收缩后的集合（契约模块是纯类型包，不该 require 运行时适配器）；
+     补反向回归测试。
+
+2. **contract stream 测试**：处理已完成本地流返回的 EOF（#190，CI 稳定性）。
+
+发版动机：psp-merchant 的账户缓存锚点（forgeplex/psp#124）消费 cache/redis
+需要本放行；域仓库 CI 按 go.mod 钉的版本跑 appkit 工具，不放行就会误拦。
+
+验证：make check exit 0；archcheck 全量测试（含放行与反向回归用例）绿。
+
 ## v0.18.4（2026-12-12）
 
 v0.18.4: 缓存一致性机制落地 —— Redis 共享锚点 + 版本围栏（ADR-0049 二次修订）
