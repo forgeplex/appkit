@@ -2,6 +2,36 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.18.2（2026-12-11）
+
+v0.18.2: 多级缓存组件骨架（cache）与 Go 1.27.5 工具链 / 依赖漏洞修复
+
+本版本为严格向后兼容的增量补丁发版（零破坏性变更、零新增第三方依赖）。
+
+1. **多级缓存组件骨架（`cache`）**（ADR-0049，#171/#173）：
+   - 新增纯标准库 `cache` 包：L1 进程内 TTL 缓存；`Get` 内置 singleflight 防击穿
+     （并发同 key 只回源一次）；`Invalidate` 失效入口；`Stats` 暴露命中数与
+     `OldestEntryAge` 陈旧窗口，使「用旧状态做准入」可见、可关；
+   - `KeyBuilder` 从 callctx 自动焊租户前缀，漏租户返回 `ErrNoTenant` 响亮失败，
+     无租户须 `WithoutTenant` 显式 opt-in——租户 key 纪律是机制归框架而非各域自觉，
+     防止缓存成为绕过 RLS 的读路径；
+   - 零第三方依赖（仅标准库与 callctx），已纳入 `stdlib_only` 守卫机检；L2 Redis
+     适配器将落嵌套 module `cache/redis/`，失效的传输接线归域侧（组件不 import 任何
+     Bus/NATS 实现）；
+   - 公开 API 名称/签名留待 #171 实现切片审查冻结，本版本不宣称 cache API 稳定。
+
+2. **Go 1.27.5 工具链与依赖漏洞修复**（#175）：
+   - `go.mod` 增加 `toolchain go1.27.5`（`go` 指令保持 1.27.4，不给下游抬依赖下限），
+     消除 Go 1.27.4 标准库新公告（GO-2026-7038/7037/7039/7049/7052 等）与
+     `golang.org/x/net v0.60.0`（GO-2026-7051）导致的 govulncheck 失败；
+   - `golang.org/x/net` 升至 v0.64.0，并随 MVS 同步 crypto/sync/sys/text；
+   - Makefile `GO_TOOLCHAIN` 改为优先读取 go.mod 的 `toolchain` 指令（缺省回落
+     `go` 指令版本），使 `make ci/check/test-lint/test-rules` 与 CI govulncheck
+     步骤一致运行在 go1.27.5，不再停在带已知漏洞的旧工具链。
+
+3. **文档**：ADR-0049（多级缓存组件：机制归框架、语义归域；主模块零依赖骨架 +
+   `cache/redis/` 嵌套 module + 失效入口不绑定传输）已评审并 Accepted。
+
 ## v0.18.1（2026-12-09）
 
 v0.18.1: 新增具名多 HTTP Surface、出站 SSRF 防护、httpserver 安全中间件与零依赖令牌桶限流
