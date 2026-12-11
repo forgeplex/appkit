@@ -67,6 +67,15 @@ test-lint:
 	cd lint && $(GO_CMD) build ./...
 	cd lint && $(GO_CMD) test -count=1 ./...
 
+# cache/redis/ 是第二个嵌套 module（ADR-0049 §一致性与 L2 启动）：go-redis
+# 依赖只落在消费方依赖图里。与 lint/ 同规但独立目标——两个嵌套 module 的
+# 构建/测试边界不同，合并目标会让「哪个 module 挂了」变模糊。
+# 集成测试需要真实 redis-server（env 门控，缺省 skip 不阻断）。
+test-cache-redis:
+	cd cache/redis && $(GO_CMD) build ./...
+	cd cache/redis && $(GO_CMD) vet ./...
+	cd cache/redis && $(GO_CMD) test -count=1 ./...
+
 # 规则集端到端：生成一个「每个组件都有子包」的域仓库，用钉版本的
 # golangci-lint 与 go-arch-lint 真跑一遍，再植入已知违规确认它们会红。
 # appkit 只生产规则集、自己不消费，这是唯一的消费点——golden 测试锁的是
@@ -81,6 +90,7 @@ ci:
 	@test -n "$(TEST_DATABASE_URL)" || { echo "make ci 需要 TEST_DATABASE_URL（必须是一次性数据库）"; exit 1; }
 	$(MAKE) check GO_TEST_FLAGS=-race
 	$(MAKE) test-lint
+	$(MAKE) test-cache-redis
 	$(MAKE) test-rules
 
 # 发版三件套第 1 步：打 tag。主 tag 是 annotated，正文即事实源；

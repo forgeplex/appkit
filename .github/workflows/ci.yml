@@ -62,6 +62,7 @@ jobs:
           go mod tidy
           git diff --exit-code go.mod go.sum
           (cd lint && go mod tidy && git diff --exit-code go.mod go.sum)
+          (cd cache/redis && go mod tidy && git diff --exit-code go.mod go.sum)
 
       # 框架自己也跑下游的漏洞门禁：appkit 经 MVS 给全部域仓库定依赖下限，
       # 只有域仓库跑 govulncheck 时，框架会把可达漏洞发给下游却自查不到。
@@ -99,4 +100,19 @@ jobs:
             echo "$lint_out"
           else
             echo "lint module 相对 $base 无破坏性变更"
+          fi
+          # cache/redis/ 是本 PR 新增的嵌套 module：base tag 里不存在，
+          # 无 base 可比时跳过（与「无发版 tag 跳过 apidiff」同规）。
+          if [ -d /tmp/apidiff-base/cache/redis ]; then
+            (cd /tmp/apidiff-base/cache/redis && go run "$apidiff" -m -w /tmp/base.cache-redis.export github.com/forgeplex/appkit/cache/redis)
+            (cd cache/redis && go run "$apidiff" -m -w /tmp/head.cache-redis.export github.com/forgeplex/appkit/cache/redis)
+            cache_redis_out=$(go run "$apidiff" -m -incompatible /tmp/base.cache-redis.export /tmp/head.cache-redis.export 2>/dev/null || true)
+            if [ -n "$cache_redis_out" ]; then
+              echo "::notice::cache/redis module 相对 $base 存在破坏性 API 变更（0.x 非阻断）:"
+              echo "$cache_redis_out"
+            else
+              echo "cache/redis module 相对 $base 无破坏性变更"
+            fi
+          else
+            echo "base tag 无 cache/redis module（新增模块），跳过其 apidiff"
           fi
