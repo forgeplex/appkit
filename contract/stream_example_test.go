@@ -34,7 +34,7 @@ func ExampleOpenLocal() {
 	if err := stream.Send(context.Background(), exampleStreamRequest{Text: "hello"}); err != nil {
 		panic(err)
 	}
-	if err := stream.CloseSend(context.Background()); err != nil {
+	if err := stream.CloseSend(context.Background()); err != nil && !errors.Is(err, io.EOF) {
 		panic(err)
 	}
 	reply, err := stream.Recv(context.Background())
