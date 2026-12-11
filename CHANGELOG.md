@@ -2,6 +2,44 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.18.3（2026-12-11）
+
+v0.18.3: cache 组件 L1 补强（jitter / 前缀失效 / 命中率）与依赖升级
+
+本版本为严格向后兼容的增量补丁发版（apidiff 相对 v0.18.2 零破坏性变更）。
+
+1. **cache 组件 L1 补强**（ADR-0049，#171 D2，#184）：
+   - `Config.Jitter`：把同批写入的过期时刻展开到 ±Jitter，避免冷启动或前缀
+     失效后的同时过期造成 miss 风暴。展开幅度由域给（框架不预设默认值，
+     语义归域）；用 clock 纳秒取模展开，注入 `Clock` 时测试仍可确定。
+     `Jitter < 0` 或 `>= TTL` 直接 panic；
+   - `Cache.InvalidatePrefix(prefix) int`：按实体前缀批量失效并返回移除数。
+     单 key 的 `Invalidate` 无法表达「商户 42 的费率变了」这类实体级失效
+     （account/currency/rail 切分方式各异）；与 `KeyBuilder` 焊入的租户前缀
+     配合即可做租户内清扫。O(entries)，属失效路径而非每请求路径；
+   - `Stats.HitRatio()`：命中率派生，避免看板与告警各自重实现
+     `hits/(hits+misses)` 造成口径漂移。
+
+   cache 包保持零第三方依赖（本版仅新增标准库 `strings`），已纳入
+   `stdlib_only` 守卫机检。L2 Redis 适配器经实测评估后暂缓，触发条件见
+   ADR-0049「L2 的取舍修订」（#183）。
+
+2. **依赖升级**（例行，无破坏性）：
+   - `shopspring/decimal` v1.4.0 → v1.5.0（money 包基础；Float64 大指数挂起、
+     ExpTaylor 数据竞争、RoundCash 低 DivisionPrecision 误算等 bugfix）；
+   - `knadh/koanf/v2` v2.3.6 → v2.3.7（config 包基础；Vault Provider panic、
+     Slices 丢数据、typed map getter 等 bugfix）；
+   - `otelhttp` v0.71.0 → v0.72.0（client metrics 不再包含 server-side Labeler
+     属性；appkit 仅用 server 侧 instrumentation，不受该 breaking 影响）；
+   - `go.opentelemetry.io/proto/otlp` v1.11.0 → v1.11.1。
+
+3. **规则集**：区分 builtin 适配器组件名与合法域名（#181），`ruleset` 内部
+   结构调整，导出 API 无变化。
+
+4. **文档**：ADR-0049 增补「L2 的取舍修订」——perf lab 实测（forgeplex/psp#118）
+   显示三个高杠杆缓存候选均落在「变更极少、读极多、可容忍秒级陈旧」象限，
+   最优解为 L1 加长 TTL + 事件失效；记录 L2 的三条启动触发条件。
+
 ## v0.18.2（2026-12-11）
 
 v0.18.2: 多级缓存组件骨架（cache）与 Go 1.27.5 工具链 / 依赖漏洞修复
