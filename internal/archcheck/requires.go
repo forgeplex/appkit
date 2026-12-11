@@ -66,7 +66,15 @@ func CheckRequires(dir string, cfg *Config) ([]Violation, error) {
 			Msg:  fmt.Sprintf("require %s 违反域仓库互不依赖铁律（跨域调用只依赖 contracts；确需放行请加入 .appkit.yml 的 allowRequires）", mp),
 		})
 	}
-	nvs, err := checkNestedContractRequires(dir, cfg, allowed)
+	// 嵌套 contract 子模块的依赖边界更窄：cache/redis 是运行时适配器依赖，
+	// 契约模块（纯类型）不该 require 它。给嵌套检查传收缩后的集合，避免
+	// 根 go.mod 的放行泄漏到 contract/go.mod（Wen review P1）。
+	nestedAllowed := make(map[string]bool, len(allowed))
+	for k, v := range allowed {
+		nestedAllowed[k] = v
+	}
+	delete(nestedAllowed, "github.com/forgeplex/appkit/cache/redis")
+	nvs, err := checkNestedContractRequires(dir, cfg, nestedAllowed)
 	if err != nil {
 		return nil, err
 	}
