@@ -39,6 +39,44 @@ require (
 			want: nil,
 		},
 		{
+			name: "放行 appkit/cache/redis 嵌套 module（ADR-0049 L2 适配器）",
+			files: map[string]string{
+				"go.mod": `module github.com/forgeplex/ledger
+
+go 1.26
+
+require (
+	github.com/forgeplex/appkit v0.1.0
+	github.com/forgeplex/appkit/cache/redis v0.0.0-20261211161301-1484a2af31f4
+	github.com/jackc/pgx/v5 v5.10.0
+)
+`,
+			},
+			cfg:  cfg,
+			want: nil,
+		},
+		{
+			name: "反向回归：contract/go.mod require cache/redis 仍违规（根放行不泄漏到契约子模块）",
+			files: map[string]string{
+				"go.mod": `module github.com/forgeplex/ledger
+
+go 1.26
+
+require github.com/forgeplex/appkit/cache/redis v0.0.0-20261211161301-1484a2af31f4
+`,
+				"contract/go.mod": `module github.com/forgeplex/ledger/contract
+
+go 1.26
+
+require github.com/forgeplex/appkit/cache/redis v0.0.0-20261211161301-1484a2af31f4
+`,
+			},
+			cfg: cfg,
+			want: []wantV{
+				{File: "contract/go.mod", Line: 5, Msg: "禁止 require github.com/forgeplex/appkit/cache/redis"},
+			},
+		},
+		{
 			name: "放行自身及对端嵌套 */contract 子模块，拒绝非 contract 子路径",
 			files: map[string]string{
 				"go.mod": `module github.com/forgeplex/ledger
