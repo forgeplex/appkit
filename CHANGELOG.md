@@ -2,6 +2,48 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.18.4（2026-12-12）
+
+v0.18.4: 缓存一致性机制落地 —— Redis 共享锚点 + 版本围栏（ADR-0049 二次修订）
+
+本版本为严格向后兼容的增量补丁发版（apidiff 相对 v0.18.3 零破坏性变更）。
+主题是把 ADR-0049「一致性与 L2 启动」的决策变成可用的机制件：数据属主层
+的共享缓存锚点，以及防回填竞态的版本围栏。
+
+1. **cache/redis/ 嵌套 module —— Redis 共享锚点 Store**（#171 D4，#187）：
+   - 第二个嵌套 module（机制位复用 lint/ 的锁步 tag 惯例）：go-redis v9
+     依赖只落消费方依赖图，主模块与 cache 机制件保持零驱动；
+   - Store.Get：命中返回缓存；fail-open——Redis 故障降级为 miss 回源
+     loader，正确性不依赖 Redis 可用性；
+   - Store.Invalidate / InvalidatePrefix：写路径快路径失效；前缀清扫经
+     SCAN 收集索引（禁 KEYS 全量），逐键 bump 与单键写路径同规；
+   - 构造期响亮失败：nil client、TTL ≤ 0 直接 panic——「TTL 是保底，
+     失效是快路径」是 API 契约的一部分；
+   - 有意不提供跨进程 singleflight（ADR-0049 §5：机制不替域做编排决策）。
+
+2. **版本围栏 —— 防回填竞态**（#171 D5，#188）：
+   - 主模块 cache.Version：int64 的类型别名。版本表示纪律焊死在类型层——
+     机制里的版本只有 int64；域的天然版本（时间戳/ULID/rowversion）必须在
+     域边界换算成单调 int64，机制不接受也不产生 string 版本；
+   - cache.VersionChanged 固定比较规则；
+   - 适配器 BumpVersion / BumpAndInvalidate（原子 INCR 标记 + DEL 数据，
+     写路径首选）/ SetIfVersion（Lua CAS 条件写回）；
+   - Store.Get 的 miss 写回自动围栏：版本标记与数据同次往返捕获，加载
+     跨越业务变更的读侧不会把（可能陈旧的）值写进缓存，值仍返回调用方；
+   - 版本标记存活于数据失效、不设 TTL（标记随数据删除 = 围栏形同虚设），
+     1:1 对应写路径触碰的实体键，量级有界。
+
+3. **文档**：ADR-0049 增补 §一致性与 L2 启动（#186）——消费方提出跨副本
+   一致性与失效可靠性两条约束后，L2 以「数据属主持有的单一共享锚点」形态
+   启动；失效语义为「TTL 是保底、失效是快路径」的双保险；回填竞态用版本
+   围栏闭合（先更新 DB 再 DEL 关不掉竞态）。
+
+发版动机：psp 侧缓存落地（forgeplex/psp#124）需要正式版本——域仓库
+go.mod 必须 require 正式 appkit 版本，CI 禁止回退 main。
+
+验证：make check exit 0；cache/redis 集成测试 12 用例（env 门控）race
+-count=2 全绿；Makefile test-cache-redis 已接入 make ci。
+
 ## v0.18.3（2026-12-11）
 
 v0.18.3: cache 组件 L1 补强（jitter / 前缀失效 / 命中率）与依赖升级
