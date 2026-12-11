@@ -94,10 +94,11 @@ ci:
 	$(MAKE) test-rules
 
 # 发版三件套第 1 步：打 tag。主 tag 是 annotated，正文即事实源；
-# lint/ 是嵌套 module，Go 要求 lint/vX.Y.Z 前缀 tag 才能被 @version 解析
-# （缺了它，域仓库 CI 按主版本号装 appkit-lint 会报 unknown revision）——
-# 两个 tag 绑在同一目标里，物理上杜绝漏打。lint tag 是轻量 tag：
-# 事实源仍是主 tag 的 message，它只是给 Go 模块解析器的路标。
+# lint/ 与 cache/redis/ 是嵌套 module，Go 要求各自的 <前缀>/vX.Y.Z tag 才能
+# 被 @version 解析（缺了它，域仓库按主版本号装 lint 工具或 require cache/redis
+# 会报 unknown revision / 落到 pseudo-version）——三个 tag 绑在同一目标里，
+# 物理上杜绝漏打。子 module tag 是轻量 tag：事实源仍是主 tag 的 message，
+# 它们只是给 Go 模块解析器的路标。
 # 用法：make tag VERSION=vX.Y.Z MSG=/tmp/msg
 tag:
 	@test -n "$(VERSION)" || { echo "用法：make tag VERSION=vX.Y.Z MSG=/tmp/msg"; exit 1; }
@@ -105,6 +106,7 @@ tag:
 	@case "$(VERSION)" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "VERSION 必须形如 vX.Y.Z"; exit 1 ;; esac
 	@! git rev-parse -q --verify "refs/tags/$(VERSION)" >/dev/null || { echo "tag $(VERSION) 已存在"; exit 1; }
 	@! git rev-parse -q --verify "refs/tags/lint/$(VERSION)" >/dev/null || { echo "tag lint/$(VERSION) 已存在"; exit 1; }
+	@! git rev-parse -q --verify "refs/tags/cache/redis/$(VERSION)" >/dev/null || { echo "tag cache/redis/$(VERSION) 已存在"; exit 1; }
 	@# minor 虚涨防呆：本次发版抬升 minor 号时，tag 正文必须含「实质变更：」段落。
 	@# minor 是值得每个升级者读一遍的节点；把可选注入口攒批进同一个 minor，
 	@# 而不是每个小能力单独 minor（见 AGENTS.md「版本号」一节）。
@@ -118,7 +120,8 @@ tag:
 	fi
 	git tag -a $(VERSION) -F '$(MSG)'
 	git tag "lint/$(VERSION)"
-	@echo "已打 $(VERSION) + lint/$(VERSION)；CHANGELOG PR 合并后推送：git push --atomic origin $(VERSION) lint/$(VERSION)"
+	git tag "cache/redis/$(VERSION)"
+	@echo "已打 $(VERSION) + lint/$(VERSION) + cache/redis/$(VERSION)；CHANGELOG PR 合并后推送：git push --atomic origin $(VERSION) lint/$(VERSION) cache/redis/$(VERSION)"
 
 # 重生成 CHANGELOG.md：内容 = 各版本 annotated tag message 的镜像，按版本倒序。
 # tag 是事实源，本文件禁手改——发版三件套之一（顺序见 AGENTS.md「发版」：
