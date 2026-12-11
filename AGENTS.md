@@ -62,22 +62,26 @@ go run ./cmd/appkit new domain t -dir /tmp/t   # 改脚手架后：生成物可�
 
 ```sh
 make tag VERSION=vX.Y.Z MSG=/tmp/msg     # 1. tag：annotated 主 tag 正文即事实源；
-                                         #    lint/vX.Y.Z 一并打（lint/ 是嵌套 module，
-                                         #    Go 要这个前缀 tag 才能按版本解析 appkit-lint）
+                                         #    lint/vX.Y.Z 与 cache/redis/vX.Y.Z 一并打
+                                         #    （两者都是嵌套 module，Go 要各自前缀 tag
+                                         #    才能按版本解析——lint 工具与 cache/redis）
 make changelog && git add CHANGELOG.md   # 2. 重生成镜像（禁手改），提交到发版分支
 # 将 CHANGELOG 镜像通过 PR + required ci 合并到 main，再由发版负责人创建远端 tags。
 # tag 指向此前已验收的实现提交，不因后续纯文档镜像提交而移动。
-git push --atomic origin vX.Y.Z lint/vX.Y.Z # 3. 先推——gh 的 --verify-tag 只认远端 tag
+git push --atomic origin vX.Y.Z lint/vX.Y.Z cache/redis/vX.Y.Z # 3. 先推——gh 的 --verify-tag 只认远端 tag
 gh release create vX.Y.Z --verify-tag \
   --title vX.Y.Z --notes-file /tmp/msg   # 4. Release 正文 = tag message
 ```
 
-lint tag 与主 tag 锁步、指同一 commit（即使 lint/ 该版没动）：域仓库 CI
-按 go.mod 钉的 appkit 版本号装 appkit-lint，缺这个 tag 就是 unknown revision。
-`make tag` 把两个 tag 绑成一个动作，不允许单独打主 tag。
+lint 与 cache/redis 的路标 tag 与主 tag 锁步、指同一 commit（即使对应子
+module 该版没动）：域仓库 CI 按 go.mod 钉的 appkit 版本号装 appkit-lint、
+require cache/redis，缺这些 tag 就是 unknown revision 或落到 pseudo-version
+（后者会被 psp 供应链门禁拒绝）。`make tag` 把三个 tag 绑成一个动作，不允许
+单独打主 tag。
 GitHub tag ruleset 只允许发版负责人创建；正常发版仅使用该既有权限创建新 tags，
-不修改保护配置，不移动或删除历史 tags。发布前再次核对两个远端 tag 的目标与
-Release 正文，发布后验证主 module 与 lint module 均能按版本解析。
+不修改保护配置，不移动或删除历史 tags。发布前再次核对各远端 tag 的目标与
+Release 正文，发布后验证主 module、lint module 与 cache/redis module 均能
+按版本解析。
 
 版本号走 SemVer，但 0.x 期间号是节拍不是承诺：**minor 留给改默认行为/
 语义、或值得每个升级者读一遍说明的节点**（v0.5.0 焊金额边界是例），
