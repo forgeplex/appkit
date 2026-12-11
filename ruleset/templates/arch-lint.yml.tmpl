@@ -27,6 +27,12 @@ components:
     in:
       - "internal/{{ .Domain }}"
       - "internal/{{ .Domain }}/**"
+{{- if .BuiltinPackages }}
+  builtin:
+    in:
+      - builtin
+      - builtin/**
+{{- end }}
   postgres:
     in:
       - internal/postgres
@@ -62,6 +68,14 @@ deps:
     mayDependOn:
       - contract
       - domain
+{{- if .BuiltinPackages }}
+  builtin:
+    mayDependOn:
+      - builtin
+      - contract
+      - domain
+      - root
+{{- end }}
   postgres:
     mayDependOn:
       - contract
