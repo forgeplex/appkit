@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,6 +32,17 @@ type Stats struct {
 	OldestEntryAge time.Duration
 }
 
+// HitRatio returns hits/(hits+misses) in [0,1], or 0 when no lookups have
+// happened yet. Derived so that dashboards and alerts do not each reimplement
+// the arithmetic differently (ADR-0049 §4: staleness must be observable).
+func (s Stats) HitRatio() float64 {
+	total := s.Hits + s.Misses
+	if total == 0 {
+		return 0
+	}
+	return float64(s.Hits) / float64(total)
+}
+
 // entry is one cached value with its expiry and insertion time.
 type entry[V any] struct {
 	val       V
@@ -47,9 +59,10 @@ type Cache[V any] struct {
 	mu      sync.Mutex
 	entries map[string]entry[V]
 
-	ttl time.Duration
-	now Clock
-	max int // maximum entries; 0 means unbounded
+	ttl    time.Duration
+	jitter time.Duration
+	now    Clock
+	max    int // maximum entries; 0 means unbounded
 
 	// onStats is an optional metric hook invoked after hits/misses/
 	// invalidations. It must not block; implementations should be cheap.
@@ -81,6 +94,13 @@ type Config[V any] struct {
 	// skeleton can offer without presuming a domain eviction policy). 0 means
 	// unbounded.
 	MaxEntries int
+	// Jitter spreads expiry within ±Jitter of TTL to avoid a thundering herd
+	// of simultaneous expiries when many entries are stored together (e.g. a
+	// cold start or a prefix invalidation). Each entry's effective lifetime is
+	// uniform in [TTL-Jitter, TTL+Jitter]; Jitter must be >= 0 and < TTL. The
+	// framework does not pick a default: spreading expiries is a load-shape
+	// decision that belongs to the domain (ADR-0049 §5). 0 means no jitter.
+	Jitter time.Duration
 	// Now overrides the clock. Defaults to time.Now.
 	Now Clock
 	// OnStats is an optional metric hook. May be nil.
@@ -93,6 +113,12 @@ func New[V any](cfg Config[V]) *Cache[V] {
 	if cfg.TTL <= 0 {
 		panic("cache: TTL must be > 0")
 	}
+	if cfg.Jitter < 0 {
+		panic("cache: Jitter must be >= 0")
+	}
+	if cfg.Jitter >= cfg.TTL {
+		panic("cache: Jitter must be < TTL (an entry must not expire before it is stored)")
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -100,10 +126,26 @@ func New[V any](cfg Config[V]) *Cache[V] {
 	return &Cache[V]{
 		entries: make(map[string]entry[V]),
 		ttl:     cfg.TTL,
+		jitter:  cfg.Jitter,
 		now:     now,
 		max:     cfg.MaxEntries,
 		onStats: cfg.OnStats,
 	}
+}
+
+// expiry returns the expiry instant for a value stored at storedAt, spreading
+// expiry within ±jitter of TTL. Jitter is drawn per entry from the configured
+// clock so that a burst of stores does not share one expiry instant.
+func (c *Cache[V]) expiry(storedAt time.Time) time.Time {
+	if c.jitter <= 0 {
+		return storedAt.Add(c.ttl)
+	}
+	// Spread in [-jitter, +jitter). Using nanosecond resolution of the clock
+	// keeps this deterministic under an injected Clock without needing an
+	// extra randomness source in the mechanism layer.
+	spread := int64(c.jitter)
+	offset := (storedAt.UnixNano() % (2 * spread)) - int64(c.jitter)
+	return storedAt.Add(c.ttl + time.Duration(offset))
 }
 
 // Get returns the cached value for key, loading it via loader on a miss.
@@ -177,6 +219,35 @@ func (c *Cache[V]) Invalidate(key string) {
 	c.recordStats(false, false, true, 0)
 }
 
+// InvalidatePrefix removes every live entry whose key begins with prefix and
+// returns how many were removed.
+//
+// It exists because invalidation in practice is scoped to an entity, not a
+// single key: "merchant 42's fees changed" must drop that merchant's keys
+// regardless of how the caller split them (account, currency, rail, ...).
+// Prefix matching is byte-wise against the key produced by [KeyBuilder], so a
+// tenant-scoped prefix also scopes the sweep to that tenant.
+//
+// Cost is O(entries); call it from the invalidation path, not per request.
+func (c *Cache[V]) InvalidatePrefix(prefix string) int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	removed := 0
+	for k := range c.entries {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.entries, k)
+			removed++
+		}
+	}
+	c.mu.Unlock()
+	if removed > 0 {
+		c.recordStats(false, false, true, 0)
+	}
+	return removed
+}
+
 // Len reports the number of live entries.
 func (c *Cache[V]) Len() int {
 	if c == nil {
@@ -222,7 +293,7 @@ func (c *Cache[V]) store(key string, v V) {
 	if c.max > 0 && len(c.entries) >= c.max {
 		c.sweepLocked(now)
 	}
-	c.entries[key] = entry[V]{val: v, expiresAt: now.Add(c.ttl), storedAt: now}
+	c.entries[key] = entry[V]{val: v, expiresAt: c.expiry(now), storedAt: now}
 }
 
 // sweepLocked removes expired entries; if still at capacity, clears the map.
