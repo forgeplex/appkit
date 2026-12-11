@@ -31,11 +31,12 @@ var tmpls = template.Must(template.ParseFS(tmplFS, "templates/*.tmpl"))
 
 // Config 是渲染规则集所需的域仓库信息。
 type Config struct {
-	Domain      string // 业务包名 = Postgres schema，须匹配 ^[a-z][a-z0-9]*$
-	Module      string // 域仓库 module path
-	Contracts   string // 合约 module path，可空
-	Version     string // appkit CLI 版本，写入生成头；空则记为 (devel)
-	WorkflowRef string // domain-ci.yml 的完整 40 位 commit SHA
+	BuiltinPackages bool   // Treat public builtin/ adapters as a separate architecture component when enabled.
+	Domain          string // 业务包名 = Postgres schema，须匹配 ^[a-z][a-z0-9]*$
+	Module          string // 域仓库 module path
+	Contracts       string // 合约 module path，可空
+	Version         string // appkit CLI 版本，写入生成头；空则记为 (devel)
+	WorkflowRef     string // domain-ci.yml 的完整 40 位 commit SHA
 }
 
 // 渲染目标：模板名 → 相对仓库根的落盘路径（恒用斜杠）。

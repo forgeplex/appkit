@@ -18,12 +18,13 @@ const appConfigName = ".appkit.yml"
 
 // AppConfig 对应 .appkit.yml（版本恒为 1）。
 type AppConfig struct {
-	Version       int      `yaml:"version"`
-	Kind          string   `yaml:"kind"` // domain（默认）或 system
-	Domain        string   `yaml:"domain"`
-	Module        string   `yaml:"module"`
-	Contracts     string   `yaml:"contracts"`
-	AllowRequires []string `yaml:"allowRequires"`
+	Version         int      `yaml:"version"`
+	Kind            string   `yaml:"kind"` // domain（默认）或 system
+	Domain          string   `yaml:"domain"`
+	Module          string   `yaml:"module"`
+	Contracts       string   `yaml:"contracts"`
+	AllowRequires   []string `yaml:"allowRequires"`
+	BuiltinPackages bool     `yaml:"builtinPackages,omitempty"`
 }
 
 // LoadAppConfig 读取并校验 dir 下的 .appkit.yml。
@@ -141,7 +142,7 @@ func renderFor(dir, version, workflowRef string) (map[string][]byte, error) {
 		return nil, err
 	}
 	return Render(Config{
-		Domain: ac.Domain, Module: ac.Module, Contracts: ac.Contracts,
+		Domain: ac.Domain, Module: ac.Module, Contracts: ac.Contracts, BuiltinPackages: ac.BuiltinPackages,
 		Version: version, WorkflowRef: workflowRef,
 	})
 }

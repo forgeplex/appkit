@@ -41,7 +41,7 @@ func SyncPinned(ctx context.Context, root, version, workflowRef string) (workspa
 			return nil, err
 		}
 		return ruleset.Render(ruleset.Config{
-			Domain: cfg.Domain, Module: cfg.Module, Contracts: cfg.Contracts, Version: version, WorkflowRef: ref,
+			Domain: cfg.Domain, Module: cfg.Module, Contracts: cfg.Contracts, BuiltinPackages: cfg.BuiltinPackages, Version: version, WorkflowRef: ref,
 		})
 	})
 }

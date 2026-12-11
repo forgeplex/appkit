@@ -1,8 +1,11 @@
 package ruleset_test
 
 import (
+	"fmt"
+	yaml "go.yaml.in/yaml/v3"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,5 +172,63 @@ func TestCheck_缺少配置文件(t *testing.T) {
 	err := ruleset.CheckPinned(t.TempDir(), "v0.1.0", "0123456789abcdef0123456789abcdef01234567")
 	if err == nil || !strings.Contains(err.Error(), ".appkit.yml") {
 		t.Errorf("应报 .appkit.yml 缺失, got %v", err)
+	}
+}
+
+func TestBuiltinPackagesAreCheckedOnlyWhenDeclared(t *testing.T) {
+	for _, tc := range []struct {
+		domain  string
+		enabled bool
+	}{{"ledger", false}, {"ledger", true}, {"builtin", false}, {"builtin", true}} {
+		t.Run(fmt.Sprintf("%s_enabled_%t", tc.domain, tc.enabled), func(t *testing.T) {
+			enabled := tc.enabled
+			dir := t.TempDir()
+			config := strings.ReplaceAll(validAppkitYML, "ledger", tc.domain)
+			if enabled {
+				config += "builtinPackages: true\n"
+			}
+			writeAppkitYML(t, dir, config)
+			ref := "0123456789abcdef0123456789abcdef01234567"
+			if _, err := ruleset.SyncPinned(dir, "v1.2.3", ref); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, ".go-arch-lint.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var arch struct {
+				Components map[string]struct {
+					In []string `yaml:"in"`
+				} `yaml:"components"`
+				Deps map[string]struct {
+					MayDependOn []string `yaml:"mayDependOn"`
+				} `yaml:"deps"`
+			}
+			if err := yaml.Unmarshal(data, &arch); err != nil {
+				t.Fatal(err)
+			}
+			if got := arch.Components["domain"].In; !slices.Equal(got, []string{"internal/" + tc.domain, "internal/" + tc.domain + "/**"}) {
+				t.Fatalf("business component roots = %v", got)
+			}
+			component, found := arch.Components["builtin-adapters"]
+			if found != enabled {
+				t.Fatalf("builtin component present = %t", found)
+			}
+			deps, found := arch.Deps["builtin-adapters"]
+			if found != enabled {
+				t.Fatalf("builtin dependencies present = %t", found)
+			}
+			if enabled && (!slices.Equal(component.In, []string{"builtin", "builtin/**"}) || !slices.Equal(deps.MayDependOn, []string{"builtin-adapters", "contract", "domain", "root"})) {
+				t.Fatalf("unexpected builtin boundary: %v %v", component.In, deps.MayDependOn)
+			}
+			for name, dep := range arch.Deps {
+				if name != "builtin-adapters" && slices.Contains(dep.MayDependOn, "builtin-adapters") {
+					t.Errorf("unexpected dependency %s to builtin", name)
+				}
+			}
+			if err := ruleset.CheckPinned(dir, "v1.2.3", ref); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
