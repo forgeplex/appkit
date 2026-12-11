@@ -269,3 +269,133 @@ var _ appkiredis.Loader[accountView] = appkicache.Loader[accountView](nil)
 
 // 确保 fmt 被使用（避免 import 未用）。
 var _ = fmt.Sprintf
+
+// —— D5 版本围栏 ——
+
+func TestSetIfVersionAcceptsMatchingAndRejectsStale(t *testing.T) {
+	rdb := testClient(t)
+	st := newStore(t, rdb)
+	ctx := context.Background()
+
+	loader := func(_ context.Context, key string) (accountView, bool, error) {
+		return accountView{ID: key, Status: "v1"}, true, nil
+	}
+	if _, err := st.Get(ctx, "acct:fence", loader); err != nil {
+		t.Fatal(err)
+	}
+	// 无标记时 captured=0 与「无标记」一致 → 写入成功。
+	ok, err := st.SetIfVersion(ctx, "acct:fence", 0, accountView{ID: "acct:fence", Status: "v2"})
+	if err != nil || !ok {
+		t.Fatalf("SetIfVersion(0, no marker) = %v, %v; want true", ok, err)
+	}
+	// 递增标记后，旧捕获值（0）必须被拒。
+	if _, err := st.BumpVersion(ctx, "acct:fence"); err != nil {
+		t.Fatal(err)
+	}
+	ok, err = st.SetIfVersion(ctx, "acct:fence", 0, accountView{ID: "acct:fence", Status: "stale"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("stale captured version must be rejected")
+	}
+	// 当前捕获值（1）→ 接受。
+	ok, err = st.SetIfVersion(ctx, "acct:fence", 1, accountView{ID: "acct:fence", Status: "v3"})
+	if err != nil || !ok {
+		t.Fatalf("SetIfVersion(current) = %v, %v; want true", ok, err)
+	}
+}
+
+func TestBumpAndInvalidateMarkerSurvivesDataDeletion(t *testing.T) {
+	rdb := testClient(t)
+	st := newStore(t, rdb)
+	ctx := context.Background()
+
+	loader := func(_ context.Context, key string) (accountView, bool, error) {
+		return accountView{ID: key, Status: "active"}, true, nil
+	}
+	if _, err := st.Get(ctx, "acct:surv", loader); err != nil {
+		t.Fatal(err)
+	}
+	// 写路径：原子 bump + 删数据。
+	ver, err := st.BumpAndInvalidate(ctx, "acct:surv")
+	if err != nil || ver != 1 {
+		t.Fatalf("BumpAndInvalidate = %d, %v; want 1", ver, err)
+	}
+	// 核心纪律：数据删了，标记必须还在（否则围栏对空标记形同虚设）。
+	marker, err := rdb.Get(ctx, "appkit:cache:v1:ver:acct:surv").Result()
+	if err != nil {
+		t.Fatalf("version marker must survive data invalidation: %v", err)
+	}
+	if marker != "1" {
+		t.Fatalf("marker = %q, want 1", marker)
+	}
+	// 在途读侧（捕获于 bump 前，captured=0）的写回必须被拒。
+	ok, err := st.SetIfVersion(ctx, "acct:surv", 0, accountView{ID: "acct:surv", Status: "stale"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("in-flight reader with pre-bump capture must be fenced")
+	}
+}
+
+func TestGetFencedWritebackRejectsValueLoadedAcrossChange(t *testing.T) {
+	rdb := testClient(t)
+	st := newStore(t, rdb)
+	ctx := context.Background()
+
+	// 模拟在途读侧竞态：loader 执行期间（= 捕获版本之后、写回之前）发生了一次
+	// bump。用 loader 内部触发 bump 来构造这个窗口。
+	loader := func(_ context.Context, key string) (accountView, bool, error) {
+		// 读侧已捕获版本（0）；此刻写路径 bump + 删数据。
+		if _, err := st.BumpAndInvalidate(ctx, key); err != nil {
+			t.Fatalf("mid-load bump: %v", err)
+		}
+		// loader 返回的是一个「可能陈旧」的值（真实场景：DB 读发起于提交前）。
+		return accountView{ID: key, Status: "maybe-stale"}, true, nil
+	}
+	v, err := st.Get(ctx, "acct:race", loader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Status != "maybe-stale" {
+		t.Fatalf("value must still be returned to caller, got %+v", v)
+	}
+	// 但陈旧值不得进缓存：直接查 Redis，数据键必须不存在。
+	exists, err := rdb.Exists(ctx, "appkit:cache:v1:acct:race").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists != 0 {
+		t.Fatal("stale value loaded across a bump must NOT be cached")
+	}
+}
+
+func TestInvalidatePrefixBumpsSweptMarkers(t *testing.T) {
+	rdb := testClient(t)
+	st := newStore(t, rdb)
+	ctx := context.Background()
+
+	loader := func(_ context.Context, key string) (accountView, bool, error) {
+		return accountView{ID: key, Status: "active"}, true, nil
+	}
+	for _, k := range []string{"m1:acct", "m2:acct"} {
+		if _, err := st.Get(ctx, k, loader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := st.InvalidatePrefix(ctx, "m1")
+	if err != nil || removed != 1 {
+		t.Fatalf("InvalidatePrefix = %d, %v; want 1", removed, err)
+	}
+	// m1 的标记必须已递增（在途读侧被围栏）。
+	marker, err := rdb.Get(ctx, "appkit:cache:v1:ver:m1:acct").Result()
+	if err != nil || marker != "1" {
+		t.Fatalf("m1 marker = %q, %v; want 1", marker, err)
+	}
+	// m2 未受波及：标记仍无。
+	if _, err := rdb.Get(ctx, "appkit:cache:v1:ver:m2:acct").Result(); err == nil {
+		t.Fatal("m2 marker must not exist (untouched by m1 sweep)")
+	}
+}
