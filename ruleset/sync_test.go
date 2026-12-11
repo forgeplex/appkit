@@ -176,10 +176,14 @@ func TestCheck_缺少配置文件(t *testing.T) {
 }
 
 func TestBuiltinPackagesAreCheckedOnlyWhenDeclared(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("enabled_%t", enabled), func(t *testing.T) {
+	for _, tc := range []struct {
+		domain  string
+		enabled bool
+	}{{"ledger", false}, {"ledger", true}, {"builtin", false}, {"builtin", true}} {
+		t.Run(fmt.Sprintf("%s_enabled_%t", tc.domain, tc.enabled), func(t *testing.T) {
+			enabled := tc.enabled
 			dir := t.TempDir()
-			config := validAppkitYML
+			config := strings.ReplaceAll(validAppkitYML, "ledger", tc.domain)
 			if enabled {
 				config += "builtinPackages: true\n"
 			}
@@ -203,19 +207,22 @@ func TestBuiltinPackagesAreCheckedOnlyWhenDeclared(t *testing.T) {
 			if err := yaml.Unmarshal(data, &arch); err != nil {
 				t.Fatal(err)
 			}
-			component, found := arch.Components["builtin"]
+			if got := arch.Components["domain"].In; !slices.Equal(got, []string{"internal/" + tc.domain, "internal/" + tc.domain + "/**"}) {
+				t.Fatalf("business component roots = %v", got)
+			}
+			component, found := arch.Components["builtin-adapters"]
 			if found != enabled {
 				t.Fatalf("builtin component present = %t", found)
 			}
-			deps, found := arch.Deps["builtin"]
+			deps, found := arch.Deps["builtin-adapters"]
 			if found != enabled {
 				t.Fatalf("builtin dependencies present = %t", found)
 			}
-			if enabled && (!slices.Equal(component.In, []string{"builtin", "builtin/**"}) || !slices.Equal(deps.MayDependOn, []string{"builtin", "contract", "domain", "root"})) {
+			if enabled && (!slices.Equal(component.In, []string{"builtin", "builtin/**"}) || !slices.Equal(deps.MayDependOn, []string{"builtin-adapters", "contract", "domain", "root"})) {
 				t.Fatalf("unexpected builtin boundary: %v %v", component.In, deps.MayDependOn)
 			}
 			for name, dep := range arch.Deps {
-				if name != "builtin" && slices.Contains(dep.MayDependOn, "builtin") {
+				if name != "builtin-adapters" && slices.Contains(dep.MayDependOn, "builtin-adapters") {
 					t.Errorf("unexpected dependency %s to builtin", name)
 				}
 			}

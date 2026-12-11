@@ -28,7 +28,7 @@ components:
       - "internal/{{ .Domain }}"
       - "internal/{{ .Domain }}/**"
 {{- if .BuiltinPackages }}
-  builtin:
+  builtin-adapters:
     in:
       - builtin
       - builtin/**
@@ -69,9 +69,9 @@ deps:
       - contract
       - domain
 {{- if .BuiltinPackages }}
-  builtin:
+  builtin-adapters:
     mayDependOn:
-      - builtin
+      - builtin-adapters
       - contract
       - domain
       - root
