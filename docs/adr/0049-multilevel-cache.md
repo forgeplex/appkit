@@ -173,9 +173,18 @@ perf lab 实测（[forgeplex/psp#118](https://github.com/forgeplex/psp/issues/11
   `Get`（fail-open 降级 miss）/`Invalidate`/`InvalidatePrefix`（SCAN 收集索引，
   禁 KEYS）；TTL 强制 >0（保底语义进构造校验）；nil client 构造期 panic。
   跨进程 singleflight **有意不提供**（§5：机制不替域做编排决策）。
-- **版本围栏（D5）与首切片的边界**：Store 是共享锚点，围栏是消费方接线——域在
-  写路径上以版本号做条件写回（Lua CAS），读路径上捕获版本后比对。适配器后续
-  切片提供条件写回原语；主模块提供版本捕获与比较的接口形态；域提供版本源。
+- **版本围栏（D5，已交付）**：Store 是共享锚点，围栏是消费方接线——域在
+  写路径上以版本号做条件写回（Lua CAS），读路径上捕获版本后比对。
+  - 主模块 `cache.Version`：**类型别名 = int64**。版本表示纪律焊死在类型层：
+    机制里的版本只有 int64，域的天然版本（时间戳/ULID/rowversion）必须在域
+    边界换算成单调 int64——表示漂移（一会 int64 一会 string）会让比较静默
+    失真。`cache.VersionChanged` 固定比较规则。
+  - 适配器交付：`BumpVersion` / `BumpAndInvalidate`（原子 INCR+DEL，写路径
+    首选）/ `SetIfVersion`（Lua CAS 条件写回 + 索引维护）；`Get` 的 miss
+    写回自动围栏（版本标记与数据同次往返捕获）；`InvalidatePrefix` 清扫
+    逐键 bump，与单键写路径同规。
+  - 版本标记不设 TTL 且存活于数据失效（标记随数据删除 = 围栏形同虚设）；
+    标记与写路径触碰的实体键 1:1，量级有界。
 - 消费方落地路径由 psp 侧 issue 跟踪（forgeplex/psp#124：merchant 域持缓存 +
   写路径失效 + 围栏接线，以及既有网关本地缓存的迁移处置）。
 
