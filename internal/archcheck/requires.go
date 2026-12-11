@@ -40,8 +40,9 @@ func CheckRequires(dir string, cfg *Config) ([]Violation, error) {
 		return nil, fmt.Errorf("%s: 解析失败: %v", p, err)
 	}
 	allowed := map[string]bool{
-		"github.com/forgeplex/appkit":      true,
-		"github.com/forgeplex/appkit/lint": true,
+		"github.com/forgeplex/appkit":             true,
+		"github.com/forgeplex/appkit/lint":        true,
+		"github.com/forgeplex/appkit/cache/redis": true,
 	}
 	if cfg.Contracts != "" {
 		allowed[cfg.Contracts] = true
