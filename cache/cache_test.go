@@ -3,6 +3,8 @@ package cache_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -298,5 +300,168 @@ func TestStatsHookInvoked(t *testing.T) {
 
 	if hits.Load() != 1 || misses.Load() != 1 || inv.Load() != 1 {
 		t.Fatalf("hook hits=%d misses=%d inv=%d, want 1/1/1", hits.Load(), misses.Load(), inv.Load())
+	}
+}
+
+func TestJitterSpreadsExpiry(t *testing.T) {
+	t.Parallel()
+	// Jitter must move expiry off the exact TTL boundary so a burst of stores
+	// does not expire in lockstep.
+	base := time.Unix(1_700_000_000, 0)
+	clk := &fakeClock{now: base}
+	c := cache.New(cache.Config[string]{TTL: 10 * time.Second, Jitter: time.Second, Now: clk.Now})
+
+	loader := func(_ context.Context, key string) (string, bool, error) { return key, true, nil }
+	ctx := tenantCtx("t1")
+
+	// Store several keys at distinct instants inside the jitter window.
+	for i := range 5 {
+		clk.Advance(200 * time.Millisecond)
+		if _, err := c.Get(ctx, fmt.Sprintf("k%d", i), loader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.Len() != 5 {
+		t.Fatalf("Len=%d, want 5", c.Len())
+	}
+
+	// Advance just past TTL without jitter: with spread expiries not all
+	// entries may be gone yet, and some may already be. The invariant we care
+	// about is that expiry is not a single instant: at TTL-epsilon at least one
+	// entry survives.
+	clk2 := &fakeClock{now: base}
+	c2 := cache.New(cache.Config[string]{TTL: 10 * time.Second, Jitter: 2 * time.Second, Now: clk2.Now})
+	for i := range 8 {
+		clk2.Advance(100 * time.Millisecond)
+		if _, err := c2.Get(ctx, fmt.Sprintf("j%d", i), loader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 8.7s in: with ±2s spread the earliest-stored entry (TTL-Jitter = 8s) has
+	// expired while later ones (up to TTL+Jitter = 12s) are still live, so a
+	// reload returns the fresh marker only for the expired ones.
+	clk2.Advance(8700 * time.Millisecond)
+	refreshed := 0
+	for i := range 8 {
+		v, err := c2.Get(ctx, fmt.Sprintf("j%d", i), func(_ context.Context, key string) (string, bool, error) {
+			return "reload:" + key, true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(v, "reload:") {
+			refreshed++
+		}
+	}
+	if refreshed == 8 || refreshed == 0 {
+		t.Fatalf("expiry should be spread, not uniform: %d of 8 expired at 8.7s", refreshed)
+	}
+}
+
+func TestJitterValidation(t *testing.T) {
+	t.Parallel()
+	t.Run("negative", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic for negative Jitter")
+			}
+		}()
+		cache.New(cache.Config[string]{TTL: time.Second, Jitter: -time.Second})
+	})
+	t.Run("not-less-than-ttl", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic for Jitter >= TTL")
+			}
+		}()
+		cache.New(cache.Config[string]{TTL: time.Second, Jitter: time.Second})
+	})
+}
+
+func TestInvalidatePrefix(t *testing.T) {
+	t.Parallel()
+	c := cache.New(cache.Config[string]{TTL: time.Hour})
+	ctx := tenantCtx("t1")
+	loader := func(_ context.Context, key string) (string, bool, error) { return key, true, nil }
+
+	// Tenant-scoped keys, several shapes per merchant.
+	for _, k := range []string{"m1:acct", "m1:fee:usd", "m1:fee:brl", "m2:acct", "m2:fee:usd"} {
+		if _, err := c.Get(ctx, k, loader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.Len() != 5 {
+		t.Fatalf("Len=%d, want 5", c.Len())
+	}
+
+	n := c.InvalidatePrefix("m1")
+	if n != 3 {
+		t.Fatalf("InvalidatePrefix removed %d, want 3", n)
+	}
+	if c.Len() != 2 {
+		t.Fatalf("Len=%d, want 2 (only m2 remains)", c.Len())
+	}
+
+	// A prefix that matches nothing removes nothing and does not count as an
+	// invalidation.
+	if n := c.InvalidatePrefix("nope"); n != 0 {
+		t.Fatalf("empty prefix sweep removed %d", n)
+	}
+	if got := c.Stats().Invalidations; got != 1 {
+		t.Fatalf("Invalidations=%d, want 1", got)
+	}
+
+	// Nil cache must not panic.
+	var nilCache *cache.Cache[string]
+	if n := nilCache.InvalidatePrefix("x"); n != 0 {
+		t.Fatalf("nil cache InvalidatePrefix=%d", n)
+	}
+}
+
+func TestInvalidatePrefixIsTenantScoped(t *testing.T) {
+	t.Parallel()
+	kb := cache.NewKeyBuilder("fee")
+	c := cache.New(cache.Config[string]{TTL: time.Hour})
+	loader := func(_ context.Context, key string) (string, bool, error) { return key, true, nil }
+
+	for _, tenant := range []string{"t1", "t2"} {
+		for _, seg := range []string{"acct", "usd"} {
+			k, err := kb.Key(tenantCtx(tenant), seg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Get(context.Background(), k, loader); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Sweeping with a tenant-scoped prefix (prefix + tenant separator) drops
+	// only that tenant's keys — the KeyBuilder's weld is what makes this
+	// possible without the domain hand-rolling prefixes.
+	tenantPrefix := "fee" + "\x00" + "t1" + "\x00"
+	if n := c.InvalidatePrefix(tenantPrefix); n != 2 {
+		t.Fatalf("tenant sweep removed %d, want 2", n)
+	}
+	if c.Len() != 2 {
+		t.Fatalf("Len=%d, want 2", c.Len())
+	}
+}
+
+func TestStatsHitRatio(t *testing.T) {
+	t.Parallel()
+	c := cache.New(cache.Config[string]{TTL: time.Hour})
+	ctx := tenantCtx("t1")
+	loader := func(_ context.Context, key string) (string, bool, error) { return key, true, nil }
+
+	if got := c.Stats().HitRatio(); got != 0 {
+		t.Fatalf("HitRatio on empty = %v, want 0", got)
+	}
+
+	c.Get(ctx, "k", loader) // miss
+	c.Get(ctx, "k", loader) // hit
+	c.Get(ctx, "k", loader) // hit
+	if got := c.Stats().HitRatio(); got != 2.0/3.0 {
+		t.Fatalf("HitRatio=%v, want 2/3", got)
 	}
 }
