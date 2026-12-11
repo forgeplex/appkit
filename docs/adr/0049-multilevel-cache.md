@@ -169,11 +169,15 @@ perf lab 实测（[forgeplex/psp#118](https://github.com/forgeplex/psp/issues/11
 ### 机制新增（appkit 侧）
 
 - `cache/redis/` 嵌套 module 适配器启动（依赖拓扑沿用 §1：主模块零依赖、适配器
-  不污染主模块、失效不绑定传输）。
-- 版本围栏归机制层：适配器提供条件写回原语（Lua CAS），主模块提供版本捕获与
-  比较的接口形态；域提供版本源。
-- 消费方落地路径由 psp 侧 issue 跟踪（merchant 域持缓存 + 写路径失效 + 围栏接线，
-  以及既有网关本地缓存的迁移处置）。
+  不污染主模块、失效不绑定传输）。**首切片（D4，[appkit#171](https://github.com/forgeplex/appkit/issues/171)）交付共享锚点 Store**：
+  `Get`（fail-open 降级 miss）/`Invalidate`/`InvalidatePrefix`（SCAN 收集索引，
+  禁 KEYS）；TTL 强制 >0（保底语义进构造校验）；nil client 构造期 panic。
+  跨进程 singleflight **有意不提供**（§5：机制不替域做编排决策）。
+- **版本围栏（D5）与首切片的边界**：Store 是共享锚点，围栏是消费方接线——域在
+  写路径上以版本号做条件写回（Lua CAS），读路径上捕获版本后比对。适配器后续
+  切片提供条件写回原语；主模块提供版本捕获与比较的接口形态；域提供版本源。
+- 消费方落地路径由 psp 侧 issue 跟踪（forgeplex/psp#124：merchant 域持缓存 +
+  写路径失效 + 围栏接线，以及既有网关本地缓存的迁移处置）。
 
 ## 行为基线与验收
 
