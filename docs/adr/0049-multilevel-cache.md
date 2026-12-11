@@ -1,11 +1,11 @@
 # ADR-0049：多级缓存组件（机制归框架、语义归域）
 
-- 状态：Proposed（语义与依赖拓扑提案；对应实现 issue [#171](https://github.com/forgeplex/appkit/issues/171)，公开 API 名称/签名留待实现切片冻结）
+- 状态：Accepted（语义与依赖拓扑已冻结，由 PR [#172](https://github.com/forgeplex/appkit/pull/172) 于 2026-12-10 合并生效；对应实现 issue [#171](https://github.com/forgeplex/appkit/issues/171)，公开 API 名称/签名留待实现切片冻结）
 - 日期：2026-12-10
 - 关联：[#171 cache 组件](https://github.com/forgeplex/appkit/issues/171)、消费方场景 [forgeplex/psp#118](https://github.com/forgeplex/psp/issues/118)、[bus 驱动拆分先例](https://github.com/forgeplex/bus)、`ratelimit` 零依赖先例
 - 基线：`main@1aaa16a870346476833bce57b0f50daf1e19ebd0`，release `v0.18.1`
 
-本 ADR 冻结语义与依赖拓扑决策，不冻结最终 Go 类型/函数签名。实现切片须依据合并后的 ADR 定义公开 API；若实现发现语义冲突，先修订本 ADR 再调整代码。Proposed 期间可修改，未接受前不得据此宣称 cache API 稳定。
+本 ADR 冻结语义与依赖拓扑决策，不冻结最终 Go 类型/函数签名。实现切片须依据本 ADR 定义公开 API；若实现发现语义冲突，先修订本 ADR 再调整代码。语义已接受，但公开 cache API 仍须经 #171 实现切片审查并取得消费者与运行时证据后才能宣称稳定。
 
 ## 背景
 
