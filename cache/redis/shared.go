@@ -10,17 +10,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// JSON is the default Serializer: encoding/json. It satisfies Serializer[V]
-// for any V that marshals to JSON; use it explicitly or rely on the default
-// wired by New.
-type JSON struct{}
-
-// Marshal encodes v as JSON bytes.
-func (JSON) Marshal(v any) ([]byte, error) { return json.Marshal(v) }
-
-// Unmarshal decodes JSON bytes into v.
-func (JSON) Unmarshal(data []byte, v any) error { return json.Unmarshal(data, v) }
-
 // Config configures a Store.
 type Config[V any] struct {
 	// TTL is the lifetime of cached entries. Must be > 0: Redis-side expiry
@@ -28,7 +17,9 @@ type Config[V any] struct {
 	// TTL 是保底，失效是快路径). No default is invented.
 	TTL time.Duration
 
-	// Serializer converts values to stored bytes. Defaults to encoding/json.
+	// Serializer converts values to stored bytes. Nil selects the default
+	// encoding/json implementation (wired by New; not exported as a type —
+	// provide your own Serializer[V] implementation for other wire formats).
 	Serializer Serializer[V]
 
 	// IndexKeyPrefix is the Redis key prefix holding the set of live data
@@ -167,6 +158,17 @@ func (s *store[V]) Invalidate(ctx context.Context, key string) error {
 // the requested prefix. Collection uses SCAN (bounded per call, no blocking
 // KEYS) because the number of distinct keys can be large; this runs on the
 // invalidation path, not per request.
+//
+// Two documented contracts:
+//
+//   - prefix is used as a Redis glob pattern component: glob metacharacters
+//     ("*", "?", "[") in prefix change the match semantics. Callers pass
+//     data-key prefixes (typically produced by cache.KeyBuilder), which do
+//     not contain them; validating user-supplied input is the caller's job.
+//   - a Get that repopulates a key between the data-key deletion and the
+//     index-set deletion leaves its index entry behind: the next sweep
+//     deletes a live key early (harmless — it repopulates on next read) or
+//     misses one (TTL still bounds staleness). Neither breaks correctness.
 func (s *store[V]) InvalidatePrefix(ctx context.Context, prefix string) (int, error) {
 	// Collect member keys from every index set whose name starts with prefix.
 	var dataKeys []string
