@@ -393,17 +393,25 @@ func (p Project) AllowsImport(path string) bool {
 // LintAllow uses depguard's exact match suffix for external packages.
 func (p Project) LintAllow() []string {
 	list := []string{Framework + "$", Framework + "/", p.Module + "$", p.Module + "/"}
+	// depguard only tests the closest predecessor in its sorted prefix
+	// list. An exact local contract would hide the module prefix for
+	// subsequent imports, such as internal/. Keep each subtree disjoint.
+	exact := func(path string) {
+		if !Under(path, p.Module) && !Under(path, Framework) {
+			list = append(list, path+"$")
+		}
+	}
 	for _, pkg := range p.Packages {
-		list = append(list, pkg.Path+"$")
+		exact(pkg.Path)
 	}
 	for _, m := range p.Modules {
-		list = append(list, m.Path+"$")
+		exact(m.Path)
 		for _, name := range m.Builtins {
-			list = append(list, m.Path+"/builtin/"+name+"$")
+			exact(m.Path + "/builtin/" + name)
 		}
 	}
 	for _, lib := range p.Libraries {
-		list = append(list, lib+"$")
+		exact(lib)
 	}
 	slices.Sort(list)
 	return list
