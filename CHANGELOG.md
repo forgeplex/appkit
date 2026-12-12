@@ -2,6 +2,18 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.19.1（2026-12-12）
+
+新增受限的出站 HTTP 响应读取与类型化 JSON 调用，减少外部服务接入时重复编写响应限额、关闭响应体和错误处理逻辑。
+
+- outbound.Client.Execute 返回状态码、响应头和完整响应体。非 2xx 状态仍可由调用方按上游协议处理。
+- outbound.DoJSON[T] 复用相同的客户端、目标地址检查与观测，支持 JSON 编码和单值解码。非 2xx 或无效 JSON 返回错误并保留已收到的状态码和响应头。
+- 新接口未配置响应限额时默认限制为 1 MiB。客户端和请求上下文均未设时限时默认使用 5 秒。仅 GET 和 HEAD 可按客户端策略跟随重定向，并防止写请求在响应丢失后被自动重放。
+
+升级说明：
+- 现有 Do、DoWithHostFilter 和内部 contract 客户端保持原有行为，无需迁移。流式读取继续使用 Do 或 DoWithHostFilter。
+- 带幂等键的空写请求可能使用 HTTP/1.1 分块传输。写入响应丢失时，上游处理结果仍需调用方确认。
+
 ## v0.19.0（2026-12-12）
 
 v0.19.0: 租户隔离严格校验——VerifyTenantRLS 本身即严格校验 + tenant-exempts 迁移生成器

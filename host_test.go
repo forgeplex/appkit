@@ -758,3 +758,41 @@ func TestManagedServiceFactoryCanResolveAfterSetup(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 }
+
+// Both signals can precede the first receive by App.start. Model the delayed
+// caller directly instead of relying on a scheduler or a short sleep.
+func TestStartObservesReadyEvenAfterHostStopped(t *testing.T) {
+	terminal := errors.New("after readiness")
+	for _, tc := range []struct {
+		name  string
+		ready bool
+		err   error
+	}{
+		{"startup failure", false, errors.New("before readiness")},
+		{"immediate clean stop", true, nil},
+		{"immediate failure", true, terminal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &RunningApp{ready: make(chan struct{}), done: make(chan struct{}), err: tc.err}
+			if tc.ready {
+				h.markReady()
+			}
+			close(h.done)
+			for range 100 {
+				got, err := h.awaitStart()
+				if !tc.ready {
+					if got != nil || err != tc.err {
+						t.Fatalf("startup error lost: got handle %t, error %v", got != nil, err)
+					}
+					continue
+				}
+				if got != h || err != nil {
+					t.Fatalf("ready host lost: got handle %t, error %v", got != nil, err)
+				}
+				if err := got.Wait(); err != tc.err {
+					t.Fatalf("terminal error lost: %v", err)
+				}
+			}
+		})
+	}
+}

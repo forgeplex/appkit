@@ -12,7 +12,7 @@ import (
 )
 
 // CheckImports 用 go/parser（ImportsOnly）扫描全部 .go 文件的 import 边界。
-// v2 对测试只检查跨仓依赖，v1 保留原有行为。
+// v2 的契约源码与测试均检查实现隔离，其他测试仅检查跨仓依赖。v1 保留原有行为。
 func CheckImports(dir string, cfg *Config) ([]Violation, error) {
 	var vs []Violation
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -96,11 +96,13 @@ func checkFileImports(path, rel string, cfg *Config) ([]Violation, error) {
 		if uerr != nil {
 			continue
 		}
+		// 先检查文件所在层。即便项目可导入自身实现，contract/ 也不能反向引用它。
 		msg := ""
-		if cfg.Project != nil && !cfg.Project.AllowsImport(imp) {
-			msg = fmt.Sprintf("禁止 import %s，请移除兄弟域实现依赖，或在 .appkit.yml packages 中声明获准的完整契约包路径", imp)
-		} else if !strings.HasSuffix(rel, "_test.go") || loc.inContract {
+		if loc.inContract || !strings.HasSuffix(rel, "_test.go") {
 			msg = importViolation(imp, loc, cfg)
+		}
+		if msg == "" && cfg.Project != nil && !cfg.Project.AllowsImport(imp) {
+			msg = fmt.Sprintf("禁止 import %s，请移除兄弟域实现依赖，或在 .appkit.yml packages 中声明获准的完整契约包路径", imp)
 		}
 		if msg != "" {
 			vs = append(vs, Violation{File: rel, Line: fset.PositionFor(spec.Path.Pos(), false).Line, Msg: msg})
