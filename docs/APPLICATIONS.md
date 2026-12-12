@@ -1,10 +1,20 @@
 # 从声明到用例
 
-本页适用于 `.appkit.yml` 的 `version: 2`。AppKit 决定入口、调用顺序、框架依赖与检查方式。领域决定业务规则、对象授权和业务唯一性。已有 v1 仓库继续使用原有校验，升级工具不会自动改写应用。
+本页适用于 `.appkit.yml` 的 `version: 2`。AppKit 决定入口、调用顺序、框架依赖与检查方式。领域决定业务规则、对象授权和业务唯一性。旧版和缺少版本的项目声明会直接报错。协议、数据库授权和事件文件有各自的版本号。
+
+## 升级已有项目
+
+v0.22.0 是一次破坏性升级。只改 `go.mod` 或只把 `version` 改成 2 都无法完成迁移。
+
+1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `api/http.yaml`、契约或事件文件的版本。
+2. 按下文迁移接口、服务和持久化代码，先对照现有测试保留业务约束。移走已完成迁移的同名手写入口，再运行 `appkit gen app`。生成器不会替你覆盖手写文件。域仓运行 `appkit sync`，有历史快照工具的数据库域先运行 `appkit schema-tool` 刷新工具源码。
+3. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions` 的调用。服务入口统一由 `entry.Main` 接管。PostgreSQL 宿主的安全配置来自 `bootstrap.Options.Security`。宿主集成测试使用 `bootstrap.Postgres(options)(ctx, entry.Flags{})`。
+4. 删除 `pgtx.From` 调用。生成的命令通过 `Atomic` 获得 `*pgtx.Writer`，交给 sqlc、`outbox.Publish` 和 `audit.Record`。在持久化适配器需要从事务回调取执行器时，使用 `pgtx.Bound(tc, pool)` 并将同一个 `tc` 传给 SQL。失效或错误的事务返回 `ErrWriterScope`。独立查询经 `View` 在只读事务中完成。不要给远程请求包一层数据库事务。
+5. 运行 `make gen`、`GOWORK=off go mod tidy`、`make verify`，在一次性 PostgreSQL 上核对写入、回滚和事件数量。每个嵌套模块独立测试。用已发布版本从干净目录再跑一次，检查生成物无漂移。
 
 ## 一个 Agent 接手一个仓库
 
-先读 `.appkit.yml`、`api/http.yaml` 和本仓的 `AGENTS.md`。已使用 v2 的项目只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
+先读 `.appkit.yml`、`api/http.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
 
 ```sh
 make gen
@@ -25,7 +35,7 @@ api/http.yaml → 生成 HTTP 适配器 → 具体 Service → 本域接口 → 
 | 组合已发布域 | System 的 `modules`、依赖版本和运行配置 |
 | 增加远程绑定 | 目标宿主的 `packages[].remotes` 与 `internal/remote/provider.go` |
 
-不手写 `main`、`init`、Router、中间件、Handler、消费者或 `internal/module`。生成目录的变动和调用方向由 `appkit check` 复核。需要新协议、后台任务类型或新的外部适配能力时先在框架中扩展声明和验收。保留已有流式契约、嵌入式宿主和旧 URL 的兼容入口。
+不手写 `main`、`init`、Router、中间件、Handler、消费者或 `internal/module`。生成目录的变动和调用方向由 `appkit check` 复核。需要新协议、后台任务类型或新的外部适配能力时先在框架中扩展声明和验收。流式契约、嵌入式宿主和一次性命令按其工作负载验证。
 
 ### 创建新仓库
 
@@ -174,4 +184,4 @@ modules:
 
 存量 v2 数据库域升级时，先在 SQL 和生成物均未改动的提交上更新工具与依赖。将 Makefile 中 `gen` 目标的 `$(SQLC) generate --no-remote` 换为 `$(APPKIT) gen sqlc`，移除旧 `SQLC` 变量，保留首行 `$(APPKIT) gen app`。这是一次受管构建文件变更，按[独立检查约定](BOUNDARY.md)核对。运行 `make gen` 建立首份记录，然后才改查询。第一次接管只接受与干净重建一致的已有文件。遇到未知或被改动文件时，保留本地差异，在原提交核对并恢复生成物后再生成。回退时一起恢复已验证的依赖、Makefile 与对应生成物。纯读取无库域和组合仓无需此步骤。
 - `make verify` 忽略外层工作区，域仓分别验证根模块与存在的 `contract/`。只在消费方真的改动依赖时扩测。候选契约单独验证，不能替代正式版本。独立批准见[架构边界](BOUNDARY.md)。
-- 现有仓库先记录例外和行为，再逐仓迁移。对原有 URL、鉴权、错误、重复请求和事务效果做同一组回归。失败时恢复上一个已验证的工具、声明与生成物。手写宿主、特殊协议和旧格式仍走兼容评审，不混入 v2 的日常生成路径。
+逐仓验证 URL、鉴权、业务结果、重复投递、错误和事务回滚。已应用的 SQL 保持不变，数据结构变更另加迁移。

@@ -17,7 +17,7 @@ const agentWorkflowRef = "0123456789abcdef0123456789abcdef01234567"
 func agentDomain(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, ".appkit.yml"), []byte("version: 1\ndomain: sample\nmodule: example.com/sample\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".appkit.yml"), []byte("version: 2\nkind: domain\ndomain: sample\nmodule: example.com/sample\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return root

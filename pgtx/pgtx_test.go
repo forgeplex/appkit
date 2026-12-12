@@ -129,7 +129,7 @@ func TestParseQueryExecModeAndOption(t *testing.T) {
 
 // sqlcBatchDBTX 复刻 sqlc（v1.30）在包内存在任一批处理注解时生成的 DBTX
 // 形状——SendBatch 会被加进整包共享的接口。pgtx.DB 必须仍赋值得进去，
-// 否则带批处理的域仓库里 pgtx.From 的返回值进不了 sqlc.New（issue #2）。
+// 否则带批处理的域仓库里 pgtx.Bound 的返回值进不了 sqlc.New（issue #2）。
 type sqlcBatchDBTX interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)

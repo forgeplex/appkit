@@ -141,9 +141,6 @@ func inspectPlan(ctx context.Context, dir string, check bool) (workspace.Plan, e
 		if err != nil {
 			return err
 		}
-		if p == nil {
-			return fmt.Errorf("gen app 需要 .appkit.yml version 2，旧仓请先完成显式迁移")
-		}
 		if check {
 			r, err := Inspect(dir, p)
 			if err != nil {

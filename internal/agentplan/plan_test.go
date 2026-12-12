@@ -28,7 +28,7 @@ func put(t *testing.T, root, name, content string) {
 func domain(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	put(t, dir, ".appkit.yml", "version: 1\ndomain: sample\nmodule: example.com/sample\n")
+	put(t, dir, ".appkit.yml", "version: 2\nkind: domain\ndomain: sample\nmodule: example.com/sample\n")
 	return dir
 }
 

@@ -66,9 +66,6 @@ func (p *report) compare() {
 		"目标库结构与数据未知。单独演练追加迁移和恢复。",
 	}
 	p.Conditions = []string{"GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=file://<module-cache>/cache/download", "go build -mod=readonly ./...", "go test -mod=readonly -race -json -count=1 ./...", "fresh local PostgreSQL per test run", "go run " + appkit + "/cmd/appkit@<CLI> check"}
-	if p.Manifest == 1 {
-		p.Review = append(p.Review, "存量声明不自动转为 v2。逐项复核迁移文件集、租户表及策略。")
-	}
 	if _, ok := p.Upgrade.Checks["sqlc"]; ok {
 		p.Review = append(p.Review, "核对数据库域 Makefile 的 gen 目标和 sqlc.gen.sha256。旧版先在输入未改动时接管，再改查询。")
 	}

@@ -1,6 +1,7 @@
 package archcheck_test
 
 import (
+	"github.com/forgeplex/appkit/internal/assembly"
 	"strings"
 	"testing"
 
@@ -17,7 +18,7 @@ func TestRun(t *testing.T) {
 	})
 
 	t.Run("domain 仓库四类检查按序汇总", func(t *testing.T) {
-		dir := writeRepo(t, map[string]string{
+		dir := managedRepo(t, map[string]string{
 			".appkit.yml": domainYML,
 			"go.mod": `module github.com/forgeplex/ledger
 
@@ -28,7 +29,7 @@ require (
 	github.com/forgeplex/auth v0.2.0
 )
 `,
-			"internal/ledger/service.go": `package ledger
+			"internal/ledger/usecase.go": `package ledger
 
 import "github.com/jackc/pgx/v5"
 `,
@@ -43,9 +44,10 @@ import "github.com/jackc/pgx/v5"
 			t.Fatalf("Run: %v", err)
 		}
 		assertViolations(t, got, []wantV{
+			{File: "internal/rogue/x.go", Msg: "受管目录禁止额外 Go 文件"},
 			{File: "go.mod", Line: 7, Msg: "github.com/forgeplex/auth"},
 			{File: "internal/rogue", Msg: "禁止在 internal/ 下建平级目录 internal/rogue"},
-			{File: "internal/ledger/service.go", Line: 3, Msg: "pgx"},
+			{File: "internal/ledger/usecase.go", Line: 3, Msg: "pgx"},
 			{File: "db/queries/q.sql", Line: 1, Msg: "跨 schema 引用 auth"},
 			{File: "db/queries/q.sql", Line: 1, Msg: "禁止 SELECT *"},
 			{File: "db/migrations/0002_b.sql", Msg: "重复"},
@@ -53,9 +55,9 @@ import "github.com/jackc/pgx/v5"
 		})
 	})
 
-	t.Run("system 仓库跳过 domain 相关检查", func(t *testing.T) {
-		dir := writeRepo(t, map[string]string{
-			".appkit.yml": "version: 1\nkind: system\nmodule: github.com/forgeplex/psp\n",
+	t.Run("system 同样检查依赖、入口和 SQL 归属", func(t *testing.T) {
+		dir := managedRepo(t, map[string]string{
+			".appkit.yml": "version: 2\nkind: system\nsystem: composite\nmodule: github.com/forgeplex/psp\n",
 			"go.mod": `module github.com/forgeplex/psp
 
 go 1.26
@@ -66,7 +68,7 @@ require (
 	github.com/forgeplex/ledger v0.5.0
 )
 `,
-			"cmd/psp/main.go": `package main
+			"cmd/rogue/main.go": `package main
 
 import (
 	"github.com/forgeplex/auth"
@@ -81,14 +83,23 @@ import (
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		// requires/跨域 import/SQL schema 均跳过，仅剩迁移序号重复。
+		// 组合项目禁止手写启动和持有业务 SQL。
 		assertViolations(t, got, []wantV{
+			{File: "cmd/rogue/main.go", Msg: "禁止第二个 main"},
+			{File: "cmd/rogue/main.go", Msg: "受管目录禁止额外 Go 文件"},
+			{File: "cmd/rogue/main.go", Line: 6, Msg: "pgxpool"},
+			{File: "db/migrations/0001_dup.sql", Msg: "不持有 SQL"},
+			{File: "db/migrations/0001_init.sql", Msg: "不持有 SQL"},
+			{File: "go.mod", Line: 7, Msg: "禁止 require github.com/forgeplex/auth"},
+			{File: "go.mod", Line: 8, Msg: "禁止 require github.com/forgeplex/ledger"},
+			{File: "cmd/rogue/main.go", Line: 4, Msg: "禁止 import github.com/forgeplex/auth"},
+			{File: "cmd/rogue/main.go", Line: 5, Msg: "禁止 import github.com/forgeplex/ledger"},
 			{File: "db/migrations/0001_init.sql", Msg: "重复"},
 		})
 	})
 
 	t.Run("干净的 domain 仓库零违规", func(t *testing.T) {
-		dir := writeRepo(t, map[string]string{
+		dir := managedRepo(t, map[string]string{
 			".appkit.yml": domainYML,
 			"go.mod": `module github.com/forgeplex/ledger
 
@@ -99,7 +110,7 @@ require (
 	github.com/forgeplex/psp-contracts/go v0.3.0
 )
 `,
-			"internal/ledger/service.go": `package ledger
+			"internal/ledger/usecase.go": `package ledger
 
 import (
 	"context"
@@ -108,7 +119,7 @@ import (
 	"github.com/forgeplex/psp-contracts/go/ledgerv1"
 )
 `,
-			"internal/postgres/store.go": `package postgres
+			"internal/postgres/read.go": `package postgres
 
 import "github.com/jackc/pgx/v5"
 `,
@@ -123,11 +134,13 @@ import "github.com/jackc/pgx/v5"
 	})
 
 	t.Run("含嵌套 contract/go.mod 的干净 domain 仓库零违规", func(t *testing.T) {
-		dir := writeRepo(t, map[string]string{
-			".appkit.yml": `version: 1
+		dir := managedRepo(t, map[string]string{
+			".appkit.yml": `version: 2
+kind: domain
 domain: ledger
 module: github.com/forgeplex/ledger
-contracts: github.com/forgeplex/ledger/contract
+postgres: true
+packages: [{path: github.com/forgeplex/ledger/contract/ledgerv1},{path: github.com/forgeplex/subscription/contract/subscriptionv1}]
 allowRequires: []
 `,
 			"go.mod": `module github.com/forgeplex/ledger
@@ -150,7 +163,7 @@ require github.com/forgeplex/appkit v0.1.0
 
 import "github.com/forgeplex/appkit/apperr"
 `,
-			"internal/ledger/service.go": `package ledger
+			"internal/ledger/usecase.go": `package ledger
 
 import (
 	"context"
@@ -160,7 +173,7 @@ import (
 	"github.com/forgeplex/subscription/contract/subscriptionv1"
 )
 `,
-			"internal/postgres/store.go": `package postgres
+			"internal/postgres/read.go": `package postgres
 
 import "github.com/jackc/pgx/v5"
 `,
@@ -173,4 +186,16 @@ import "github.com/jackc/pgx/v5"
 		}
 		assertViolations(t, got, nil)
 	})
+}
+
+func managedRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	if strings.Contains(files[".appkit.yml"], "kind: domain") {
+		files["api/http.yaml"] = "version: 1\noperations: []\n"
+	}
+	dir := writeRepo(t, files)
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

@@ -1,7 +1,7 @@
 # appkit
 
 AppKit 是面向独立 Go 领域仓库的后端框架。业务仓声明操作和依赖，框架生成入口、路由、调用和装配。
-**新项目请先读[受管应用开发](docs/APPLICATIONS.md)**，从一个 GET、一个 POST 和一个事件入口开始。
+**所有应用先读[受管应用开发](docs/APPLICATIONS.md)**，项目声明统一使用 v2。升级时请先读[破坏性变更](docs/APPLICATIONS.md#升级已有项目)。
 
 **使用手册：[docs/GUIDE.md](docs/GUIDE.md)**（从零构建一个系统的完整步骤，以 SSO 为例）。
 **设计文档：[docs/DESIGN.md](docs/DESIGN.md)**（仓库拓扑、约束分级、组合机制、请求路径）。

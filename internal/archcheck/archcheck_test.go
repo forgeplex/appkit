@@ -51,10 +51,13 @@ func assertViolations(t *testing.T, got []archcheck.Violation, want []wantV) {
 	}
 }
 
-const domainYML = `version: 1
+const domainYML = `version: 2
+kind: domain
+postgres: true
 domain: ledger
 module: github.com/forgeplex/ledger
 contracts: github.com/forgeplex/psp-contracts/go
+packages: [{path: github.com/forgeplex/psp-contracts/go/ledgerv1}]
 allowRequires: []
 `
 
@@ -74,7 +77,7 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name:  "domain 仓库正常解析",
-			files: map[string]string{".appkit.yml": domainYML},
+			files: map[string]string{".appkit.yml": domainYML, "go.mod": ledgerGoMod},
 			check: func(t *testing.T, cfg *archcheck.Config) {
 				if cfg.Kind != archcheck.KindDomain || cfg.Domain != "ledger" ||
 					cfg.Module != "github.com/forgeplex/ledger" ||
@@ -90,44 +93,40 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name:    "domain 大写非法",
-			files:   map[string]string{".appkit.yml": "version: 1\ndomain: Ledger\nmodule: m\n"},
+			files:   map[string]string{".appkit.yml": "version: 2\nkind: domain\ndomain: Ledger\nmodule: m\n"},
 			wantErr: "domain",
 		},
 		{
 			name:    "domain 数字开头非法",
-			files:   map[string]string{".appkit.yml": "version: 1\ndomain: 1edger\nmodule: m\n"},
+			files:   map[string]string{".appkit.yml": "version: 2\nkind: domain\ndomain: 1edger\nmodule: m\n"},
 			wantErr: "domain",
 		},
 		{
 			name:    "domain 含连字符非法",
-			files:   map[string]string{".appkit.yml": "version: 1\ndomain: led-ger\nmodule: m\n"},
+			files:   map[string]string{".appkit.yml": "version: 2\nkind: domain\ndomain: led-ger\nmodule: m\n"},
 			wantErr: "domain",
 		},
 		{
 			name:    "kind 非法值报错",
-			files:   map[string]string{".appkit.yml": "version: 1\nkind: platform\ndomain: ledger\nmodule: m\n"},
+			files:   map[string]string{".appkit.yml": "version: 2\nkind: platform\ndomain: ledger\nmodule: m\n"},
 			wantErr: "kind",
 		},
 		{
-			name: "module 缺省回退 go.mod",
-			files: map[string]string{
-				".appkit.yml": "version: 1\ndomain: ledger\n",
-				"go.mod":      ledgerGoMod,
-			},
-			check: func(t *testing.T, cfg *archcheck.Config) {
-				if cfg.Module != "github.com/forgeplex/ledger" {
-					t.Errorf("Module = %q", cfg.Module)
-				}
-			},
+			name:    "module 必须在声明中显式给出",
+			files:   map[string]string{".appkit.yml": "version: 2\nkind: domain\ndomain: ledger\n", "go.mod": ledgerGoMod},
+			wantErr: "module",
+		},
+		{
+			name: "v1 不能选择旧的校验逻辑", files: map[string]string{".appkit.yml": "version: 1\nkind: domain\ndomain: ledger\nmodule: github.com/forgeplex/ledger\n", "go.mod": ledgerGoMod}, wantErr: "version: 2",
 		},
 		{
 			name:    "domain 仓库缺 module 且无 go.mod 报错",
-			files:   map[string]string{".appkit.yml": "version: 1\ndomain: ledger\n"},
+			files:   map[string]string{".appkit.yml": "version: 2\nkind: domain\ndomain: ledger\n"},
 			wantErr: "module",
 		},
 		{
 			name:  "system 仓库可无 domain",
-			files: map[string]string{".appkit.yml": "version: 1\nkind: system\nmodule: github.com/forgeplex/psp\n"},
+			files: map[string]string{".appkit.yml": "version: 2\nkind: system\nsystem: composite\nmodule: github.com/forgeplex/psp\n", "go.mod": "module github.com/forgeplex/psp\n"},
 			check: func(t *testing.T, cfg *archcheck.Config) {
 				if cfg.Kind != archcheck.KindSystem {
 					t.Errorf("Kind = %q", cfg.Kind)

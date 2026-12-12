@@ -54,7 +54,7 @@ make ci TEST_DATABASE_URL=postgres://... # CI 聚合入口：race 全仓测试 +
 go run ./cmd/appkit new domain t -dir /tmp/t   # 改脚手架后：生成物可编译且自过 check
 ```
 
-完成的定义：上述全绿 + 若动了公开 API，apidiff 相对最新 tag 零 incompatible。
+完成的定义：上述全绿 + 若动了公开 API，对最新 tag 运行 apidiff。0.x 破坏性 minor 要逐项解释有意移除的接口及替代路径，拒绝计划外差异。
 
 ## 发版
 
@@ -91,5 +91,4 @@ Release 正文，发布后验证主 module、lint module 与 cache/redis module 
 纯加法的可选注入口（新 Option 字段、新运维命令）、内部重构与修 bug
 一律 patch——每个小注入口都 minor 会让号虚涨，读者看到 minor 该期待
 实质节点。`make tag` 对抬升 minor 号的发版强制要求 tag 正文含
-「实质变更：」段落，把这条纪律做成机检。apidiff 门禁保证向后兼容，
-正常不会出现需要 major 的破坏性变更。
+「实质变更：」段落，把这条纪律做成机检。apidiff 生成差异报告，破坏性清理必须列出迁移步骤。

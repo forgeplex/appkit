@@ -61,8 +61,7 @@ type ProfileDeps struct {
 	Capabilities Capabilities
 }
 
-// ProfileOptions 配置新的可组合 Bootstrap Core。旧 Options、RunOptions 和
-// SecurityOptions 保持不变；旧完整 Profile 继续由 Main/RunWithSecurity 执行。
+// ProfileOptions 配置嵌入式宿主的资源和生命周期。
 type ProfileOptions struct {
 	Service                string
 	EnvPrefix              string

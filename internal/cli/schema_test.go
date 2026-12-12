@@ -13,7 +13,10 @@ import (
 func writeDomainRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	yml := "version: 1\ndomain: rbac\nmodule: github.com/forgeplex/rbac\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/forgeplex/rbac\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	yml := "version: 2\nkind: domain\ndomain: rbac\nmodule: github.com/forgeplex/rbac\n"
 	if err := os.WriteFile(filepath.Join(dir, ".appkit.yml"), []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}

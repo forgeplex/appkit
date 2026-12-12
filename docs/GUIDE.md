@@ -916,8 +916,8 @@ Drain 和 Close 时才使用 ManagedService。它不替代 `ManagedSubscriber` �
 
 ### Bootstrap Core 与工作负载 Profile
 
-`bootstrap.NewCore` 提供新的可组合运行入口，不改变既有 `bootstrap.Main` / `Run` 的
-HTTP + PostgreSQL + Bus 完整 Profile。新 Profile 用独立的 `ProfileOptions` 与
+`bootstrap.NewCore` 负责嵌入式宿主的资源生命周期。生成的独立服务入口统一使用 `entry.Main`。
+宿主能力用 `ProfileOptions` 与
 `Capabilities` 表达，不能通过放宽 `-minimal` 来启动生产 Headless：
 
 ```go
@@ -1455,7 +1455,7 @@ v2 域在 `api/http.yaml` 为操作声明 `permission` 和可选的 `challenge`�
 ### ③ `user_facing` 组合根挂验签（OIDC）
 
 用户面验签统一走 OIDC（`authn.OIDCVerifier`）。推荐在配置文件中填写 `security.oidc`
-（由 `bootstrap.Main` / `bootstrap.Run` 自动加载），或通过 `SecurityOptions.UserVerifier`
+（由 生成的 PostgreSQL 宿主 自动加载），或通过 `bootstrap.Options.Security.UserVerifier`
 注入自定义验签器：
 
 ```yaml

@@ -43,7 +43,7 @@ func GenerateSQLC(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	if p == nil || p.Kind != "domain" || !p.Postgres {
+	if p.Kind != "domain" || !p.Postgres {
 		return fmt.Errorf("gen sqlc 仅适用于启用 PostgreSQL 的 v2 域")
 	}
 	return sqlcFiles(ctx, dir, p, &project)

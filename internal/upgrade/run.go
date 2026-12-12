@@ -227,7 +227,7 @@ func (r runner) lane(root, version string, upgrade bool, cfg *archcheck.Config) 
 			if upgrade && cfg.Kind == archcheck.KindDomain {
 				cli("sync", "sync", "-workflow-ref", e.Workflow)
 			}
-			if upgrade && cfg.Project != nil {
+			if upgrade {
 				cli("generate", "gen", "app")
 				// Reproduce the target generator, never run the consumer Makefile.
 				if cfg.Project.Kind == "domain" && cfg.Project.Postgres && semver.Compare(version, "v0.21.0") >= 0 {

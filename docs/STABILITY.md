@@ -4,14 +4,14 @@
 
 ## 稳定面
 
-除下方明确列出的实验 API 外，已发布的公开 Go API、文档化配置、CLI 输入和版本化 manifest，作为 v1.0 稳定候选面。`internal/` 不属于公开承诺。普通项目只遵循[受管应用指南](APPLICATIONS.md)。下表中的兼容面用于维护存量程序和判断升级影响。
+除下方明确列出的实验 API 外，已发布的公开 Go API、文档化配置、CLI 输入和版本化 manifest，作为 v1.0 稳定候选面。`internal/` 不属于公开承诺。普通项目只遵循[受管应用指南](APPLICATIONS.md)。下表是 v1.0 候选承诺。0.x 允许通过 minor 移除旧入口，破坏性变更要有 API 差异、迁移步骤与验收证据。
 
 | 面 | v1.0 候选承诺 | 边界与证据 |
 |---|---|---|
 | Go API | 主模块与嵌套 `lint` 模块中已发布公开包的导出标识符保持源码兼容；新增能力优先加法表达。根包核心与 `tx` 的标准库边界继续保持。 | CI 分别对三个模块运行 `apidiff`（0.x 非阻断报告），基线为最新发布 tag；它覆盖各 module 的导出 API，包括实验 API。通过 apidiff 只证明 API 形状兼容，不证明默认行为、配置或业务兼容。 |
 | 配置 | GUIDE 中记录的键名、含义、验证与默认值构成配置契约；已有合法配置不得被静默重解释。 | 新配置应可选并有安全默认值。改变稳定配置的既有含义，须作为不兼容变更处理；安全修复例外必须在发布说明中写明影响和迁移办法。 |
 | CLI | GUIDE 中记录的命令、参数和退出语义构成稳定输入面；可加新命令/参数，不得静默改写现有含义。 | 面向人的帮助/诊断文本不是机器协议。机器可读输出只有在带稳定版本 schema 并明确列入本表后才算稳定；带 `alpha` 的格式仍属实验。 |
-| Manifest / 契约 | `.appkit.yml` v2 与 `api/http.yaml` v1 为受管项目输入。存量 `.appkit.yml` v1 按原语义维护。`db/access.yaml v1`、`codes.yaml v1`、`events.yaml v1` 和 `contract.yaml v1` 是版本化输入；已发布版本继续按原语义解析。`contract.yaml v1` 继续只表示 Unary。 | `contract.yaml v2` 的 Streaming 部分仍实验性。新增字段须保留旧版含义；不兼容语义使用新版本，不做隐式升级。`refs.Spec` 描述的是消费方业务资源规范，AppKit 只校验结构，不拥有其业务含义或版本策略。 |
+| Manifest / 契约 | `.appkit.yml` v2 与 `api/http.yaml` v1 为受管项目输入。v0.22.0 移除 `.appkit.yml` v1。`db/access.yaml v1`、`codes.yaml v1`、`events.yaml v1` 和 `contract.yaml v1` 是版本化输入；已发布版本继续按原语义解析。`contract.yaml v1` 继续只表示 Unary。 | `contract.yaml v2` 的 Streaming 部分仍实验性。新增字段须保留旧版含义；不兼容语义使用新版本，不做隐式升级。`refs.Spec` 描述的是消费方业务资源规范，AppKit 只校验结构，不拥有其业务含义或版本策略。 |
 | HTTP 和调用语义 | 已发布方法、URL、认证要求、错误语义及租户范围须显式迁移。受管程序统一使用生成的 `entry.Main`。 | 本地和远程契约保留事务守卫、上下文隔离、超时与错误规范化。改契约时按[验收说明](FRAMEWORK_ACCEPTANCE.md)验证受影响组合。请求回放、业务完成和事件投递分别按[恢复说明](RECOVERY.md)验证。 |
 | 生成物 | 稳定输入的生成结果必须能用对应 AppKit 版本编译，并由 drift 检查器验证；改生成格式需有升级说明。 | 生成文件是派生物，不手改。`contract.yaml v1` 生成物继续逐字节稳定；其他生成器/脚手架升级须审阅实际 diff，脚手架产物须通过自身 `appkit check` 与编译。任意业务语义不由生成器保证。 |
 | 数据库迁移 | 已应用 migration 的编号、内容和 checksum 不可变；框架结构变化通过新的追加 migration 表达。 | 每个下游负责在隔离数据库验证其真实升级与前向修复。API 兼容或框架本地 DB 测试不等于任一业务库迁移已验收。 |
