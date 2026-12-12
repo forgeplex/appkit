@@ -2,6 +2,18 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.22.3（2026-12-13）
+
+AppKit v0.22.3 统一了域配置读取和生成装配的依赖方向。
+
+启用 settings 的服务原本会遇到两项检查互相冲突。现在 internal/module/settings/options.go 中的 Load 直接返回 internal/module 的 Options。配置代码只能在字段、签名或结构体字面量的类型位置引用装配包。反向导入域根包、另开启动入口和手写装配构造调用将被拒绝。生成入口继续负责运行时注入。
+
+HTTP 目录和 sqlc 结构快照的生成结果统一以单个换行结束。修复了测试中 TLS 连接建立占用空闲时间、Go 子进程后台写入干扰临时目录清理的问题。运行时超时和关停行为保持不变。
+
+迁移指引
+
+启用 settings 的域将配置文件中的域根包引用改为 internal/module，使用 module.Options 以及所需的选项类型。其他域无需更改业务方法。将主模块、使用中的子模块和 CLI 同步至 v0.22.3，先运行 appkit sync。PostgreSQL 域执行 appkit schema-tool 更新快照工具。使用 db/schema.sql 的域在一次性数据库中重建快照和锁文件。最后运行 make gen 和 make verify，提交生成物与摘要。跨越 v0.22.0 升级时先完成对应的破坏性迁移。
+
 ## v0.22.2（2026-12-13）
 
 AppKit v0.22.2 修复域声明自身契约包后，同仓合法导入被 depguard 拒绝的问题。
