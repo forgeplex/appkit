@@ -2,30 +2,68 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
+	"github.com/jackc/pgx/v5"
 )
 
 func init() {
-	register(Command{Name: "db-access", Summary: "校验并渲染 PostgreSQL service-role 权限契约", Run: runDBAccess})
+	register(Command{Name: "db-access", Summary: "校验、渲染 PostgreSQL 权限声明或只读核验实际权限", Run: runDBAccess})
 }
 
 func runDBAccess(args []string) error { return dbAccess(args, os.Stdout, os.Stderr) }
 
 func dbAccess(args []string, out, diagnostics io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("用法: appkit db-access <validate|render|check> [flags]")
+		return errors.New("用法: appkit db-access <validate|render|check|verify> [flags]")
 	}
 	f := flag.NewFlagSet("db-access "+args[0], flag.ContinueOnError)
 	f.SetOutput(diagnostics)
 	manifestPath := f.String("manifest", "db/access.yaml", "数据库权限 manifest")
 	switch args[0] {
+	case "verify":
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if f.NArg() != 0 {
+			return errors.New("db-access verify 不接受位置参数")
+		}
+		m, err := dbaccess.LoadFile(*manifestPath)
+		if err != nil {
+			return err
+		}
+		dsn := os.Getenv("APPKIT_DB_ACCESS_URL")
+		if strings.TrimSpace(dsn) == "" {
+			return errors.New("请用 APPKIT_DB_ACCESS_URL 显式指定核验目标和实际应用身份")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			return errors.New("数据库权限核验连接失败，请检查目标、登录身份与连接配置")
+		}
+		defer conn.Close(ctx)
+		report, err := dbaccess.Verify(ctx, conn, *m)
+		if err != nil {
+			return errors.New("只读目录核验未完成，请检查 PostgreSQL 版本、对象和目录访问权限")
+		}
+		if err = json.NewEncoder(out).Encode(report); err != nil {
+			return err
+		}
+		if len(report.Differences) > 0 {
+			return fmt.Errorf("数据库权限与声明有 %d 项差异", len(report.Differences))
+		}
+		return nil
 	case "validate":
 		if err := f.Parse(args[1:]); err != nil {
 			return err
@@ -78,7 +116,7 @@ func dbAccess(args []string, out, diagnostics io.Writer) error {
 		fmt.Fprintf(out, "数据库权限 SQL 无漂移：%s\n", *sqlPath)
 		return nil
 	default:
-		return fmt.Errorf("未知 db-access 子命令 %q（可用: validate|render|check）", args[0])
+		return fmt.Errorf("未知 db-access 子命令 %q（可用: validate|render|check|verify）", args[0])
 	}
 }
 

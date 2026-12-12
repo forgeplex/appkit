@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 const project = `version: 2
@@ -39,6 +41,51 @@ const writeOp = `  - name: CreateItem
     inbox: catalog.item.create.v1
 `
 const ops = "version: 1\noperations:\n"
+
+func TestTenantLoginComesFromAccessContract(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project+"tenant: true\n"))
+	write(t, d, APIFile, []byte(empty))
+	plan, err := Plan(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, d, accessFile, access)
+	if _, err := workspace.Apply(t.Context(), d, plan); err == nil {
+		t.Fatal("stale plan accepted a new login contract")
+	}
+	m, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{m.Roles.Login.Name, "catalog_app", ""} {
+		if login == "" {
+			if err := os.Remove(filepath.Join(d, accessFile)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			write(t, d, accessFile, bytes.ReplaceAll(access, []byte(m.Roles.Login.Name), []byte(login)))
+		}
+		if err := Generate(t.Context(), d, true); err == nil {
+			t.Fatal("stale module accepted")
+		}
+		if err := Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(d, "internal/module/module.go"))
+		if err != nil || !bytes.Contains(got, []byte(`pgtx.TenantTarget("`+login+`")`)) {
+			t.Fatalf("missing login %q: %v", login, err)
+		}
+	}
+	write(t, d, accessFile, []byte("broken"))
+	if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), accessFile) {
+		t.Fatalf("invalid contract: %v", err)
+	}
+}
 
 func TestScopeIsDerivedFromTarget(t *testing.T) {
 	for _, tenant := range []bool{false, true} {
