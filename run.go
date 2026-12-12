@@ -180,6 +180,11 @@ func (a *App) runHost(host *RunningApp) error {
 	host.setState(hostDraining)
 	cleanupCtx, cancel := context.WithTimeout(cleanupParent, a.cfg.shutdownTimeout)
 	shutdownErr := a.shutdownAll(servers, maxStage, host, cleanupCtx)
+	// Shutdown 的请求方可能已收到取消通知，而清理 Context 尚未收到。
+	// 即使最后一个清理回调恰好先返回，也要让 Wait 保留请求的终态。
+	if err := cleanupParent.Err(); err != nil && !errors.Is(shutdownErr, err) {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("appkit: 关停请求结束: %w", err))
+	}
 	cancel()
 	return errors.Join(triggerErr, shutdownErr, errors.Join(host.serviceExitErrorsSnapshot()...))
 }
