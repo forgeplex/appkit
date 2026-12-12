@@ -106,7 +106,7 @@ func (w *workspace) validate(t *testing.T, dir string) {
 	w.goOK(t, dir, nil, "build", "-mod=readonly", "./...")
 	logs := w.goOK(t, dir, nil, "test", "-v", "-count=1", "-mod=readonly", "./...")
 	for line := range strings.SplitSeq(string(logs), "\n") {
-		if strings.Contains(line, "attempts/items/events/inbox") {
+		if strings.Contains(line, "attempts/items/events/inbox") || strings.Contains(line, "authorization/inbox attempts/commands") {
 			t.Log(strings.TrimSpace(line))
 		}
 	}

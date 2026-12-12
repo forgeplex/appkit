@@ -9,10 +9,12 @@ import (
  "os"
  "strings"
  "sync"
+ "sync/atomic"
  "testing"
  "time"
 
  "github.com/google/uuid"
+ "github.com/jackc/pgx/v5"
  "github.com/jackc/pgx/v5/pgxpool"
  "github.com/forgeplex/appkit"
  "github.com/forgeplex/appkit/idem"
@@ -23,7 +25,15 @@ import (
  domain "example.test/catalog/internal/catalog"
 )
 
-func database(t *testing.T)(*pgxpool.Pool,*pgxpool.Pool){
+// Observe actual Inbox INSERT attempts, including those that roll back.
+type inboxTrace struct{attempts atomic.Int64}
+func(p *inboxTrace)TraceQueryStart(ctx context.Context, _ *pgx.Conn,d pgx.TraceQueryStartData)context.Context{
+ if strings.HasPrefix(d.SQL,"INSERT INTO \"catalog\".inbox "){p.attempts.Add(1)}
+ return ctx
+}
+func(*inboxTrace)TraceQueryEnd(context.Context,*pgx.Conn,pgx.TraceQueryEndData){}
+
+func database(t *testing.T,trace *inboxTrace)(*pgxpool.Pool,*pgxpool.Pool){
  t.Helper()
  ctx:=t.Context()
  root,err:=pgxpool.New(ctx,os.Getenv("TEST_DATABASE_URL"))
@@ -51,6 +61,7 @@ func database(t *testing.T)(*pgxpool.Pool,*pgxpool.Pool){
  cfg=admin.Config()
  cfg.ConnConfig.User=role
  cfg.ConnConfig.Password=password
+ cfg.ConnConfig.Tracer=trace
  limited,err:=pgxpool.NewWithConfig(ctx,cfg)
  if err!=nil{t.Fatal(err)}
  t.Cleanup(limited.Close)
@@ -63,7 +74,8 @@ type lost struct{*httptest.ResponseRecorder}
 func(l lost)Write([]byte)(int,error){panic("lost response after commit")}
 
 func TestDelivery(t *testing.T){
- admin,pool:=database(t)
+ trace:=new(inboxTrace)
+ admin,pool:=database(t,trace)
  ctx:=t.Context()
  bus:=outbox.NewDirectBus()
  app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},
@@ -169,15 +181,29 @@ func TestDelivery(t *testing.T){
  check(201,post("ok",second,"lost"))
  counts(6,2,2,0)
  evt:=appkit.Event{ID:uuid.NewString(),Topic:"catalog.item.create.v1",Payload:[]byte(`{"id":"c","title":"Event","code":"ok"}`)}
+ authBefore,commandsBefore:=domain.Authorized.Load(),domain.Commands.Load()
+ checkEvent:=func(auth,attempts,commands int64){
+   t.Helper()
+   got:=[3]int64{domain.Authorized.Load()-authBefore,trace.attempts.Load(),domain.Commands.Load()-commandsBefore}
+   if got!=[3]int64{auth,attempts,commands}{t.Fatalf("authorization/inbox attempts/commands=%v",got)}
+   t.Logf("authorization/inbox attempts/commands %v",got)
+ }
  domain.Denied.Store(true)
- if err:=bus.Publish(ctx,evt);err==nil{t.Fatal("unauthorized event accepted")}
+ if err:=bus.Publish(ctx,evt);err==nil||!strings.Contains(err.Error(),"object access revoked"){t.Fatalf("unexpected event denial: %v",err)}
+ checkEvent(1,0,0)
  counts(6,2,2,0)
  domain.Denied.Store(false)
  domain.FailOnce.Store(true)
  if err:=bus.Publish(ctx,evt);err==nil || !strings.Contains(err.Error(),"rollback"){t.Fatalf("expected the command rollback, got %v",err)}
+ checkEvent(2,1,1)
  counts(7,2,2,0)
  for range 2{if err:=bus.Publish(ctx,evt);err!=nil{t.Fatal(err)}}
+ checkEvent(4,3,2)
  counts(8,3,3,1)
+ domain.Denied.Store(true)
+ if err:=bus.Publish(ctx,evt);err==nil||!strings.Contains(err.Error(),"object access revoked"){t.Fatalf("revoked replay: %v",err)}
+ checkEvent(5,3,2)
+ domain.Denied.Store(false)
  var group sync.WaitGroup
  before:=domain.Commands.Load()
  for range 6 {

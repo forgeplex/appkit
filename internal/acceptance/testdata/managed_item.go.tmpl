@@ -23,9 +23,9 @@ func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,erro
 
 func(s *Service) AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
  Authorized.Add(1)
- if Denied.Load(){return apperr.PermissionDenied("object access revoked")}
- // The same policy may read persisted state for HTTP and event delivery.
+ // This must hold on both successful and denied HTTP and event deliveries.
  if tx.HasTx(ctx){return apperr.New("AUTH_IN_TX",500,"authorization must precede the write")}
+ if Denied.Load(){return apperr.PermissionDenied("object access revoked")}
  return s.store.Ping(ctx)
 }
 
