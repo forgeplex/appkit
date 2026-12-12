@@ -93,7 +93,6 @@ type tmplData struct {
 	Tenant        bool   // 租户域：业务表挂 RLS，租户身份经事务级 GUC 下沉到存储
 	NoDatabase    bool
 	EnvPrefix     string // 环境变量前缀（LEDGERD / PSP）
-	SQLCCommand   string
 	PgxVersion    string // 生成 go.mod 里 pgx 的版本（跟随 appkit 自身依赖）
 	// lint 工具链版本取自 ruleset：Makefile 与 domain-ci.yml 必须同版本。
 	GolangciVersion string
@@ -108,7 +107,6 @@ func newData(o Options, envPrefix string) tmplData {
 		AppkitVersion: o.AppkitVersion,
 		EnvPrefix:     envPrefix,
 		PgxVersion:    pgxVersion(),
-		SQLCCommand:   sqlcCommand,
 		Tenant:        o.Tenant,
 		NoDatabase:    o.NoDatabase,
 

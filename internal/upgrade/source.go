@@ -35,7 +35,7 @@ func source(name string) bool {
 	}
 	switch name {
 	case ".appkit.yml", "api/http.yaml", "api/http.gen.md", "db/access.yaml", ".github/workflows/ci.yml",
-		".go-arch-lint.yml", ".golangci.yml", "Makefile", "AGENTS.md":
+		".go-arch-lint.yml", ".golangci.yml", "Makefile", "AGENTS.md", "internal/postgres/sqlc.gen.sha256":
 		return true
 	}
 	switch path.Base(name) {

@@ -21,6 +21,7 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 - 将查询写进 `db/queries/`，在 `internal/{{.Name}}/store.go` 增加消费方接口。在 `internal/postgres/` 新建同功能文件。
   查询用 `Store` 的 `s.read` 回调调用 `sqlc.New(db)`。不要在用例里自行起连接或选事务。
+  SQL 查询和应用声明统一运行 `make gen`。提交生成的代码及 `internal/postgres/sqlc.gen.sha256`。生成记录或文件有冲突时先核对原始输入，禁止手改生成物或删掉记录重试。
 - 持久写入固定使用 POST、200 或 201、`idempotency: required`、本域 `permission`，字符串还可来自 `body.<name>`。
   例如 CreateItem 实现 `(*Service).AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error`
   和包内函数 `createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOutput, error)`。

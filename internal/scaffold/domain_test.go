@@ -133,7 +133,7 @@ func TestDomainScaffold(t *testing.T) {
 			"package ledger", "go:embed db/migrations/*.sql", "func Module(")
 		mustContain(t, "Makefile", readFile(t, dir, "Makefile"),
 			"run github.com/forgeplex/appkit/cmd/appkit@$(APPKIT_VERSION)", "$(APPKIT) check",
-			"sqlc/cmd/sqlc@", "dev-db", "run-db",
+			"$(APPKIT) gen app\n\t$(APPKIT) gen sqlc", "dev-db", "run-db",
 			// 迁移可单独施加：生产上这一步在 initContainer/Job 里跑。
 			"migrate: dev-db", "./cmd/ledgerd -migrate",
 			// schema 文档要能一条命令重新生成，否则「产出禁手改」就只是句空话：
@@ -183,7 +183,7 @@ func TestDomainScaffold(t *testing.T) {
 			"db/schema/**             linguist-generated=true")
 		// 规程只指导修改声明、领域用例和存储，把授权和事务写成可验收的行为。
 		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
-			"api/http.yaml", "make gen", "make verify", "callctx.From(ctx)", "security.mode",
+			"api/http.yaml", "make gen", "make verify", "internal/postgres/sqlc.gen.sha256", "callctx.From(ctx)", "security.mode",
 			"security.oidc", "internal_service/mixed", "fail closed", "SeenMeta",
 			"db/schema/", "make schema", "COMMENT ON TABLE", "::warning", "MIGRATION_DRIFT", "make migrate",
 			"`apptest.Conform`", "`apptest.ConformWithMeta`", "Idempotency-Key", "AuthorizeCreateItem", "每次投递都先解析和授权",
