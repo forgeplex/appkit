@@ -231,3 +231,29 @@ func TestGeneratedSQLCReceiverOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltinWiringIsExact(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(typedProject + "builtinPackages: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := resolve(p, []byte(empty+typedRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		rel, dep string
+		ok       bool
+	}{
+		{"builtin/projection/api.go", "projection", true},
+		{"builtin/projection/api.go", "projection/model", false},
+		{"builtin/projection/api.go", "factory", false},
+		{"builtin/projection/other/api.go", "projection", false},
+		{"builtin/projection/other/api.go", "projection/other", false},
+	} {
+		src := []byte("package projection\nimport w \"" + p.Module + "/internal/module/" + tc.dep + "\"\nvar New=w.New\n")
+		if vs := inspectSource(m, tc.rel, src); (len(vs) == 0) != tc.ok {
+			t.Errorf("%+v %v", tc, vs)
+		}
+	}
+}

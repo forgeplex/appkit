@@ -60,7 +60,7 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 					issues = append(issues, Problem{rel, 1, "独立交付物必须有自己的模块，不能使用 replace"})
 				}
 				for _, r := range mod.Require {
-					if manifest.Under(r.Mod.Path, p.Module) || strings.HasPrefix(r.Mod.Path, manifest.Org) {
+					if manifest.Under(r.Mod.Path, p.Module) || p.Managed(r.Mod.Path) {
 						issues = append(issues, Problem{rel, 1, "独立交付物不能依赖框架或域实现"})
 					}
 				}
@@ -135,6 +135,12 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 		if roles.analytics && (manifest.Under(imp, p.Module+"/internal/postgres") || manifest.Under(imp, "github.com/jackc/pgx") || manifest.Under(imp, manifest.Framework+"/tx")) ||
 			!roles.analytics && manifest.Under(imp, "github.com/ClickHouse/clickhouse-go") {
 			report(spec, "分析读取驱动只能出现在独立的 internal/postgres/analytics 包，不能接入 PostgreSQL")
+		}
+		// A public capability can bind only its matching wiring leaf. It
+		// cannot import the server wiring package or a different capability.
+		if roles.builtin && strings.Count(path.Dir(rel), "/") == 1 &&
+			imp == p.Module+"/internal/module/"+path.Base(path.Dir(rel)) {
+			continue
 		}
 		if contract || (roles.builtin || roles.settings) && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
 			continue

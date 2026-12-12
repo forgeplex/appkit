@@ -219,7 +219,7 @@ func TestBuiltinPackagesAreCheckedOnlyWhenDeclared(t *testing.T) {
 			if found != enabled {
 				t.Fatalf("builtin dependencies present = %t", found)
 			}
-			if enabled && (!slices.Equal(component.In, []string{"builtin", "builtin/**"}) || !slices.Equal(deps.MayDependOn, []string{"builtin-adapters", "contract", "domain", "root"})) {
+			if enabled && (!slices.Equal(component.In, []string{"builtin", "builtin/**"}) || !slices.Equal(deps.MayDependOn, []string{"builtin-adapters", "module", "contract", "domain", "root"})) {
 				t.Fatalf("unexpected builtin boundary: %v %v", component.In, deps.MayDependOn)
 			}
 			for name, dep := range arch.Deps {

@@ -177,7 +177,12 @@ packages:
       - {type: Service, name: primary, config: west}
 ```
 
-`contracts` 是共享契约模块路径。嵌套契约使用 `github.com/forgeplex/<仓库>/contract/<包>`。模块许可不会授予整个模块的包权限。`allowRequires` 仅处理通用模块例外，`libraries` 逐包列出获准的通用库。生产和测试源码都检查跨域 import。共享包的子目录、前缀相近包、同模块其他包各自独立。
+`contracts` 是共享契约模块路径。嵌套契约使用 `<受管前缀>/<仓库>/contract/<包>`。模块许可不会授予整个模块的包权限。`allowRequires` 仅处理通用模块例外，`libraries` 逐包列出获准的通用库。生产和测试源码都检查跨域 import。共享包的子目录、前缀相近包、同模块其他包各自独立。
+
+依赖边界从项目 `module` 推导。GitHub 和 Bitbucket 使用仓库所有者，例如 `github.com/exampleorg/product-sample` 自动管理 `github.com/exampleorg/` 下的项目。其他托管路径去掉主版本后，至少有三段时默认使用直接父目录。多层组织或短地址可用 `managedPrefix` 指定本项目的上级路径，例如 `git.example.org/team`。前缀不带尾斜杠，只按完整路径段匹配。框架原有的 `github.com/forgeplex/` 边界始终有效。变更前缀或项目模块名需要重新审查范围。
+
+生产代码、测试、根模块和嵌套契约模块共用同一项目声明。只在 `packages` 里授予需要的完整契约包，执行 `appkit sync` 更新编辑器和 CI 的检查规则。受限的独立工作进程可通过已声明的 `modules[].builtins` 引用域的 `builtin/<能力>` 包。该包仅能直接绑定同名的 `internal/module/<能力>` 装配包。应通过实际程序的 `go list -deps` 验证未链接服务器和路由实现。
+
 
 - 消费方通过 `s.deps.Stock` 调用。可选依赖缺席时检查 `s.deps.BackupStock == nil`。具名实例不会退回无名实例。
 - 提供方在同一契约路径下写 `provides: [{type: Service, name: primary}]`，具体 `*Service` 必须实现契约。框架生成本地包装，保留事务守卫、Context 防火墙、超时与错误规范化。服务类型支持 `Service` 或 `ServiceV2`。

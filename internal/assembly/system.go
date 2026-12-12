@@ -110,7 +110,7 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 			report(s, "禁止手写启动入口")
 		}
 		if (strings.HasPrefix(rel, "sdk/") || strings.HasPrefix(rel, "docs/")) &&
-			(manifest.Under(imp, p.Module) || strings.HasPrefix(imp, manifest.Org)) {
+			(manifest.Under(imp, p.Module) || p.Managed(imp)) {
 			report(s, "独立交付物不能导入框架或域实现")
 		}
 		aliases[name] = imp
