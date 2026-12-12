@@ -25,9 +25,15 @@ jobs:
   ci:
     runs-on: arc-forgeplex-runner
     env:
+      # 正式检查忽略本仓和父目录的工作区。只有候选步骤会临时覆盖此值。
+      GOWORK: 'off'
+      # 列出实际进入测试的模块。目录替换没有版本，不能作为已发布依赖。
+      MODULE_LINE: '{{with .Module}}{{.Path}} {{if .Main}}main{{else}}{{.Version}}{{end}}{{with .Replace}} => {{.Path}} {{or .Version "(local)"}}{{end}}{{end}}'
       TEST_DATABASE_URL: postgres://postgres:appkit@127.0.0.1:55499/appkit_test?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # PR 合并提交的两个父提交用于判断契约是否变化
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -92,8 +98,9 @@ jobs:
       # appkit cmd，而 go mod tidy 又把域仓库 import 图之外的 sums 剥掉
       # ——「appkit check 能跑」与「go.mod 整洁检查」两头必红一头，域侧无解。
       - name: 解析 appkit 工具版本
+        id: tool
         run: |
-          v=$(GOWORK=off go list -m -f '{{.Version}}' github.com/forgeplex/appkit)
+          v=$(GOWORK=off go list -mod=readonly -m -f '{{.Version}}' github.com/forgeplex/appkit)
           case "$v" in
             v*) ;;
             *)
@@ -103,30 +110,91 @@ jobs:
           esac
           echo "APPKIT_TOOL=$v" >> "$GITHUB_ENV"
 
-      - name: 准备嵌套 contract 工作区（如有）
+      - name: 判断是否需要本仓候选契约
+        id: scope
         if: hashFiles('contract/go.mod') != ''
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          # 缺少基线（如一次推送多个提交）时保守地执行候选验证。
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null &&
+             git diff --quiet "$BASE_SHA" HEAD -- contract/; then
+            echo "contract/ 未变，跳过本仓候选验证"
+            exit 0
+          fi
+          echo "candidate=true" >> "$GITHUB_OUTPUT"
+
+      - name: 正式模块整洁检查和依赖预取（不写回）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -f contract/go.mod ]; then
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+            export GOPRIVATE="github.com/${GITHUB_REPOSITORY},github.com/${GITHUB_REPOSITORY}/*${GOPRIVATE:+,$GOPRIVATE}"
+            export GIT_CONFIG_COUNT=2
+            export GIT_CONFIG_KEY_0="http.https://github.com/${GITHUB_REPOSITORY}.extraheader"
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
+            export GIT_CONFIG_KEY_1="http.https://github.com/${GITHUB_REPOSITORY}.git.extraheader"
+            export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}"
+          fi
+          GOWORK=off go mod tidy -diff
+          if [ -f contract/go.mod ]; then
+            (cd contract && GOWORK=off go mod tidy -diff)
+          fi
+
+      # 已发布版本不支持新增符号时，仍应报告嵌套模块和候选的结果。
+      # 三个步骤独立记录成功与失败，任何失败都会使整个 job 失败。
+      - name: 根模块测试（已发布依赖）
+        id: published
+        if: ${{ !cancelled() && steps.tool.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
-          cmod=$(cd contract && GOWORK=off go list -m)
+          go list -mod=readonly -race -deps -test -f "$MODULE_LINE" ./... | sort -u |
+            awk 'NF {print} $NF == "(local)" {bad=1} END {if (bad) {print "::error::根模块引用本地目录，不能验证已发布依赖"; exit 1}}'
+          time GOWORK=off go test -mod=readonly -race -count=1 ./...
+          GOWORK=off go vet -mod=readonly ./...
+          GOWORK=off go build -mod=readonly ./...
+
+      - name: 嵌套 contract 模块独立测试
+        id: nested
+        if: ${{ !cancelled() && steps.scope.outcome == 'success' }}
+        working-directory: contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          go list -mod=readonly -race -deps -test -f "$MODULE_LINE" ./... | sort -u |
+            awk 'NF {print} $NF == "(local)" {bad=1} END {if (bad) {print "::error::嵌套契约引用本地目录，不能验证已发布依赖"; exit 1}}'
+          time GOWORK=off go test -mod=readonly -race -count=1 ./...
+          GOWORK=off go vet -mod=readonly ./...
+
+      - name: 本仓候选契约联调（不能替代已发布依赖）
+        id: candidate
+        if: ${{ !cancelled() && steps.scope.outputs.candidate == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmod=$(cd contract && GOWORK=off go list -mod=readonly -m)
+          temp=$(mktemp -d)
+          trap 'rm -f "$temp/go.work" "$temp/go.work.sum"; rmdir "$temp"' EXIT
+          export GOWORK="$temp/go.work"
           go work init .
-          go work edit -replace "${cmod}=./contract"
+          go work edit -replace "$cmod=$PWD/contract"
+          echo "候选工作区配置 $cmod => ./contract，下方列出实际解析结果"
+          go list -mod=readonly -race -deps -test -f "$MODULE_LINE" ./... | sort -u
+          time go test -mod=readonly -race -count=1 ./...
+          go vet -mod=readonly ./...
+          go build -mod=readonly ./...
 
-      - name: go vet
-        run: go vet ./...
-
-      - name: go build
-        run: go build ./...
-
-      - name: go test
-        run: go test -race -count=1 ./...
-
-      - name: contract 子模块检查（vet / test / gen -check / appkit-lint）
-        if: hashFiles('contract/go.mod') != ''
+      - name: contract 子模块生成漂移和 lint 检查
+        if: steps.scope.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          (cd contract && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
           shopt -s nullglob
           for f in contract/*/contract.yaml; do
             GOWORK=off go run github.com/forgeplex/appkit/cmd/appkit@"$APPKIT_TOOL" gen contract -check -in "$f" -dir "$(dirname "$f")"
@@ -187,24 +255,14 @@ jobs:
       - name: govulncheck（可达调用图依赖漏洞扫描）
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.5.0 ./...
 
-      - name: go.mod 整洁检查
+      - name: 检查模块文件未被写回
+        if: ${{ !cancelled() && steps.tool.outcome == 'success' }}
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rm -f go.work go.work.sum
-          if [ -f contract/go.mod ]; then
-            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-            export GOPRIVATE="github.com/${GITHUB_REPOSITORY},github.com/${GITHUB_REPOSITORY}/*${GOPRIVATE:+,$GOPRIVATE}"
-            export GIT_CONFIG_COUNT=2
-            export GIT_CONFIG_KEY_0="http.https://github.com/${GITHUB_REPOSITORY}.extraheader"
-            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
-            export GIT_CONFIG_KEY_1="http.https://github.com/${GITHUB_REPOSITORY}.git.extraheader"
-            export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}"
-          fi
-          GOWORK=off go mod tidy
-          git diff --exit-code go.mod go.sum
-          if [ -f contract/go.mod ]; then
-            (cd contract && GOWORK=off go mod tidy && git diff --exit-code go.mod go.sum)
+          changes=$(git status --porcelain -- go.mod go.sum contract/go.mod contract/go.sum)
+          if [[ -n "$changes" ]]; then
+            echo "::error::验证期间模块文件发生变化"
+            echo "$changes"
+            exit 1
           fi

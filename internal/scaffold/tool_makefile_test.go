@@ -133,6 +133,17 @@ func main() { fmt.Printf("tool=%s mode=%%s dependency=%%s GOWORK=%%s GOFLAGS=%%s
 					t.Fatalf("different lint version not rejected: %v\n%s", err, out)
 				}
 			}
+			if kind == "domain" {
+				// verify uses official dependencies even with an invalid parent workspace.
+				// The root passes, so the nested failure must surface through make.
+				writeToolFixture(t, filepath.Join(dir, "app.go"), []byte("package consumer\n"))
+				writeToolFixture(t, filepath.Join(dir, "contract/go.mod"), []byte("module example.test/consumer/contract\n\ngo 1.26.0\n"))
+				writeToolFixture(t, filepath.Join(dir, "contract/verify_test.go"), []byte("package contract\nimport \"testing\"\nfunc TestNested(t *testing.T) { t.Fatal(\"nested test was reached\") }\n"))
+				out, err := runToolMake(t, makeBinary, dir, env, "-s", "verify", "GO="+goBinary, "GOLANGCI=true", "ARCHLINT=true")
+				if err == nil || !strings.Contains(out, "nested test was reached") {
+					t.Fatalf("verify did not propagate the nested failure: %v\n%s", err, out)
+				}
+			}
 			// A deliberately supplied local binary remains usable for unpublished
 			// source development. No implicit fallback is inferred from go.work.
 			if out, err := runToolMake(t, makeBinary, dir, env, "-s", "check", "GO="+goBinary, "APPKIT_VERSION=", "APPKIT=echo explicit-local-tool"); err != nil || !strings.Contains(out, "explicit-local-tool") {

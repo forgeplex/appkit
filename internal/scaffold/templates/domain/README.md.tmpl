@@ -17,15 +17,18 @@ RLS 策略（样例见 `db/migrations/0002_demo_notes.sql`，建真表照抄）�
 ## 快速开始
 
 ```sh
-appkit dev     # 生成 go.work，联调本地 appkit / 各域仓库（go.work 不提交）
+{{if .Devel}}appkit dev      # 源码联调，工作区须包含本地 AppKit
+{{else}}GOWORK=off go mod tidy # 仅新仓首次初始化，提交 go.mod 和 go.sum
+{{end -}}
 make run-minimal # ★ 显式零依赖试跑（仅 /healthz /readyz /ping，数据面未启用）
 make run-db    # 完整模式：自动起一次性开发 Postgres（docker）并注入 database.url
 make migrate   # 只应用迁移然后退出（生产上这一步跑在 initContainer/Job 里）
 make schema    # 从迁移重新生成 db/SCHEMA.md 与 db/schema/（表结构总览 + ER 图）
-make check     # 架构检查（依赖方向 + SQL 跨 schema + 规则集漂移）
-make lint      # golangci-lint + go-arch-lint（钉版本经 go run，无需预装）
-make test
+make verify    # 固定 AppKit 发布版本后，独立执行架构检查、lint 和单仓测试
 ```
+
+日常改动只检出本仓。`make verify` 忽略开发工作区，分别测试根模块和存在的
+`contract/go.mod`。仅需联调未发布代码时使用 `appkit dev` 和 `make test`，不要提交 `go.work`。
 
 lint / CI 配置（.golangci.yml、.go-arch-lint.yml、.github/workflows/ci.yml）
 已在 `appkit new` 时物化；升级 appkit 后跑 `appkit sync` 刷新，`make check` 与
