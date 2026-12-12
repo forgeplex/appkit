@@ -53,8 +53,11 @@ func WithinTenantBatch(ctx context.Context, pool *pgxpool.Pool, target string, a
 	if err = set(target, false); err != nil {
 		return err
 	}
-	child := parent
-	child.frame = &transactionFrame{pool: pool, parent: parent.frame}
+	// A tenant switch shares the PostgreSQL transaction, but starts a
+	// fresh writer scope. Only Do savepoints inherit a frame chain. Linking
+	// the suspended writer here would incorrectly model a tenant switch as
+	// a savepoint authorized by the old writer.
+	child := transactionMarker{handle: parent.handle, scope: parent.scope, frame: &transactionFrame{pool: pool}}
 	child.frame.live.Store(true)
 	defer child.frame.live.Store(false)
 	child.scope.tenantID = target
