@@ -2,12 +2,15 @@ package dbtest_test
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The runner's resource ownership and exit handling can be checked without a
@@ -19,7 +22,7 @@ func TestLocalRunnerUsesPrivateDatabaseAndCleansUp(t *testing.T) {
 		t.Run("exit-"+status, func(t *testing.T) {
 			cmd := exec.Command("bash", localRunner(t), "sh", "-c", `
 case "$TEST_DATABASE_URL" in
-  postgresql:///appkit_test?host=/tmp/appkit-db-test.*) ;;
+  postgresql://appkit_test@/appkit_test?host=/tmp/appkit-db-test.*) ;;
   *) exit 91 ;;
 esac
 test -z "${PGHOST:-}" || exit 92
@@ -101,7 +104,7 @@ func TestLocalRunnerDefaultMakeCannotReuseAmbientDatabase(t *testing.T) {
 set -eu
 test "$*" = 'test -race -count=1 ./...' || exit 90
 case "$TEST_DATABASE_URL" in
-  postgresql:///appkit_test?host=/tmp/appkit-db-test.*\&user=appkit_test\&sslmode=disable) ;;
+  postgresql://appkit_test@/appkit_test?host=/tmp/appkit-db-test.*\&sslmode=disable) ;;
   *) exit 91 ;;
 esac
 test -z "${BASH_ENV:-}${ENV:-}${MAKEFILES:-}" || exit 92
@@ -142,8 +145,17 @@ printf '%s\n' "$TEST_DATABASE_URL" > "$APPKIT_FAKE_GO_LOG"
 				t.Fatalf("default runner must use disposable database through real make: %v\n%s", err, out)
 			}
 			data, err := os.ReadFile(log)
-			if err != nil || !strings.HasPrefix(string(data), "postgresql:///appkit_test?host=/tmp/appkit-db-test.") {
+			if err != nil || !strings.HasPrefix(string(data), "postgresql://appkit_test@/appkit_test?host=/tmp/appkit-db-test.") {
 				t.Fatalf("real make did not execute fake go with the private DSN: %q, %v\n%s", data, err, out)
+			}
+			u, err := url.Parse(strings.TrimSpace(string(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.User = url.User("restricted_app")
+			cfg, err := pgx.ParseConfig(u.String())
+			if err != nil || cfg.User != "restricted_app" || cfg.Host != u.Query().Get("host") {
+				t.Fatal("changing URL.User must select the restricted role on the same private socket")
 			}
 			if mode == "inherited-make-environment" {
 				data, err := os.ReadFile(filepath.Join(repo, "startup.log"))

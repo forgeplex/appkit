@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
@@ -77,6 +79,9 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	}
 	out, err := m.renderFiles()
 	if err != nil {
+		return Report{}, err
+	}
+	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]string{}}
@@ -180,6 +185,9 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 	if err != nil {
 		return workspace.Plan{}, err
 	}
+	if err := retentionMigration(dir, p, out); err != nil {
+		return workspace.Plan{}, err
+	}
 	// Only former per-operation paths can disappear when editing the API.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
@@ -207,6 +215,9 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 		before[path] = f
 		c := workspace.Change{Path: path, Operation: workspace.OperationAssert}
 		if !f.Exists || !bytes.Equal(b, want) {
+			if f.Exists && strings.HasSuffix(path, retention.MigrationSuffix) {
+				return workspace.Plan{}, fmt.Errorf("%s: 保留策略迁移已变更，拒绝覆盖历史迁移", path)
+			}
 			if f.Exists && !intact(path, b) {
 				hint := "请先恢复手改或移走同名文件"
 				if strings.HasPrefix(path, "internal/postgres/schematool/") {
@@ -238,4 +249,47 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 		}
 	}
 	return plan, nil
+}
+
+// Keep applied migration bytes immutable across policy edits and removal.
+// Only the first explicit opt-in appends the v1 migration.
+func retentionMigration(dir string, p *manifest.Project, files map[string][]byte) error {
+	if p.Retention == nil {
+		return nil
+	}
+	const base = "db/migrations/"
+	entries, err := os.ReadDir(filepath.Join(dir, base))
+	if err != nil {
+		return fmt.Errorf("%s: %w", base, err)
+	}
+	var name string
+	var last int
+	for _, entry := range entries {
+		n := entry.Name()
+		if !strings.HasSuffix(n, ".sql") {
+			continue
+		}
+		if !entry.Type().IsRegular() || len(n) < 6 || n[4] != '_' {
+			return fmt.Errorf("%s%s: 迁移文件无效", base, n)
+		}
+		seq, err := strconv.Atoi(n[:4])
+		if err != nil || seq <= last {
+			return fmt.Errorf("%s%s: 迁移序号冲突或无效", base, n)
+		}
+		last = seq
+		if n[4:] == retention.MigrationSuffix {
+			if name != "" {
+				return fmt.Errorf("%s: 重复的保留策略迁移", base)
+			}
+			name = n
+		}
+	}
+	if name == "" {
+		if last == 0 || last >= 9999 {
+			return fmt.Errorf("%s: 需要已有基础表迁移和可用的下一序号", base)
+		}
+		name = fmt.Sprintf("%04d%s", last+1, retention.MigrationSuffix)
+	}
+	files[base+name] = []byte(retention.MigrationSQL(p.Domain))
+	return nil
 }

@@ -24,15 +24,23 @@ type runner struct {
 	pg       string
 }
 
+// exec.CommandContext resolves a bare command against the caller's PATH
+// before Cmd.Env is set. Use the report's toolchain for every Go invocation.
+func goBinary() string {
+	return filepath.Join(runtime.GOROOT(), "bin", "go")
+}
+
 func newRunner(ctx context.Context, home string) (runner, error) {
 	r := runner{ctx: ctx}
-	out, err := exec.CommandContext(ctx, "go", "env", "GOMODCACHE", "GOCACHE", "GOPATH").Output()
+	cmd := exec.CommandContext(ctx, goBinary(), "env", "GOMODCACHE", "GOCACHE", "GOPATH", "GOVERSION")
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOWORK=off")
+	out, err := cmd.Output()
 	if err != nil {
 		return r, err
 	}
 	v := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(v) != 3 {
-		return r, fmt.Errorf("missing Go caches")
+	if len(v) != 4 || v[3] != runtime.Version() {
+		return r, fmt.Errorf("expected Go caches and toolchain %s", runtime.Version())
 	}
 	r.dbScript, err = filepath.Abs("scripts/test-db-local.sh")
 	if err != nil {
@@ -70,7 +78,11 @@ type result struct {
 // data. Only emit the fixed command and structured verdicts; timing goes to
 // stderr, never into the deterministic plan.
 func (r runner) run(dir string, phase string, args ...string) ([]byte, result) {
-	cmd := exec.CommandContext(r.ctx, args[0], args[1:]...)
+	program := args[0]
+	if program == "go" {
+		program = goBinary()
+	}
+	cmd := exec.CommandContext(r.ctx, program, args[1:]...)
 	cmd.Dir = dir
 	cmd.Env = r.env
 	var diagnostic bytes.Buffer

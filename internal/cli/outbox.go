@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/outbox"
 	"github.com/forgeplex/appkit/pgtx"
 )
@@ -23,7 +24,7 @@ const allAtOnce = 10000
 func init() {
 	register(Command{
 		Name:    "outbox",
-		Summary: "死信运维：列出死信（缺省），按事件 ID 放回投递队列（-all 全放）",
+		Summary: "列出、重投死信，或按单个 ID 归档最终处置结果",
 		Run:     runOutbox,
 	})
 }
@@ -33,6 +34,8 @@ func runOutbox(args []string) error {
 	dsn := fs.String("dsn", "", "Postgres 连接串，缺省取 $TEST_DATABASE_URL")
 	schema := fs.String("schema", "", "域 schema 名（如 ledger）")
 	all := fs.Bool("all", false, "把全部死信放回投递队列")
+	dispose := fs.Bool("dispose", false, "按单个 ID 归档处置，不再重试")
+	reason := fs.String("reason", "", "最终处置依据")
 	limit := fs.Int("limit", 50, "列出死信的最大条数")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -40,6 +43,30 @@ func runOutbox(args []string) error {
 	ids := fs.Args()
 	if *schema == "" {
 		return errors.New("缺少 -schema（域 schema 名，如 ledger）")
+	}
+	if *dispose {
+		if *all || *dsn != "" || len(ids) != 1 || *reason == "" {
+			return errors.New("最终处置只接受单个事件 ID、-schema 与 -reason，连接使用 APPKIT_RETENTION_URL")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		pool, err := retentionPool(ctx)
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
+		moved, err := retention.Dispose(ctx, pool, *schema, ids[0], *reason)
+		if err != nil {
+			return err
+		}
+		if !moved {
+			return errors.New("未处置，事件不存在、已处置或当前并非可处置的死信")
+		}
+		fmt.Printf("已归档处置 %s\n", ids[0])
+		return nil
+	}
+	if *reason != "" {
+		return errors.New("-reason 仅用于 -dispose")
 	}
 	if *all && len(ids) > 0 {
 		return errors.New("-all 与按 ID 放回不能同时使用")

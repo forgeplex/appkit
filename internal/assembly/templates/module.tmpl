@@ -12,6 +12,8 @@ import (
     "github.com/forgeplex/appkit/health"
     "github.com/forgeplex/appkit/outbox"
     "github.com/forgeplex/appkit/pgtx"
+    {{- if .Retention}}
+    "github.com/forgeplex/appkit/retention"{{end}}
     "{{.Module}}/internal/postgres"
     {{end}}
     {{if .Writes}}"github.com/forgeplex/appkit/idem"{{end}}
@@ -36,6 +38,12 @@ func New(opts Options,migrations fs.FS)appkit.Module{
         {{if .Postgres}}
         txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool)
         reg.Migrations(Schema,migrations)
+        {{- with .Retention}}
+        if err:=retention.Register(reg,opts.Pool,Schema,retention.Policy{
+            OutboxDays:{{.OutboxDays}}, InboxDays:{{.InboxDays}}, CompletedDays:{{.CompletedDays}},
+            AuditDays:{{.AuditDays}}, Batch:{{.Batch}},
+        },opts.Log); err!=nil{return err}
+        {{- end}}
         reg.Health("postgres",health.CheckFunc(func(ctx context.Context)error{return opts.Pool.Ping(ctx)}))
         if opts.Bus!=nil {
             relay:=outbox.NewRelay(opts.Pool,Schema,opts.Bus)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
@@ -145,6 +146,60 @@ func TestRejectAmbiguousAPI(t *testing.T) {
 	}
 }
 
+func TestRetentionAppendsOnce(t *testing.T) {
+	d := t.TempDir()
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, d, accessFile, access)
+	write(t, d, APIFile, []byte(empty))
+	const dir = "db/migrations/"
+	const suffix = "0008" + retention.MigrationSuffix
+	const policy = "retention: {outboxDays: 8, batch: 12}\n"
+	write(t, d, dir+"0007_existing.sql", []byte("SELECT 1;"))
+	for _, c := range []string{policy, strings.Replace(policy, "8", "9", 1), "", policy} {
+		write(t, d, declaration, []byte(project+"tenant: true\n"+c))
+		if err := Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := Generate(t.Context(), d, true); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(d, dir, suffix))
+		module, readErr := os.ReadFile(filepath.Join(d, "internal/module/module.go"))
+		if readErr != nil || !bytes.Contains(module, []byte(`pgtx.TenantTarget("`+login.Roles.Login.Name+`")`)) ||
+			bytes.Contains(module, []byte("retention.Register(")) != (c != "") {
+			t.Fatalf("policy %q must preserve login and select only its own worker: %v", c, readErr)
+		}
+		if err != nil || string(got) != retention.MigrationSQL("catalog") {
+			t.Fatal("changed migration", err)
+		}
+		entries, err := os.ReadDir(filepath.Join(d, dir))
+		if err != nil || len(entries) != 2 {
+			t.Fatal("unexpected migration count", err)
+		}
+	}
+	write(t, d, dir+suffix, []byte("SELECT 1;"))
+	if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), "拒绝覆盖") {
+		t.Fatal(err)
+	}
+	for _, decl := range []string{
+		strings.Replace(project, "postgres: true", "postgres: false", 1) + policy,
+		"version: 2\nkind: system\nsystem: shop\nmodule: example.org/shop\n" + policy,
+		project + "retention: {batch: 501}\n", project + "retention: {auditDays: -1}\n",
+		project + "retention: {deleteOnPublish: true}\n",
+	} {
+		if _, err := manifest.ParseV2([]byte(decl)); err == nil {
+			t.Fatal("invalid policy accepted", decl)
+		}
+	}
+}
+
 func TestEditCycle(t *testing.T) {
 	d := t.TempDir()
 	other := t.TempDir()
@@ -228,6 +283,8 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 		{"internal/http/fake.go", header + "package http", "受管目录"},
 		{"internal/catalog/fake.go", header + "package catalog", "生成标记"},
 		{"internal/catalog/init.go", "package catalog\nfunc init(){}", "禁止手写 init"},
+		{"internal/catalog/tick.go", `package catalog;import j "github.com/forgeplex/appkit/job";var f=j.Every`, "禁止手写"},
+		{"internal/postgres/tasks.go", `package postgres;import r "github.com/forgeplex/appkit/retention";var f=r.Register`, "禁止手写"},
 		{"internal/catalog/l1.go", `package catalog; import c "github.com/forgeplex/appkit/cache";var f=c.New[string]`, "New"},
 		{"internal/catalog/l2.go", `package catalog; import r "github.com/forgeplex/appkit/cache/redis";var f=r.New[string]`, "缓存装配"},
 		{"internal/catalog/l2.go", `package catalog; import r "github.com/redis/go-redis/v9";var f=r.NewClient`, "缓存装配"},
