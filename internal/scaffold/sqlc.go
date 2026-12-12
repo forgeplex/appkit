@@ -72,7 +72,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		before[update.Path] = *update
 	}
 	var guards []workspace.DirectorySnapshot
-	var queries []workspace.DirectoryEntry
+	var queries []string
 	for _, path := range []string{sqlcOutput, "db/queries", schema} {
 		if path == "db/schema.sql" {
 			continue
@@ -83,7 +83,13 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		}
 		guards = append(guards, snap)
 		if path == "db/queries" {
-			queries = snap.Entries
+			// Match copySQL's input set. Keep every entry in the directory
+			// guard, including placeholders that are never copied to sqlc.
+			for _, entry := range snap.Entries {
+				if entry.Kind == workspace.DirectoryFile && strings.HasSuffix(entry.Path, ".sql") {
+					queries = append(queries, entry.Path)
+				}
+			}
 		}
 	}
 	receipt, receiptState, err := workspace.ReadFile(dir, sqlcReceipt, 1<<20)
@@ -96,7 +102,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		return err
 	}
 	// A pristine new domain intentionally has no sqlc package or dependencies.
-	if update == nil && !receiptState.Exists && len(actual) == 0 && len(queries) == 1 && queries[0].Path == "example.sql" && schema == "db/migrations" {
+	if update == nil && !receiptState.Exists && len(actual) == 0 && len(queries) == 1 && queries[0] == "example.sql" && schema == "db/migrations" {
 		src, _, e := workspace.ReadFile(dir, "db/queries/example.sql", 8<<20)
 		if e != nil {
 			return e

@@ -191,6 +191,14 @@ func TestManagedSQLCChangesOnlyUnmodifiedOutputs(t *testing.T) {
 	}
 	must(os.Mkdir(filepath.Dir(example), 0755))
 	generate()
+	// Neither a tracked placeholder nor an empty subdirectory is a SQL input.
+	placeholder := filepath.Join(dir, "db/queries/.gitkeep")
+	write(placeholder, "retained\n")
+	must(os.Mkdir(filepath.Join(dir, "db/queries/subdir"), 0755))
+	generate()
+	if readFile(t, dir, "db/queries/.gitkeep") != "retained\n" {
+		t.Fatal("changed a non-SQL input")
+	}
 	write(example, original)
 	generate()
 	if readFile(t, dir, sqlcReceipt) != baseline {
