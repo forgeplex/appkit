@@ -4,6 +4,13 @@ import (
     "context"
     "log/slog"
     "net/http"
+    {{if and .Tenant (not .Op.Public)}}
+    "strings"
+    "github.com/forgeplex/appkit"
+    "github.com/forgeplex/appkit/apperr"
+    "github.com/forgeplex/appkit/callctx"
+    {{end}}
+    {{if .Op.Write}}"github.com/forgeplex/appkit/idem"{{end}}
     "github.com/forgeplex/appkit/httpserver"
     domain "{{.Module}}/internal/{{.Domain}}"
 )
@@ -14,6 +21,17 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+        {{if and $.Tenant (not .Public)}}
+        actor,ok:=appkit.ActorFrom(r.Context())
+        tenant:=callctx.From(r.Context()).TenantID
+        if !ok || actor.UserID=="" || strings.TrimSpace(tenant)=="" || tenant!=actor.TenantID {
+            httpserver.WriteError(log,w,apperr.PermissionDenied("verified tenant required"))
+            return
+        }
+        {{end}}
+        {{if .Write}}
+        if err:=idem.CheckOperationKey(r);err!=nil{httpserver.WriteError(log,w,err);return}
+        {{end}}
         {{if .Input}}fields{{else if .Write}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,map[string]string{
             {{range $key,$src:=.Input}}"{{$key}}":"{{$src}}",
             {{end}}

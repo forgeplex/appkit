@@ -12,6 +12,7 @@ import (
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/scaffold"
+	"github.com/forgeplex/appkit/pgtx"
 	"github.com/forgeplex/appkit/ruleset"
 )
 
@@ -73,9 +74,13 @@ func TestApplicationGuide(t *testing.T) {
 // Only this synthetic compatibility test uses a local replacement. All child
 // builds run with GOWORK=off and the compiled dependency graph is inspected.
 func (w *workspace) project(t *testing.T, name string, system, db bool) string {
+	return w.scaffoldProject(t, name, system, db, false)
+}
+
+func (w *workspace) scaffoldProject(t *testing.T, name string, system, db, tenant bool) string {
 	t.Helper()
 	dir := t.TempDir()
-	o := scaffold.Options{Name: name, Module: "example.test/" + name, Dir: dir, WorkflowRef: frameworkSHA, NoDatabase: !db && !system}
+	o := scaffold.Options{Name: name, Module: "example.test/" + name, Dir: dir, WorkflowRef: frameworkSHA, NoDatabase: !db && !system, Tenant: tenant}
 	generate := scaffold.Domain
 	if system {
 		generate = scaffold.System
@@ -213,14 +218,20 @@ func TestManagedSQLCAndDelivery(t *testing.T) {
 	if os.Getenv("TEST_DATABASE_URL") == "" {
 		t.Skip("requires disposable PostgreSQL and the pinned sqlc cache")
 	}
+	for name, tenant := range map[string]bool{"tenant": true, "plain": false} {
+		t.Run(name, func(t *testing.T) { testDelivery(t, tenant) })
+	}
+}
+
+func testDelivery(t *testing.T, tenant bool) {
 	w := newWorkspace(t)
-	dir := w.project(t, "catalog", false, true)
+	dir := w.scaffoldProject(t, "catalog", false, true, tenant)
 	system := w.project(t, "shop", true, false)
 	w.link(t, system, "catalog", dir)
 	declare(t, system, func(data string) string {
 		return strings.Replace(data, "modules: []", "modules: [{path: example.test/catalog, postgres: true}]", 1)
 	})
-	populateManaged(t, dir, false)
+	populateManaged(t, dir, false, tenant)
 	// Use the same version as generated Makefiles. The framework CI primes
 	// this cache before running the database suite. No candidate script runs.
 	cache := strings.TrimSpace(string(w.goOK(t, w.root, nil, "env", "GOMODCACHE")))
@@ -250,31 +261,41 @@ func TestManagedSQLCAndDelivery(t *testing.T) {
 	write(t, module, original)
 	// Deliberately substitute the outer request context while retaining the
 	// concrete Service and generated write dispatch. Re-run the same assertions.
-	populateManaged(t, dir, true)
+	populateManaged(t, dir, true, tenant)
 	w.validate(t, dir)
 	t.Logf("GOWORK=off, child race=%t, independent domain and system validated", childRace)
 }
 
-func populateManaged(t *testing.T, dir string, wrong bool) {
+func populateManaged(t *testing.T, dir string, wrong, tenant bool) {
 	t.Helper()
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem+createItem))
-	write(t, filepath.Join(dir, "db/migrations/0002_items.sql"), []byte(`CREATE SEQUENCE catalog.attempts;
+	ddl := `CREATE SEQUENCE catalog.attempts;
 CREATE TABLE catalog.items (id text PRIMARY KEY, title text NOT NULL, attempt bigint DEFAULT nextval('catalog.attempts'));
 COMMENT ON TABLE catalog.items IS 'Synthetic items';
-`))
-	write(t, filepath.Join(dir, "db/queries/items.sql"), []byte(`-- name: AddItem :execrows
+`
+	fileName := "0002_items.sql"
+	if tenant {
+		fileName = "0003_items.sql"
+		ddl = strings.Replace(ddl, "id text PRIMARY KEY", "tenant_id text NOT NULL DEFAULT catalog.appkit_current_tenant(), id text NOT NULL, PRIMARY KEY(tenant_id,id)", 1) + pgtx.TenantPolicySQL("catalog", "items")
+	}
+	write(t, filepath.Join(dir, "db/migrations", fileName), []byte(ddl))
+	query := `-- name: AddItem :execrows
 INSERT INTO catalog.items (id, title) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING;
 
 -- name: GetItem :one
 SELECT id, title FROM catalog.items WHERE id = $1;
-`))
+`
+	if tenant {
+		query = strings.Replace(query, "ON CONFLICT (id)", "ON CONFLICT (tenant_id,id)", 1)
+	}
+	write(t, filepath.Join(dir, "db/queries/items.sql"), []byte(query))
 	for file, src := range map[string]string{
 		"internal/catalog/item_service.go": "managed_item.go.tmpl",
 		"internal/catalog/store.go":        "managed_store.go.tmpl",
 		"internal/postgres/item.go":        "managed_postgres.go.tmpl",
 		"cmd/catalogd/delivery_test.go":    "managed_delivery_test.go.tmpl",
 	} {
-		write(t, filepath.Join(dir, file), render(t, src, struct{ WrongContext bool }{wrong}))
+		write(t, filepath.Join(dir, file), render(t, src, struct{ WrongContext, Tenant bool }{wrong, tenant}))
 	}
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)

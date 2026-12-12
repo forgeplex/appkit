@@ -18,6 +18,7 @@ import (
  "github.com/jackc/pgx/v5/pgxpool"
  "github.com/forgeplex/appkit"
  "github.com/forgeplex/appkit/apperr"
+ {{if .Tenant}}"github.com/forgeplex/appkit/callctx"{{end}}
  "github.com/forgeplex/appkit/idem"
  "github.com/forgeplex/appkit/pgtx"
  "github.com/forgeplex/appkit/outbox"
@@ -28,9 +29,11 @@ import (
 )
 
 // Observe actual Inbox INSERT attempts, including those that roll back.
-type inboxTrace struct{attempts atomic.Int64}
+type inboxTrace struct{attempts,begins,claims atomic.Int64}
 func(p *inboxTrace)TraceQueryStart(ctx context.Context, _ *pgx.Conn,d pgx.TraceQueryStartData)context.Context{
  if strings.HasPrefix(d.SQL,"INSERT INTO \"catalog\".inbox "){p.attempts.Add(1)}
+ if strings.HasPrefix(strings.ToLower(d.SQL),"begin"){p.begins.Add(1)}
+ if strings.Contains(d.SQL,"idempotency_keys"){p.claims.Add(1)}
  return ctx
 }
 func(*inboxTrace)TraceQueryEnd(context.Context,*pgx.Conn,pgx.TraceQueryEndData){}
@@ -86,6 +89,10 @@ func TestDelivery(t *testing.T){
        // Synthetic trusted verifier, inside the identity-clearing boundary.
        if user:=r.Header.Get("Test-Subject");user!=""{
           r=r.WithContext(appkit.WithActor(r.Context(),appkit.Actor{UserID:user,TenantID:r.Header.Get("Test-Tenant"),Perms:strings.Split(r.Header.Get("Test-Perms"),",")}))
+          {{if .Tenant}}tenant:=r.Header.Get("Test-Tenant")
+          if r.Header.Get("Test-Conflict")!=""{tenant="other"}
+          r=r.WithContext(callctx.With(r.Context(),callctx.Meta{TenantID:tenant}))
+          {{end}}
        }
        {{if .WrongContext}}r=r.WithContext(context.WithValue(r.Context(),domain.OuterContext{},r.Context())){{end}}
        h.ServeHTTP(w,r)
@@ -119,7 +126,10 @@ func TestDelivery(t *testing.T){
     }
     return rec
  }
+ extraTenantRows:=0
  counts:=func(attempts,items,events,inbox int){
+    items+=extraTenantRows
+    events+=extraTenantRows
     t.Helper()
     var got [4]int
     if err:=admin.QueryRow(ctx,"SELECT CASE WHEN is_called THEN last_value ELSE 0 END, (SELECT count(*) FROM catalog.items), (SELECT count(*) FROM catalog.outbox), (SELECT count(*) FROM catalog.inbox) FROM catalog.attempts").Scan(&got[0],&got[1],&got[2],&got[3]);err!=nil{t.Fatal(err)}
@@ -133,8 +143,26 @@ func TestDelivery(t *testing.T){
  check(422,post("ok",`{"key":"a","title":"Hello","private":"p"}`,"a"))
  check(422,post("ok",`{"key":"a","key":"a","title":"Hello"}`,"a"))
  if domain.Authorized.Load()!=0||domain.Commands.Load()!=0{t.Fatal("unauthorized or malformed input was dispatched")}
+ beforeBegin,beforeClaim:=trace.begins.Load(),trace.claims.Load()
  check(400,post("ok",data,""))
- if domain.Commands.Load()!=0{t.Fatal("missing key reached command")}
+ duplicate:=post("ok",data,"dup")
+ duplicate.Header.Add(idem.HeaderKey,"dup")
+ check(400,duplicate)
+ {{if .Tenant}}
+ for _,bad:=range []*http.Request{
+   request("GET",base+"/a","","","u","",perms),
+   request("POST",create,data,"a","u","",perms),
+   request("POST",create,data,"a","u"," ",perms),
+ }{
+    bad.Header.Set("X-Tenant-Id","t")
+    bad.Header.Set("X-Caller","client")
+    check(403,bad)
+ }
+ mismatch:=post("ok",data,"a")
+ mismatch.Header.Set("Test-Conflict","true")
+ check(403,mismatch)
+ {{end}}
+ if domain.Commands.Load()!=0||domain.Authorized.Load()!=0||domain.Reads.Load()!=0||trace.begins.Load()!=beforeBegin||trace.claims.Load()!=beforeClaim{t.Fatal("invalid scope/key reached authorization, business transaction or replay")}
  counts(0,0,0,0)
  var rejected int64
  {{if .WrongContext}}check(500,post("wrong",data,"wrong"))
@@ -153,6 +181,7 @@ func TestDelivery(t *testing.T){
  if domain.Reads.Load()!=0{t.Fatal("invalid reads reached use case")}
  result:=check(200,request("GET",base+"/a","","","u","t",perms))
  if result.Body.String()!=public||domain.Reads.Load()!=1{t.Fatalf("read %s calls=%d",result.Body.String(),domain.Reads.Load())}
+ {{if not .Tenant}}check(200,request("GET",base+"/a","","","u","",perms)){{end}}
  replay:=check(201,post("ok",`{"title":"Hello", "key":"a"}`,"a"))
  if replay.Header().Get(idem.HeaderReplayed)!="true"||replay.Body.String()!=public{t.Fatal("replay missing")}
  check(422,post("different",data,"a"))
@@ -166,6 +195,7 @@ func TestDelivery(t *testing.T){
    rec:=check(201,request("POST",create,data,"a",pair[0],pair[1],perms))
    if rec.Header().Get(idem.HeaderReplayed)!=""{t.Fatal("identity scope reused")}
  }
+ {{if .Tenant}}extraTenantRows=1{{end}}
  counts(4,1,1,0)
  if domain.Commands.Load()!=rejected+4{t.Fatal("identity separation failed")}
  // Stop response delivery after commit, before Complete. Expire the claim
@@ -195,6 +225,14 @@ func TestDelivery(t *testing.T){
     t.Fatalf("inherited transaction: %v",err)
  }
  checkEvent(0,0,0)
+ {{if .Tenant}}
+ if err:=bus.Publish(ctx,evt);!apperr.Is(err,apperr.CodePermissionDenied){t.Fatalf("missing delivery tenant: %v",err)}
+ ctx=callctx.With(ctx,callctx.Meta{TenantID:"t"})
+ other:=evt
+ other.Meta=map[string]string{callctx.KeyTenantID:"other"}
+ if err:=bus.Publish(ctx,other);!apperr.Is(err,apperr.CodePermissionDenied){t.Fatalf("conflicting delivery tenant: %v",err)}
+ checkEvent(0,0,0)
+ {{end}}
  domain.Denied.Store(true)
  if err:=bus.Publish(ctx,evt);err==nil||!strings.Contains(err.Error(),"object access revoked"){t.Fatalf("unexpected event denial: %v",err)}
  checkEvent(1,0,0)
