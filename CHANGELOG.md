@@ -2,6 +2,27 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.20.0（2026-12-12）
+
+AppKit v0.20.0 将新建领域和组合项目的启动、HTTP 与事件入口收敛到一条可生成、可验证的路径。
+
+实质变更：新建项目默认使用 `.appkit.yml` v2。领域用 `api/http.yaml` v1 声明普通 JSON 操作，框架生成每个服务程序的唯一入口、路由、权限检查、请求映射和用例装配。不同开发者和 Agent 修改同一类接口时，只需维护声明、业务方法和测试。业务规则、对象授权和业务唯一性由领域负责。
+
+**新项目**
+
+- 日常开发执行 `make gen` 和 `make verify`。普通读取使用 GET，PostgreSQL 写入使用带 `Idempotency-Key` 的 POST。当前支持必填字符串输入和显式标量输出。可选的 Inbox 在授权后复用同一写用例。
+- 启动前按目标检查必需的具名服务、依赖环、迁移资源和订阅能力。仅引用类型、错误或事件的契约包无需提供 Service。专用无库程序不编译 pgx，包含带库域的组合程序保留所选域的依赖并集。
+- 原子写入通过 `pgtx.Transactor.Atomic` 和 `pgtx.Writer` 绑定同一事务、数据源、角色与租户。业务、Outbox 和审计可一起提交或回滚。受管写入会额外核对数据库作用域，升级时请测量实际写入延迟。独立读取使用 `View`。
+- 共享 CI 分开验证正式依赖、嵌套契约和本仓候选。契约许可精确到包，覆盖生产与测试源码。新增 `appkit boundary` 比对工具和共享工作流，支持从受保护的基线独立审查授权与规则变化。
+
+**升级说明**
+
+- 已有 v1 项目可继续使用原格式。升级前备份声明与生成物，固定 AppKit、CLI、lint 及使用中的 Redis 子模块为同版。检查 `appkit sync` 产生的差异。已有 Makefile 和自定义工作流需单独核对。选择迁移至 v2 的项目再按新指南生成应用，逐项对照 URL、权限、错误和写入结果。
+- 已有手写宿主应把 `Registry.Migrations` 放到 Register 阶段，移除 Setup 中追加的 Setup，清理重复的模块名和目标。仅迁移、嵌入和常规启动分别保留独立语义。
+- HTTP 回放前会重新授权。提交后响应丢失时的恢复仍需领域业务标识或唯一约束，外部副作用需单独处理。独立审批需要消费仓固定检查来源并启用合并保护。
+
+[开发指南](https://github.com/forgeplex/appkit/blob/v0.20.0/docs/APPLICATIONS.md) · [独立边界检查](https://github.com/forgeplex/appkit/blob/v0.20.0/docs/BOUNDARY.md) · [ADR-0194](https://github.com/forgeplex/appkit/blob/v0.20.0/docs/adr/0194-single-development-path.md)
+
 ## v0.19.1（2026-12-12）
 
 新增受限的出站 HTTP 响应读取与类型化 JSON 调用，减少外部服务接入时重复编写响应限额、关闭响应体和错误处理逻辑。
