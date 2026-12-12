@@ -6,7 +6,9 @@ import (
 	"go/scanner"
 	"go/token"
 	"io/fs"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -61,6 +63,10 @@ func classify(rel string, cfg *Config) fileLoc {
 		l.inDomain = underDir(rel, "internal/"+cfg.Domain)
 	}
 	l.pgxExempt = underDir(rel, "internal/postgres") || underDir(rel, "cmd") || underDir(rel, "internal/module")
+	if cfg.Project != nil && len(cfg.Project.Targets) > 0 {
+		d := path.Dir(rel)
+		l.pgxExempt = l.pgxExempt || slices.Contains(cfg.Project.Adapters.Storage, d) || slices.Contains(cfg.Project.Adapters.Composition, d)
+	}
 	l.inTransport = underDir(rel, "internal/http") || underDir(rel, "internal/inbox")
 	l.inContract = underDir(rel, "contract")
 	return l

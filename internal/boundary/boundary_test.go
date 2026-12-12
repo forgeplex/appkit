@@ -207,3 +207,40 @@ func TestVerifyGeneratedOperationsBeforeComparingAccess(t *testing.T) {
 		t.Fatalf("generated drift: %v", err)
 	}
 }
+
+func TestSystemAdapterApprovalIsContentBound(t *testing.T) {
+	fixture := func() string {
+		d := t.TempDir()
+		write(t, d, ".appkit.yml", "version: 2\nkind: system\nsystem: alpha\nmodule: github.com/forgeplex/domain-alpha\ntargets: [{name: alpha, mode: command}]\nadapters:\n  storage: [internal/store]\n  transport: [internal/edge]\n  sql: [db/ddl]\n")
+		write(t, d, "go.mod", mod)
+		write(t, d, "cmd/alpha/program.go", `package main
+import "context"
+func execute(context.Context,[]string)error{return nil}
+`)
+		write(t, d, "internal/store/query.go", "package store\n")
+		write(t, d, "internal/edge/server.go", "package edge\n")
+		write(t, d, "db/ddl/init.sql", "select 1;\n")
+		if err := assembly.Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	a, b := fixture(), fixture()
+	write(t, b, "internal/model/logic.go", "package model\n")
+	r, err := Compare(ctx, a, b)
+	if err != nil || r.Require("") != nil {
+		t.Fatal(r, err)
+	}
+	for _, name := range []string{"internal/store/query.go", "internal/edge/server.go", "db/ddl/init.sql", "cmd/alpha/program.go"} {
+		previous, err := os.ReadFile(filepath.Join(b, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, b, name, string(previous)+"\n")
+		next, err := Compare(ctx, a, b)
+		if err != nil || next.Require("") == nil || next.Require(r.Digest) == nil || !strings.Contains(strings.Join(next.Changes, "\n"), name) {
+			t.Fatalf("stale approval accepted for %s: %v %v", name, next, err)
+		}
+		r = next
+	}
+}

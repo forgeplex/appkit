@@ -8,19 +8,24 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/workspace"
+	"golang.org/x/mod/modfile"
 )
 
 // scan enforces ownership, even for ignored build tags, aliases and files
 // claiming to be generated. It is a source policy, not a Go execution sandbox.
 func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 	p := m.Project
-	var issues []Problem
-	err := filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
+	issues, err := checkPrograms(dir, p)
+	if err != nil {
+		return nil, err
+	}
+	err = filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -42,9 +47,28 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 			return fmt.Errorf("%s: 受管项目不支持符号链接", rel)
 		}
 		if d.Name() == "go.mod" && rel != "go.mod" && !(p.Kind == "domain" && rel == "contract/go.mod") {
-			issues = append(issues, Problem{rel, 1, "仅允许根模块和本域 contract/go.mod"})
+			if len(p.Targets) > 0 && (strings.HasPrefix(rel, "sdk/") || strings.HasPrefix(rel, "docs/")) {
+				b, _, err := workspace.ReadFile(dir, rel, maxFile)
+				if err != nil {
+					return err
+				}
+				mod, e := modfile.Parse(rel, b, nil)
+				if e != nil {
+					return e
+				}
+				if mod.Module == nil || mod.Module.Mod.Path == p.Module || len(mod.Replace) > 0 {
+					issues = append(issues, Problem{rel, 1, "独立交付物必须有自己的模块，不能使用 replace"})
+				}
+				for _, r := range mod.Require {
+					if manifest.Under(r.Mod.Path, p.Module) || strings.HasPrefix(r.Mod.Path, manifest.Org) {
+						issues = append(issues, Problem{rel, 1, "独立交付物不能依赖框架或域实现"})
+					}
+				}
+			} else {
+				issues = append(issues, Problem{rel, 1, "仅允许根模块和本域 contract/go.mod"})
+			}
 		}
-		if !p.Postgres && (strings.HasSuffix(rel, ".sql") || rel == "sqlc.yaml") {
+		if !p.Postgres && (strings.HasSuffix(rel, ".sql") && !slices.Contains(p.Adapters.SQL, path.Dir(rel)) || rel == "sqlc.yaml") {
 			issues = append(issues, Problem{rel, 1, "组合仓库或无库域不持有 SQL，请放在获准的持久化域"})
 		}
 		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
@@ -70,6 +94,10 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 	var problems []Problem
 	report := func(n ast.Node, message string) {
 		problems = append(problems, Problem{rel, fset.PositionFor(n.Pos(), false).Line, message})
+	}
+	if len(p.Targets) != 0 {
+		inspectSystem(p, rel, f, report)
+		return problems
 	}
 	if f.Name.Name == "main" {
 		report(f.Name, "禁止第二个 main，服务入口由 appkit gen app 唯一生成")
@@ -223,7 +251,7 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 		return sel != "DB"
 	case manifest.Framework + "/tx":
 		switch sel {
-		case "Value", "WithValue", "Strip", "Transactor":
+		case "Value", "With", "WithValue", "Strip", "Transactor":
 			return true
 		}
 	case manifest.Framework + "/contract":

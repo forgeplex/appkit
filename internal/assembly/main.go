@@ -48,6 +48,7 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
+	Target    manifest.Target
 	Providers []providerSlot
 	*manifest.Project
 	Database, Remotes, Writes, Inbox bool
@@ -177,6 +178,15 @@ func (m model) renderFiles() (map[string][]byte, error) {
 		}
 		out[path] = mark(path, data)
 		return nil
+	}
+	if len(p.Targets) > 0 {
+		for _, v := range p.Targets {
+			m.Target = v
+			if err := add("target", "cmd/"+v.Name+"/main.go"); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
 	}
 	if err := add("main", "cmd/"+p.Service()+"/main.go"); err != nil {
 		return nil, err

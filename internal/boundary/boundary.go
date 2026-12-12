@@ -165,7 +165,7 @@ func snapshot(dir string) (state, error) {
 		}
 		mod := d.Name() == "go.mod"
 		source := strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql")
-		managed := rel == "Makefile" || rel == "sqlc.yaml" || rel == "db/access.yaml" || rel == ".golangci.yml" || rel == ".go-arch-lint.yml" ||
+		managed := p.ProtectAdapter(rel) || rel == "Makefile" || rel == "sqlc.yaml" || rel == "db/access.yaml" || rel == ".golangci.yml" || rel == ".go-arch-lint.yml" ||
 			strings.HasPrefix(rel, ".github/") || strings.HasPrefix(rel, ".appkit/") || rel == "go.work" ||
 			strings.HasPrefix(rel, "internal/remote/") || strings.HasPrefix(rel, "cmd/") || strings.HasPrefix(rel, "internal/module/") ||
 			strings.HasPrefix(rel, "internal/http/") || strings.HasPrefix(rel, "internal/inbox/")

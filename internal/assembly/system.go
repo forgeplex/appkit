@@ -1,0 +1,252 @@
+package assembly
+
+import (
+	"fmt"
+	"go/ast"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
+)
+
+// retireTargets only recognizes a direct cmd/<target>/main.go whose path and
+// body are identified by the generator's checksum. A hand-written command
+// is never a deletion request, even when its name disappears from the YAML.
+func retireTargets(dir string, out map[string][]byte) error {
+	entries, err := os.ReadDir(filepath.Join(dir, "cmd"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, d := range entries {
+		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") || d.Name() == "internal" {
+			continue
+		}
+		name := "cmd/" + d.Name() + "/main.go"
+		if _, ok := out[name]; ok {
+			continue
+		}
+		b, state, e := workspace.ReadFile(dir, name, maxFile)
+		if e != nil {
+			return e
+		}
+		if state.Exists && intact(name, b) {
+			out[name] = nil
+		}
+	}
+	return nil
+}
+
+// Each operation has exactly one package-local binding. The Go compiler
+// verifies the actual callback signature against the generated invocation.
+func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(ast.Node, string)) {
+	t, isTarget := p.TargetIn(path.Dir(rel))
+	program := isTarget && path.Base(rel) == "program.go"
+	if f.Name.Name == "main" && !isTarget {
+		report(f.Name, "禁止额外 main 包，入口必须在 targets 中声明")
+	}
+	if isTarget && f.Name.Name != "main" {
+		report(f.Name, "命令必须属于 main 包")
+	}
+	required := map[string]bool{}
+	if program {
+		if t.Mode == "postgres" {
+			required["options"] = true
+			if t.Tasks {
+				required["task"] = true
+			}
+		} else {
+			required["execute"] = true
+		}
+	}
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil {
+			continue
+		}
+		name := fn.Name.Name
+		if name == "main" || name == "init" {
+			report(fn.Name, "禁止手写 "+name+"，入口由 appkit gen app 管理")
+		}
+		if isTarget && (name == "options" || name == "execute" || name == "task") {
+			if !required[name] || fn.Body == nil {
+				report(fn.Name, "命令装配函数必须与目标模式一致并且只在 program.go 定义一次")
+			}
+			delete(required, name)
+		}
+	}
+	for _, name := range []string{"options", "task", "execute"} {
+		if required[name] {
+			report(f.Name, "缺少目标装配函数 "+name)
+		}
+	}
+}
+
+func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast.Node, string)) {
+	systemBindings(p, rel, f, report)
+	dir := path.Dir(rel)
+	target, command := p.TargetIn(dir)
+	compose := command && target.Mode != "command" || slices.Contains(p.Adapters.Composition, dir)
+	storage := slices.Contains(p.Adapters.Storage, dir)
+	transport := slices.Contains(p.Adapters.Transport, dir)
+	aliases := map[string]string{}
+	for _, s := range f.Imports {
+		imp, _ := strconv.Unquote(s.Path.Value)
+		name := path.Base(imp)
+		if imp == "github.com/jackc/pgx/v5" {
+			name = "pgx"
+		}
+		if s.Name != nil {
+			name = s.Name.Name
+		}
+		if name == "." {
+			report(s, "受管项目不接受点导入")
+		}
+		if name == "_" && imp == manifest.Framework+"/bootstrap/entry" {
+			report(s, "禁止手写启动入口")
+		}
+		if (strings.HasPrefix(rel, "sdk/") || strings.HasPrefix(rel, "docs/")) &&
+			(manifest.Under(imp, p.Module) || strings.HasPrefix(imp, manifest.Org)) {
+			report(s, "独立交付物不能导入框架或域实现")
+		}
+		aliases[name] = imp
+		switch {
+		case imp == "github.com/jackc/pgx/v5/stdlib", manifest.Under(imp, "database/sql"):
+			if !storage || !(dir == "internal/migrate" || dir == "internal/localstore" && imp == "database/sql") {
+				report(s, "database/sql 仅限声明的迁移器或离线 SQLite 存储")
+			}
+		case manifest.Under(imp, "github.com/jackc/pgx") && !storage && !compose:
+			report(s, "数据库驱动只能出现在声明的存储或装配包")
+		case manifest.Under(imp, manifest.Framework+"/bootstrap") && !compose && imp != manifest.Framework+"/bootstrap/entry":
+			report(s, "禁止装配包以外的启动依赖")
+		}
+	}
+	nonSQL := nonDatabaseCalls(f)
+	// A Query(ctx, req) whose second argument is constructed as a
+	// declared contract DTO is an RPC, not pgx.Query(ctx, sql, ...).
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "Query" {
+			return true
+		}
+		id, ok := call.Args[1].(*ast.Ident)
+		if !ok || id.Obj == nil {
+			return true
+		}
+		assignment, ok := id.Obj.Decl.(*ast.AssignStmt)
+		if !ok || len(assignment.Rhs) != 1 {
+			return true
+		}
+		literal, ok := assignment.Rhs[0].(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		pkg, _ := importedType(literal.Type, aliases)
+		if pkg != "" && p.ContractModule(pkg) != "" {
+			nonSQL[selector] = true
+		}
+		return true
+	})
+	var firstSQL, firstHTTP ast.Node
+	safeSQLite := map[*ast.SelectorExpr]bool{}
+	if storage && dir == "internal/localstore" {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			s, ok := call.Fun.(*ast.SelectorExpr)
+			arg, literal := call.Args[0].(*ast.BasicLit)
+			if ok && s.Sel.Name == "Open" && literal && arg.Value == `"sqlite"` {
+				safeSQLite[s] = true
+			}
+			return true
+		})
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		x, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		imp := ""
+		if id, ok := x.X.(*ast.Ident); ok && id.Obj == nil {
+			imp = aliases[id.Name]
+		}
+		sel := x.Sel.Name
+		switch {
+		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open" && !safeSQLite[x]):
+			report(x.Sel, "本地存储只能使用固定的 SQLite 驱动")
+		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
+			report(x.Sel, "entry 入口由生成器独占")
+		case imp == manifest.Framework+"/bootstrap" && (sel == "Postgres" || strings.HasPrefix(sel, "Run") || strings.HasPrefix(sel, "Main")):
+			report(x.Sel, "禁止手写启动，使用生成的 postgres 目标")
+		case imp == "flag" && sel == "Parse" && target.Mode == "postgres":
+			report(x.Sel, "服务参数由 entry.Main 统一解析")
+		case imp == manifest.Framework && sel == "New" || imp == manifest.Framework+"/bootstrap" && (sel == "NewCore" || sel == "NewRunner") || sel == "BuildHandlers":
+			if !compose || command && target.Mode != "embedded" || !slices.ContainsFunc(p.Targets, func(t manifest.Target) bool { return t.Mode == "embedded" }) {
+				report(x.Sel, "嵌入式装配仅允许在声明的宿主中使用")
+			}
+		case imp == manifest.Framework && (sel == "Remote" || sel == "RemoteNamed" || sel == "Provide" || sel == "ProvideNamed" || sel == "ProvideContract" || sel == "ProvideContractNamed" || sel == "ModuleFunc" || sel == "NewRegistry"):
+			if !compose {
+				report(x.Sel, "服务注册只允许在系统装配包")
+			}
+		case imp == manifest.Framework+"/tx" && (sel == "Value" || sel == "With" || sel == "WithValue" || sel == "Strip") || imp == manifest.Framework+"/pgtx" && sel == "From":
+			report(x.Sel, "禁止绕过受管事务")
+		case imp == manifest.Framework+"/contract" && strings.HasPrefix(sel, "New") || p.ContractModule(imp) != "" && (strings.HasPrefix(sel, "NewClient") || strings.HasPrefix(sel, "NewSecureClient") || strings.HasPrefix(sel, "WrapService")):
+			if !compose || strings.HasPrefix(sel, "NewClient") {
+				report(x.Sel, "远程调用须在装配层绑定安全客户端")
+			}
+		case imp == "net/http" && (sel == "Server" || sel == "ResponseWriter" || sel == "Serve") || imp == "net" && strings.HasPrefix(sel, "Listen") || unsafeSelector(sel):
+			firstHTTP = x.Sel
+			if !transport {
+				report(x.Sel, "HTTP 和协议入口只允许在声明的 transport 包")
+			}
+		case imp == manifest.Framework+"/pgtx" && sel != "DB" && sel != "Writer" && !(sel == "NewPool" && compose) && !storage:
+			report(x.Sel, "事务操作只能在声明的 storage 包")
+		case manifest.Under(imp, "github.com/jackc/pgx") && (strings.HasPrefix(sel, "Connect") || strings.HasPrefix(sel, "New") || strings.HasPrefix(sel, "ParseConfig")) && !storage:
+			report(x.Sel, "连接只能由声明的存储包创建")
+		case imp == "github.com/jackc/pgx/v5/pgxpool" && sel != "Pool" && !storage:
+			report(x.Sel, "禁止旁路创建连接池")
+		case !nonSQL[x] && systemSQL(sel) && imp != "syscall":
+			firstSQL = x.Sel
+			if !storage {
+				report(x.Sel, "系统 SQL 只能出现在声明的 storage 包")
+			}
+		}
+		return true
+	})
+	if firstSQL != nil && firstHTTP != nil {
+		report(firstSQL, "HTTP 适配器不能直接执行 SQL，请通过服务调用存储包")
+	}
+}
+
+func systemSQL(name string) bool {
+	switch name {
+	case "Exec", "Query", "QueryRow", "Begin", "BeginTx", "Acquire", "AcquireFunc", "AcquireAllIdle", "SendBatch", "CopyFrom", "Returning", "WithTx", "QueryExecModeSimpleProtocol":
+		return true
+	}
+	return false
+}
+
+func checkPrograms(dir string, p *manifest.Project) ([]Problem, error) {
+	var issues []Problem
+	for _, v := range p.Targets {
+		rel := "cmd/" + v.Name + "/program.go"
+		_, f, err := workspace.ReadFile(dir, rel, maxFile)
+		if err != nil {
+			return nil, err
+		}
+		if !f.Exists {
+			issues = append(issues, Problem{rel, 1, fmt.Sprintf("缺少 %s 目标的装配代码", v.Mode)})
+		}
+	}
+	return issues, nil
+}

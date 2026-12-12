@@ -868,7 +868,7 @@ GOWORK=off go mod tidy
 make verify
 ```
 
-`cmd/sso/main.go` 由框架生成。组合仓不能加入业务路由、SQL 或用例。开发期联调未发布代码时再用
+`cmd/sso/main.go` 由框架生成。普通组合仓不能加入业务路由、SQL 或用例。需要多个程序或嵌入运行时的宿主请按[多程序宿主](APPLICATIONS.md#多程序宿主)声明程序和适配器。开发期联调未发布代码时再用
 `appkit dev -root ..`。生产验证复用固定版本。装配远程服务见[跨域调用与组合](APPLICATIONS.md#跨域调用与组合)。
 
 `-target=all` 启用全部选中模块。运行时缩小目标范围不会重编译程序。带库域的分进程投递依赖经过验证的

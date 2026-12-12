@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"os"
+	"strings"
 	"time"
 
 	"github.com/forgeplex/appkit"
@@ -20,27 +20,39 @@ type Flags struct {
 	Target string
 	// ConfigFile 是配置文件路径，可缺省（此时只读环境变量）。
 	ConfigFile string
+	// ConfigExplicit distinguishes an optional default from an explicit path that must exist.
+	ConfigExplicit bool
 	// MigrateOnly 为 true 时只应用迁移然后退出，不监听端口、不跑后台任务。
 	MigrateOnly bool
 	// Minimal 显式启用无数据库最小模式，仅允许 env=dev。
 	Minimal bool
 }
 
-func Main(run func(context.Context, Flags) error) {
+func Parse(fs *flag.FlagSet, args []string) (Flags, error) {
 	var r Flags
-	flag.StringVar(&r.Target, "target", "all",
+	fs.StringVar(&r.Target, "target", "all",
 		"本地实例化的模块集：all 或逗号分隔的模块名")
-	flag.StringVar(&r.ConfigFile, "config", "config/dev.yaml", "配置文件路径（可缺省）")
-	flag.BoolVar(&r.MigrateOnly, "migrate", false,
+	fs.StringVar(&r.ConfigFile, "config", "config/dev.yaml", "配置文件路径（可缺省）")
+	fs.BoolVar(&r.MigrateOnly, "migrate", false,
 		"只应用数据库迁移然后退出（K8s initContainer / Job 用）")
-	flag.BoolVar(&r.Minimal, "minimal", false,
+	fs.BoolVar(&r.Minimal, "minimal", false,
 		"显式启用无数据库最小模式（仅 env=dev，只有探针与占位路由）")
-	flag.Parse()
 
-	if err := run(context.Background(), r); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if err := fs.Parse(args); err != nil {
+		return Flags{}, err
 	}
+	if fs.NArg() != 0 {
+		return Flags{}, fmt.Errorf("unexpected positional arguments")
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			r.ConfigExplicit = true
+		}
+	})
+	if strings.TrimSpace(r.ConfigFile) == "" {
+		return Flags{}, fmt.Errorf("-config requires a file path")
+	}
+	return r, nil
 }
 
 type Settings struct {
