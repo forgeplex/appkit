@@ -370,11 +370,16 @@ func TestSSEClientRejectsOverlappingRecv(t *testing.T) {
 }
 
 func TestSSEClientHeartbeatsDoNotExtendIdle(t *testing.T) {
+	var beats atomic.Int64
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		http.NewResponseController(w).Flush()
-		ticker := time.NewTicker(5 * time.Millisecond)
+		// A data event establishes a fresh idle window after the TLS handshake.
+		_, _ = io.WriteString(w, "data: 7\n\n")
+		if http.NewResponseController(w).Flush() != nil {
+			return
+		}
+		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
@@ -385,19 +390,26 @@ func TestSSEClientHeartbeatsDoNotExtendIdle(t *testing.T) {
 				if http.NewResponseController(w).Flush() != nil {
 					return
 				}
+				beats.Add(1)
 			}
 		}
 	}))
 	defer server.Close()
 	cfg := sseClientConfig()
-	cfg.Stream.IdleTimeout = 80 * time.Millisecond
+	// Idle timing starts during dial. Leave room for the TLS exchange on
+	// busy race builders, but keep idle far below the 3s stream lifetime.
+	cfg.Stream.IdleTimeout = 500 * time.Millisecond
 	stream, err := httpserver.DialSecureSSE[struct{}, int](context.Background(), server.URL, cfg, sseSecureOptions(server), struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Close()
+	if event, err := stream.Recv(t.Context()); err != nil || event.Data != 7 {
+		t.Fatalf("initial event = %+v, %v", event, err)
+	}
 	start := time.Now()
-	if _, err := stream.Recv(context.Background()); !apperr.Is(err, apperr.CodeUnavailable) || time.Since(start) > time.Second {
-		t.Fatalf("idle terminal = %v, elapsed=%s", err, time.Since(start))
+	_, err = stream.Recv(t.Context())
+	if elapsed, sent := time.Since(start), beats.Load(); !apperr.Is(err, apperr.CodeUnavailable) || elapsed >= 2*time.Second || sent < 2 {
+		t.Fatalf("idle terminal = %v, elapsed=%s, heartbeats=%d", err, elapsed, sent)
 	}
 }
