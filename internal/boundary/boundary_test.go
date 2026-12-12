@@ -10,7 +10,7 @@ import (
 	"github.com/forgeplex/appkit/ruleset"
 )
 
-const decl = "version: 1\nkind: domain\ndomain: alpha\nmodule: github.com/forgeplex/domain-alpha\n"
+const decl = "version: 2\nkind: domain\ndomain: alpha\nmodule: github.com/forgeplex/domain-alpha\n"
 const mod = "module github.com/forgeplex/domain-alpha\n\ngo 1.27.0\nrequire github.com/forgeplex/appkit v0.19.0\n"
 
 func write(t *testing.T, dir, rel, data string) {
@@ -31,6 +31,10 @@ func checkout(t *testing.T) string {
 	dir := t.TempDir()
 	write(t, dir, ".appkit.yml", decl)
 	write(t, dir, "go.mod", mod)
+	write(t, dir, assembly.APIFile, "version: 1\noperations: []\n")
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
 	write(t, dir, "internal/alpha/logic.go", "package alpha\n")
 	if _, err := ruleset.SyncPinned(dir, "v0.19.0", ctx.ToolCommit); err != nil {
 		t.Fatal(err)
@@ -99,7 +103,11 @@ func TestChanges(t *testing.T) {
 				write(t, b, x.file, x.data)
 			}
 			r, err := Compare(ctx, a, b)
-			if err != nil || r.Require("") == nil || !strings.Contains(strings.Join(r.Changes, "\n"), x.want) {
+			if x.want == "system" || x.want == "生成标记" || x.want == "cmd/extra" {
+				if err == nil || !strings.Contains(err.Error(), x.want) {
+					t.Fatalf("expected direct rejection %q, got %v", x.want, err)
+				}
+			} else if err != nil || r.Require("") == nil || !strings.Contains(strings.Join(r.Changes, "\n"), x.want) {
 				t.Fatal(r, err)
 			}
 			if _, err := os.Stat(filepath.Join(b, "should-never-run")); !os.IsNotExist(err) {
@@ -130,7 +138,7 @@ func TestExceptionRetirement(t *testing.T) {
 
 func TestExactPackageExpansionAfterSync(t *testing.T) {
 	a, b := checkout(t), checkout(t)
-	v2 := strings.Replace(decl, "version: 1", "version: 2", 1) + "contracts: github.com/forgeplex/sample-contracts/go\npackages:\n  - path: github.com/forgeplex/sample-contracts/go/catalogv1\n"
+	v2 := decl + "contracts: github.com/forgeplex/sample-contracts/go\npackages:\n  - path: github.com/forgeplex/sample-contracts/go/catalogv1\n"
 	for _, dir := range []string{a, b} {
 		data := v2
 		if dir == b {
@@ -160,7 +168,7 @@ func TestExactPackageExpansionAfterSync(t *testing.T) {
 
 func TestVerifyGeneratedOperationsBeforeComparingAccess(t *testing.T) {
 	a, b := checkout(t), checkout(t)
-	v2 := strings.Replace(decl, "version: 1", "version: 2", 1) + "postgres: true\n"
+	v2 := decl + "postgres: true\n"
 	const api = "version: 1\noperations:\n  - name: ReadEntry\n    method: GET\n    path: /alpha/v1/entries/{id}\n    input: {id: path.id}\n    output: [id]\n    permission: alpha:read\n    success: 200\n    idempotency: none\n"
 	update := func(dir, source string) {
 		t.Helper()

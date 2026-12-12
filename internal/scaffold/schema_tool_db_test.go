@@ -115,6 +115,43 @@ func TestSchemaToolScaffoldDatabaseAdoption(t *testing.T) {
 				adopted := runSchemaAdoptionCommand(t, goCommand, dir, env, "test", "-json", "-count=1", "./internal/postgres/schematool", "-run", "^TestRepositorySnapshot$")
 				assertSchemaAdoptionTestAction(t, adopted, "pass")
 				runSchemaAdoptionCommand(t, goCommand, dir, env, append(append([]string(nil), generate...), "-check")...)
+				if legacy {
+					// The old binary and database snapshot are our baseline, not an
+					// alternative supported target. Keep migration history byte-for-byte.
+					runSchemaAdoptionCommand(t, goCommand, dir, env, "build", "./...")
+					if _, err := archcheck.Run(dir); err == nil || !strings.Contains(err.Error(), "version: 2") {
+						t.Fatalf("old project must be rejected before conversion: %v", err)
+					}
+					before := dir
+					dir = filepath.Join(t.TempDir(), name)
+					if err := Domain(Options{Name: name, Module: "example.com/" + name, Dir: dir, WorkflowRef: strings.Repeat("b", 40), Tenant: mode.tenant}, nil); err != nil {
+						t.Fatal(err)
+					}
+					for _, sub := range []string{"migrations", "queries"} {
+						dst := filepath.Join(dir, "db", sub)
+						if err := os.RemoveAll(dst); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.CopyFS(dst, os.DirFS(filepath.Join(before, "db", sub))); err != nil {
+							t.Fatal(err)
+						}
+					}
+					runSchemaAdoptionCommand(t, goCommand, dir, env, "mod", "edit", "-require=github.com/forgeplex/appkit@v0.0.0", "-replace=github.com/forgeplex/appkit="+appkitRoot(t))
+					runSchemaAdoptionCommand(t, goCommand, dir, env, "mod", "tidy")
+					runSchemaAdoptionCommand(t, goCommand, dir, env, generate...)
+					if readFile(t, dir, "db/schema.sql") != readFile(t, before, "db/schema.sql") {
+						t.Fatal("migrated application changed the database snapshot")
+					}
+					cfg := strings.Replace(readFile(t, dir, "sqlc.yaml"), `schema: "db/migrations"`, `schema: "db/schema.sql"`, 1)
+					if err := os.WriteFile(filepath.Join(dir, "sqlc.yaml"), []byte(cfg), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := GenerateSQLC(t.Context(), dir); err != nil {
+						t.Fatal(err)
+					}
+					runSchemaAdoptionCommand(t, goCommand, dir, env, "mod", "tidy")
+					runSchemaAdoptionCommand(t, goCommand, dir, env, append(append([]string(nil), generate...), "-check")...)
+				}
 				if violations, err := archcheck.Run(dir); err != nil || len(violations) != 0 {
 					t.Fatalf("generated snapshot/imports violate domain architecture: %v, %v", violations, err)
 				}

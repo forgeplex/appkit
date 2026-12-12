@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"github.com/forgeplex/appkit/bootstrap/entry"
 	"io"
 	"net"
 	"net/http"
@@ -105,10 +106,10 @@ security:
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpoidc",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{ConfigFile: cfgFile})
+	}, entry.Flags{ConfigFile: cfgFile})
 	// 安全校验通过后会停在缺少 database.url
 	if err == nil || !strings.Contains(err.Error(), "未配置 database.url") {
 		t.Fatalf("合法 security.oidc 应通过安全校验，实际 %v", err)
@@ -116,10 +117,10 @@ security:
 
 	// security.oidc 与 SecurityOptions.UserVerifier 互斥
 	v, _ := testOIDCVerifier(t)
-	err = RunWithSecurity(context.Background(), Options{
+	err = exerciseProgram(context.Background(), Options{
 		Service: "bpoidc",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{ConfigFile: cfgFile}, SecurityOptions{UserVerifier: v})
+	}, entry.Flags{ConfigFile: cfgFile}, SecurityOptions{UserVerifier: v})
 	if err == nil || !strings.Contains(err.Error(), "不能同时配置") {
 		t.Fatalf("security.oidc 与 UserVerifier 并存应报错，实际 %v", err)
 	}
@@ -135,16 +136,16 @@ security:
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err = Run(context.Background(), Options{
+	err = exerciseProgram(context.Background(), Options{
 		Service: "bpoidc",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{ConfigFile: badFile})
+	}, entry.Flags{ConfigFile: badFile})
 	if err == nil || !strings.Contains(err.Error(), "security.oidc 配置无效") {
 		t.Fatalf("缺 audience 的 security.oidc 应启动报错，实际 %v", err)
 	}
 }
 
-func TestRunWithSecurityServesOIDCRequests(t *testing.T) {
+func TestProgramWithSecurityServesOIDCRequests(t *testing.T) {
 	verifier, userPriv := testOIDCVerifier(t)
 	service, _ := serviceSecurityFixture(t)
 	for _, tc := range []struct {
@@ -204,7 +205,7 @@ func TestRunWithSecurityServesOIDCRequests(t *testing.T) {
 			})
 			configFile := filepath.Join(t.TempDir(), "absent.yaml")
 			go func() {
-				done <- RunWithSecurity(ctx, o, RunOptions{Minimal: true, ConfigFile: configFile}, tc.security)
+				done <- exerciseProgram(ctx, o, entry.Flags{Minimal: true, ConfigFile: configFile}, tc.security)
 			}()
 			var base string
 			select {
@@ -362,10 +363,10 @@ security:
 
 	for _, env := range []string{"prod", "staging"} {
 		t.Run("reject/"+env, func(t *testing.T) {
-			err := Run(context.Background(), Options{
+			err := exerciseProgram(context.Background(), Options{
 				Service: "bpoidcenv",
 				Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-			}, RunOptions{ConfigFile: writeCfg(env)})
+			}, entry.Flags{ConfigFile: writeCfg(env)})
 			if err == nil || !strings.Contains(err.Error(), "必须使用 https") {
 				t.Fatalf("env=%s 应拒绝明文 http JWKS，实际 %v", env, err)
 			}
@@ -373,10 +374,10 @@ security:
 	}
 
 	t.Run("accept/dev", func(t *testing.T) {
-		err := Run(context.Background(), Options{
+		err := exerciseProgram(context.Background(), Options{
 			Service: "bpoidcenv",
 			Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-		}, RunOptions{ConfigFile: writeCfg("dev")})
+		}, entry.Flags{ConfigFile: writeCfg("dev")})
 		if err == nil || !strings.Contains(err.Error(), "未配置 database.url") {
 			t.Fatalf("env=dev 应允许 loopback http JWKS 并继续到 database.url 检查，实际 %v", err)
 		}
@@ -397,10 +398,10 @@ security:
 		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		err := Run(context.Background(), Options{
+		err := exerciseProgram(context.Background(), Options{
 			Service: "bpoidcenv",
 			Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-		}, RunOptions{ConfigFile: p})
+		}, entry.Flags{ConfigFile: p})
 		if err == nil || !strings.Contains(err.Error(), "未配置 database.url") {
 			t.Fatalf("env=dev 显式 allow_insecure_http 应允许集群内 http JWKS 并继续到 database.url 检查，实际 %v", err)
 		}
@@ -420,10 +421,10 @@ security:
 		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		err := Run(context.Background(), Options{
+		err := exerciseProgram(context.Background(), Options{
 			Service: "bpoidcenv",
 			Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-		}, RunOptions{ConfigFile: p})
+		}, entry.Flags{ConfigFile: p})
 		if err == nil || !strings.Contains(err.Error(), "禁止开启 security.oidc.allow_insecure_http") {
 			t.Fatalf("env=prod 应拒绝 allow_insecure_http，实际 %v", err)
 		}

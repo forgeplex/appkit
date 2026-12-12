@@ -8,7 +8,7 @@
 
 标准 bootstrap 在连接数据库、装配模块、监听端口之前检查配置。`user_facing`
 要求 `security.oidc` 配置或 `SecurityOptions.UserVerifier`；`internal_service`
-要求服务验签器（`security.service` 或 `SecurityOptions.ServiceVerifier`）；
+要求服务验签器（`security.service` 或 `bootstrap.Options.Security.ServiceVerifier`）；
 `mixed` 两种都要。旧版静态公钥用户验签字段（`AuthnPublicKey` / `AuthnIssuer`
 / `UserIssuers`）已移除，用户面统一走 OIDC。
 
@@ -35,9 +35,9 @@ security:
         tenant_id: merchant-a
 ```
 
-`bootstrap.Main` / `Run` 自动读取 `security.service`。需要数据库/外部策略等自定义
+生成的 PostgreSQL 宿主 自动读取 `security.service`。需要数据库/外部策略等自定义
 授权时，使用 `authn.NewServiceVerifier` 构造验证器，再通过
-`SecurityOptions.ServiceVerifier` 注入；不能与文件中的 `security.service` 同时提供。
+`bootstrap.Options.Security.ServiceVerifier` 注入；不能与文件中的 `security.service` 同时提供。
 构造器返回错误；nil/零值验证器不能让内部模式通过启动检查。
 
 配置委托规则是精确的 **issuer + subject + tenant + merchant** 元组，

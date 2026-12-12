@@ -624,8 +624,8 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 受管项目禁止手写缓存装配 | 扫描业务包直接构造 L1、导入共享适配器或 go-redis。无缓存目标检查实际生成程序依赖 | ▲ 静态检查与编译测试。不能识别任意第三方包装或自建缓存，数据属主决定陈旧容忍度 |
 | 缓存失效与回填 | 租户键拒绝缺失身份或保留分隔符。提交后按键失效阻止旧读取回填。共享端精确比较版本 | ▲ 运行时与竞态测试。原始键、失效时机和标记保留由调用方负责。前缀扫描不覆盖首次无索引加载。控制项直读及性能须另验，见 [支持政策](STABILITY.md) |
 | 生成入口按编译目标裁剪驱动 | 同一 `entry.Main` 使用公共启动流程，只有数据库目标引入 PostgreSQL 适配器。无库程序拒绝 `-migrate` | ▲ 编译与进程实测。`internal/assembly` 编译两个独立程序并发请求，覆盖驱动依赖和关停。含数据库模块的组合程序仍编译所选能力的并集 |
-| 受管原子写 | `(*pgtx.Transactor).Atomic` 提供限回调使用的 `*pgtx.Writer`，每次发出 SQL 前检查事务、池、登录和执行角色、租户及保存点。在 `Atomic` 内，`audit.Record` 与 `outbox.Publish` 只接受同一受管执行器，已有 `Recorder` 和 `Publisher` 也通过 `From` 使用它。`View` 独立使用只读事务 | ▲ 类型、运行时与真实 PostgreSQL。角色取池配置的登录用户，每次检查有额外往返。旧 `Do` 和 `From` 保留原接口，无法替未迁移的代码证明原子性。写入能力与 pgx 事务一样仅限顺序使用 |
-| v2 包授权 | `internal/manifest` 解析同一声明，`appkit check` 按完整 import 路径检查生产、测试、嵌套模块，`sync` 给域生成 depguard 精确允许项。新域的 `make lint` 与共享 CI 进入 `contract` 子模块，使用根配置单独检查依赖方向 | ▲ 静态检查与真实 lint。模块许可不授予包，包许可不装配服务。v1 继续按旧语义解析，声明变更需独立审查 |
+| 受管原子写 | `Do` 和 `Atomic` 绑定 `*pgtx.Writer`，SQL 执行前校验有效事务、池、角色、租户和保存点。`outbox.Publish`、`audit.Record` 只接受该类型。`Bound` 缺少有效作用域时拒绝执行，独立读取用 `View` | ▲ 类型、运行时与真实 PostgreSQL 反例。每次作用域校验有额外往返，原生驱动调用仍需静态边界约束 |
+| v2 包授权 | `internal/manifest` 解析同一声明，`appkit check` 按完整 import 路径检查生产、测试、嵌套模块，`sync` 给域生成 depguard 精确允许项。新域的 `make lint` 与共享 CI 进入 `contract` 子模块，使用根配置单独检查依赖方向 | ▲ 静态检查与真实 lint。模块许可不授予包，包许可不装配服务。v1 和未声明版本的项目直接拒绝，声明变更需独立审查 |
 | 启动预检 | 注册期 `DeclareDependency[T]` 区分可选及具名服务，按 target 查找本地优先的精确实例，校验已声明的模块环、路由、迁移和启动所需的总线能力。Setup 后重验，所有路由构建成功后才订阅 | ▲ 注册与运行时。仅迁移不解析业务，嵌入不订阅。手写 Setup 才暴露的动态依赖仍可能晚于迁移，不能验证远端可用性 |
 | 独立核对边界变化 | [boundary](BOUNDARY.md) 从受保护工具、基线读取候选声明、规则、工作流及具体例外，绑定到该仓库与差异摘要 | ▲ 本地差异检查。只有在仓外可信源安装必需检查并独立维护批准时才约束合并，候选自报无效 |
 | 正式依赖与本仓候选可区分 | [域仓共享 CI](../.github/workflows/domain-ci.yml) 关闭工作区，根模块和嵌套契约分别用只读模式验证，拒绝实际使用的本地目录替换。契约变更或缺少比较基线时，在临时工作区单列候选结果 | ▲ CI 级。新骨架的 `make verify` 忽略联调工作区。候选通过不能抵消正式失败，发布前仍须核对实际版本和消费仓采用的工作流 |
@@ -647,7 +647,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 生成物禁手改 | CI 重新生成后 `git diff --exit-code` | ▲ CI 级 |
 | appkit/contracts API 变更审查 | 0.x 阶段 `ci.yml` 的 `apidiff` 输出非阻断变更报告供发版审查，合同变更用 `contract-check` / `oasdiff` 门禁 | ▲ CI 级 |
 | CI 本身不可绕过 | reusable workflow 从 appkit module provenance 解析并固定完整 commit SHA、第三方 Action 固定 commit SHA、默认 `contents: read`；main/release tag protection + required checks | 组织级（仓库 ruleset 必须另行配置，见 `docs/CI_SECURITY.md`） |
-| 启动装配改不坏 | `bootstrap.Main` 收走 main() 的固定装配，代码在 module cache（0444 只读）；用户仓库的 main 只声明模块清单 | ▲ 物理级：改不动，但可绕开自己写 main（骨架默认不绕） |
+| 唯一服务入口 | `appkit gen app` 生成 `entry.Main`，声明按 v2 严格解析。删除四个旧启动函数及 `RunOptions` | ▲ 编译器阻止旧调用。`check` 验证受管文件并检查额外入口，离开检查器不能保证下游遵守 |
 | HTTP 安全模式不能遗漏 | 仅在启用业务 HTTP 时 `App.Run` 与 Bootstrap Profile 才校验 `SecurityMode`；bootstrap 还要求 `security.mode`，并把 `disabled` 限于 `env=dev`；Headless 无业务 HTTP，Probe-only 走独立的 loopback/认证策略；`App.Migrate` 显式豁免 | ▲ 运行时 + 装配级：业务 Listener 零值不能启动；调用方仍可显式选 `SecurityDisabled`（测试/开发逃生口），自建 Listener 不在该边界内 |
 | Headless 不静默丢弃 HTTP 行为 | `appkit.Headless()` 在 route/pprof 校验处拒绝已声明业务路由；Bootstrap 把关闭的 Bus/Migrations capability 覆盖性写入 App，并在声明 Consumer/Migration 时 fail-fast | ▲ 运行时守卫 + 测试级；只覆盖 Registry 声明面，模块自行开启的网络 Listener 仍须由调用方治理 |
 | Probe Listener 默认不暴露公网 | `ProbeOptions` 默认 `127.0.0.1:8081`；非 loopback 需显式确认网络边界并提供认证 middleware；处理器只匹配两个精确路径 | ▲ Bootstrap 装配级：不可信 middleware 的认证强度无法静态证明，网络策略仍须独立验证 |

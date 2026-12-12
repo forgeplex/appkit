@@ -11,8 +11,6 @@ import (
 	"runtime"
 	"slices"
 	"time"
-
-	"github.com/forgeplex/appkit/internal/archcheck"
 )
 
 type report struct {
@@ -65,10 +63,10 @@ func (p *report) compare() {
 		"核对 Files 中的依赖与生成物差异。文件计划另走 appkit plan，当前报告不能 apply。",
 		"目标库结构与数据未知。单独演练追加迁移和恢复。",
 	}
-	p.Conditions = []string{"GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=file://<module-cache>/cache/download", "go build -mod=readonly ./...", "go test -mod=readonly -race -json -count=1 ./...", "fresh local PostgreSQL per test run", "go run " + appkit + "/cmd/appkit@<CLI> check"}
 	if p.Manifest == 1 {
-		p.Review = append(p.Review, "存量声明不自动转为 v2。逐项复核迁移文件集、租户表及策略。")
+		p.Review = append(p.Review, "只记录旧提交的对照结果。升级前须迁移到 version: 2 并重新验收，报告不会代写声明或启动代码。")
 	}
+	p.Conditions = []string{"GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=file://<module-cache>/cache/download", "go build -mod=readonly ./...", "go test -mod=readonly -race -json -count=1 ./...", "fresh local PostgreSQL per test run", "go run " + appkit + "/cmd/appkit@<CLI> check"}
 	if _, ok := p.Upgrade.Checks["sqlc"]; ok {
 		p.Review = append(p.Review, "核对数据库域 Makefile 的 gen 目标和 sqlc.gen.sha256。旧版先在输入未改动时接管，再改查询。")
 	}
@@ -92,7 +90,7 @@ func (r runner) compare(repo, commit, target string) (report, error) {
 		if err != nil {
 			return p, err
 		}
-		cfg, err := archcheck.LoadConfig(dir)
+		cfg, err := readInput(dir)
 		if err != nil {
 			return p, err
 		}

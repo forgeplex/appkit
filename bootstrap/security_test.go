@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
+	"github.com/forgeplex/appkit/bootstrap/entry"
 	"io"
 	"net"
 	"net/http"
@@ -82,10 +83,10 @@ func TestServiceSecurityFailsBeforeInfrastructure(t *testing.T) {
 				t.Setenv("SERVICEFAIL_ENV", env)
 				t.Setenv("SERVICEFAIL_SECURITY__MODE", string(mode))
 				called := false
-				err := RunWithSecurity(t.Context(), Options{
+				err := exerciseProgram(t.Context(), Options{
 					Service: "servicefail",
 					Modules: func(Deps) ([]appkit.Module, error) { called = true; return nil, nil },
-				}, RunOptions{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{ServiceVerifier: &authn.ServiceVerifier{}})
+				}, entry.Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{ServiceVerifier: &authn.ServiceVerifier{}})
 				if err == nil || !strings.Contains(err.Error(), "服务身份配置") || called {
 					t.Fatalf("invalid credentials did not fail before infrastructure: err=%v modules=%v", err, called)
 				}
@@ -98,9 +99,9 @@ func TestMigrationDoesNotConstructHTTPVerifiers(t *testing.T) {
 	for _, mode := range []appkit.SecurityMode{appkit.SecurityUserFacing, appkit.SecurityInternalService, appkit.SecurityMixed} {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Setenv("MIGRATIONSEC_SECURITY__MODE", string(mode))
-			err := RunWithSecurity(t.Context(), Options{
+			err := exerciseProgram(t.Context(), Options{
 				Service: "migrationsec", Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-			}, RunOptions{MigrateOnly: true, ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{})
+			}, entry.Flags{MigrateOnly: true, ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{})
 			if err == nil || !strings.Contains(err.Error(), "-migrate 需要 database.url") {
 				t.Fatalf("HTTP-only credentials must not affect migrations: %v", err)
 			}
@@ -113,13 +114,13 @@ func TestMigrationIgnoresMalformedHTTPOnlyConfiguration(t *testing.T) {
 	if err := os.WriteFile(path, []byte("env: prod\nsecurity:\n  mode: internal_service\n  service:\n    max_ttl: not-a-duration\n    clock_skew: malformed\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err := Run(t.Context(), Options{Service: "migrationmalformed", Modules: func(Deps) ([]appkit.Module, error) { return nil, nil }}, RunOptions{MigrateOnly: true, ConfigFile: path})
+	err := exerciseProgram(t.Context(), Options{Service: "migrationmalformed", Modules: func(Deps) ([]appkit.Module, error) { return nil, nil }}, entry.Flags{MigrateOnly: true, ConfigFile: path})
 	if err == nil || !strings.Contains(err.Error(), "-migrate 需要 database.url") {
 		t.Fatalf("HTTP-only configuration must not affect migration path: %v", err)
 	}
 }
 
-func TestRunWithSecurityServesVerifiedServiceRequests(t *testing.T) {
+func TestProgramWithSecurityServesVerifiedServiceRequests(t *testing.T) {
 	for _, mode := range []appkit.SecurityMode{appkit.SecurityInternalService, appkit.SecurityMixed} {
 		t.Run(string(mode), func(t *testing.T) {
 			security, key := serviceSecurityFixture(t)
@@ -178,7 +179,7 @@ func TestRunWithSecurityServesVerifiedServiceRequests(t *testing.T) {
 			})
 			configFile := filepath.Join(t.TempDir(), "absent.yaml")
 			go func() {
-				done <- RunWithSecurity(ctx, o, RunOptions{Minimal: true, ConfigFile: configFile}, security)
+				done <- exerciseProgram(ctx, o, entry.Flags{Minimal: true, ConfigFile: configFile}, security)
 			}()
 			var base string
 			select {

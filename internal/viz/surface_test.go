@@ -18,7 +18,7 @@ func TestScanAndLintNamedSurfaces(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sysDir, "go.mod"), []byte("module github.com/forgeplex/sso-demo\n\ngo 1.25.0\n\nrequire github.com/forgeplex/appkit v0.18.1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sysDir, ".appkit.yml"), []byte("kind: system\nmodule: github.com/forgeplex/sso-demo\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sysDir, ".appkit.yml"), []byte("version: 2\nkind: system\nsystem: demo\nmodule: github.com/forgeplex/sso-demo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

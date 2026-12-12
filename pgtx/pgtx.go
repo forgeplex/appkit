@@ -1,7 +1,7 @@
 // Package pgtx 是 tx.Transactor 的 pgx 实现：事务句柄经 tx.With 藏进 ctx，
 // 业务代码只见 context.Context。本包由框架装配注入（组合根 / 模块 Setup），
-// 业务包只 import 接口面 appkit/tx；数据层（internal/postgres）经 From 取
-// DBTX——ctx 内有事务用事务，无则直接用连接池。
+// 业务包只 import 接口面 appkit/tx；数据层（internal/postgres）经 Bound 获取事务内执行器。
+// 无事务时拒绝执行。独立读取使用 Transactor.View。
 package pgtx
 
 import (
@@ -244,7 +244,7 @@ type beginner interface {
 
 // Do 划定一个事务边界：ctx 无事务则在池上开新事务；已有事务（嵌套 Do）则在
 // 其上开 savepoint。fn 返回错误或 panic 都会回滚（panic 回滚后继续抛出），
-// 否则提交。fn 收到的 ctx 携带事务句柄，经 From 取到的 DBTX 即该事务。
+// 否则提交。fn 收到的 ctx 携带事务句柄，经 Bound 取到的执行器只能在该作用域内使用。
 //
 // 嵌套只接受 pgtx.Do 建立的原事务 ctx，且租户模式、tenant ID 与读全部模式
 // 必须相同。手工注入 raw pgx.Tx 或替换 ctx 的事务句柄
@@ -255,6 +255,9 @@ type beginner interface {
 // 的 t.Fatal/FailNow 即是），Goexit 下事务既不提交也不回滚 = 连接泄漏到
 // 进程退出。defer 在返回、panic、Goexit 三种退出路径下都执行，连接必归还。
 func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error) error {
+	if t == nil || ctx == nil || fn == nil {
+		return ErrWriterScope
+	}
 	return t.do(ctx, fn, false)
 }
 
@@ -298,13 +301,16 @@ func (t *Transactor) do(ctx context.Context, fn func(ctx context.Context) error,
 		if parent == nil || !parent.live.Load() || parent.busy.Load() {
 			return errors.New("pgtx: 嵌套事务已失效")
 		}
-		if parent.pool != t.pool && ctx.Value(writerKey{}) != nil {
+		if parent.pool != t.pool || ctx.Value(writerKey{}) == nil {
 			return ErrWriterScope
 		}
 		if outer.scope != scope {
 			return errors.New("pgtx: 嵌套事务内切换作用域——tenant 与读全部模式必须在最外层 Do 之前确定" +
 				"（SET LOCAL 延续到外层事务结束，savepoint 内切换会改变外层事务）")
 		}
+	}
+	if t.pool == nil || (!nested && (ctx.Value(writerKey{}) != nil || ctx.Value(scopeKey{}) != nil)) {
+		return ErrWriterScope
 	}
 	frame := &transactionFrame{parent: parent, pool: t.pool}
 	if parent != nil {
@@ -341,7 +347,12 @@ func (t *Transactor) do(ctx context.Context, fn func(ctx context.Context) error,
 	frame.live.Store(true)
 	defer frame.live.Store(false)
 	fnCtx := context.WithValue(tx.With(ctx, ptx), scopeKey{}, transactionMarker{scope: scope, handle: ptx, frame: frame})
-	if err := fn(fnCtx); err != nil {
+	if !readOnly && parent == nil {
+		err = withWriter(fnCtx, t.pool, fn)
+	} else {
+		err = fn(fnCtx)
+	}
+	if err != nil {
 		return err
 	}
 	if err := ptx.Commit(ctx); err != nil {
@@ -359,9 +370,9 @@ func rollbackCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // DB 与 sqlc 生成代码的 DBTX 接口签名一致：pgx.Tx 与 *pgxpool.Pool 都满足它，
-// sqlc Querier 拿它即可透明地跑在事务内或池上。含 SendBatch——sqlc 只要在
+// 受管代码只从 View 或事务内的 Writer 取得它。含 SendBatch——sqlc 只要在
 // 任意一条查询上见到批处理注解（:batchexec/:batchmany/:copyfrom 等），就会
-// 给该包共享的 DBTX 整体加上 SendBatch，缺它则 From 的返回值赋给生成的
+// 给该包共享的 DBTX 整体加上 SendBatch，缺它则 Writer 的返回值赋给生成的
 // Querier 时编译不过。
 type DB interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -375,22 +386,20 @@ var (
 	_ DB = (pgx.Tx)(nil)
 )
 
-// From 在 Atomic 及其保存点内保留受管 Writer，供已有 Publisher 和 Recorder
-// 共用当前事务。传错连接池会使该 Writer 失效，后续写入与提交均被拒绝。
-// 普通 Do 返回 pgx.Tx，事务外返回 pool。未知事务句柄仍会 panic。
-func From(ctx context.Context, pool *pgxpool.Pool) DB {
-	if w, _ := ctx.Value(writerKey{}).(*Writer); w != nil {
-		if w.frame == nil || w.frame.pool != pool {
-			w.invalid.Store(true)
-		}
-		return w
+// Bound returns the sqlc writer of a live Do or Atomic callback. A missing,
+// unrelated or expired scope never falls back to the pool. A nil *Writer
+// rejects every DB operation with ErrWriterScope, including deferred Scan.
+func Bound(ctx context.Context, pool *pgxpool.Pool) *Writer {
+	if ctx == nil {
+		return nil
 	}
-	if h := tx.Value(ctx); h != nil {
-		ptx, ok := h.(pgx.Tx)
-		if !ok {
-			panic(fmt.Sprintf("pgtx: ctx 携带的事务句柄是 %T 而非 pgx.Tx：混用了不同的 Transactor 实现", h))
-		}
-		return ptx
+	w, _ := ctx.Value(writerKey{}).(*Writer)
+	if w == nil {
+		return nil
 	}
-	return pool
+	if pool == nil || w.frame == nil || w.frame.pool != pool || !w.frame.live.Load() || !tx.HasTx(ctx) {
+		w.reject()
+		return nil
+	}
+	return w
 }

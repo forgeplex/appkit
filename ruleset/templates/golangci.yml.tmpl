@@ -130,13 +130,13 @@ linters:
         - pattern: '^http\.(Get|Post|PostForm|Head|DefaultClient|DefaultTransport)$'
           msg: 禁用默认全局 HTTP 客户端；请显式构造带超时与 callctx.Transport / NewSecureClient 的客户端
         - pattern: '^os\.Exit$'
-          msg: 禁用 os.Exit；进程生命周期与优雅关停统一由 bootstrap.Main / App.Run 托管
+          msg: 禁用 os.Exit，生命周期与优雅关停由生成入口 entry.Main 托管
         - pattern: '^log\.(Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)$'
           msg: 禁用 log.Fatal*/Panic*；错误请返回上层，日志走注入的 slog
         - pattern: '^http\.ListenAndServe.*$'
           msg: 禁用裸 http.ListenAndServe*；HTTP Listener 与安全边界统一由 appkit 托管
         - pattern: '^signal\.Notify.*$'
-          msg: 禁用自建 signal.Notify*；OS 信号处理统一由 App.Run / bootstrap.Runner 拥有
+          msg: 禁用自建 signal.Notify*，OS 信号由生成入口统一处理
     nolintlint:
       allow-unused: false
       require-explanation: true

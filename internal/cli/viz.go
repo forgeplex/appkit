@@ -27,7 +27,7 @@ func runViz(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:4317", "本地 HTTP 监听地址（默认仅 loopback）")
 	lintAll := fs.Bool("lint", false, "运行工作区统一治理 Lint（权限一致性 + RLS + @route）并退出")
 	lintRoutes := fs.Bool("lint-routes", false, "仅运行 @route 路由注释 Lint 并退出")
-	lintRepo := fs.String("repo", "", "配合 -lint：按仓库或域名过滤（逗号分隔，如 psp,psp-checkout）")
+	lintRepo := fs.String("repo", "", "配合 -lint：按仓库或域名过滤（逗号分隔，如 shop,catalog）")
 	lintChanged := fs.Bool("changed", false, "配合 -lint：增量模式（error 整文件检查，warning/advisory 按 git diff 行级 hunk 过滤）")
 	lintCategory := fs.String("category", "", "配合 -lint：按类别过滤（permission,rls,route-doc）")
 	failOn := fs.String("fail-on", "", "配合 -lint：非零退出阈值（none|error|warning）")

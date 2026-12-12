@@ -1,8 +1,8 @@
-// Package pgtxbypass 禁止绕过 pgtx.From(ctx, pool) 直接在 *pgxpool.Pool 上执行 SQL。
+// Package pgtxbypass 禁止绕过 pgtx.Bound(ctx, pool) 直接在 *pgxpool.Pool 上执行 SQL。
 //
 // 在 appkit 架构中，事务句柄（tx.Do）、分区域域的 SET LOCAL search_path 与租户域的
 // SET LOCAL app.tenant_id 都绑定在事务上下文中；业务数据访问必须走
-// sqlc.New(pgtx.From(ctx, s.pool))（见 AGENTS.md 与 DESIGN §5.5/§8）。
+// sqlc.New(pgtx.Bound(ctx, s.pool))（见 AGENTS.md 与 DESIGN §5.5/§8）。
 // 直接在 *pgxpool.Pool 上调用 Query / QueryRow / Exec / SendBatch / CopyFrom
 // 会静默绕过当前事务、分区路由与 RLS 策略。
 // Ping / Begin / BeginTx / Acquire / Close / Stat / Config 等连接池管理方法不受限制。
@@ -35,7 +35,7 @@ var queryMethods = map[string]bool{
 // Analyzer 是 pgtxbypass 检查器。
 var Analyzer = &analysis.Analyzer{
 	Name: "pgtxbypass",
-	Doc:  "禁止直接调用 (*pgxpool.Pool).Query/QueryRow/Exec/SendBatch/CopyFrom；请经 pgtx.From(ctx, pool) 执行以保留事务、分区路由与租户 RLS 上下文",
+	Doc:  "禁止直接调用 (*pgxpool.Pool).Query/QueryRow/Exec/SendBatch/CopyFrom；请经 pgtx.Bound(ctx, pool) 执行以保留事务、分区路由与租户 RLS 上下文",
 	Run:  run,
 }
 
@@ -72,7 +72,7 @@ func run(pass *analysis.Pass) (any, error) {
 			return true
 		}
 		pass.Reportf(sel.Sel.Pos(),
-			"禁止绕过 pgtx.From(ctx, pool) 直接调用 (*pgxpool.Pool).%s：直接查连接池会逃出事务、分区 search_path 与租户 RLS 上下文", sel.Sel.Name)
+			"禁止绕过 pgtx.Bound(ctx, pool) 直接调用 (*pgxpool.Pool).%s：直接查连接池会逃出事务、分区 search_path 与租户 RLS 上下文", sel.Sel.Name)
 		return true
 	}
 	for _, f := range files {

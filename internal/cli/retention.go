@@ -58,7 +58,7 @@ func runRetention(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if p == nil || !p.Postgres || p.Kind != "domain" {
+	if !p.Postgres || p.Kind != "domain" {
 		return errors.New("需要 v2 PostgreSQL 领域项目")
 	}
 	// A rollback must not disable the ability to pause or read prior evidence.

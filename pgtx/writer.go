@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -26,7 +25,7 @@ type transactionFrame struct {
 
 type writerKey struct{}
 
-// Writer is a sqlc DBTX valid only inside the owning Atomic callback.
+// Writer is a sqlc DBTX valid only inside the owning write transaction.
 // It cannot begin, commit, roll back or fall back to a pool. Like pgx.Tx it
 // must be used sequentially. Do not retain rows, batches or the writer.
 type Writer struct {
@@ -57,20 +56,30 @@ func (t *Transactor) Atomic(ctx context.Context, fn func(context.Context, *Write
 	if t.tenant && (callctx.From(ctx).TenantID == "" || tx.ReadsAllTenants(ctx)) {
 		return ErrWriterScope
 	}
-	return t.Do(ctx, func(tc context.Context) error {
-		m := tc.Value(scopeKey{}).(transactionMarker)
-		w := &Writer{frame: m.frame, scope: m.scope, tenant: callctx.From(tc).TenantID, role: t.pool.Config().ConnConfig.User}
-		defer w.invalid.Store(true)
-		tc = context.WithValue(tc, writerKey{}, w)
+	invoke := func(tc context.Context) error {
+		w := Bound(tc, t.pool)
 		if _, err := w.checked(tc); err != nil {
 			return err
 		}
-		err := fn(tc, w)
-		if w.invalid.Load() {
-			return errors.Join(ErrWriterScope, err)
-		}
-		return err
-	})
+		return fn(tc, w)
+	}
+	if tx.HasTx(ctx) {
+		return t.Do(ctx, func(tc context.Context) error { return withWriter(tc, t.pool, invoke) })
+	}
+	return t.Do(ctx, invoke)
+}
+
+// Every write transaction has one scoped executor. A Do savepoint inherits
+// its parent's executor. A nested Atomic receives a shorter-lived capability.
+func withWriter(tc context.Context, pool *pgxpool.Pool, fn func(context.Context) error) error {
+	m := tc.Value(scopeKey{}).(transactionMarker)
+	w := &Writer{frame: m.frame, scope: m.scope, tenant: callctx.From(tc).TenantID, role: pool.Config().ConnConfig.User}
+	defer w.invalid.Store(true)
+	err := fn(context.WithValue(tc, writerKey{}, w))
+	if w.invalid.Load() {
+		return errors.Join(ErrWriterScope, err)
+	}
+	return err
 }
 
 func (w *Writer) reject() error {
@@ -80,28 +89,14 @@ func (w *Writer) reject() error {
 	return ErrWriterScope
 }
 
-// CheckWriter protects framework sinks accepting a legacy DB interface.
-// A managed context can only be used with its own Writer. A managed Writer
-// cannot be applied to an unmarked context either. A missing legacy
-// executor, including an interface containing a nil pointer, is invalid.
+// CheckWriter rejects all sinks except the writer bound by this transaction.
+// A raw pool, a pgx.Tx and a caller-created tx marker cannot serve as proof.
 func CheckWriter(ctx context.Context, db DB) error {
-	provided, managed := db.(*Writer)
+	provided, _ := db.(*Writer)
 	if ctx == nil {
 		return provided.reject()
 	}
 	bound, _ := ctx.Value(writerKey{}).(*Writer)
-	if bound == nil && !managed {
-		v := reflect.ValueOf(db)
-		switch v.Kind() {
-		case reflect.Invalid:
-			return ErrWriterScope
-		case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
-			if v.IsNil() {
-				return ErrWriterScope
-			}
-		}
-		return nil
-	}
 	if bound == nil || bound != provided || provided.invalid.Load() || !tx.HasTx(ctx) {
 		if bound != nil {
 			bound.invalid.Store(true)

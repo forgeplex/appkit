@@ -665,7 +665,7 @@ func schemaToolFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for path, body := range map[string]string{
-		".appkit.yml":                          "version: 1\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\n",
+		".appkit.yml":                          "version: 2\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\npostgres: true\n",
 		"go.mod":                               "module github.com/forgeplex/demo\n\ngo 1.26.0\n",
 		"go.sum":                               "",
 		"sqlc.yaml":                            "version: '2'\nsql:\n  - engine: postgresql\n    schema: db/schema.sql\n    queries: db/queries\n",

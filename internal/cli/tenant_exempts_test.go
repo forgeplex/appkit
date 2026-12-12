@@ -28,7 +28,10 @@ func TestTenantExemptsRejectsPositionalArgs(t *testing.T) {
 func TestTenantExemptsRejectsSystemRepo(t *testing.T) {
 	t.Setenv("TEST_DATABASE_URL", "")
 	dir := t.TempDir()
-	yml := "version: 1\nkind: system\nmodule: github.com/forgeplex/platform\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/forgeplex/platform\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	yml := "version: 2\nkind: system\nsystem: composite\nmodule: github.com/forgeplex/platform\n"
 	if err := os.WriteFile(filepath.Join(dir, ".appkit.yml"), []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}

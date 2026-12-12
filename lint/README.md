@@ -13,10 +13,10 @@ forgeplex 自研 `go/analysis` 检查器集合（独立嵌套 module，避免把
 | `nogoroutine` | 禁止生产代码直接使用裸 `go` 语句；后台任务请改用 `reg.Worker` 托管（关停等待、超时与异常退出上报） | `-scope`：正则，为空检查全部包 |
 | `authheader` | 禁止直接从 `http.Header` 读取受框架保护的身份/凭证头（`Authorization`、`X-Step-Up`、`X-Tenant-Id`、`X-Caller`、`X-Actor-*`）；请改用 `appkit.ActorFrom(ctx)` 或 `callctx.From(ctx)` | `-scope`：正则，为空检查全部包 |
 | `errcmp` | 禁止对 `err.Error()` 做字符串比对（`==`/`!=`/`strings.Contains`/`HasPrefix`/`HasSuffix`/`EqualFold`/`Compare`）；错误判定必须用 `apperr.Is` 或 `errors.Is`/`errors.As`（日志输出不受影响） | `-scope`：正则，为空检查全部包 |
-| `pgtxbypass` | 禁止绕过 `pgtx.From(ctx, pool)` 直接在 `*pgxpool.Pool` 上调用 `Query`/`QueryRow`/`Exec`/`SendBatch`/`CopyFrom`（会逃出事务与租户 RLS GUC；`Ping`/`Begin` 等管理方法放行） | `-scope`：正则，为空检查全部包 |
+| `pgtxbypass` | 禁止绕过 `pgtx.Bound(ctx, pool)` 直接在 `*pgxpool.Pool` 上调用 `Query`/`QueryRow`/`Exec`/`SendBatch`/`CopyFrom`（会逃出事务与租户 RLS GUC；`Ping`/`Begin` 等管理方法放行） | `-scope`：正则，为空检查全部包 |
 | `jsonany` | 禁止 `json.Unmarshal` 直接解码到 `any` / `map[string]any` / `[]any`（JSON number 会静默转成 `float64` 绕过金额防护）；请改用具名 DTO struct 或 `json.NewDecoder` + `UseNumber()` | `-scope`：正则，为空检查全部包 |
 | `canonicalmoney` | 禁止在 HTTP 入站层直接调用 `decimal.NewFromString`/`RequireFromString`，强制使用 `money.ParseCanonical` 或 `money.ParseCanonicalDecimal` | `-scope`：正则，默认匹配 `internal/http` |
-| `txparam` | 禁止在函数参数或 struct 字段中显式传递/持有 `pgx.Tx`（事务句柄须经 `tx.Do` 藏在 `ctx` 中，经 `pgtx.From(ctx, pool)` 获取） | `-scope`：正则，为空检查全部包 |
+| `txparam` | 禁止在函数参数或 struct 字段中显式传递/持有 `pgx.Tx`（事务句柄须经 `tx.Do` 藏在 `ctx` 中，经 `pgtx.Bound(ctx, pool)` 获取） | `-scope`：正则，为空检查全部包 |
 | `callctxwrite` | 禁止在 HTTP 层直接调用 `callctx.With` 覆写身份上下文（身份只能由 `authn` 重建） | `-scope`：正则，默认匹配 `internal/http` |
 | `apperronly` | 业务包禁止直接调用 `errors.New` / `fmt.Errorf`；使用 `apperr`，用 `WithCause` 保留原始错误。不证明所有返回错误都有错误码 | `-scope`：默认 `.appkit.yml` 声明的 `internal/<domain>` 及子包 |
 | `sqlstatic` | 在受识别的 pgx / `pgtx.DB` SQL 实参中禁止内联动态 `+` / `fmt.Sprintf`；值用占位符，动态标识符可用 `pgx.Identifier.Sanitize()` 拼接。不是数据流分析，不检查事先存入变量的 SQL | `-scope`：默认域的 `internal/postgres` 及子包 |

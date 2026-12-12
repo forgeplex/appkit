@@ -566,9 +566,9 @@ func probeErrCmp(err error) bool { return strings.Contains(err.Error(), "boom") 
 `,
 			},
 			{
-				name:  "绕过 pgtx.From 直调 pool.Exec",
+				name:  "绕过 pgtx.Bound 直调 pool.Exec",
 				path:  "internal/postgres/probe_pgtxbypass.go",
-				token: "pgtx.From",
+				token: "pgtx.Bound",
 				body: `package postgres
 
 import (

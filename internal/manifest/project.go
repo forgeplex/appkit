@@ -1,5 +1,5 @@
 // Package manifest parses the single declaration shared by check, sync and
-// application generation. The legacy readers retain their v1 compatibility.
+// application generation. The project format is independent of protocol versions.
 package manifest
 
 import (
@@ -20,19 +20,20 @@ const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type Project struct {
-	Version       int               `yaml:"version"`
-	Kind          string            `yaml:"kind"`
-	Domain        string            `yaml:"domain"`
-	System        string            `yaml:"system"`
-	Module        string            `yaml:"module"`
-	Contracts     string            `yaml:"contracts"`
-	AllowRequires []string          `yaml:"allowRequires"`
-	Libraries     []string          `yaml:"libraries"`
-	Packages      []Package         `yaml:"packages"`
-	Postgres      bool              `yaml:"postgres"`
-	Tenant        bool              `yaml:"tenant"`
-	Retention     *retention.Policy `yaml:"retention"`
-	Modules       []Module          `yaml:"modules"`
+	BuiltinPackages bool              `yaml:"builtinPackages"`
+	Version         int               `yaml:"version"`
+	Kind            string            `yaml:"kind"`
+	Domain          string            `yaml:"domain"`
+	System          string            `yaml:"system"`
+	Module          string            `yaml:"module"`
+	Contracts       string            `yaml:"contracts"`
+	AllowRequires   []string          `yaml:"allowRequires"`
+	Libraries       []string          `yaml:"libraries"`
+	Packages        []Package         `yaml:"packages"`
+	Postgres        bool              `yaml:"postgres"`
+	Tenant          bool              `yaml:"tenant"`
+	Retention       *retention.Policy `yaml:"retention"`
+	Modules         []Module          `yaml:"modules"`
 }
 type Module struct {
 	Path     string `yaml:"path"`
@@ -61,18 +62,21 @@ type Remote struct {
 var ident = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 var binding = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 
-// ParseV2 returns nil, nil if the first YAML document does not opt in.
-// The caller then applies its original v1 decoder and compatibility rules.
+// ParseV2 is the only project decoder. Reject older formats before processing
+// optional fields, loading source, running tools or materializing any files.
 func ParseV2(data []byte) (*Project, error) {
 	var header struct {
 		Version int `yaml:"version"`
 	}
-	if yaml.Unmarshal(data, &header) != nil || header.Version != 2 {
-		return nil, nil
+	if err := yaml.Unmarshal(data, &header); err != nil {
+		return nil, fmt.Errorf(".appkit.yml: 解析 version: %w", err)
+	}
+	if header.Version != 2 {
+		return nil, fmt.Errorf(".appkit.yml: 仅支持 version: 2，当前为 %d。请先迁移项目声明、入口和装配，参见 docs/APPLICATIONS.md", header.Version)
 	}
 	var p Project
 	if err := Strict(data, &p); err != nil {
-		return nil, err
+		return nil, fmt.Errorf(".appkit.yml: 解析失败: %w", err)
 	}
 	if err := p.validate(); err != nil {
 		return nil, err
@@ -149,7 +153,7 @@ func (p Project) validate() error {
 	if p.Kind == "domain" && (p.System != "" || len(p.Modules) > 0 || p.Tenant && !p.Postgres) {
 		return fmt.Errorf("domain 不能声明 system/modules，tenant 必须使用 postgres")
 	}
-	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant) {
+	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant || p.BuiltinPackages) {
 		return fmt.Errorf("system 只能通过 modules 声明模块资源")
 	}
 	if p.Retention != nil {

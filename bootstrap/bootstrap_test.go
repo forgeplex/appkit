@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"github.com/forgeplex/appkit/bootstrap/entry"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,10 +51,10 @@ func TestSecurityModeConfigMapping(t *testing.T) {
 }
 
 func TestSecurityModeMustBeExplicit(t *testing.T) {
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpsecuritymissing",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+	}, entry.Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 	if err == nil || !strings.Contains(err.Error(), "security.mode") ||
 		!strings.Contains(err.Error(), "BPSECURITYMISSING_SECURITY__MODE") {
 		t.Fatalf("缺安全模式应在数据库/监听前报错并给出环境变量，实际 %v", err)
@@ -65,10 +66,10 @@ func TestDisabledSecurityRejectedOutsideDev(t *testing.T) {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv("BPSECURITYDISABLED_ENV", env)
 			t.Setenv("BPSECURITYDISABLED_SECURITY__MODE", "disabled")
-			err := Run(context.Background(), Options{
+			err := exerciseProgram(context.Background(), Options{
 				Service: "bpsecuritydisabled",
 				Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-			}, RunOptions{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+			}, entry.Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 			if err == nil || !strings.Contains(err.Error(), "disabled 仅允许 env=dev") {
 				t.Fatalf("env=%s 不得关闭安全边界，实际 %v", env, err)
 			}
@@ -78,10 +79,10 @@ func TestDisabledSecurityRejectedOutsideDev(t *testing.T) {
 
 func TestUserFacingRequiresUserVerifier(t *testing.T) {
 	t.Setenv("BPUSERSEC_SECURITY__MODE", "user_facing")
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpusersec",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+	}, entry.Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 	if err == nil || !strings.Contains(err.Error(), "UserVerifier") {
 		t.Fatalf("user_facing 缺 UserVerifier 应 fail closed，实际 %v", err)
 	}
@@ -90,10 +91,10 @@ func TestUserFacingRequiresUserVerifier(t *testing.T) {
 func TestDisabledSecurityRejectsUserCredentials(t *testing.T) {
 	t.Setenv("BPDISABLEDCREDS_SECURITY__MODE", "disabled")
 	verifier, _ := testOIDCVerifier(t)
-	err := RunWithSecurity(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpdisabledcreds",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{UserVerifier: verifier})
+	}, entry.Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{UserVerifier: verifier})
 	if err == nil || !strings.Contains(err.Error(), "与 ServiceVerifier/UserVerifier 冲突") {
 		t.Fatalf("disabled 不得静默忽略用户验签配置，实际 %v", err)
 	}
@@ -106,7 +107,7 @@ func TestAppOptionsCannotOverrideValidatedSecurityMode(t *testing.T) {
 		reg.MountInternalService("GET /unsafe", http.NotFoundHandler())
 		return nil
 	})
-	err := RunWithSecurity(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpsecurityoverride",
 		Modules: func(Deps) ([]appkit.Module, error) {
 			return []appkit.Module{unsafe}, nil
@@ -117,7 +118,7 @@ func TestAppOptionsCannotOverrideValidatedSecurityMode(t *testing.T) {
 		AppOptions: func(Deps) []appkit.Option {
 			return []appkit.Option{appkit.Security(appkit.SecurityDisabled)}
 		},
-	}, RunOptions{Minimal: true, ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{UserVerifier: verifier})
+	}, entry.Flags{Minimal: true, ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}, SecurityOptions{UserVerifier: verifier})
 	if err == nil || !strings.Contains(err.Error(), "InternalService") {
 		t.Fatalf("AppOptions 不得覆盖已校验安全模式，实际 %v", err)
 	}
@@ -155,10 +156,10 @@ func TestValidateHTTPSecurityModeMatrix(t *testing.T) {
 }
 
 func TestSplitTargetRejectsImplicitDirectBus(t *testing.T) {
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpsplit",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{Target: "gateway", ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+	}, entry.Flags{Target: "gateway", ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 	if err == nil || !strings.Contains(err.Error(), "禁止隐式使用进程内 DirectBus") {
 		t.Fatalf("拆分 target 应在连接数据库前拒绝默认 DirectBus，实际 %v", err)
 	}
@@ -171,8 +172,8 @@ func TestSplitTargetDirectBusRequiresExplicitOptIn(t *testing.T) {
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
 	}
 	options.AllowDirectBusForSplit = true
-	err := Run(context.Background(), options,
-		RunOptions{Target: "gateway", ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+	err := exerciseProgram(context.Background(), options,
+		entry.Flags{Target: "gateway", ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 	if err == nil || !strings.Contains(err.Error(), "未配置 database.url") {
 		t.Fatalf("显式 opt-in 应越过 Bus 守卫并继续正常校验，实际 %v", err)
 	}
@@ -191,7 +192,7 @@ func TestPoolOptionsReachProductionPool(t *testing.T) {
 	t.Setenv("BPTEST_DATABASE__URL", dsn)
 
 	var hooked atomic.Bool
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bptest",
 		Modules: func(d Deps) ([]appkit.Module, error) {
 			// 摸一下池，逼出一条真实连接（pgxpool 默认惰性建连）。
@@ -206,7 +207,7 @@ func TestPoolOptionsReachProductionPool(t *testing.T) {
 				return nil
 			}),
 		},
-	}, RunOptions{
+	}, entry.Flags{
 		MigrateOnly: true,
 		ConfigFile:  filepath.Join(t.TempDir(), "不存在.yaml"), // Optional 跳过
 	})
@@ -221,14 +222,14 @@ func TestPoolOptionsReachProductionPool(t *testing.T) {
 func TestMissingDatabaseDoesNotImplicitlyEnterMinimal(t *testing.T) {
 	t.Setenv("BPFAILCLOSED_SECURITY__MODE", "disabled")
 	minimalCalled := false
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpfailclosed",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
 		Minimal: func(Deps) ([]appkit.Module, error) {
 			minimalCalled = true
 			return nil, nil
 		},
-	}, RunOptions{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+	}, entry.Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 	if err == nil || !strings.Contains(err.Error(), "未配置 database.url") ||
 		!strings.Contains(err.Error(), "-minimal") {
 		t.Fatalf("缺数据库应 fail closed 并给出本地最小模式提示，实际 %v", err)
@@ -245,7 +246,7 @@ func TestExplicitMinimalStartsOnlyInDev(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{
+		done <- exerciseProgram(ctx, Options{
 			Service: "bpminimal",
 			Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
 			Minimal: func(d Deps) ([]appkit.Module, error) {
@@ -260,7 +261,7 @@ func TestExplicitMinimalStartsOnlyInDev(t *testing.T) {
 					return nil
 				})}, nil
 			},
-		}, RunOptions{
+		}, entry.Flags{
 			Minimal:    true,
 			ConfigFile: filepath.Join(t.TempDir(), "absent.yaml"),
 		})
@@ -290,11 +291,11 @@ func TestExplicitMinimalRejectedOutsideDev(t *testing.T) {
 	for _, env := range []string{"staging", "prod"} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv("BPMINIMALENV_ENV", env)
-			err := Run(context.Background(), Options{
+			err := exerciseProgram(context.Background(), Options{
 				Service: "bpminimalenv",
 				Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
 				Minimal: func(Deps) ([]appkit.Module, error) { return nil, nil },
-			}, RunOptions{Minimal: true, ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+			}, entry.Flags{Minimal: true, ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 			if err == nil || !strings.Contains(err.Error(), "-minimal 仅允许 env=dev") {
 				t.Fatalf("env=%s 应拒绝最小模式，实际 %v", env, err)
 			}
@@ -303,11 +304,11 @@ func TestExplicitMinimalRejectedOutsideDev(t *testing.T) {
 }
 
 func TestMinimalAndMigrateAreMutuallyExclusive(t *testing.T) {
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service: "bpminimalmigrate",
 		Modules: func(Deps) ([]appkit.Module, error) { return nil, nil },
 		Minimal: func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{
+	}, entry.Flags{
 		Minimal:     true,
 		MigrateOnly: true,
 		ConfigFile:  filepath.Join(t.TempDir(), "absent.yaml"),
@@ -325,11 +326,11 @@ func TestDisableEnvOverrideRequiresConfigFileValues(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte("addr: ':8080'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := Run(context.Background(), Options{
+	err := exerciseProgram(context.Background(), Options{
 		Service:            "bpdisableenv",
 		DisableEnvOverride: true,
 		Modules:            func(Deps) ([]appkit.Module, error) { return nil, nil },
-	}, RunOptions{ConfigFile: cfgFile})
+	}, entry.Flags{ConfigFile: cfgFile})
 	if err == nil || !strings.Contains(err.Error(), "请在配置文件的 security.mode 配置") || strings.Contains(err.Error(), "BPDISABLEENV_SECURITY__MODE") {
 		t.Fatalf("DisableEnvOverride=true 时应忽略环境变量并提示配置文件，实际 %v", err)
 	}
@@ -355,4 +356,12 @@ func TestPoolOptionsFromDatabaseAndValidation(t *testing.T) {
 	if cfg.MaxConns != 32 || cfg.ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
 		t.Fatalf("MaxConns=%d QueryExecMode=%v", cfg.MaxConns, cfg.ConnConfig.DefaultQueryExecMode)
 	}
+}
+
+// Invoke the same program and flags used by a generated main.
+func exerciseProgram(ctx context.Context, o Options, flags entry.Flags, security ...SecurityOptions) error {
+	if len(security) > 0 {
+		o.Security = security[0]
+	}
+	return Postgres(o)(ctx, flags)
 }

@@ -114,7 +114,7 @@ func TestVerifyEffectiveAccess(t *testing.T) {
 			}); err == nil {
 				t.Fatal("nested tenant change accepted")
 			}
-			_, err := pgtx.From(tc, pool).Exec(tc, sql)
+			_, err := pgtx.Bound(tc, pool).Exec(tc, sql)
 			return err
 		})
 		if allowed {
@@ -185,7 +185,7 @@ func TestVerifyEffectiveAccess(t *testing.T) {
 	write(app, "INSERT INTO "+s+".items VALUES ('b','another')", false)
 	if err := pgtx.NewTenant(app).Do(callctx.With(ctx, callctx.Meta{TenantID: "b"}), func(tc context.Context) error {
 		var count int
-		err := pgtx.From(tc, app).QueryRow(tc, "SELECT count(*) FROM "+s+".items").Scan(&count)
+		err := pgtx.Bound(tc, app).QueryRow(tc, "SELECT count(*) FROM "+s+".items").Scan(&count)
 		if count != 0 {
 			t.Fatal("another tenant observed the item")
 		}

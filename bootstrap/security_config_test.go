@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/forgeplex/appkit/bootstrap/entry"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -177,12 +178,12 @@ security:
 	}
 	assembled := errors.New("expected assembly sentinel")
 	o := Options{Service: "serviceload", Modules: func(Deps) ([]appkit.Module, error) { return nil, nil }, Minimal: func(Deps) ([]appkit.Module, error) { return nil, assembled }}
-	err = Run(t.Context(), o, RunOptions{Minimal: true, ConfigFile: path})
+	err = exerciseProgram(t.Context(), o, entry.Flags{Minimal: true, ConfigFile: path})
 	if !errors.Is(err, assembled) {
 		t.Fatalf("configured Verifier did not reach module assembly: %v", err)
 	}
 	service, _ := serviceSecurityFixture(t)
-	err = RunWithSecurity(t.Context(), o, RunOptions{Minimal: true, ConfigFile: path}, service)
+	err = exerciseProgram(t.Context(), o, entry.Flags{Minimal: true, ConfigFile: path}, service)
 	if err == nil || !strings.Contains(err.Error(), "不能同时配置") {
 		t.Fatalf("ambiguous Verifier accepted: %v", err)
 	}

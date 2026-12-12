@@ -12,7 +12,8 @@ import (
 	"github.com/forgeplex/appkit/ruleset"
 )
 
-const validAppkitYML = `version: 1
+const validAppkitYML = `version: 2
+kind: domain
 domain: ledger
 module: github.com/forgeplex/ledger
 contracts: github.com/forgeplex/psp-contracts/go
@@ -33,15 +34,15 @@ func TestLoadAppConfig(t *testing.T) {
 		wantErr string // 空串表示应成功
 	}{
 		{"合法配置", validAppkitYML, ""},
-		{"contracts 可空", "version: 1\ndomain: auth\nmodule: github.com/forgeplex/auth\n", ""},
-		{"kind domain", "version: 1\nkind: domain\ndomain: auth\nmodule: github.com/forgeplex/auth\n", ""},
-		{"kind system 拒绝", "version: 1\nkind: system\ndomain: \"\"\nmodule: github.com/forgeplex/paysys\n", "仅适用于域仓库"},
-		{"kind 非法", "version: 1\nkind: infra\ndomain: auth\nmodule: m\n", "非法"},
+		{"contracts 可空", "version: 2\nkind: domain\ndomain: auth\nmodule: github.com/forgeplex/auth\n", ""},
+		{"kind domain", "version: 2\nkind: domain\ndomain: auth\nmodule: github.com/forgeplex/auth\n", ""},
+		{"kind system 拒绝", "version: 2\nkind: system\nsystem: composite\ndomain: \"\"\nmodule: github.com/forgeplex/paysys\n", "仅适用于域仓库"},
+		{"kind 非法", "version: 2\nkind: infra\ndomain: auth\nmodule: m\n", "kind"},
 		{"文件缺失", "", ".appkit.yml"},
-		{"version 不受支持", "version: 3\ndomain: ledger\nmodule: m\n", "version 须为 1"},
-		{"domain 不合法", "version: 1\ndomain: Ledger\nmodule: m\n", "不合法"},
-		{"domain 保留名", "version: 1\ndomain: postgres\nmodule: m\n", "保留名"},
-		{"module 为空", "version: 1\ndomain: ledger\n", "module 不能为空"},
+		{"version 不受支持", "version: 3\ndomain: ledger\nmodule: m\n", "version: 2"},
+		{"domain 不合法", "version: 2\nkind: domain\ndomain: Ledger\nmodule: m\n", "非法"},
+		{"domain 保留名", "version: 2\nkind: domain\ndomain: postgres\nmodule: m\n", "保留"},
+		{"module 为空", "version: 2\nkind: domain\ndomain: ledger\n", "module"},
 		{"未知字段", validAppkitYML + "unknown: x\n", "解析"},
 	}
 	for _, tt := range tests {
@@ -55,7 +56,7 @@ func TestLoadAppConfig(t *testing.T) {
 				if err != nil {
 					t.Fatalf("want 成功, got %v", err)
 				}
-				if cfg.Version != 1 || cfg.Domain == "" {
+				if cfg.Version != 2 || cfg.Domain == "" {
 					t.Errorf("解析结果异常: %+v", cfg)
 				}
 				return

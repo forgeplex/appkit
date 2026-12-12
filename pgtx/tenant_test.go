@@ -110,7 +110,7 @@ func TestNewTenantSetsGUC(t *testing.T) {
 	// 有租户：事务内读到事务级 GUC（callctx → set_config 的整条线）。
 	err := txr.Do(withTenant(context.Background(), "t1"), func(ctx context.Context) error {
 		var v string
-		return pgtx.From(ctx, pool).QueryRow(ctx,
+		return pgtx.Bound(ctx, pool).QueryRow(ctx,
 			"SELECT current_setting('app.tenant_id')").Scan(&v)
 	})
 	if err != nil {
@@ -120,13 +120,17 @@ func TestNewTenantSetsGUC(t *testing.T) {
 	// 无租户：不设 GUC（缺 GUC 的报错来自策略函数，不在这里拦）。
 	err = txr.Do(context.Background(), func(ctx context.Context) error {
 		var v *string // NULL = GUC 未设
-		return pgtx.From(ctx, pool).QueryRow(ctx,
+		return pgtx.Bound(ctx, pool).QueryRow(ctx,
 			"SELECT nullif(current_setting('app.tenant_id', true), '')").Scan(&v)
 	})
 	if err != nil {
 		t.Fatalf("无租户的 Do: %v", err)
 	}
 }
+
+// Exercise RLS with SET LOCAL ROLE on the test admin connection. Application
+// writers intentionally reject a role change. No production adapter uses this.
+func adminTx(ctx context.Context) pgx.Tx { return tx.Value(ctx).(pgx.Tx) }
 
 func TestTenantRLSEnforcement(t *testing.T) {
 	pool := dbtest.Pool(t)
@@ -151,7 +155,7 @@ func TestTenantRLSEnforcement(t *testing.T) {
 	// 持本租户身份：写自己的行成功；不带 WHERE 的 SELECT 也只见本租户——
 	// 漏写 WHERE 不再是泄漏，而是查不到别家。
 	err := txr.Do(withTenant(ctx, "t1"), func(ctx context.Context) error {
-		db := pgtx.From(ctx, pool)
+		db := adminTx(ctx)
 		if _, err := db.Exec(ctx, setRole); err != nil {
 			return fmt.Errorf("切角色: %w", err)
 		}
@@ -174,7 +178,7 @@ func TestTenantRLSEnforcement(t *testing.T) {
 	// 冒名写别家：WITH CHECK 当场拒绝。失败语句会把事务打脏（aborted），
 	// 把错误交回 Do 走回滚，外层断言错误身份。
 	err = txr.Do(withTenant(ctx, "t1"), func(ctx context.Context) error {
-		db := pgtx.From(ctx, pool)
+		db := adminTx(ctx)
 		if _, err := db.Exec(ctx, setRole); err != nil {
 			return err
 		}
@@ -321,7 +325,7 @@ func TestTenantReadAll(t *testing.T) {
 	// 运营（t1）读全部：两家的行都可见；写自己的行成功；冒名写别家仍被拒；
 	// UPDATE/DELETE 只触及自己的行（SELECT 放开不等于写放开）。
 	err := txr.Do(tx.WithReadAllTenants(withTenant(ctx, "t1")), func(ctx context.Context) error {
-		db := pgtx.From(ctx, pool)
+		db := adminTx(ctx)
 		if _, err := db.Exec(ctx, setRole); err != nil {
 			return err
 		}
@@ -351,7 +355,7 @@ func TestTenantReadAll(t *testing.T) {
 		t.Fatalf("读全部路径: %v", err)
 	}
 	err = txr.Do(tx.WithReadAllTenants(withTenant(ctx, "t1")), func(ctx context.Context) error {
-		db := pgtx.From(ctx, pool)
+		db := adminTx(ctx)
 		if _, err := db.Exec(ctx, setRole); err != nil {
 			return err
 		}
@@ -364,7 +368,7 @@ func TestTenantReadAll(t *testing.T) {
 
 	// 无租户 + 读全部：系统级批处理的合法形态——读得到全部，写被拒。
 	err = txr.Do(tx.WithReadAllTenants(ctx), func(ctx context.Context) error {
-		db := pgtx.From(ctx, pool)
+		db := adminTx(ctx)
 		if _, err := db.Exec(ctx, setRole); err != nil {
 			return err
 		}
@@ -378,7 +382,7 @@ func TestTenantReadAll(t *testing.T) {
 		t.Fatalf("无租户读全部: %v", err)
 	}
 	err = txr.Do(tx.WithReadAllTenants(ctx), func(ctx context.Context) error {
-		db := pgtx.From(ctx, pool)
+		db := adminTx(ctx)
 		if _, err := db.Exec(ctx, setRole); err != nil {
 			return err
 		}
@@ -391,7 +395,7 @@ func TestTenantReadAll(t *testing.T) {
 
 	// 不带标记：一切如旧，只见本租户。
 	err = txr.Do(withTenant(ctx, "t1"), func(ctx context.Context) error {
-		db := pgtx.From(ctx, pool)
+		db := adminTx(ctx)
 		if _, err := db.Exec(ctx, setRole); err != nil {
 			return err
 		}
@@ -455,7 +459,7 @@ func TestTenantNestedScopeMismatch(t *testing.T) {
 					return fmt.Errorf("nested scope rebind should fail, got %v", innerErr)
 				}
 				var got string
-				if err := pgtx.From(ctx, pool).QueryRow(ctx, "SELECT current_setting('app.tenant_id')").Scan(&got); err != nil {
+				if err := pgtx.Bound(ctx, pool).QueryRow(ctx, "SELECT current_setting('app.tenant_id')").Scan(&got); err != nil {
 					return err
 				}
 				if got != "t1" {
@@ -499,7 +503,7 @@ func TestTenantNestedScopeMismatch(t *testing.T) {
 	// A raw pgx transaction marker without pgtx's scope marker is not trusted:
 	// otherwise a caller could erase the marker and rebind transaction-local GUCs.
 	err = tenant.Do(outer, func(ctx context.Context) error {
-		return tenant.Do(tx.With(context.Background(), pgtx.From(ctx, pool)), func(context.Context) error { return nil })
+		return tenant.Do(tx.With(context.Background(), tx.Value(ctx)), func(context.Context) error { return nil })
 	})
 	if err == nil || !strings.Contains(err.Error(), "无法验证嵌套事务作用域") {
 		t.Fatalf("unscoped existing transaction should fail, got %v", err)
@@ -525,7 +529,7 @@ func TestTenantNestedScopeMismatch(t *testing.T) {
 			return errors.New("borrowed transaction callback ran")
 		}
 		var got string
-		if err := pgtx.From(ctx, pool).QueryRow(ctx, "SELECT current_setting('app.tenant_id')").Scan(&got); err != nil {
+		if err := pgtx.Bound(ctx, pool).QueryRow(ctx, "SELECT current_setting('app.tenant_id')").Scan(&got); err != nil {
 			return err
 		}
 		if got != "t1" {

@@ -138,7 +138,7 @@ type execution struct {
 	CLI, Workflow, Lint, Generator string
 }
 
-func (r runner) lane(root, version string, upgrade bool, cfg *archcheck.Config) (execution, error) {
+func (r runner) lane(root, version string, upgrade bool, cfg input) (execution, error) {
 	e := execution{Modules: map[string]moduleInfo{}, Checks: map[string]result{}}
 	lane := "original"
 	if upgrade {
@@ -227,10 +227,10 @@ func (r runner) lane(root, version string, upgrade bool, cfg *archcheck.Config) 
 			if upgrade && cfg.Kind == archcheck.KindDomain {
 				cli("sync", "sync", "-workflow-ref", e.Workflow)
 			}
-			if upgrade && cfg.Project != nil {
+			if upgrade && cfg.Version == 2 {
 				cli("generate", "gen", "app")
 				// Reproduce the target generator, never run the consumer Makefile.
-				if cfg.Project.Kind == "domain" && cfg.Project.Postgres && semver.Compare(version, "v0.21.0") >= 0 {
+				if cfg.Kind == archcheck.KindDomain && cfg.Postgres && semver.Compare(version, "v0.21.0") >= 0 {
 					cli("sqlc", "gen", "sqlc")
 				}
 			}

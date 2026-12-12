@@ -24,14 +24,13 @@ func TestMissingSinkExecutor(t *testing.T) {
 		if err := pgtx.CheckWriter(ctx, db); !errors.Is(err, pgtx.ErrWriterScope) {
 			t.Errorf("CheckWriter(%T) = %v", db, err)
 		}
-		if err := outbox.Publish(ctx, db, "items", event); !errors.Is(err, pgtx.ErrWriterScope) {
-			t.Errorf("Publish(%T) = %v", db, err)
-		}
+
 	}
 	for name, err := range map[string]error{
-		"publisher": outbox.NewPublisher(nil, "items").Publish(ctx, event),
-		"recorder":  audit.NewRecorder(nil, "items").Record(ctx, entry),
-		"audit":     audit.Record(ctx, nil, "items", entry),
+		"nil writer": outbox.Publish(ctx, nil, "items", event),
+		"publisher":  outbox.NewPublisher(nil, "items").Publish(ctx, event),
+		"recorder":   audit.NewRecorder(nil, "items").Record(ctx, entry),
+		"audit":      audit.Record(ctx, nil, "items", entry),
 	} {
 		if !errors.Is(err, pgtx.ErrWriterScope) {
 			t.Errorf("%s: %v", name, err)

@@ -6,7 +6,7 @@
 // 就在关停期查询失败，忘了 Migrator 就静默不跑迁移。
 //
 // 收进这里之后它位于 module cache（0444 只读），改不动也不必读。
-// 用户仓库的 main 只声明"装哪些模块"，见 Options。
+// 受管 main 由生成器写入，所有服务通过 entry.Main 执行。
 package bootstrap
 
 import (
@@ -107,6 +107,8 @@ func (d Deps) IsMinimal() bool { return d.Pool == nil }
 
 // Options 声明一个域服务的装配。除 Service 与 Modules 外均可留空。
 type Options struct {
+	// Security binds the service and user verifiers used by this program.
+	Security SecurityOptions
 	// Service 是服务名：遥测 service.name 与环境变量前缀的来源。必填。
 	Service string
 	// EnvPrefix 覆盖环境变量前缀，默认 strings.ToUpper(Service)。
@@ -139,47 +141,13 @@ type Options struct {
 	PoolOptions []pgtx.PoolOption
 }
 
-// RunOptions 是运行期参数，对应 Main 解析出的命令行 flag。
-type RunOptions struct {
-	// Target 是本地实例化的模块集："all" 或逗号分隔的模块名。
-	Target string
-	// ConfigFile 是配置文件路径，可缺省（此时只读环境变量）。
-	ConfigFile string
-	// MigrateOnly 为 true 时只应用迁移然后退出，不监听端口、不跑后台任务。
-	MigrateOnly bool
-	// Minimal 显式启用无数据库最小模式，仅允许 env=dev。
-	Minimal bool
-}
-
-// Postgres supplies the database-backed program for the generated entry point.
+// Postgres constructs a program for the generated entry.Main call. Embedded
+// tests may invoke that same program with an explicit context and entry.Flags.
 func Postgres(o Options) entry.Program {
-	return func(ctx context.Context, f entry.Flags) error { return Run(ctx, o, RunOptions(f)) }
+	return func(ctx context.Context, f entry.Flags) error { return start(ctx, o, f) }
 }
 
-// Main 是域服务 main() 的全部内容：解析 flag、装配、运行；
-// 失败时打印到 stderr 并以退出码 1 结束。
-//
-// 需要自定义 flag 或注入 ctx 时改用 Run。
-func Main(o Options) {
-	entry.Main(Postgres(o))
-}
-
-// MainWithSecurity 与 Main 使用相同的运行参数，额外接收由组合根构造的
-// 服务验签器或多用户签发方配置。私钥不属于接收端配置；security.mode 仍须显式声明。
-func MainWithSecurity(o Options, security SecurityOptions) {
-	launch.Main(func(ctx context.Context, r launch.Flags) error {
-		return RunWithSecurity(ctx, o, RunOptions(r), security)
-	})
-}
-
-// Run 执行装配与运行，直到收到关停信号或运行期错误；
-// r.MigrateOnly 为 true 时应用完迁移即返回。
-func Run(ctx context.Context, o Options, r RunOptions) error {
-	return RunWithSecurity(ctx, o, r, SecurityOptions{})
-}
-
-// SecurityOptions 是可选的服务身份与用户验签器装配。独立于既有 Options/Base，避免给
-// 已导出的结构体增加字段而破坏无键字面量调用方。
+// SecurityOptions 是服务身份与用户验签器装配。
 type SecurityOptions struct {
 	ServiceVerifier *authn.ServiceVerifier
 	// ServiceDelegationAuthorizer 可选：为声明式 security.service 注入动态委托授权回调
@@ -190,11 +158,12 @@ type SecurityOptions struct {
 	UserVerifier *authn.OIDCVerifier
 }
 
-// RunWithSecurity 在连接数据库、模块装配或监听端口前验证安全配置。
+// start 在连接数据库、模块装配或监听端口前验证安全配置。
 // internal_service 要求有效 ServiceVerifier；user_facing 要求有效用户验签配置
 // （UserVerifier / security.oidc）；mixed 同时要求两者。
 // 没有凭证的请求只可访问显式公开路由及探针。
-func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security SecurityOptions) error {
+func start(ctx context.Context, o Options, r entry.Flags) error {
+	security := o.Security
 	if o.Service == "" {
 		return fmt.Errorf("bootstrap: Options.Service 不能为空")
 	}
@@ -281,10 +250,6 @@ func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security Secu
 		}
 		return serve(modules, opts...)
 	})
-}
-
-func validateHTTPSecurity(o Options, env string, mode appkit.SecurityMode, envPrefix string, migrateOnly bool) error {
-	return validateHTTPSecurityWithOptions(o, env, mode, envPrefix, migrateOnly, SecurityOptions{})
 }
 
 func validateHTTPSecurityWithOptions(o Options, env string, mode appkit.SecurityMode, envPrefix string, migrateOnly bool, security SecurityOptions) error {

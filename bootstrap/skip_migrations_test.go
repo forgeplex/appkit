@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"github.com/forgeplex/appkit/bootstrap/entry"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,7 +29,7 @@ func TestAppOptionsSkipMigrationsOverridesBootstrapMigrator(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{
+		done <- exerciseProgram(ctx, Options{
 			Service: "bpskip",
 			Modules: func(Deps) ([]appkit.Module, error) {
 				return []appkit.Module{appkit.ModuleFunc("invalid-migration", func(reg *appkit.Registry) error {
@@ -45,7 +46,7 @@ func TestAppOptionsSkipMigrationsOverridesBootstrapMigrator(t *testing.T) {
 			AppOptions: func(Deps) []appkit.Option {
 				return []appkit.Option{appkit.SkipMigrations()}
 			},
-		}, RunOptions{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
+		}, entry.Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")})
 	}()
 
 	select {

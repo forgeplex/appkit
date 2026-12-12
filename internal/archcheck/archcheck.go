@@ -11,16 +11,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/manifest"
-	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/modfile"
 )
 
-// 仓库类型：domain 为业务域仓库（默认），system 为组合仓库（如 psp），
-// system 跳过 domain 相关检查（Requires / 域包 import / 跨域 import / SQL schema）。
+// Domain and System share the same mandatory declaration and assembly audit.
 const (
 	KindDomain = "domain"
 	KindSystem = "system"
@@ -56,10 +53,7 @@ func (v Violation) String() string {
 	return fmt.Sprintf("%s:%d: %s", v.File, line, v.Msg)
 }
 
-var domainRe = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
-
-// LoadConfig 读取并校验 dir 下的 .appkit.yml。
-// module 缺省时回退到 go.mod 的 module 声明。
+// LoadConfig checks that the mandatory project declaration owns this module.
 func LoadConfig(dir string) (*Config, error) {
 	p := filepath.Join(dir, ".appkit.yml")
 	data, err := os.ReadFile(p)
@@ -73,38 +67,10 @@ func LoadConfig(dir string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
-	if model != nil {
-		if mod := modulePathFromGoMod(dir); mod != model.Module {
-			return nil, fmt.Errorf("%s: module %q 与 go.mod %q 不一致", p, model.Module, mod)
-		}
-		return &Config{Version: 2, Kind: model.Kind, Module: model.Module, Domain: model.Domain, Contracts: model.Contracts, AllowRequires: model.AllowRequires, Project: model}, nil
+	if mod := modulePathFromGoMod(dir); mod != model.Module {
+		return nil, fmt.Errorf("%s: module %q 与 go.mod %q 不一致", p, model.Module, mod)
 	}
-	cfg := &Config{}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("%s: 解析失败: %v", p, err)
-	}
-	if cfg.Version != 1 {
-		return nil, fmt.Errorf("%s: 不支持的 version %d（当前支持 1、2）", p, cfg.Version)
-	}
-	switch cfg.Kind {
-	case "":
-		cfg.Kind = KindDomain
-	case KindDomain, KindSystem:
-	default:
-		return nil, fmt.Errorf("%s: kind %q 非法（只允许 domain 或 system）", p, cfg.Kind)
-	}
-	if cfg.Module == "" {
-		cfg.Module = modulePathFromGoMod(dir)
-	}
-	if cfg.Kind == KindDomain {
-		if !domainRe.MatchString(cfg.Domain) {
-			return nil, fmt.Errorf("%s: domain %q 非法（须匹配 ^[a-z][a-z0-9]*$）", p, cfg.Domain)
-		}
-		if cfg.Module == "" {
-			return nil, fmt.Errorf("%s: 缺少 module，且无法从 go.mod 推断", p)
-		}
-	}
-	return cfg, nil
+	return &Config{Version: 2, Kind: model.Kind, Module: model.Module, Domain: model.Domain, Contracts: model.Contracts, AllowRequires: model.AllowRequires, Project: model}, nil
 }
 
 func modulePathFromGoMod(dir string) string {
@@ -117,7 +83,7 @@ func modulePathFromGoMod(dir string) string {
 
 // Run 读取 .appkit.yml 后依次执行架构检查（依赖、目录拓扑、import 边界、
 // SQL 跨 schema、迁移序号与 DDL 风险），返回全部违规。
-// kind: system 跳过 Requires / Layout / SQL 检查，Imports 内部只保留结构性规则。
+// 组合项目同样校验受管入口、装配与模块依赖。
 func Run(dir string) ([]Violation, error) {
 	cfg, err := LoadConfig(dir)
 	if err != nil {
@@ -130,23 +96,22 @@ func Run(dir string) ([]Violation, error) {
 // RunWithAdvice reports blocking rules and non-blocking recommendations separately.
 func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err error) {
 	var all []Violation
-	if cfg.Project != nil {
-		report, err := assembly.Inspect(dir, cfg.Project)
-		if err != nil {
-			return nil, nil, fmt.Errorf("受管装配: %w", err)
-		}
-		for _, v := range report.Problems {
-			all = append(all, Violation{File: v.File, Line: v.Line, Msg: v.Message})
-		}
+	if cfg == nil || cfg.Project == nil || cfg.Version != 2 {
+		return nil, nil, fmt.Errorf("需要 version: 2 项目声明")
 	}
-	if cfg.Kind == KindDomain || cfg.Project != nil {
-		vs, err := CheckRequires(dir, cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		all = append(all, vs...)
+	report, err := assembly.Inspect(dir, cfg.Project)
+	if err != nil {
+		return nil, nil, fmt.Errorf("受管装配: %w", err)
 	}
-	vs, err := CheckLayout(dir, cfg)
+	for _, v := range report.Problems {
+		all = append(all, Violation{File: v.File, Line: v.Line, Msg: v.Message})
+	}
+	vs, err := CheckRequires(dir, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	all = append(all, vs...)
+	vs, err = CheckLayout(dir, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
