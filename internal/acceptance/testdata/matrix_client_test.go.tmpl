@@ -1,0 +1,154 @@
+package compat
+
+import(
+ "context"
+ "crypto/ed25519"
+ "io"
+ "log/slog"
+ "net/http/httptest"
+ "sync/atomic"
+ "testing"
+ "time"
+
+ client "example.test/compat/client"
+ server "example.test/compat/server"
+ receiver "example.test/compat/receiver"
+ shared "example.test/contracts/sample"
+ local "example.test/reusable"
+
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/apperr"
+ "github.com/forgeplex/appkit/apptest"
+ "github.com/forgeplex/appkit/authn"
+ "github.com/forgeplex/appkit/callctx"
+ "github.com/forgeplex/appkit/contract"
+ "github.com/forgeplex/appkit/httpserver"
+ "github.com/forgeplex/appkit/tx"
+)
+
+// Compare exactly the fields known to this consumer source. A local module
+// selected by MVS may contain fields an older source never references.
+type reply struct{
+ Message,RequestID,TenantID,Caller string
+ Revision int64
+ Forbidden,HasDeadline bool
+ {{if .ClientNew}}Capability string{{end}}
+}
+type invoke func(context.Context,string)(reply,error)
+
+func TestVersions(t *testing.T){
+ pub,key,err:=ed25519.GenerateKey(nil)
+ if err!=nil{t.Fatal(err)}
+ policy:=func(_ context.Context,p appkit.ServicePrincipal,d authn.ServiceDelegation)error{
+  if p.Subject!="caller"||len(p.Audience)!=1||p.Audience[0]!="probe"||d.TenantID!="a"{
+   return apperr.PermissionDenied("delegation")
+  }
+  return nil
+ }
+ verify,err:=authn.NewServiceVerifier(authn.ServiceVerifierOptions{Audience:"probe",
+    Issuers:map[string]authn.ServiceIssuer{"services":{Keys:map[string]ed25519.PublicKey{"current":pub},Subjects:[]string{"caller"}}},
+    AuthorizeDelegation:policy})
+ if err!=nil{t.Fatal(err)}
+ signer,err:=authn.NewServiceSigner(authn.ServiceSignerOptions{Issuer:"services",Subject:"caller",KeyID:"current",Key:key,AuthorizeDelegation:policy})
+ if err!=nil{t.Fatal(err)}
+ remote:=&receiver.Service{Started:make(chan struct{}),Finished:make(chan struct{})}
+ inner:=&local.Service{Started:make(chan struct{}),Finished:make(chan struct{})}
+ log:=slog.New(slog.NewTextHandler(io.Discard,nil))
+ module:=appkit.ModuleFunc("probe",func(r *appkit.Registry)error{
+   r.MountInternalService("/",server.NewHTTPHandler(server.WrapService(remote,2*time.Second)))
+   return nil
+ })
+ app:=appkit.New([]appkit.Module{module},appkit.Logger(log),appkit.Security(appkit.SecurityInternalService),appkit.Middleware(httpserver.Base(log)...),appkit.Middleware(verify.Middleware))
+ if err:=app.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+ srv:=httptest.NewTLSServer(app.Handler())
+ defer srv.Close()
+ var issued atomic.Int64
+ creds:=contract.ServiceCredentialProviderFunc(func(ctx context.Context,scope contract.ServiceScope)(contract.ServiceCredential,error){
+  issued.Add(1)
+  if ctx.Value("matrix-private")!=nil{t.Error("private caller value leaked")}
+  raw,exp,err:=signer.SignWithExpiry(ctx,scope.Audience,authn.ServiceDelegation{TenantID:scope.TenantID})
+  return contract.ServiceCredential{Token:raw,ExpiresAt:exp},err
+ })
+ wire,err:=client.NewSecureClient(srv.URL,contract.SecureClientOptions{Audience:"probe",Credentials:creds,HTTPClient:srv.Client()})
+ if err!=nil{t.Fatal(err)}
+ direct:=shared.WrapService(inner,2*time.Second)
+ localCall:=func(ctx context.Context,value string)(reply,error){
+  r,err:=direct.Echo(ctx,shared.EchoRequest{Payload:value,{{if .ClientNew}}Tag:"extension",{{end}}})
+  return reply{r.Message,r.RequestID,r.TenantID,r.Caller,r.Revision,r.Forbidden,r.HasDeadline,{{if .ClientNew}}r.Capability,{{end}}},err
+ }
+ wireCall:=func(ctx context.Context,value string)(reply,error){
+  r,err:=wire.Echo(ctx,client.EchoRequest{Payload:value,{{if .ClientNew}}Tag:"extension",{{end}}})
+  return reply{r.Message,r.RequestID,r.TenantID,r.Caller,r.Revision,r.Forbidden,r.HasDeadline,{{if .ClientNew}}r.Capability,{{end}}},err
+ }
+ meta:=callctx.Meta{Caller:"caller",RequestID:"matrix",TenantID:"a"}
+ withSecret:=func(ctx context.Context)context.Context{
+  return appkit.WithActor(tx.WithReadAllTenants(context.WithValue(ctx,"matrix-private","private")),appkit.Actor{UserID:"subject"})
+ }
+ expected:=reply{Message:"ok",RequestID:"matrix",TenantID:"a",Caller:"caller",HasDeadline:true,
+  {{if .ServerNew}}Revision:2,{{else}}Revision:1,{{end}}
+  {{if and .ClientNew .ServerNew}}Capability:"supported:extension",{{end}}
+ }
+ var cases []apptest.Case[invoke]
+ for _,tc:=range []struct{name,code string}{
+  {"ok",""},{"other",apperr.CodePermissionDenied},{"fail",apperr.CodeInternal},{"coded","FIXTURE_REJECTED"},
+  {"new-code",{{if .ServerNew}}"FIXTURE_ADDITIONAL"{{else}}"FIXTURE_REJECTED"{{end}}},
+  {"unavailable",apperr.CodeUnavailable},
+ }{
+  c:=apptest.Case[invoke]{Name:tc.name,WantCode:tc.code,Do:func(ctx context.Context,call invoke)(any,error){return call(withSecret(ctx),tc.name)}}
+  if tc.code==""{c.Idempotent=true;c.Want=expected}
+  cases=append(cases,c)
+ }
+ apptest.ConformWithMeta(t,[]apptest.Binding[invoke]{
+   {Name:"local",Service:localCall,SeenMeta:inner.Meta},{Name:"https",Service:wireCall,SeenMeta:remote.Meta},
+ },cases,meta)
+ if inner.Coded.Load()!=1 || remote.Coded.Load()!=1{t.Fatal("deterministic error retried")}
+ if inner.Exhausted.Load()!=1 || remote.Exhausted.Load()!=3{t.Fatalf("retry cap: %d/%d",inner.Exhausted.Load(),remote.Exhausted.Load())}
+ for _,b:=range []struct{
+  name string
+  call invoke
+  ping func(context.Context)error
+  attempts,effects,unsafe,calls *atomic.Int64
+  revoked *atomic.Bool
+  started,finished chan struct{}
+ }{
+  {"local",localCall,direct.Ping,&inner.Attempts,&inner.Effects,&inner.Unsafe,&inner.Calls,&inner.Revoked,inner.Started,inner.Finished},
+  {"https",wireCall,wire.Ping,&remote.Attempts,&remote.Effects,&remote.Unsafe,&remote.Calls,&remote.Revoked,remote.Started,remote.Finished},
+ }{
+  t.Run("effects_"+b.name,func(t *testing.T){
+   ctx:=callctx.With(t.Context(),meta)
+   before:=b.calls.Load()
+   bad:=meta
+   bad.TenantID="b"
+   // Refused credential issuance is an authentication failure, before RPC.
+   // Once authenticated, object and revocation checks share a domain code.
+   refusal:=apperr.CodePermissionDenied
+   if b.name=="https"{refusal=apperr.CodeUnauthenticated}
+   if _,err:=b.call(callctx.With(ctx,bad),"ok");!apperr.Is(err,refusal){t.Fatalf("delegation: %v",err)}
+   if b.name=="https" && b.calls.Load()!=before{t.Fatal("rejected delegation reached remote service")}
+   b.revoked.Store(true)
+   if _,err:=b.call(ctx,"ok");!apperr.Is(err,apperr.CodePermissionDenied){t.Fatal("revocation",err)}
+   b.revoked.Store(false)
+   limit,cancel:=context.WithTimeout(ctx,100*time.Millisecond)
+   _,err:=b.call(limit,"wait");cancel()
+   if !apperr.Is(err,apperr.CodeUnavailable){t.Fatal("timeout",err)}
+   active,stop:=context.WithCancel(ctx)
+   defer stop()
+   done:=make(chan error,1)
+   go func(){_,err:=b.call(active,"cancel");done<-err}()
+   select{case <-b.started:case <-time.After(4*time.Second):t.Fatal("did not enter service")}
+   stop()
+   select{case err:=<-done:if !apperr.Is(err,apperr.CodeUnavailable){t.Fatal(err)};case <-time.After(4*time.Second):t.Fatal("call did not stop")}
+   select{case <-b.finished:case <-time.After(4*time.Second):t.Fatal("service did not stop")}
+   if err:=b.ping(ctx);!apperr.Is(err,apperr.CodeUnavailable)||b.unsafe.Load()!=1{t.Fatal("non-idempotent retry",err)}
+   start:=issued.Load()
+   r,err:=b.call(ctx,"retry")
+   if b.name=="https"{
+    if err!=nil||r.Message!="retry"||issued.Load()-start!=3||b.attempts.Load()!=3{t.Fatal("bounded retry",r,err,b.attempts.Load(),issued.Load()-start)}
+   }else if !apperr.Is(err,apperr.CodeUnavailable)||b.attempts.Load()!=1 ||issued.Load()!=start{
+    t.Fatal("implicit local retry",err,b.attempts.Load())
+   }
+   if b.effects.Load()!=1{t.Fatal("logical effects",b.effects.Load())}
+   t.Log("matrix "+b.name+" passed")
+  })
+ }
+}
