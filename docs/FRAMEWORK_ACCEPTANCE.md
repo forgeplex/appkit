@@ -3,6 +3,40 @@
 本次验收回答：两个独立项目能否复用同一份模块实现，Agent 能否安全生成框架代码，
 以及兼容升级与数据库隔离是否有可重复执行的证据。它不等于业务系统上线验收。
 
+## 固定提交的升级对照
+
+框架维护者在 AppKit 根目录对**已审阅、允许执行测试**的消费项目运行下列命令。
+普通业务 PR 仍只验证本仓。契约或相关框架有变化时，对每个受影响项目各跑一份报告，
+组合仓单列。使用各项目已经发布的依赖，不要求相邻检出。仓库里不增加工作流或配置。
+
+准备完整 PostgreSQL 本地安装和 Go 模块缓存，包含新旧 AppKit、CLI、lint、sqlc
+及项目依赖。例中的提交、版本和输出目录由运行方指定，输出放在两个仓库之外。
+
+```sh
+export APPKIT_POSTGRES_BIN=/path/to/postgresql/bin
+sha=$(git -C "$consumer" rev-parse HEAD)
+go run ./internal/upgrade -repo "$consumer" -commit "$sha" -to "$version" >"$out/plan.json" 2>"$out/timing.log"
+go run ./internal/upgrade -repo "$consumer" -commit "$sha" -to "$version" -verify "$out/plan.json"
+```
+
+1. 先保存调用的退出码。只有两组证据齐全且无失败、跳过、缺失或版本替换时返回零。
+   同一组输入可再跑一次，用 `cmp` 比较两份 JSON。运行耗时与数据库临时地址不参与比较。
+2. `Original` 在原提交运行，`Upgrade` 在另一副本只更新 AppKit 版本、整理依赖、
+   同步域规则并刷新已有 v2 生成物。每个模块分别构建和测试，使用 `GOWORK=off`
+   和 `-mod=readonly`。每次测试通过 `scripts/test-db-local.sh` 启动独立临时数据库。
+   预存的替换会阻止正式验证。仅当根模块依赖本仓契约时，另列 `candidate/test` 的临时替换结果。
+3. 先排查 `Existing` 中的原有问题，再处理 `Regressions` 的新增差异。
+   `Unverified` 和 `Review` 记录未验项与仍需核对的业务影响。
+   `Files` 仅列受检源码及生成物范围内的变化。正式计划没有部署、迁移或写入业务仓的能力。
+4. `-verify` 仅检查当前 HEAD、目标版本及受检文件快照是否仍匹配。即使验证通过也不能
+   据此判断两组测试成功。输入有变化须重跑。文件变更仍由现有 `appkit plan` 和
+   `appkit apply` 处理，两类文件不能混用。
+
+工具从 Git 提取 Go、SQL、模板、声明、受管规则与构建输入，忽略环境文件、工作区、
+部署目录和未提交的本地修改。项目依赖额外嵌入资源时须先确认输入覆盖。
+工具不会执行仓库脚本，执行 Go 测试仍需要可信源码和主机。它没有提供进程沙箱。
+去除应用输出后的报告依然可能包含内部模块、文件和测试名称，留存在使用方。
+
 ## 必须通过的检查
 
 | 范围 | 可重复执行的证据 |
