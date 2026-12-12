@@ -1,0 +1,63 @@
+# Install as a required check from a protected source. Do not let a PR choose
+# the workflow, the tool revision, approval or the check that is required.
+name: appkit-boundary
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  boundary:
+    runs-on: arc-forgeplex-runner
+    env:
+      GOWORK: 'off'
+      TOOL_REF: ${{ vars.APPKIT_BOUNDARY_TOOL_SHA }}
+      BASE_REF: ${{ github.event.pull_request.base.sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Require pinned inputs from the protected job
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]]
+          for rev in "$TOOL_REF" "$BASE_REF" "$HEAD_REF"; do
+            [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: forgeplex/appkit
+          ref: ${{ env.TOOL_REF }}
+          path: tool
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: tool/go.mod
+          cache: false
+      - name: Build the protected tool before checking out the candidate
+        working-directory: tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$TOOL_REF" ]]
+          go build -mod=readonly -o "$RUNNER_TEMP/appkit-boundary" ./cmd/appkit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_REF }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_REF }}
+          path: candidate
+          persist-credentials: false
+      - name: Compare checkouts as data
+        shell: bash
+        env:
+          APPKIT_APPROVED_BOUNDARY: ${{ vars.APPKIT_APPROVED_BOUNDARY }}
+        run: |
+          set -euo pipefail
+          [[ "$(git -C baseline rev-parse HEAD)" == "$BASE_REF" ]]
+          [[ "$(git -C candidate rev-parse HEAD)" == "$HEAD_REF" ]]
+          "$RUNNER_TEMP/appkit-boundary" boundary -repository "$GITHUB_REPOSITORY" \
+            -base baseline -base-commit "$BASE_REF" -tool-commit "$TOOL_REF" -candidate candidate
