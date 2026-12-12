@@ -796,3 +796,51 @@ func TestStartObservesReadyEvenAfterHostStopped(t *testing.T) {
 		})
 	}
 }
+
+// delayedShutdownContext 让父 Context 先通知 Shutdown 调用方，再传播到
+// Host 的清理 Context，固定两条 goroutine 的一种合法调度顺序。
+type delayedShutdownContext struct {
+	context.Context
+	propagate <-chan struct{}
+}
+
+func (delayedShutdownContext) Value(any) any { return nil }
+
+func (ctx delayedShutdownContext) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(ctx.Context, func() {
+		<-ctx.propagate
+		f()
+	})
+}
+
+func TestShutdownRetainsCancellationBeforeChildNotification(t *testing.T) {
+	drained := make(chan struct{})
+	service := newRecordingManagedService()
+	service.drainGate = drained
+	host, err := newHostTestApp([]Module{managedServiceModule(service, ServiceCritical)}).Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	propagate := make(chan struct{})
+	defer close(propagate)
+	done := make(chan error, 1)
+	go func() { done <- host.Shutdown(delayedShutdownContext{parent, propagate}) }()
+	select {
+	case <-service.drainStarted:
+	case <-time.After(2 * time.Second):
+		close(drained)
+		t.Fatal("Drain did not start")
+	}
+	cancel()
+	err = <-done
+	close(drained)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Shutdown = %v, want context.Canceled", err)
+	}
+	if err := host.Wait(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait = %v, want context.Canceled", err)
+	}
+}
