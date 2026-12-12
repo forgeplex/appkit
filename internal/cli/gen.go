@@ -2,22 +2,34 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/gen"
 )
 
 func init() {
-	register(Command{Name: "gen", Summary: "代码生成：gen contract|events|errors|wrap", Run: runGen})
+	register(Command{Name: "gen", Summary: "代码生成：gen app|contract|events|errors|wrap", Run: runGen})
 }
 
 func runGen(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: appkit gen <contract|events|errors|wrap> [flags]")
+		return errors.New("用法: appkit gen <app|contract|events|errors|wrap> [flags]")
 	}
 	fs := flag.NewFlagSet("gen "+args[0], flag.ContinueOnError)
 	switch args[0] {
+	case "app":
+		dir := fs.String("dir", ".", "应用仓库根目录")
+		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("gen app 不接受位置参数")
+		}
+		return assembly.Generate(context.Background(), *dir, *check)
 	case "contract":
 		in := fs.String("in", "", "输入 contract.yaml 文件")
 		dir := fs.String("dir", "", "契约包输出目录")
@@ -52,6 +64,6 @@ func runGen(args []string) error {
 		}
 		return gen.Wrap(*src, *iface, *system, *out)
 	default:
-		return errors.New("未知 gen 子命令 " + args[0] + "（可用: contract|events|errors|wrap）")
+		return errors.New("未知 gen 子命令 " + args[0] + "（可用: app|contract|events|errors|wrap）")
 	}
 }

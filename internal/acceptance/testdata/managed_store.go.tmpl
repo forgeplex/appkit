@@ -1,0 +1,16 @@
+package catalog
+
+import (
+ "context"
+ "github.com/forgeplex/appkit"
+)
+
+type Store interface {
+ Ping(context.Context) error
+ Item(context.Context,string)(GetItemOutput,error)
+}
+
+type Writes interface {
+ Publish(context.Context,appkit.Event)error
+ Add(context.Context,string,string)(bool,error)
+}

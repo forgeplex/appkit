@@ -35,29 +35,20 @@ func TestSystemScaffold(t *testing.T) {
 	t.Run("appkit.yml 组合仓库标记", func(t *testing.T) {
 		yml := readFile(t, dir, ".appkit.yml")
 		mustContain(t, ".appkit.yml", yml,
-			"version: 1",
+			"version: 2",
 			"kind: system",
-			`domain: ""`,
+			"system: psp", "modules: []",
 			"module: github.com/forgeplex/psp",
 		)
 	})
 
-	t.Run("main.go 组合根样例", func(t *testing.T) {
+	t.Run("main.go 只生成已选能力", func(t *testing.T) {
 		main := readFile(t, dir, "cmd/psp/main.go")
-		// 组合根只声明装什么、绑谁；-target/配置/遥测/连接池/关停都在
-		// bootstrap 里（module cache 只读），生成物里改不到。
-		mustContain(t, "cmd/psp/main.go", main,
-			"bootstrap.Main(bootstrap.Options{",
-			`Service: "psp"`,
-			"ledger.Module(",     // Modules 注释样例
-			"appkit.Remote[",     // Remote 注释样例
-			"bootstrap.EventBus", // 换总线注释样例
-			"ledgerv1.NewSecureClient(endpoint, secureOptions)",
-			"contract.SecureClientOptions",
-			"MountInternalService",
-		)
-		if strings.Contains(main, "appkit.Remote(ledgerv1.NewClient)") {
-			t.Fatal("system scaffold must not recommend unauthenticated remote bindings")
+		mustContain(t, "cmd/psp/main.go", main, `entry.Main(entry.HTTP("psp"`, "appkit.Module")
+		for _, unused := range []string{"bootstrap.Postgres", "appkit.Remote", "NewClient", "pgxpool"} {
+			if strings.Contains(main, unused) {
+				t.Fatalf("unexpected %s in %s", unused, main)
+			}
 		}
 	})
 
@@ -82,18 +73,18 @@ func TestSystemScaffold(t *testing.T) {
 			"telemetry:", "traces:", "metrics:", "enabled: false", "otel.example.com/v1/traces", "otel.example.com/v1/metrics")
 		mustContain(t, "deploy/README.md", readFile(t, dir, "deploy/README.md"),
 			"-target=all", "-target=relay",
-			"security.mode", "security.oidc", "UserVerifier", "internal_service/mixed",
+			"security.mode", "security.oidc", "internal_service/mixed",
 			"fail closed", "-migrate", "不要求 security.mode",
 			// 迁移与告警是部署时才想起来的两件事，写在这里而不是散在别处。
-			"-migrate", "appkit.SkipMigrations()", "MIGRATION_DRIFT",
+			"-migrate", "MIGRATION_DRIFT",
 			"appkit.outbox.oldest_pending.age")
 		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
 			"HTTP 身份边界", "security.mode", "disabled", "user_facing",
-			"internal_service", "mixed", "security.oidc", "UserVerifier", "pprof",
-			"appkit viz", "// @route")
+			"internal_service", "mixed", "security.oidc", "pprof",
+			"make gen", "make verify", "packages[].remotes")
 		mustContain(t, "README.md", readFile(t, dir, "README.md"),
 			"security.mode: disabled", "user_facing", "internal_service/mixed", "fail closed",
-			"NewSecureClient", "ServiceVerifier", "security.service")
+			"NewSecureClient", "security.service")
 	})
 }
 

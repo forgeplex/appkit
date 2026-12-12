@@ -1,0 +1,16 @@
+package remote
+import (
+ "context"
+ "errors"
+ "sync/atomic"
+ "github.com/forgeplex/appkit/contract"
+)
+var Calls atomic.Int64
+
+func Lookup(config string)(string,string,contract.ServiceCredentialProvider,error){
+ Calls.Add(1)
+ if config!="west"{return "","",nil,errors.New("unexpected remote selector")}
+ return "https://fixture.invalid","fixture",contract.ServiceCredentialProviderFunc(func(context.Context,contract.ServiceScope)(contract.ServiceCredential,error){
+  return contract.ServiceCredential{},errors.New("assembly test must not contact an endpoint")
+ }),nil
+}

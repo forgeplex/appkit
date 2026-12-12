@@ -1,0 +1,27 @@
+package {{.Domain}}
+
+import (
+{{if .Postgres}}
+    "embed"
+    "io/fs"
+{{end}}
+    "github.com/forgeplex/appkit"
+    domain "{{.Module}}/internal/{{.Domain}}"
+    "{{.Module}}/internal/module"
+)
+
+type Options = module.Options
+
+func PermissionCatalog() []appkit.PermissionDecl { return domain.PermissionCatalog() }
+
+{{if .Postgres}}
+//go:embed db/migrations/*.sql
+var migrationsFS embed.FS
+{{end}}
+func Module(opts Options) appkit.Module {
+    {{if .Postgres}}
+    sub,err:=fs.Sub(migrationsFS,"db/migrations")
+    if err!=nil{panic(err)}
+    return module.New(opts,sub)
+    {{else}}return module.New(opts,nil){{end}}
+}

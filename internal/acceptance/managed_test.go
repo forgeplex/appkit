@@ -1,0 +1,250 @@
+package acceptance
+
+import (
+	"bytes"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/scaffold"
+	"github.com/forgeplex/appkit/ruleset"
+)
+
+const frameworkSHA = "0123456789abcdef0123456789abcdef01234567"
+const readItem = `version: 1
+operations:
+  - name: GetItem
+    method: GET
+    path: /catalog/v1/items/{id}
+    input: {id: path.id}
+    output: [id, title]
+    permission: catalog:read
+    success: 200
+    idempotency: none
+`
+const createItem = `  - name: CreateItem
+    method: POST
+    path: /catalog/v1/items
+    input: {id: body.key, title: body.title, code: query.code}
+    output: [id, title]
+    permission: catalog:create
+    success: 201
+    idempotency: required
+    inbox: catalog.item.create.v1
+`
+
+// Only this synthetic compatibility test uses a local replacement. All child
+// builds run with GOWORK=off and the compiled dependency graph is inspected.
+func (w *workspace) project(t *testing.T, name string, system, db bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	o := scaffold.Options{Name: name, Module: "example.test/" + name, Dir: dir, WorkflowRef: frameworkSHA, NoDatabase: !db && !system}
+	generate := scaffold.Domain
+	if system {
+		generate = scaffold.System
+	}
+	if err := generate(o, nil); err != nil {
+		t.Fatal(err)
+	}
+	w.goOK(t, dir, nil, "mod", "edit", "-require=github.com/forgeplex/appkit@v0.0.0", "-replace=github.com/forgeplex/appkit="+w.root)
+	write(t, filepath.Join(dir, "go.sum"), w.sum)
+	return dir
+}
+
+func (w *workspace) validate(t *testing.T, dir string) {
+	t.Helper()
+	w.goOK(t, dir, nil, "mod", "tidy")
+	if vs, err := archcheck.Run(dir); err != nil || len(vs) > 0 {
+		t.Fatalf("appkit check: %v %v", vs, err)
+	}
+	cfg, err := archcheck.LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Kind == "domain" {
+		if err := ruleset.CheckPinned(dir, "(devel)", frameworkSHA); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.goOK(t, dir, nil, "build", "-mod=readonly", "./...")
+	logs := w.goOK(t, dir, nil, "test", "-v", "-count=1", "-mod=readonly", "./...")
+	for line := range strings.SplitSeq(string(logs), "\n") {
+		if strings.Contains(line, "attempts/items/events/inbox") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+}
+
+func declare(t *testing.T, dir string, edit func(string) string) {
+	t.Helper()
+	name := filepath.Join(dir, ".appkit.yml")
+	data := []byte(edit(string(read(t, name))))
+	write(t, name, data)
+	if bytes.Contains(data, []byte("kind: domain")) {
+		rendered, err := ruleset.RenderApp(data, "(devel)", frameworkSHA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for path, b := range rendered {
+			write(t, filepath.Join(dir, path), b)
+		}
+	}
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *workspace) link(t *testing.T, dir, name, dependency string) {
+	t.Helper()
+	w.goOK(t, dir, nil, "mod", "edit", "-require=example.test/"+name+"@v0.1.0", "-replace=example.test/"+name+"="+dependency)
+}
+
+func TestManagedDomainAndSystem(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compile independent applications")
+	}
+	w := newWorkspace(t)
+	dir := w.project(t, "catalog", false, false)
+	system := w.project(t, "shop", true, false)
+	for _, d := range []string{dir, system} {
+		w.validate(t, d)
+	}
+	w.link(t, system, "catalog", dir)
+	declare(t, system, func(data string) string {
+		return strings.Replace(data, "modules: []", "modules: [{path: example.test/catalog}]", 1)
+	})
+	main := filepath.Join(system, "cmd/shop/main.go")
+	baseline := read(t, main)
+	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem))
+	write(t, filepath.Join(dir, "internal/catalog/item_service.go"), []byte(`package catalog
+import ("context";"sync/atomic")
+var Reads atomic.Int64
+type GetItemOutput struct{ID,Title,Secret string}
+func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
+ Reads.Add(1)
+ return GetItemOutput{ID:in.ID,Title:"example",Secret:"private"},nil
+}
+`))
+	write(t, filepath.Join(dir, "item_test.go"), render(t, "managed_read_test.go.tmpl", nil))
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	w.validate(t, dir)
+	w.validate(t, system)
+	if !bytes.Equal(baseline, read(t, main)) {
+		t.Fatal("new domain operation required system rewiring")
+	}
+	for _, d := range []string{dir, system} {
+		deps := w.goOK(t, d, nil, "list", "-mod=readonly", "-deps", "./cmd/...")
+		for _, bad := range []string{"github.com/jackc/pgx", "/appkit/outbox", "/appkit/internal/assembly", "/appkit/internal/cli", "golang.org/x/tools"} {
+			if bytes.Contains(deps, []byte(bad)) {
+				t.Errorf("unselected dependency %s", bad)
+			}
+		}
+	}
+	module := filepath.Join(dir, "internal/module/module.go")
+	original := read(t, module)
+	bad := bytes.Replace(original, []byte("NewGetItemHandler(opts.Log, svc)"), []byte("NewGetItemHandler(opts.Log, domain.Dependencies{})"), 1)
+	if bytes.Equal(original, bad) {
+		t.Fatal("fixture did not apply")
+	}
+	write(t, module, bad)
+	if out, err := w.goCommand(t, dir, nil, "build", "-mod=readonly", "./..."); err == nil || !bytes.Contains(out, []byte("cannot use")) || !bytes.Contains(out, []byte("*catalog.Service")) {
+		t.Fatalf("expected concrete receiver error: %v %s", err, out)
+	}
+	if vs, err := archcheck.Run(dir); err != nil || len(vs) == 0 || !strings.Contains(vs[0].Msg, "内容不一致") {
+		t.Fatalf("missed changed arguments: %v %v", vs, err)
+	}
+	write(t, module, original)
+	name := filepath.Join(dir, "internal/http/op_getitem.gen.go")
+	original = read(t, name)
+	for _, replacement := range []string{"svc domain.Store", "svc interface { GetItem(context.Context,domain.GetItemInput)(domain.GetItemOutput,error) }"} {
+		changed := bytes.Replace(original, []byte("svc *domain.Service"), []byte(replacement), 1)
+		if bytes.Equal(changed, original) {
+			t.Fatal("fixture did not apply")
+		}
+		write(t, name, changed)
+		if vs, err := archcheck.Run(dir); err != nil || len(vs) == 0 || vs[0].File != "internal/http/op_getitem.gen.go" {
+			t.Fatalf("missed receiver change: %v %v", vs, err)
+		}
+	}
+	write(t, name, original)
+	w.validate(t, dir)
+}
+
+func TestManagedSQLCAndDelivery(t *testing.T) {
+	if os.Getenv("TEST_DATABASE_URL") == "" {
+		t.Skip("requires disposable PostgreSQL and the pinned sqlc cache")
+	}
+	w := newWorkspace(t)
+	dir := w.project(t, "catalog", false, true)
+	system := w.project(t, "shop", true, false)
+	w.link(t, system, "catalog", dir)
+	declare(t, system, func(data string) string {
+		return strings.Replace(data, "modules: []", "modules: [{path: example.test/catalog, postgres: true}]", 1)
+	})
+	populateManaged(t, dir, false)
+	// Use the same version as generated Makefiles. The framework CI primes
+	// this cache before running the database suite. No candidate script runs.
+	cache := strings.TrimSpace(string(w.goOK(t, w.root, nil, "env", "GOMODCACHE")))
+	proxy := (&url.URL{Scheme: "file", Path: filepath.Join(cache, "cache", "download")}).String()
+	w.goOK(t, dir, []string{"GOPROXY=" + proxy}, "run", "github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0", "generate")
+	w.validate(t, dir)
+	w.validate(t, system)
+	for _, d := range []string{dir, system} {
+		deps := w.goOK(t, d, nil, "list", "-mod=readonly", "-deps", "./cmd/...")
+		if !bytes.Contains(deps, []byte("github.com/jackc/pgx/v5/pgxpool")) {
+			t.Fatal("missing selected Postgres dependency")
+		}
+	}
+	// Preserve the stock concrete signature and pass a real persistence value.
+	// The compiler must reject precisely the substituted receiver.
+	module := filepath.Join(dir, "internal/module/module.go")
+	original := read(t, module)
+	changed := bytes.Replace(original, []byte("NewGetItemHandler(opts.Log, svc)"), []byte("NewGetItemHandler(opts.Log, new(postgres.Store))"), 1)
+	if bytes.Equal(changed, original) {
+		t.Fatal("receiver fixture did not apply")
+	}
+	write(t, module, changed)
+	diagnostic, err := w.goCommand(t, dir, nil, "build", "-mod=readonly", "./...")
+	if err == nil || !bytes.Contains(diagnostic, []byte("cannot use new(postgres.Store)")) || !bytes.Contains(diagnostic, []byte("*catalog.Service")) {
+		t.Fatalf("wrong Store diagnostic: %v %s", err, diagnostic)
+	}
+	write(t, module, original)
+	// Deliberately substitute the outer request context while retaining the
+	// concrete Service and generated write dispatch. Re-run the same assertions.
+	populateManaged(t, dir, true)
+	w.validate(t, dir)
+	t.Logf("GOWORK=off, child race=%t, independent domain and system validated", childRace)
+}
+
+func populateManaged(t *testing.T, dir string, wrong bool) {
+	t.Helper()
+	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem+createItem))
+	write(t, filepath.Join(dir, "db/migrations/0002_items.sql"), []byte(`CREATE SEQUENCE catalog.attempts;
+CREATE TABLE catalog.items (id text PRIMARY KEY, title text NOT NULL, attempt bigint DEFAULT nextval('catalog.attempts'));
+COMMENT ON TABLE catalog.items IS 'Synthetic items';
+`))
+	write(t, filepath.Join(dir, "db/queries/items.sql"), []byte(`-- name: AddItem :execrows
+INSERT INTO catalog.items (id, title) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING;
+
+-- name: GetItem :one
+SELECT id, title FROM catalog.items WHERE id = $1;
+`))
+	for file, src := range map[string]string{
+		"internal/catalog/item_service.go": "managed_item.go.tmpl",
+		"internal/catalog/store.go":        "managed_store.go.tmpl",
+		"internal/postgres/item.go":        "managed_postgres.go.tmpl",
+		"cmd/catalogd/delivery_test.go":    "managed_delivery_test.go.tmpl",
+	} {
+		write(t, filepath.Join(dir, file), render(t, src, struct{ WrongContext bool }{wrong}))
+	}
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+
+}

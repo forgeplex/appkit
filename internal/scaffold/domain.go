@@ -22,16 +22,8 @@ var domainFiles = []fileSpec{
 	{tmpl: "README.md.tmpl", path: "README.md"},
 	{tmpl: "AGENTS.md.tmpl", path: "AGENTS.md"},
 	{tmpl: "CLAUDE.md.tmpl", path: "CLAUDE.md"},
-	{tmpl: "root.go.tmpl", path: "NAME.go"},
-	{tmpl: "main.go.tmpl", path: "cmd/NAMEd/main.go"},
-	{tmpl: "service.go.tmpl", path: "internal/NAME/service.go"},
 	{tmpl: "store.go.tmpl", path: "internal/NAME/store.go"},
 	{tmpl: "errors.go.tmpl", path: "internal/NAME/errors.go"},
-	{tmpl: "permission.go.tmpl", path: "internal/NAME/permission.go"},
-	{tmpl: "postgres.go.tmpl", path: "internal/postgres/store.go"},
-	{tmpl: "handler.go.tmpl", path: "internal/http/handler.go"},
-	{tmpl: "consumer.go.tmpl", path: "internal/inbox/consumer.go"},
-	{tmpl: "module.go.tmpl", path: "internal/module/module.go"},
 	{tmpl: "sqlc.yaml.tmpl", path: "sqlc.yaml"},
 	{tmpl: "queries.sql.tmpl", path: "db/queries/example.sql"},
 	{tmpl: "dev.yaml.tmpl", path: "config/dev.yaml"},
@@ -63,24 +55,16 @@ func Domain(o Options, out io.Writer) error {
 	if o.AppkitVersion == "(devel)" {
 		setup = "appkit dev    # 源码联调，工作区须包含本地 AppKit"
 	}
+	run := "make run-minimal # 显式零依赖试跑，make run-db 进完整模式"
+	if o.NoDatabase {
+		run = "make run  # 无数据库服务"
+	}
 	summarize(out, "域仓库", o.Dir, []string{
 		setup,
-		"make run-minimal # 显式零依赖试跑；make run-db 进完整模式",
+		run,
 		"make verify   # 固定 AppKit 发布版本后：check + lint + test",
 	})
 	return nil
-}
-
-// swapTemplate 把清单里某个输出路径的模板换成变体（路径不变）。
-func swapTemplate(files []fileSpec, from, to string) []fileSpec {
-	out := make([]fileSpec, len(files))
-	copy(out, files)
-	for i := range out {
-		if out[i].tmpl == from {
-			out[i].tmpl = to
-		}
-	}
-	return out
 }
 
 // baseMigrationSQL 拼接 outbox/inbox、idempotency_keys、audit_log 的建表语句。

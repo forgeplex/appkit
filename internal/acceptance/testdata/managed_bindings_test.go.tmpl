@@ -1,0 +1,33 @@
+package main
+
+import (
+ "log/slog"
+ "net/http"
+ "net/http/httptest"
+ "strings"
+ "testing"
+
+ "example.test/bravo"
+ "example.test/catalog"
+ "example.test/shop/internal/remote"
+ "github.com/forgeplex/appkit"
+)
+func TestBindings(t *testing.T){
+ build:=func(target string,withRemote bool)(*appkit.App,error){
+    opts:=[]appkit.Option{appkit.Target(target),appkit.Security(appkit.SecurityUserFacing),
+     appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+       h.ServeHTTP(w,r.WithContext(appkit.WithActor(r.Context(),appkit.Actor{UserID:"u",Perms:[]string{"catalog:read"}})))
+     })})}
+    if withRemote{opts=append(opts,remotes()...)}
+    app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log:slog.Default()}),bravo.Module(bravo.Options{Log:slog.Default()})},opts...)
+    return app,app.BuildHandlers(t.Context())
+ }
+ if _,err:=build("catalog",false);err==nil||!strings.Contains(err.Error(),"primary")||!strings.Contains(err.Error(),"catalog")||!strings.Contains(err.Error(),"sample.Service"){t.Fatalf("missing binding: %v",err)}
+ if _,err:=build("bravo",true);err!=nil{t.Fatal(err)}
+ app,err:=build("all",true)
+ if err!=nil{t.Fatal(err)}
+ rec:=httptest.NewRecorder()
+ app.Handler().ServeHTTP(rec,httptest.NewRequestWithContext(t.Context(),http.MethodGet,"/catalog/v1/items/a",nil))
+ if rec.Code!=200 || rec.Body.String()!=`{"id":"a","title":"wrapped"}`||remote.Calls.Load()!=0{t.Fatalf("local=%d %s remotes=%d",rec.Code,rec.Body.String(),remote.Calls.Load())}
+ if _,err:=build("catalog",true);err!=nil || remote.Calls.Load()!=1{t.Fatalf("fallback %v remote lookups %d",err,remote.Calls.Load())}
+}

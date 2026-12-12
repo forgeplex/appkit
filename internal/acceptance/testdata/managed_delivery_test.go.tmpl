@@ -1,0 +1,193 @@
+package main_test
+
+import (
+ "context"
+ "fmt"
+ "log/slog"
+ "net/http"
+ "net/http/httptest"
+ "os"
+ "strings"
+ "sync"
+ "testing"
+ "time"
+
+ "github.com/google/uuid"
+ "github.com/jackc/pgx/v5/pgxpool"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/idem"
+ "github.com/forgeplex/appkit/outbox"
+ "github.com/forgeplex/appkit/pgmigrate"
+
+ "example.test/catalog"
+ domain "example.test/catalog/internal/catalog"
+)
+
+func database(t *testing.T)(*pgxpool.Pool,*pgxpool.Pool){
+ t.Helper()
+ ctx:=t.Context()
+ root,err:=pgxpool.New(ctx,os.Getenv("TEST_DATABASE_URL"))
+ if err!=nil{t.Fatal(err)}
+ t.Cleanup(root.Close)
+ db:="ak"+strings.ReplaceAll(uuid.NewString(),"-","")
+ role:=db+"_app"
+ password:=uuid.NewString()
+ exec:=func(pool *pgxpool.Pool,stmt string){
+   t.Helper()
+   if _,err:=pool.Exec(context.Background(),stmt);err!=nil{t.Fatal(err)}
+ }
+ exec(root,"CREATE ROLE "+role+" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '"+password+"'")
+ t.Cleanup(func(){exec(root,"DROP ROLE "+role)})
+ exec(root,"CREATE DATABASE "+db)
+ t.Cleanup(func(){exec(root,"DROP DATABASE "+db)})
+ cfg:=root.Config()
+ cfg.ConnConfig.Database=db
+ admin,err:=pgxpool.NewWithConfig(ctx,cfg)
+ if err!=nil{t.Fatal(err)}
+ t.Cleanup(admin.Close)
+ m:=catalog.Module(catalog.Options{Pool:admin,Log:slog.Default()})
+ if err:=appkit.New([]appkit.Module{m},appkit.Migrator(pgmigrate.Runner(admin))).Migrate(ctx);err!=nil{t.Fatal(err)}
+ exec(admin,"GRANT USAGE ON SCHEMA catalog TO "+role+"; GRANT USAGE ON ALL SEQUENCES IN SCHEMA catalog TO "+role+"; GRANT SELECT, INSERT ON catalog.items, catalog.outbox, catalog.inbox TO "+role+"; GRANT SELECT, INSERT, UPDATE ON catalog.idempotency_keys TO "+role)
+ cfg=admin.Config()
+ cfg.ConnConfig.User=role
+ cfg.ConnConfig.Password=password
+ limited,err:=pgxpool.NewWithConfig(ctx,cfg)
+ if err!=nil{t.Fatal(err)}
+ t.Cleanup(limited.Close)
+ var actual string
+ if err:=limited.QueryRow(ctx,"SELECT current_user::text").Scan(&actual);err!=nil||actual!=role{t.Fatalf("login %q: %v",actual,err)}
+ return admin,limited
+}
+
+type lost struct{*httptest.ResponseRecorder}
+func(l lost)Write([]byte)(int,error){panic("lost response after commit")}
+
+func TestDelivery(t *testing.T){
+ admin,pool:=database(t)
+ ctx:=t.Context()
+ bus:=outbox.NewDirectBus()
+ app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},
+    appkit.HTTPAddr("127.0.0.1:0"),appkit.DrainDelay(0),appkit.SkipMigrations(),appkit.Bus(bus),appkit.Security(appkit.SecurityUserFacing),
+    appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+       // Synthetic trusted verifier, inside the identity-clearing boundary.
+       if user:=r.Header.Get("Test-Subject");user!=""{
+          r=r.WithContext(appkit.WithActor(r.Context(),appkit.Actor{UserID:user,TenantID:r.Header.Get("Test-Tenant"),Perms:strings.Split(r.Header.Get("Test-Perms"),",")}))
+       }
+       {{if .WrongContext}}r=r.WithContext(context.WithValue(r.Context(),domain.OuterContext{},r.Context())){{end}}
+       h.ServeHTTP(w,r)
+    })}))
+ host,err:=app.Start(ctx)
+ if err!=nil{t.Fatal(err)}
+ defer func(){
+    c,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+    defer cancel()
+    if err:=host.Shutdown(c);err!=nil{t.Error(err)}
+ }()
+ const base="/catalog/v1/items"
+ const create=base+"?code=ok"
+ const perms="catalog:read,catalog:create"
+ const data=`{"key":"a","title":"Hello"}`
+ request:=func(method,path,body,key,user,tenant,perm string)*http.Request{
+    r:=httptest.NewRequestWithContext(ctx,method,path,strings.NewReader(body))
+    r.Header.Set("Content-Type","application/json")
+    r.Header.Set("Test-Subject",user)
+    r.Header.Set("Test-Tenant",tenant)
+    r.Header.Set("Test-Perms",perm)
+    if key!=""{r.Header.Set(idem.HeaderKey,key)}
+    return r
+ }
+ check:=func(want int,r *http.Request)*httptest.ResponseRecorder{
+    t.Helper()
+    rec:=httptest.NewRecorder()
+    app.Handler().ServeHTTP(rec,r)
+    if rec.Code!=want || (want>=400 && !strings.HasPrefix(rec.Header().Get("Content-Type"),"application/problem+json")){
+       t.Fatalf("%s %s want=%d got=%d %s",r.Method,r.URL,want,rec.Code,rec.Body.String())
+    }
+    return rec
+ }
+ counts:=func(attempts,items,events,inbox int){
+    t.Helper()
+    var got [4]int
+    if err:=admin.QueryRow(ctx,"SELECT CASE WHEN is_called THEN last_value ELSE 0 END, (SELECT count(*) FROM catalog.items), (SELECT count(*) FROM catalog.outbox), (SELECT count(*) FROM catalog.inbox) FROM catalog.attempts").Scan(&got[0],&got[1],&got[2],&got[3]);err!=nil{t.Fatal(err)}
+    if want:=[4]int{attempts,items,events,inbox};got!=want{t.Fatalf("physical SQL attempts, items, events, inbox=%v want %v",got,want)}
+    t.Logf("attempts/items/events/inbox %v",got)
+ }
+ post:=func(code,body,key string)*http.Request{return request("POST",base+"?code="+code,body,key,"u","t",perms)}
+ check(204,request("GET","/catalog/ping","","","","",""))
+ check(401,request("POST",create,data,"a","","",""))
+ check(403,request("POST",create,data,"a","u","t","catalog:read"))
+ check(422,post("ok",`{"key":"a","title":"Hello","private":"p"}`,"a"))
+ check(422,post("ok",`{"key":"a","key":"a","title":"Hello"}`,"a"))
+ if domain.Authorized.Load()!=0||domain.Commands.Load()!=0{t.Fatal("unauthorized or malformed input was dispatched")}
+ check(400,post("ok",data,""))
+ if domain.Commands.Load()!=0{t.Fatal("missing key reached command")}
+ counts(0,0,0,0)
+ var rejected int64
+ {{if .WrongContext}}check(500,post("wrong",data,"wrong"))
+ counts(0,0,0,0)
+ rejected=1{{end}}
+ check(500,post("rollback",data,"rollback"))
+ counts(1,0,0,0)
+ if domain.Published.Load()!=1 || domain.Commands.Load()!=rejected+1{t.Fatal("rollback must run both writes")}
+ out:=check(201,post("ok",data,"a"))
+ const public=`{"id":"a","title":"Hello"}`
+ if out.Body.String()!=public||domain.Commands.Load()!=rejected+2{t.Fatal(out.Body.String())}
+ counts(2,1,1,0)
+ check(401,request("GET",base+"/a","","","","",""))
+ check(403,request("GET",base+"/a","","","u","t","catalog:create"))
+ check(422,request("GET",base+"/a?unknown=y","","","u","t",perms))
+ if domain.Reads.Load()!=0{t.Fatal("invalid reads reached use case")}
+ result:=check(200,request("GET",base+"/a","","","u","t",perms))
+ if result.Body.String()!=public||domain.Reads.Load()!=1{t.Fatalf("read %s calls=%d",result.Body.String(),domain.Reads.Load())}
+ replay:=check(201,post("ok",`{"title":"Hello", "key":"a"}`,"a"))
+ if replay.Header().Get(idem.HeaderReplayed)!="true"||replay.Body.String()!=public{t.Fatal("replay missing")}
+ check(422,post("different",data,"a"))
+ check(422,post("ok",`{"key":"a","title":"Different"}`,"a"))
+ check(403,request("POST",create,data,"a","u","t","catalog:read"))
+ domain.Denied.Store(true)
+ check(403,post("ok",data,"a"))
+ domain.Denied.Store(false)
+ if domain.Commands.Load()!=rejected+2{t.Fatal("replay executed command again")}
+ for _,pair:=range [][2]string{ {"u2","t"},{"u","t2"} }{
+   rec:=check(201,request("POST",create,data,"a",pair[0],pair[1],perms))
+   if rec.Header().Get(idem.HeaderReplayed)!=""{t.Fatal("identity scope reused")}
+ }
+ counts(4,1,1,0)
+ if domain.Commands.Load()!=rejected+4{t.Fatal("identity separation failed")}
+ // Stop response delivery after commit, before Complete. Expire the claim
+ // instead of sleeping for its lease. Business uniqueness owns this retry.
+ const second=`{"key":"b","title":"Bye"}`
+ func(){
+   defer func(){if got:=recover();got!="lost response after commit"{t.Fatalf("wrong panic %v",got)}}()
+   app.Handler().ServeHTTP(lost{httptest.NewRecorder()},post("ok",second,"lost"))
+ }()
+ counts(5,2,2,0)
+ check(409,post("ok",second,"lost"))
+ tag,err:=admin.Exec(ctx,"UPDATE catalog.idempotency_keys SET created_at=now()-interval '2 days' WHERE state='in_progress'")
+ if err!=nil||tag.RowsAffected()!=1{t.Fatal(tag,err)}
+ check(201,post("ok",second,"lost"))
+ check(201,post("ok",second,"lost"))
+ counts(6,2,2,0)
+ evt:=appkit.Event{ID:uuid.NewString(),Topic:"catalog.item.create.v1",Payload:[]byte(`{"id":"c","title":"Event","code":"ok"}`)}
+ domain.Denied.Store(true)
+ if err:=bus.Publish(ctx,evt);err==nil{t.Fatal("unauthorized event accepted")}
+ counts(6,2,2,0)
+ domain.Denied.Store(false)
+ domain.FailOnce.Store(true)
+ if err:=bus.Publish(ctx,evt);err==nil || !strings.Contains(err.Error(),"rollback"){t.Fatalf("expected the command rollback, got %v",err)}
+ counts(7,2,2,0)
+ for range 2{if err:=bus.Publish(ctx,evt);err!=nil{t.Fatal(err)}}
+ counts(8,3,3,1)
+ var group sync.WaitGroup
+ before:=domain.Commands.Load()
+ for range 6 {
+   group.Go(func(){
+     rec:=httptest.NewRecorder()
+     app.Handler().ServeHTTP(rec,post("ok",`{"key":"d","title":"race"}`,"race"))
+     if rec.Code!=201&&rec.Code!=409{t.Error(fmt.Errorf("concurrent status %d %s",rec.Code,rec.Body.String()))}
+   })
+ }
+ group.Wait()
+ if domain.Commands.Load()!=before+1{t.Fatalf("concurrent commands=%d",domain.Commands.Load()-before)}
+ counts(9,4,4,1)
+}

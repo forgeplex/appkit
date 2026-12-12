@@ -63,7 +63,7 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 		if e != nil {
 			return nil
 		} // syntax/compile errors are reported by Go
-		if ast.IsGenerated(f) {
+		if ast.IsGenerated(f) && !(cfg.Project != nil && rel == "internal/module/module.go") {
 			return nil
 		}
 		if strings.HasSuffix(d.Name(), "_test.go") {

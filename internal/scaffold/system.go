@@ -14,7 +14,6 @@ var systemFiles = []fileSpec{
 	{tmpl: "README.md.tmpl", path: "README.md"},
 	{tmpl: "AGENTS.md.tmpl", path: "AGENTS.md"},
 	{tmpl: "CLAUDE.md.tmpl", path: "CLAUDE.md"},
-	{tmpl: "main.go.tmpl", path: "cmd/NAME/main.go"},
 	{tmpl: "dev.yaml.tmpl", path: "config/dev.yaml"},
 	{tmpl: "prod.yaml.tmpl", path: "config/prod.yaml"},
 	{tmpl: "deploy.md.tmpl", path: "deploy/README.md"},
@@ -36,8 +35,8 @@ func System(o Options, out io.Writer) error {
 		return fmt.Errorf("new system %s: %w", o.Name, err)
 	}
 	summarize(out, "组合仓库", o.Dir, []string{
-		"go.mod 里 require 各域 repo，在 cmd/" + o.Name + "/main.go 取消对应装配注释",
-		"appkit dev    # 生成 go.work 联调本地各仓",
+		"在 .appkit.yml 的 modules 中列出域，固定 go.mod 版本并运行 make gen",
+		"make verify   # 独立检查、构建和测试",
 		"make run-minimal # 尚未接数据库时显式验证入口；配好 database.url 后 make run",
 	})
 	return nil

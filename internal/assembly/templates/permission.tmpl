@@ -1,0 +1,13 @@
+package {{.Domain}}
+
+import "github.com/forgeplex/appkit"
+
+const PermRead = "{{.Domain}}:read"
+{{if .Tenant}}const PermReadAll = "{{.Domain}}:read_all"{{end}}
+
+func PermissionCatalog() []appkit.PermissionDecl {
+    return []appkit.PermissionDecl{
+        {{range $key,$value:=.Permissions}}{Code:"{{$key}}",Name:"{{$key}}",Category:"{{$.Domain}}",Challenge:{{$value}}},
+        {{end}}
+    }
+}

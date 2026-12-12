@@ -1,0 +1,39 @@
+package http
+
+import (
+    "context"
+    "log/slog"
+    "net/http"
+    "github.com/forgeplex/appkit/httpserver"
+    domain "{{.Module}}/internal/{{.Domain}}"
+)
+{{with .Op}}
+var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name}}Output,error)=(*domain.Service).{{.Name}}
+
+{{if .Write}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)error=(*domain.Service).Authorize{{.Name}}{{end}}
+
+func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+        {{if .Input}}fields{{else if .Write}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,map[string]string{
+            {{range $key,$src:=.Input}}"{{$key}}":"{{$src}}",
+            {{end}}
+        })
+        if err!=nil{httpserver.WriteError(log,w,err);return}
+        in:=domain.{{.Name}}Input{
+            {{range $key,$src:=.Input}}{{field $key}}:fields["{{$key}}"],
+            {{end}}
+        }
+        {{if .Write}}
+        if err=svc.Authorize{{.Name}}(r.Context(),in);err!=nil{httpserver.WriteError(log,w,err);return}
+        replay(w,r,fields,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+        {{end}}
+        out,err:=svc.{{.Name}}(r.Context(),in)
+        if err!=nil{httpserver.WriteError(log,w,err);return}
+        httpserver.WriteFields(w,{{.Success}},map[string]any{
+            {{range .Output}}"{{.}}":httpserver.PublicScalar(out.{{field .}}),
+            {{end}}
+        })
+        {{if .Write}}})){{end}}
+    })
+}
+{{end}}

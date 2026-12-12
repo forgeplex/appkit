@@ -1,0 +1,26 @@
+package inbox
+
+import (
+    "context"
+    "github.com/forgeplex/appkit"
+    "github.com/forgeplex/appkit/httpserver"
+    domain "{{.Module}}/internal/{{.Domain}}"
+)
+{{with .Op}}
+func New{{.Name}}Handler(svc *domain.Service, deliver func(appkit.EventHandler) appkit.EventHandler) appkit.EventHandler {
+    return func(ctx context.Context,evt appkit.Event) error {
+        {{if .Input}}fields{{else}}_{{end}},err:=httpserver.DecodeFields(evt.Payload,[]string{ {{range $key,$src:=.Input}}"{{$key}}",{{end}} })
+        if err!=nil{return err}
+        in:=domain.{{.Name}}Input{
+            {{range $key,$src:=.Input}}{{field $key}}:fields["{{$key}}"],
+            {{end}}
+        }
+        if err=svc.Authorize{{.Name}}(ctx,in);err!=nil{return err}
+        // Only the deduplication record and the command own a write transaction.
+        return deliver(func(tc context.Context,_ appkit.Event)error{
+            _,err:=svc.{{.Name}}(tc,in)
+            return err
+        })(ctx,evt)
+    }
+}
+{{end}}

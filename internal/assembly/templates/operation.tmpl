@@ -1,0 +1,22 @@
+package {{.Domain}}
+{{if .Op.Write}}import "context"{{end}}
+{{with .Op}}
+type {{.Name}}Input struct {
+    {{range $key,$source:=.Input}}{{field $key}} string
+    {{end}}
+}
+{{if .Write}}
+var _ func(context.Context,Writes,{{.Name}}Input)({{.Name}}Output,error)={{.Command}}
+
+// {{.Name}} is the only dispatch to the domain command. Business code receives
+// no pool, transaction selector or client. The write capability expires on return.
+func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
+    err=s.write(ctx,func(tc context.Context,w Writes)error{
+        var e error
+        out,e={{.Command}}(tc,w,in)
+        return e
+    })
+    return
+}
+{{end}}
+{{end}}

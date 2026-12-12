@@ -1,0 +1,28 @@
+package {{.Domain}}
+
+import (
+    "context"
+    {{range $i,$pkg:=.Packages}}{{if $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
+    {{end}}{{end}}
+)
+
+type Dependencies struct {
+    {{range $i,$pkg:=.Packages}}{{range .Consumes}}{{.Field}} c{{$i}}.{{.Type}}
+    {{end}}{{end}}
+}
+
+type Service struct {
+    deps Dependencies
+    {{if .Postgres}}
+    store Store
+    write func(context.Context,func(context.Context,Writes)error)error
+    {{end}}
+}
+
+func NewService(deps Dependencies{{if .Postgres}},store Store,write func(context.Context,func(context.Context,Writes)error)error{{end}})*Service{
+    return &Service{deps:deps,{{if .Postgres}}store:store,write:write,{{end}}}
+}
+
+func (s *Service) Ping(ctx context.Context) error {
+    {{if .Postgres}}return s.store.Ping(ctx){{else}}return ctx.Err(){{end}}
+}

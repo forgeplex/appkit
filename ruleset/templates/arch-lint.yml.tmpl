@@ -33,6 +33,11 @@ components:
       - builtin
       - builtin/**
 {{- end }}
+{{- if .Remote }}
+  remote:
+    in:
+      - internal/remote
+{{- end }}
   postgres:
     in:
       - internal/postgres
@@ -75,6 +80,11 @@ deps:
       - contract
       - domain
       - root
+{{- end }}
+{{- if .Remote }}
+  remote:
+    mayDependOn:
+      - remote
 {{- end }}
   postgres:
     mayDependOn:

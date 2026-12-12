@@ -32,7 +32,8 @@ var domainWantFiles = []string{
 	"internal/postgres/schematool/main.go",
 	"internal/postgres/schematool/main_test.go",
 	"internal/http/handler.go",
-	"internal/inbox/consumer.go",
+	"api/http.yaml",
+	"api/http.gen.md",
 	"internal/module/module.go",
 	"db/migrations/0001_appkit_base.sql",
 	"db/queries/example.sql",
@@ -80,22 +81,17 @@ func TestDomainScaffold(t *testing.T) {
 		// 总线/迁移器/遥测的装配已收进 bootstrap（生成物里不再出现，
 		// 也就改不坏）；main 只声明最小模式装什么。
 		mustContain(t, "main.go", readFile(t, dir, "cmd/ledgerd/main.go"),
-			"appkit.ModuleFunc(", "最小模式", "Minimal: minimal", "reg.MountPublic(")
+			"appkit.ModuleFunc(", "最小模式", "Minimal: func(bootstrap.Deps)", "reg.MountPublic(")
 		mustContain(t, "Makefile", readFile(t, dir, "Makefile"),
 			"run-minimal:", "-minimal", "正常启动必须有 database.url")
 		mustContain(t, "module.go", readFile(t, dir, "internal/module/module.go"),
 			"outbox.NewRelay(", `reg.Worker("outbox-relay"`, "reg.MountPublic(")
 	})
 
-	t.Run("外域契约示例显式配置安全客户端", func(t *testing.T) {
+	t.Run("无声明不导入远程客户端", func(t *testing.T) {
 		main := readFile(t, dir, "cmd/ledgerd/main.go")
-		mustContain(t, "main.go", main,
-			"appkit.Remote[otherv1.Service](func(*appkit.Registry) (otherv1.Service, error)",
-			"otherv1.NewSecureClient(endpoint, secureOptions)",
-			"HTTPS", "contract.SecureClientOptions", "Audience", "Credentials",
-			"security.service", "MountInternalService", "Authorization 不自动转发")
-		if strings.Contains(main, "otherv1.NewClient") {
-			t.Error("外域契约接入示例不得推荐无服务认证的 legacy NewClient")
+		if strings.Contains(main, "NewClient") || strings.Contains(main, "Remote[") {
+			t.Fatal(main)
 		}
 	})
 
@@ -109,7 +105,7 @@ func TestDomainScaffold(t *testing.T) {
 	t.Run("appkit.yml", func(t *testing.T) {
 		yml := readFile(t, dir, ".appkit.yml")
 		mustContain(t, ".appkit.yml", yml,
-			"version: 1",
+			"version: 2", "postgres: true", "packages: []",
 			"kind: domain",
 			"domain: ledger",
 			"module: github.com/forgeplex/ledger",
@@ -150,14 +146,14 @@ func TestDomainScaffold(t *testing.T) {
 			// appkit-lint 进 make lint：版本取法与 domain-ci.yml 一致。
 			"lint/cmd/appkit-lint@$(APPKITLINT_VERSION)", "APPKITLINT_VERSION ?=")
 		mustContain(t, "main.go", readFile(t, dir, "cmd/ledgerd/main.go"),
-			"bootstrap.Main(bootstrap.Options{", `Service: "ledgerd"`,
-			"Modules: func(d bootstrap.Deps)", "ledger.Module(")
+			"entry.Main(bootstrap.Postgres(bootstrap.Options{", `Service: "ledgerd"`,
+			"Modules: func(d bootstrap.Deps)", "domain0.Module(")
 		mustContain(t, "module.go", readFile(t, dir, "internal/module/module.go"),
 			`Schema = "ledger"`, "reg.Migrations(Schema", "reg.Health(", "appkit.Provide(",
-			"txr := pgtx.New(m.opts.Pool)", "InboxWithTransactor(m.opts.Pool, txr, Schema,",
+			"txr := pgtx.New(opts.Pool)",
 			// 权限码声明从第一天就在骨架里：目录由各域自声明、框架汇总，
 			// 组合根不再手抄全目录。
-			"reg.Permissions(ledger.PermissionCatalog()...)", "reg.MountPublic(", "reg.MountPermission(")
+			"reg.Permissions(domain.PermissionCatalog()...)", "reg.MountPublic(")
 		mustContain(t, "permission.go", readFile(t, dir, "internal/ledger/permission.go"), `PermRead = "ledger:read"`)
 		mustContain(t, "ledger.go", readFile(t, dir, "ledger.go"), "func PermissionCatalog()")
 		sqlcYml := readFile(t, dir, "sqlc.yaml")
@@ -184,37 +180,13 @@ func TestDomainScaffold(t *testing.T) {
 			// schema 产出是生成物：PR 里折叠，让「有人手改了它」更打眼。
 			"db/SCHEMA.md             linguist-generated=true",
 			"db/schema/**             linguist-generated=true")
-		// AGENTS.md 是 AI 代理唯一会读的规程：新增的框架能力必须在这里出现，
-		// 否则代理会照旧手写 goroutine / ticker / 埋点。
+		// 规程只指导修改声明、领域用例和存储，把授权和事务写成可验收的行为。
 		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
-			"reg.Worker(", "job.Every(", "callctx.From(ctx)",
-			// 根路由必须显式分类；没有裸 Mount API。
-			"security.mode", "reg.MountPublic", "reg.MountAuthenticated",
-			"reg.MountPermission", "reg.MountInternalService",
-			"security.oidc", "UserVerifier", "internal_service/mixed", "fail closed",
-			// 出站 HTTP 的正解是装 Transport，不是逐调用点写 Inject——
-			// 规程指错机制，代理就会照着摊到每个调用点的那种写法写。
-			"callctx.Transport",
-			// Conform 的元数据传播检查是自愿项：规程不提，就没人填，
-			// 那它和不存在没区别。
-			"SeenMeta",
-			// 迁移是追加日志，一张表的真实形状散在 N 个文件里。规程不指向
-			// db/schema/，代理就会继续在脑子里重放整条迁移历史（并且重放错）。
-			"db/schema/", "make schema", "COMMENT ON TABLE",
-			// 缺 COMMENT 的两处点名（文档 ⚠ 与 CI ::warning）用的是同一条
-			// 谓词——规程只说一处，代理就不知道另一处也是软的、可以补。
-			"::warning",
-			"MIGRATION_DRIFT", "make migrate", "`apptest.Conform`", "`apptest.ConformWithMeta`",
-			// 幂等的两个注入口：不写进规程，代理就只会裸套中间件，
-			// "80"/"80.00" 的重试撞 422、多租户手拼前缀这些问题一个都躲不掉。
-			"idem.WithCanonicalizer", "idem.WithKeyScope",
-			// 文件组织是约定级（没有 lint 落点），规程是它唯一的载体：
-			// 不写「功能名前置」代理就按层起名（service_xxx.go），一个功能的
-			// 两半在目录里隔开；不写「子包嵌套在业务包下」代理就拆成平级包
-			// （internal/<功能>），静默逃出 depguard / arch-lint / archcheck 的
-			// internal/<domain>/** 圈定；不写「不按层拆」DDD 楼阁就会回魂。
-			"<功能>_service.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包",
-			"make lint", "appkit viz", "// @route")
+			"api/http.yaml", "make gen", "make verify", "callctx.From(ctx)", "security.mode",
+			"security.oidc", "internal_service/mixed", "fail closed", "SeenMeta",
+			"db/schema/", "make schema", "COMMENT ON TABLE", "::warning", "MIGRATION_DRIFT", "make migrate",
+			"`apptest.Conform`", "`apptest.ConformWithMeta`", "Idempotency-Key", "AuthorizeCreateItem", "每次投递都先解析和授权",
+			"sqlc.New(w.db)", "w.Publish(ctx, event)", "<功能>_service.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包", "make lint")
 		if agents := readFile(t, dir, "AGENTS.md"); strings.Contains(agents, "`rawmount`") || !strings.Contains(agents, "make verify") {
 			t.Error("AGENTS.md 应指向真实的验证入口，不复述已删除规则")
 		}
@@ -300,19 +272,18 @@ func TestDomainTenantScaffold(t *testing.T) {
 	t.Run("租户装配", func(t *testing.T) {
 		mod := readFile(t, dir, "internal/module/module.go")
 		mustContain(t, "module.go", mod,
-			"pgtx.NewTenant(m.opts.Pool)",
-			"InboxWithTransactor(m.opts.Pool, txr, Schema,",
+			"pgtx.NewTenant(opts.Pool)",
 			// Setup 期守卫必须在：迁移先于 Setup 应用，这里看到的是终态。
-			"pgtx.VerifyTenantRLS(ctx, m.opts.Pool, Schema)",
+			"pgtx.VerifyTenantRLS(ctx, opts.Pool, Schema)",
 			// 权限码声明与其他形态一致（目录是应用级的）。
-			"reg.Permissions(crm.PermissionCatalog()...)", "reg.MountPublic(", "reg.MountPermission(",
+			"reg.Permissions(domain.PermissionCatalog()...)", "reg.MountPublic(",
 		)
 		if strings.Contains(mod, "reg.Mount(") {
 			t.Fatal("租户域不得生成未分类的 reg.Mount")
 		}
 		// 单形态的痕迹不得出现。
-		if strings.Contains(mod, "pgtx.New(m.opts.Pool)") {
-			t.Errorf("租户域的 module.go 不应出现 %q", "pgtx.New(m.opts.Pool)")
+		if strings.Contains(mod, "pgtx.New(opts.Pool)") {
+			t.Errorf("租户域的 module.go 不应出现 %q", "pgtx.New(opts.Pool)")
 		}
 	})
 

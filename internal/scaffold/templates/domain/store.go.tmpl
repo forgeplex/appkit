@@ -1,10 +1,18 @@
 package {{.Name}}
 
-import "context"
+import (
+    "context"
 
-// Store 是业务包所需的持久化接口（接口放消费方），由 internal/postgres 实现。
-// 方法按用例命名，签名里只出现领域类型——不出现 SQL / 驱动细节。
+    "github.com/forgeplex/appkit"
+)
+
+// Store 只放查询方法。由 internal/postgres.Store 在 s.read 回调内调用 sqlc。
 type Store interface {
-	// Ping 占位：接入真实用例后替换（如 CreateAccount、PostEntry）。
-	Ping(ctx context.Context) error
+    Ping(ctx context.Context) error
+}
+
+// Writes 只在当前命令有效。存储实现使用 sqlc.New(w.db)，
+// 每次查询、写入和事件发布都传入命令当前的 ctx。
+type Writes interface {
+    Publish(ctx context.Context, event appkit.Event) error
 }

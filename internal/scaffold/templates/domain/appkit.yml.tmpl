@@ -1,9 +1,11 @@
-# appkit 框架配置：appkit sync / check / dev 读取。
-version: 1
+# appkit check / sync / gen app 共用的唯一项目声明。
+version: 2
 kind: domain
 domain: {{.Name}}
 module: {{.Module}}
-# 合约 module（如 github.com/forgeplex/psp-contracts/go），可空。
+postgres: {{not .NoDatabase}}
+tenant: {{.Tenant}}
 contracts: ""
-# 额外放行的 forgeplex module（域 repo 之间禁止互相 require，DESIGN §1）。
+packages: []
+libraries: []
 allowRequires: []

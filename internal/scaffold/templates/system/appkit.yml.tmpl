@@ -1,10 +1,10 @@
-# appkit 框架配置：appkit sync / check / dev 读取。
-version: 1
-# domain 留空 = 组合仓库：只做 wiring + 配置 + 部署，零业务逻辑。
+# 组合仓只选择模块及所需资源。运行 make gen 刷新入口。
+version: 2
 kind: system
-domain: ""
+system: {{.Name}}
 module: {{.Module}}
-# 合约 module（如 github.com/forgeplex/psp-contracts/go），可空。
+modules: []
 contracts: ""
-# 额外放行的 forgeplex module。
+packages: []
+libraries: []
 allowRequires: []

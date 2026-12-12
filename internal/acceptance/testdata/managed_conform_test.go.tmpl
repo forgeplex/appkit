@@ -1,0 +1,34 @@
+package bravo_test
+
+import(
+ "context"
+ "net/http/httptest"
+ "testing"
+ "time"
+
+ "example.test/bravo/internal/bravo"
+ "example.test/contracts/sample"
+ "github.com/forgeplex/appkit/apptest"
+ "github.com/forgeplex/appkit/contract"
+)
+
+func TestConform(t *testing.T){
+ local:=sample.WrapService(bravo.NewService(bravo.Dependencies{}),0)
+ srv:=httptest.NewTLSServer(sample.NewHTTPHandler(local))
+ defer srv.Close()
+ client,err:=sample.NewSecureClient(srv.URL,contract.SecureClientOptions{
+  HTTPClient:srv.Client(),Audience:"fixture",
+  Credentials:contract.ServiceCredentialProviderFunc(func(context.Context,contract.ServiceScope)(contract.ServiceCredential,error){
+   return contract.ServiceCredential{Token:"fixture-only",ExpiresAt:time.Now().Add(time.Minute)},nil
+  }),
+ })
+ if err!=nil{t.Fatal(err)}
+ apptest.Conform(t,[]apptest.Binding[sample.Service]{
+   {Name:"local",Service:local},
+   {Name:"https",Service:client},
+ },[]apptest.Case[sample.Service]{
+   {Name:"Echo",Idempotent:true,Do:func(ctx context.Context,s sample.Service)(any,error){
+     return s.Echo(ctx,sample.EchoRequest{Payload:"same"})
+   },Want:sample.EchoReply{Message:"same",HasDeadline:true}},
+ })
+}

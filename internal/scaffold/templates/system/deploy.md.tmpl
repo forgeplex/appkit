@@ -7,8 +7,8 @@
 
 `config/prod.yaml` 故意把 `security.mode` 留空：服务会在监听前 fail closed，
 部署者必须按该 Deployment 的暴露面显式设置。
-`user_facing`，并须配置 `security.oidc` 或在组合根装配 `UserVerifier`；
-`internal_service/mixed` 还须配置 `security.service` 或注入 ServiceVerifier，
+`user_facing`，并须配置 `security.oidc`；
+`internal_service/mixed` 还须配置 `security.service`，
 验证服务 JWT 的签发方、公钥、主体、接收方与委托范围，不能拿“仅内网可达”
 代替身份验证。`-migrate` 不监听 HTTP，因此不要求 security.mode。
 
@@ -26,7 +26,7 @@ pprof 不允许出现在 `user_facing` 模式；在 `internal_service/mixed` 开
 
 ## 迁移
 
-默认随进程启动应用（多副本经 advisory lock 串行，安全）。副本数上来后改成两步，
+含数据库的模块默认随进程启动应用（多副本经 advisory lock 串行，安全）。副本数上来后改成两步，
 避免 N 个副本轮流改 schema：
 
 ```
@@ -35,16 +35,14 @@ pprof 不允许出现在 `user_facing` 模式；在 `internal_service/mixed` 开
 ```
 
 `-migrate` 与正常启动用的是同一份模块声明，不存在"迁移清单和服务清单不是同一份"。
-要让服务副本显式声明"迁移由外部施加"，在 main.go 的 `AppOptions` 里加
-`appkit.SkipMigrations()`——登记了迁移却既没执行器又没这个声明，启动即报错，
-"没人跑迁移"不靠沉默表达。
+服务副本仍会核对迁移状态。无库组合不执行 `-migrate`，不要手改生成入口。
 
 已应用的迁移内容不可变（sha256 守卫，不符即 `MIGRATION_DRIFT` 拒绝启动）；
 改结构一律新增迁移文件。
 
 ## 拆分（之后的部署决策）
 
-同一镜像、不同 Deployment、不同 -target：
+以下命令只适用于模块名和总线能力均已匹配的部署。当前 PostgreSQL 生成入口使用进程内总线，禁止直接拆分。
 
 ```
 {{.Name}} -target=gateway          # 边缘服务
@@ -53,7 +51,7 @@ pprof 不允许出现在 `user_facing` 模式；在 `internal_service/mixed` 开
 ```
 
 - target 之外的契约自动落到 Remote 绑定（合约仓库生成的 HTTP client）；
-- 事件总线从 directbus 切 NATS/Kafka（同一 Bus 接口，业务代码不改）；
+- 拆分进程前须由框架提供对应的外部总线能力；
 - 每个进程都暴露 /healthz（liveness）与 /readyz（readiness）；
   SIGTERM 后 readyz 先置 503 摘流量再优雅关停，K8s 配 preStop 缓冲。
 

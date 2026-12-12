@@ -2,6 +2,9 @@ package scaffold
 
 import (
 	"fmt"
+	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/manifest"
+	"maps"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -24,16 +27,15 @@ func RenderDomain(o Options) (map[string][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("new domain %s: %w", o.Name, err)
 	}
-	files["db/migrations/0001_appkit_base.sql"] = []byte(baseMigrationSQL(o))
+	if !o.NoDatabase {
+		files["db/migrations/0001_appkit_base.sql"] = []byte(baseMigrationSQL(o))
+	}
 	if o.Tenant {
 		files["db/migrations/0002_demo_notes.sql"] = []byte(tenantDemoSQL(o))
 	}
-	tool, err := SchemaToolFiles()
-	if err != nil {
+	files[assembly.APIFile] = []byte("version: 1\noperations: []\n")
+	if err := addAssembly(files); err != nil {
 		return nil, err
-	}
-	for name, content := range tool {
-		files[name] = content
 	}
 	rules, err := ruleset.RenderApp(files[".appkit.yml"], o.AppkitVersion, o.WorkflowRef)
 	if err != nil {
@@ -50,14 +52,41 @@ func RenderSystem(o Options) (map[string][]byte, error) {
 	if err := o.normalize(); err != nil {
 		return nil, fmt.Errorf("new system: %w", err)
 	}
-	return renderFiles("system", systemFiles, newData(o, strings.ToUpper(o.Name)))
+	files, err := renderFiles("system", systemFiles, newData(o, strings.ToUpper(o.Name)))
+	if err != nil {
+		return nil, err
+	}
+	if err := addAssembly(files); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+func addAssembly(files map[string][]byte) error {
+	p, err := manifest.ParseV2(files[".appkit.yml"])
+	if err != nil {
+		return err
+	}
+	if p == nil {
+		return fmt.Errorf("脚手架需要 version 2")
+	}
+	owned, err := assembly.Render(p, files[assembly.APIFile])
+	if err != nil {
+		return err
+	}
+	maps.Copy(files, owned)
+	return nil
 }
 
 func domainSpecs(o Options) []fileSpec {
-	if o.Tenant {
-		return swapTemplate(domainFiles, "module.go.tmpl", "module_tenant.go.tmpl")
+	var specs []fileSpec
+	for _, f := range domainFiles {
+		if o.NoDatabase && (f.tmpl == "store.go.tmpl" || f.tmpl == "sqlc.yaml.tmpl" || strings.HasPrefix(f.path, "db/")) {
+			continue
+		}
+		specs = append(specs, f)
 	}
-	return domainFiles
+	return specs
 }
 
 func writeRenderedFiles(dir string, files map[string][]byte) error {

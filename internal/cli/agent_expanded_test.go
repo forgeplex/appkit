@@ -59,6 +59,7 @@ func TestAgentExpandedNewRoutes(t *testing.T) {
 	}{
 		{"domain", "domain", false, nil},
 		{"tenant", "domain", true, []string{"-tenant"}},
+		{"no-db", "domain", false, []string{"-no-db"}},
 		{"system", "system", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,7 +70,7 @@ func TestAgentExpandedNewRoutes(t *testing.T) {
 				t.Fatalf("new plan route wrote target: %v %v", entries, err)
 			}
 			expandedCLIApplyReplay(t, root, encoded, plan)
-			opts := scaffold.Options{Name: "sample", Module: "example.com/sample", AppkitVersion: Version(), WorkflowRef: agentWorkflowRef, Tenant: tc.tenant}
+			opts := scaffold.Options{Name: "sample", Module: "example.com/sample", AppkitVersion: Version(), WorkflowRef: agentWorkflowRef, Tenant: tc.tenant, NoDatabase: tc.name == "no-db"}
 			var expected map[string][]byte
 			var err error
 			if tc.kind == "domain" {
@@ -217,4 +218,42 @@ func expandedCLIContents(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return files
+}
+
+func TestAgentApplicationPlanAndGenerationAgree(t *testing.T) {
+	dir := t.TempDir()
+	opts := scaffold.Options{Name: "catalog", Dir: dir, WorkflowRef: agentWorkflowRef, NoDatabase: true}
+	if err := scaffold.Domain(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	decl := filepath.Join(dir, "api/http.yaml")
+	data := []byte("version: 1\noperations:\n  - name: GetItem\n    method: GET\n    path: /catalog/v1/items/{id}\n    input: {id: path.id}\n    output: [id]\n    success: 200\n    permission: catalog:read\n    idempotency: none\n")
+	if err := os.WriteFile(decl, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	before := expandedCLIContents(t, dir)
+	encoded, plan := expandedCLIPlan(t, []string{"app", "-dir", dir})
+	if got := expandedCLIContents(t, dir); !reflect.DeepEqual(got, before) {
+		t.Fatal("plan wrote files")
+	}
+	if err := os.WriteFile(decl, append(bytes.Clone(data), '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Apply(t.Context(), dir, plan); !errors.Is(err, workspace.ErrChanged) {
+		t.Fatalf("input not bound: %v", err)
+	}
+	if err := os.WriteFile(decl, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	expandedCLIApplyReplay(t, dir, encoded, plan)
+	if err := runGen([]string{"app", "-check", "-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	after := expandedCLIContents(t, dir)
+	if err := runGen([]string{"app", "-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, expandedCLIContents(t, dir)) {
+		t.Fatal("stable plan changed during gen")
+	}
 }

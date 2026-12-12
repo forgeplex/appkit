@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 func write(t *testing.T, dir, name string, data []byte) {
@@ -48,8 +50,9 @@ func TestGeneratedExecutableResources(t *testing.T) {
 		t.Run(fmt.Sprintf("postgres=%v", db), func(t *testing.T) {
 			dir := t.TempDir()
 			write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo)))
-			modules := []Module{{Path: "example.org/shop/sample", Postgres: db}}
-			source, err := mainSource("shop", modules, "sample")
+			modules := []manifest.Module{{Path: "example.org/shop/sample", Postgres: db}}
+			output, err := Render(&manifest.Project{Kind: "system", System: "shop", Modules: modules}, nil)
+			source := output["cmd/shop/main.go"]
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,15 +88,17 @@ func TestGeneratedExecutableResources(t *testing.T) {
 			run(t, dir, "build", "-mod=readonly", "-o", "shop", ".")
 			args := []string{}
 			want := 204
+			path := "/sample/ping"
 			dsn := "unused-invalid"
 			if db {
 				dsn = os.Getenv("TEST_DATABASE_URL")
 				if dsn == "" {
 					args = append(args, "-minimal")
+					path = "/healthz"
 					want = 200
 				}
 			}
-			serveBinary(t, dir, "shop", args, dsn, "/sample/ping", want)
+			serveBinary(t, dir, "shop", args, dsn, path, want)
 		})
 	}
 }

@@ -1,0 +1,242 @@
+package assembly
+
+import (
+	"bytes"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+)
+
+const project = `version: 2
+kind: domain
+domain: catalog
+module: example.org/catalog
+postgres: true
+`
+const empty = "version: 1\noperations: []\n"
+const readOp = `  - name: GetItem
+    method: GET
+    path: /catalog/v1/items/{id}
+    input: {id: path.id}
+    output: [id, title]
+    permission: catalog:read
+    success: 200
+    idempotency: none
+`
+const writeOp = `  - name: CreateItem
+    method: POST
+    path: /catalog/v1/items
+    input: {id: body.key, title: body.title, code: query.code}
+    output: [id, title]
+    permission: catalog:create
+    success: 201
+    idempotency: required
+    inbox: catalog.item.create.v1
+`
+const ops = "version: 1\noperations:\n"
+
+func TestRejectAmbiguousAPI(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range [][2]string{
+		{"method: GET", "method: PUT"}, {"catalog:read", "other:read"}, {"permission: catalog:read", "public: false"},
+		{"permission: catalog:read", "public: true\n    challenge: true"}, {"name: GetItem", "name: Ping"},
+		{"version: 1", "version: 2"}, {"id: path.id", "id: query.id"}, {"path.id", "body.id"},
+		{"id: path.id", "id: path.id, ref: path.id"}, {"id: path.id", "id: path.id, id: query.other"},
+		{"[id, title]", "[id,id]"}, {"[id, title]", "[item_id, item_i_d]"}, {"[id, title]", "[]"},
+		{"v1/items", "items"}, {"none", "required"}, {"    idempotency: none", ""}, {"query.code", "bad.foo"},
+		{"success: 201", "success: 204"}, {"permission: catalog:create", "public: true"}, {"inbox:", "other:"},
+		{"GET", "get"}, {"id: path.id", "bad-name: path.id"}, {"id: path.id", "id: path.id, title: query.#"},
+	} {
+		input := strings.Replace(ops+readOp+writeOp, tc[0], tc[1], 1)
+		if _, err := Render(p, []byte(input)); err == nil {
+			t.Errorf("accepted %v", tc)
+		}
+	}
+	for _, extra := range []string{readOp, strings.ReplaceAll(readOp, "GetItem", "ReadItem"), "---\nversion: 1\noperations: []", "  - name: Missing\n"} {
+		if _, err := Render(p, []byte(ops+readOp+extra)); err == nil {
+			t.Errorf("accepted %q", extra)
+		}
+	}
+	p.Postgres = false
+	if _, err := Render(p, []byte(ops+writeOp)); err == nil {
+		t.Fatal("accepted write without postgres")
+	}
+}
+
+func TestEditCycle(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project))
+	p, err := manifest.ParseV2([]byte(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generate := func(data string) map[string][]byte {
+		t.Helper()
+		write(t, d, APIFile, []byte(data))
+		if err := Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := Generate(t.Context(), d, true); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Inspect(d, p)
+		if err != nil || len(r.Problems) > 0 {
+			t.Fatal(err, r.Problems)
+		}
+		return r.Files
+	}
+	initial := generate(empty)
+	add := generate(ops + readOp + writeOp)
+	const module = "internal/module/module.go"
+	for k, b := range initial {
+		if k != module && k != "internal/catalog/permission.go" && k != "api/http.gen.md" && !bytes.Equal(b, add[k]) {
+			t.Errorf("unexpected churn: %s", k)
+		}
+	}
+	for _, expr := range []string{"reg.MountPermission(", "outbox.InboxWithTransactor(opts.Pool, txr, Schema,", "idem.Operation("} {
+		if !bytes.Contains(add[module], []byte(expr)) {
+			t.Errorf("missing %s", expr)
+		}
+	}
+	if !maps.EqualFunc(add, generate(ops+writeOp+readOp), bytes.Equal) {
+		t.Fatal("declaration order changed files")
+	}
+	updated := strings.Replace(readOp, "title", "label", 1)
+	mod := generate(ops + updated + writeOp)
+	for k, v := range add {
+		if k != "api/http.gen.md" && k != "internal/http/op_getitem.gen.go" && !bytes.Equal(v, mod[k]) {
+			t.Errorf("mapping change touched %s", k)
+		}
+	}
+	generate(ops + strings.Replace(updated, "GetItem", "FetchItem", 1) + writeOp)
+	for _, name := range []string{"internal/catalog/op_getitem.gen.go", "internal/http/op_getitem.gen.go"} {
+		if _, err := os.Stat(filepath.Join(d, name)); !os.IsNotExist(err) {
+			t.Errorf("stale %s", name)
+		}
+	}
+	if !maps.EqualFunc(initial, generate(empty), bytes.Equal) {
+		t.Fatal("removal left files or changed baseline")
+	}
+	other := t.TempDir()
+	write(t, other, declaration, []byte(project))
+	write(t, other, APIFile, []byte(ops+readOp+writeOp))
+	if err := Generate(t.Context(), other, false); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range add {
+		got, err := os.ReadFile(filepath.Join(other, name))
+		if err != nil || !bytes.Equal(got, b) {
+			t.Fatalf("clean render %s: %v", name, err)
+		}
+	}
+}
+
+func TestOwnershipAndNoClobber(t *testing.T) {
+	for _, tc := range []struct{ path, src, why string }{
+		{"cmd/other/main.go", "package main\nfunc main(){}", "第二个 main"},
+		{"internal/http/new.go", "package http\nfunc NewRoute(){}", "受管目录"},
+		{"internal/module/middleware.go", "package module\nfunc AddMiddleware(){}", "受管目录"},
+		{"internal/http/fake.go", header + "package http", "受管目录"},
+		{"internal/catalog/fake.go", header + "package catalog", "生成标记"},
+		{"internal/catalog/init.go", "package catalog\nfunc init(){}", "禁止手写 init"},
+		{"internal/catalog/side.go", `package catalog;import kit "github.com/forgeplex/appkit";var f=kit.Middleware`, "Middleware"},
+		{"internal/catalog/call.go", `package catalog; import . "github.com/forgeplex/appkit";var f=Middleware`, "点导入"},
+		{"internal/postgres/bad.go", `package postgres; import trx "github.com/forgeplex/appkit/pgtx";var f=trx.From`, "From"},
+		{"internal/postgres/bad.go", `package postgres; import pg "github.com/jackc/pgx/v5/pgxpool";var f=pg.New`, "连接池"},
+		{"internal/http/op_getitem.gen.go", header + "package http", "内容不一致"},
+		{"internal/module/module.go", "", "缺失"},
+		{"internal/postgres/schematool/main.go", header + "package main", "内容不一致"},
+		{"internal/catalog/op_obsolete.gen.go", header + "package catalog", "过期"},
+		{"internal/postgres/old/go.mod", "module old", "根模块"},
+	} {
+		t.Run(tc.path+tc.why, func(t *testing.T) {
+			d := t.TempDir()
+			write(t, d, declaration, []byte(project))
+			write(t, d, APIFile, []byte(ops+readOp))
+			if err := Generate(t.Context(), d, false); err != nil {
+				t.Fatal(err)
+			}
+			if tc.src == "" {
+				if err := os.Remove(filepath.Join(d, tc.path)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				write(t, d, tc.path, []byte(tc.src))
+			}
+			err := Generate(t.Context(), d, true)
+			if err == nil || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), tc.why) {
+				t.Fatalf("want %s, got %v", tc.why, err)
+			}
+		})
+	}
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project))
+	write(t, d, APIFile, []byte(ops+readOp))
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	file := "internal/http/op_getitem.gen.go"
+	write(t, d, file, []byte(header+"package http"))
+	write(t, d, APIFile, []byte(ops+writeOp))
+	if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), "拒绝覆盖") {
+		t.Fatal("deleted unverified file", err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "internal/inbox/op_createitem.gen.go")); !os.IsNotExist(err) {
+		t.Fatal("partial generation")
+	}
+	if b, err := os.ReadFile(filepath.Join(d, file)); err != nil || string(b) != header+"package http" {
+		t.Error("lost manual edit")
+	}
+}
+
+func TestSystemAndRemoteSelection(t *testing.T) {
+	const system = "version: 2\nkind: system\nsystem: shop\nmodule: example.org/shop\nmodules:\n  - {path: example.org/catalog, postgres: true}\n"
+	const pkg = "contracts: example.org/contracts\npackages:\n  - path: example.org/contracts/messages\n  - path: example.org/contracts/catalogv1\n"
+	const remote = "    remotes: [{type: Service, name: blue, config: west}]\n"
+	for _, data := range []string{system + pkg + remote, project + pkg + "    consumes: [{type: Service, field: Catalog, name: blue, optional: true}]\n" + remote} {
+		p, err := manifest.ParseV2([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := Render(p, []byte(empty))
+		if err != nil {
+			t.Fatal(err)
+		}
+		main := string(out["cmd/"+p.Service()+"/main.go"])
+		for _, part := range []string{`appkit.RemoteNamed[c1.Service]("blue"`, `remote.Lookup("west")`, "NewSecureClient(", "contract.SecureClientOptions", "Audience: audience", "Credentials: provider", "domain0.Module("} {
+			if !strings.Contains(main, part) {
+				t.Errorf("missing %s in %s", part, main)
+			}
+		}
+		if strings.Contains(main, ".NewClient(") || strings.Contains(main, "/messages") {
+			t.Fatal(main)
+		}
+		if p.Kind == "domain" {
+			module := string(out["internal/module/module.go"])
+			if !strings.Contains(module, "appkit.ResolveOptionalNamed[c1.Service]") || !strings.Contains(module, "appkit.DeclareDependency[c1.Service]") {
+				t.Fatal(module)
+			}
+		}
+	}
+	d := t.TempDir()
+	write(t, d, declaration, []byte(system))
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"queries.sql", "cmd/more/main.go", "internal/actions/job.go", "internal/http/handler.go"} {
+		write(t, d, f, []byte("package surprise"))
+		if e := Generate(t.Context(), d, true); e == nil || !strings.Contains(e.Error(), f) {
+			t.Fatalf("system allowed %s (%v)", f, e)
+		}
+		if e := os.Remove(filepath.Join(d, f)); e != nil {
+			t.Fatal(e)
+		}
+	}
+}

@@ -1,0 +1,35 @@
+package postgres
+
+import (
+    "context"
+
+    "github.com/forgeplex/appkit"
+    "github.com/forgeplex/appkit/outbox"
+    "github.com/forgeplex/appkit/pgtx"
+    domain "{{.Module}}/internal/{{.Domain}}"
+)
+
+type Store struct {
+    read func(context.Context,func(context.Context,pgtx.DB)error)error
+}
+
+type Writer struct {db *pgtx.Writer}
+
+func(s *Store) Ping(ctx context.Context)error{
+    return s.read(ctx,func(tc context.Context,db pgtx.DB)error{
+        var one int
+        return db.QueryRow(tc,"SELECT 1").Scan(&one)
+    })
+}
+
+func NewService(deps domain.Dependencies,t *pgtx.Transactor) *domain.Service {
+    return domain.NewService(deps,&Store{read:t.View},func(ctx context.Context,fn func(context.Context,domain.Writes)error)error{
+        return t.Atomic(ctx,func(tc context.Context,w *pgtx.Writer)error{
+            return fn(tc,&Writer{db:w})
+        })
+    })
+}
+
+func(w *Writer) Publish(ctx context.Context,event appkit.Event)error{
+    return outbox.Publish(ctx,w.db,"{{.Domain}}",event)
+}

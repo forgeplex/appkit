@@ -26,6 +26,9 @@ func New(ctx context.Context, root, target, kind string, opts scaffold.Options) 
 	if kind != "domain" && kind != "system" {
 		return workspace.Plan{}, fmt.Errorf("%w: new kind must be domain or system", workspace.ErrInvalidChange)
 	}
+	if kind == "system" && opts.NoDatabase {
+		return workspace.Plan{}, fmt.Errorf("%w: no-db only applies to domains", workspace.ErrInvalidChange)
+	}
 	if kind == "system" && opts.Tenant {
 		return workspace.Plan{}, fmt.Errorf("%w: tenant only applies to domains", workspace.ErrInvalidChange)
 	}

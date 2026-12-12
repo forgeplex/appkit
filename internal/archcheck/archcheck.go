@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/modfile"
@@ -129,6 +130,15 @@ func Run(dir string) ([]Violation, error) {
 // RunWithAdvice reports blocking rules and non-blocking recommendations separately.
 func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err error) {
 	var all []Violation
+	if cfg.Project != nil {
+		report, err := assembly.Inspect(dir, cfg.Project)
+		if err != nil {
+			return nil, nil, fmt.Errorf("受管装配: %w", err)
+		}
+		for _, v := range report.Problems {
+			all = append(all, Violation{File: v.File, Line: v.Line, Msg: v.Message})
+		}
+	}
 	if cfg.Kind == KindDomain || cfg.Project != nil {
 		vs, err := CheckRequires(dir, cfg)
 		if err != nil {
