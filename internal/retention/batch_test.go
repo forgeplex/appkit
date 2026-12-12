@@ -94,6 +94,28 @@ func (f *fixture) cycle() {
 }
 func (f *fixture) advance() { f.exec("UPDATE {s}.retention_control SET next_at='-infinity'") }
 
+// A staged tenant binary must still start after the migration, even when no
+// retention job is registered and the service cannot read the control tables.
+func TestTenantRollbackWithRetainedMigration(t *testing.T) {
+	f := setup(t, false)
+	f.exec(pgtx.TenantScopeSQL(f.s))
+	f.exec("CREATE TABLE {s}.items(tenant_id text NOT NULL, id text NOT NULL, PRIMARY KEY(tenant_id,id))")
+	f.exec(pgtx.TenantPolicySQL(f.s, "items"))
+	f.exec("REVOKE ALL ON {s}.retention_control,{s}.retention_log FROM " + f.role)
+	f.exec("REVOKE UPDATE(next_at) ON {s}.retention_control FROM " + f.role)
+	verify := func() error {
+		return pgtx.VerifyTenantRLS(t.Context(), f.worker, f.s, pgtx.TenantTarget(f.role))
+	}
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	f.count("retention_control WHERE approved IS NULL", 4)
+	f.exec("ALTER TABLE {s}.retention_log DROP COLUMN checksum")
+	if err := verify(); err == nil || !strings.Contains(err.Error(), "retention_log") || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("invalid retained table accepted or wrong diagnostic: %v", err)
+	}
+}
+
 func TestWindowAndReplay(t *testing.T) {
 	f := setup(t, false)
 	ctx := t.Context()
