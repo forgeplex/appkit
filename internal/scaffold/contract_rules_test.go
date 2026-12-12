@@ -20,8 +20,8 @@ func TestMaterializedRulesExactContracts(t *testing.T) {
 			nested := org + "/domain-bravo/contract"
 			mod := "module " + org + "/domain-alpha\n\ngo 1.27.4\n"
 			yaml := "version: 2\nkind: domain\ndomain: alpha\nmodule: " + org + "/domain-alpha\ncontracts: " + shared + "\npackages:\n"
-			for idx, path := range []string{shared, nested} {
-				rel := []string{"fixture1", "fixture2"}[idx]
+			for idx, path := range []string{shared, nested, org + "/domain-alpha/contract"} {
+				rel := []string{"fixture1", "fixture2", "contract"}[idx]
 				mod += "require " + path + " v0.1.0\nreplace " + path + " => ./" + rel + "\n"
 				yaml += "  - path: " + path + "/catalogv1\n"
 				writeFiles(t, dir, map[string]string{rel + "/go.mod": "module " + path + "\n\ngo 1.27.4\n"})
@@ -29,7 +29,10 @@ func TestMaterializedRulesExactContracts(t *testing.T) {
 					writeFiles(t, dir, map[string]string{rel + "/" + sub + "/lib.go": "package lib\nconst X=1\n"})
 				}
 			}
-			writeFiles(t, dir, map[string]string{".appkit.yml": yaml, "go.mod": mod})
+			writeFiles(t, dir, map[string]string{
+				".appkit.yml": yaml, "go.mod": mod,
+				"export.go": "package alpha\nimport (a \"" + org + "/domain-alpha/internal/alpha\"; c \"" + org + "/domain-alpha/contract/catalogv1\")\nconst Value=a.Value+c.X\n",
+			})
 			if _, err := ruleset.SyncPinned(dir, "v0.19.0", strings.Repeat("a", 40)); err != nil {
 				t.Fatal(err)
 			}
