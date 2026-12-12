@@ -241,8 +241,9 @@ func (p Project) AllowsModule(path string, contract bool) bool {
 	return slices.Contains(p.AllowRequires, path) || slices.Contains(p.Libraries, path)
 }
 
-// Import permission never follows from a go.mod exception. Test files and
-// nested contract sources call this same predicate.
+// AllowsImport checks project-level imports only. Source-layer restrictions
+// (including contract isolation) are applied separately by archcheck.
+// A go.mod exception never grants permission to import a package.
 func (p Project) AllowsImport(path string) bool {
 	if Under(path, Framework) || Under(path, p.Module) {
 		return true
