@@ -2,6 +2,14 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.22.1（2026-12-13）
+
+AppKit v0.22.1 修复 Host 在关停预算耗尽时偶尔丢失终态错误的问题。
+
+当调用方已经收到 Shutdown 请求取消或超时通知，而最后一个清理回调先于子 Context 取消通知完成时，Wait 现在也保留原请求错误。已有清理错误通过 errors.Join 一并保留。新增固定通知顺序的回归测试。
+
+从 v0.22.0 升级无需修改 Go API。请同步更新主模块、使用中的子模块及生成工具，再运行 appkit sync 和 appkit check。从 v0.21.x 及更早版本升级时，先执行 v0.22.0 的破坏性迁移步骤。
+
 ## v0.22.0（2026-12-13）
 
 AppKit v0.22.0 统一域与系统的生成入口、事务写入和跨仓依赖检查。所有使用方都需要迁移源码和生成物。
