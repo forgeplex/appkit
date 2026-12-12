@@ -3,6 +3,7 @@ package pgtx_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -137,8 +138,10 @@ func TestVerifyTenantIsolation(t *testing.T) {
 		prepare func(t *testing.T, pool *pgxpool.Pool, schema string)
 		opts    []pgtx.IsolationOption
 		want    []string // 报错必须包含；为空表示应通过
-		// legacyBlind 标记 VerifyTenantRLS 看不见的改写：结构齐全、名字都对，
-		// 只是定义被改松了。两个函数在同一个用例上的差别，就是严格校验存在的理由。
+		// legacyBlind 标记旧版按名点检的 VerifyTenantRLS 会放行的改写：结构齐全、
+		// 名字都对，只是定义被改松了。v0.19.0 起 VerifyTenantRLS 本身就是严格
+		// 校验（与 VerifyTenantIsolation 等价），这些盲区不再盲——本类用例的
+		// 断言是 VerifyTenantRLS 现在也拒绝它们。
 		legacyBlind bool
 	}{
 		{name: "生成物原样"},
@@ -362,6 +365,9 @@ CREATE TABLE %[1]s.events_2026 PARTITION OF %[1]s.events FOR VALUES FROM ('2026-
 				}
 			}
 			if tc.legacyBlind {
+				// v0.19.0 起 VerifyTenantRLS 本身就是严格校验（与
+				// VerifyTenantIsolation 等价），旧版按名点检的盲区不再盲——
+				// 这类改写它现在也必须拒绝。
 				legacy := pool.AcquireFunc(ctx, func(c *pgxpool.Conn) error {
 					defer func() { _, _ = c.Exec(ctx, "RESET ROLE") }()
 					if _, err := c.Exec(ctx, "SET ROLE "+role); err != nil {
@@ -369,8 +375,8 @@ CREATE TABLE %[1]s.events_2026 PARTITION OF %[1]s.events FOR VALUES FROM ('2026-
 					}
 					return pgtx.VerifyTenantRLS(ctx, c, schema)
 				})
-				if legacy != nil {
-					t.Errorf("VerifyTenantRLS 的行为不应改变（它只按名点检，看不见这类改写），实际 %v", legacy)
+				if legacy == nil {
+					t.Errorf("VerifyTenantRLS 现已是严格校验，应拒掉这类改写（旧盲区不再盲），实际通过")
 				}
 			}
 		})
@@ -428,5 +434,65 @@ func TestVerifyTenantIsolationRoleAndEmpty(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "documents") {
 		t.Fatalf("策略齐全不应点名表，实际 %v", err)
+	}
+}
+
+// CandidateExemptTables 的判据必须与 VerifyTenantIsolation 的覆盖面一致：
+// 带租户列的不进清单、无租户的非基础设施表进清单、结构相符的基础设施表不进、
+// 与基础设施表同名但结构不符的进清单；输出按字典序。
+func TestCandidateExemptTables(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	schema := dbtest.Schema(t, pool, "pgtx_exempt", func(s string) string {
+		q := pgx.Identifier{s}.Sanitize()
+		return fmt.Sprintf(`
+CREATE TABLE %[1]s.tenant_docs (id text PRIMARY KEY, tenant_id text NOT NULL);
+CREATE TABLE %[1]s.rates (id text PRIMARY KEY, rate numeric);
+CREATE TABLE %[1]s.providers (id text PRIMARY KEY, name text);
+CREATE TABLE %[1]s.outbox (id text PRIMARY KEY);
+CREATE TABLE %[1]s.shared_dict (k text PRIMARY KEY, v text);
+`, q)
+	})
+
+	got, err := pgtx.CandidateExemptTables(ctx, pool, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"outbox", "providers", "rates", "shared_dict"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("候选清单 = %v，want %v（tenant_docs 带租户列不进；outbox 与基础设施同名但结构不符进）", got, want)
+	}
+}
+
+// 结构相符的基础设施表（如完整结构的 outbox）被认作基础设施，不进清单。
+func TestCandidateExemptTablesInfraRecognized(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	schema := dbtest.Schema(t, pool, "pgtx_exempt_infra", func(s string) string {
+		q := pgx.Identifier{s}.Sanitize()
+		return fmt.Sprintf(`
+CREATE TABLE %[1]s.outbox (
+	id uuid PRIMARY KEY, topic text NOT NULL, payload jsonb NOT NULL, meta jsonb NOT NULL,
+	attempts integer NOT NULL, next_attempt_at timestamptz, claimed_until timestamptz,
+	failed_at timestamptz, last_error text, created_at timestamptz NOT NULL, published_at timestamptz
+);
+CREATE TABLE %[1]s.cfg (k text PRIMARY KEY);
+`, q)
+	})
+
+	got, err := pgtx.CandidateExemptTables(ctx, pool, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"cfg"}) {
+		t.Fatalf("结构相符的 outbox 应被认作基础设施不进清单，只剩 cfg，实际 %v", got)
+	}
+}
+
+// 非法 schema 名报错（与 VerifyTenantIsolation 同一校验）。
+func TestCandidateExemptTablesBadSchema(t *testing.T) {
+	pool := dbtest.Pool(t)
+	if _, err := pgtx.CandidateExemptTables(context.Background(), pool, "BadSchema"); err == nil {
+		t.Fatal("非法 schema 名应报错")
 	}
 }

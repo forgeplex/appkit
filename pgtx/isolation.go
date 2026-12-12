@@ -220,6 +220,36 @@ func VerifyTenantIsolation(ctx context.Context, db DB, schema string, opts ...Is
 	return nil
 }
 
+// CandidateExemptTables 返回 schema 里「没有 tenant_id 列、又不被认作 appkit
+// 基础设施表」的表名——也就是严格校验（VerifyTenantIsolation / VerifyTenantRLS）
+// 要求经 pgtx.TenantExempt 显式豁免的表。供生成豁免清单初稿：
+// appkit tenant-exempts 子命令调用它。
+//
+// 判据与 VerifyTenantIsolation 的覆盖面完全一致（含「与基础设施表同名但结构
+// 不符」的识别），所以生成出来的清单既不会多豁免（把该挂策略的表豁免掉），
+// 也不会漏（漏了启动即红）。返回的表名已按字典序排序。
+func CandidateExemptTables(ctx context.Context, db DB, schema string) ([]string, error) {
+	if !schemaRe.MatchString(schema) {
+		return nil, fmt.Errorf("pgtx: CandidateExemptTables 的 schema 名 %q 不合法", schema)
+	}
+	rels, err := loadIsolationRelations(ctx, db, schema)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []string
+	for _, rel := range rels {
+		if rel.hasTenant {
+			continue // 带租户列的表必须挂策略，不能豁免
+		}
+		if infraTables[rel.name] != nil && infraMismatch(rel) == "" {
+			continue // 被认作基础设施表（结构相符），无需声明
+		}
+		candidates = append(candidates, rel.name)
+	}
+	slices.Sort(candidates)
+	return candidates, nil
+}
+
 // pg_class.relkind 与 pg_policy.polcmd 的取值。
 const (
 	relKindTable   = "r"

@@ -2,7 +2,6 @@ package pgtx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -169,87 +168,30 @@ func quoteIdent(name string) string {
 	return "\"" + name + "\""
 }
 
-// VerifyTenantRLS 在 Setup 期校验租户域的隔离不是装饰。查两件事，一次
-// 报全：
+// VerifyTenantRLS 在 Setup 期校验租户域的行级隔离不是装饰。
 //
-//   - schema 里凡带 tenant_id 列的表都开了 RLS（ENABLE + FORCE）且两条
-//     策略齐全（tenant_isolation / tenant_isolation_read_all）——建表忘了
-//     挂策略、策略被后来者删掉、或还是升级前的旧形态，启动即红并点名表；
-//   - 连接角色不得是 superuser/BYPASSRLS——这两类角色绕过 RLS，隔离
-//     对其静默失效（superuser 永远绕过，表主也要 FORCE 才被约束）。
+// 这就是严格形态，与 VerifyTenantIsolation 等价（两个名字是同一校验的别名，
+// 用哪个都行）。它逐项校验、一次报全：
 //
-// 基础设施表（outbox/idem/audit）没有 tenant_id 列，天然不在校验视野。
-// 一个租户表都没有时是 no-op——刚生成还没写业务表的域不受角色约束打搅。
-// 本函数只按策略名点检、只看带 tenant_id 列的普通表：同名策略被改写、
-// 旁边另挂一条 PERMISSIVE 策略、域里新增一张没有 tenant_id 的表，都在
-// 它的视野之外。新代码用 VerifyTenantIsolation——校验策略与上下文函数的
-// 定义、拒绝额外的宽策略、要求无租户表显式豁免。本函数为存量域保留，
-// 行为不变。
-func VerifyTenantRLS(ctx context.Context, db DB, schema string) error {
-	if !schemaRe.MatchString(schema) {
-		return fmt.Errorf("pgtx: VerifyTenantRLS 的 schema 名 %q 不合法", schema)
-	}
-	const q = `
-SELECT c.relname,
-       c.relrowsecurity,
-       c.relforcerowsecurity,
-       EXISTS (SELECT 1 FROM pg_policies p
-               WHERE p.schemaname = $1 AND p.tablename = c.relname AND p.policyname = $2),
-       EXISTS (SELECT 1 FROM pg_policies p
-               WHERE p.schemaname = $1 AND p.tablename = c.relname AND p.policyname = $3)
-FROM pg_class c
-JOIN pg_namespace n ON n.oid = c.relnamespace
-JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id'
-                   AND a.attnum > 0 AND NOT a.attisdropped
-WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
-ORDER BY c.relname`
-	rows, err := db.Query(ctx, q, schema, policyIsolation, policyReadAll)
-	if err != nil {
-		return fmt.Errorf("pgtx: 查询租户表的 RLS 状态: %w", err)
-	}
-	defer rows.Close()
-
-	var problems []string
-	n := 0
-	for rows.Next() {
-		var name string
-		var enabled, forced, hasIsolation, hasReadAll bool
-		if err := rows.Scan(&name, &enabled, &forced, &hasIsolation, &hasReadAll); err != nil {
-			return fmt.Errorf("pgtx: 读取租户表 RLS 状态: %w", err)
-		}
-		n++
-		switch {
-		case !enabled:
-			problems = append(problems,
-				fmt.Sprintf("%s：未 ENABLE ROW LEVEL SECURITY（建表迁移里用 pgtx.TenantPolicySQL 生成策略）", name))
-		case !forced:
-			problems = append(problems,
-				fmt.Sprintf("%s：未 FORCE ROW LEVEL SECURITY——应用角色通常是表主，不 FORCE 则 RLS 对它是装饰", name))
-		case !hasIsolation:
-			problems = append(problems,
-				fmt.Sprintf("%s：开了 RLS 但没有 %s 策略——用 pgtx.TenantPolicySQL 重建", name, policyIsolation))
-		case !hasReadAll:
-			problems = append(problems,
-				fmt.Sprintf("%s：缺 %s 策略（升级前的旧形态）——新迁移里重跑 pgtx.TenantScopeSQL 与 pgtx.TenantPolicySQL 刷新",
-					name, policyReadAll))
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("pgtx: 遍历租户表: %w", err)
-	}
-	if n == 0 {
-		return nil
-	}
-
-	problem, err := bypassRoleProblem(ctx, db, schema)
-	if err != nil {
-		return err
-	}
-	if problem != "" {
-		problems = append(problems, problem)
-	}
-	if len(problems) > 0 {
-		return errors.New("pgtx: 租户域 " + schema + " 的行级隔离不完整：\n  " + strings.Join(problems, "\n  "))
-	}
-	return nil
+//   - 覆盖面：schema 里每张表（普通表、分区表、物化视图）要么带 tenant_id 列
+//     并挂全两条策略，要么是 appkit 的基础设施表，要么经 pgtx.TenantExempt
+//     显式豁免——「忘了加列」与「故意不隔离」不再长得一样；
+//   - 策略定义：命令、PERMISSIVE、TO PUBLIC、USING / WITH CHECK 的形态必须是
+//     pgtx.TenantPolicySQL 的输出（v0.9.x 的 tenant_id = f() 与当前的
+//     tenant_id = (SELECT f()) 两种写法都认，存量域不必补迁移）；
+//   - 没有额外的宽策略：租户表上除框架两条外不得再有 PERMISSIVE 策略；
+//   - 上下文函数：appkit_current_tenant() / appkit_read_all_tenants() 的定义
+//     必须是 pgtx.TenantScopeSQL 的输出；
+//   - 连接角色不得是 superuser/BYPASSRLS——这两类角色绕过 RLS，隔离对其
+//     静默失效。
+//
+// 豁免清单经 opts 传入（pgtx.TenantExempt）。一个租户表都没有时是 no-op——
+// 刚生成还没写业务表的域不受角色约束打搅。
+//
+// 语义变更（v0.19.0）：旧实现只按策略名点检、只看带 tenant_id 列的普通表，
+// 「同名策略被改成恒真、旁边另挂一条 PERMISSIVE 策略、新增一张没有 tenant_id
+// 的表」都放行；本函数现在三种都启动即拒。升级的域若有不带 tenant_id 的业务表，
+// 须用 pgtx.TenantExempt 列出（appkit tenant-exempts 可生成候选清单）。
+func VerifyTenantRLS(ctx context.Context, db DB, schema string, opts ...IsolationOption) error {
+	return VerifyTenantIsolation(ctx, db, schema, opts...)
 }

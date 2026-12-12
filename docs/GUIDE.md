@@ -191,15 +191,16 @@ appkit new domain docs -tenant -dir docs
    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA docs TO docs_app;
    ```
 
-**严格校验（推荐）**：`VerifyTenantRLS` 只按策略名点检、只看带 `tenant_id`
-列的表。同名策略被改成恒真、旁边另挂一条 PERMISSIVE 策略（同类策略取并集，
-多一条就是放宽）、域里新建一张没有 `tenant_id` 的表——这三件它都放行。
-`pgtx.VerifyTenantIsolation` 把它们变成启动即拒。生成物的 module.go 目前调用
-的是前者，把那一行换掉即可：
+**严格校验**：v0.19.0 起 `VerifyTenantRLS` 本身就是严格校验（与
+`pgtx.VerifyTenantIsolation` 等价，两个名字是同一校验的别名）。它不再只按策略
+名点检：同名策略被改成恒真、旁边另挂一条 PERMISSIVE 策略（同类策略取并集，
+多一条就是放宽）、域里新建一张没有 `tenant_id` 的表——这三件都启动即拒。
+生成物的 module.go 调用的就是 `VerifyTenantRLS`，新域天然走严格校验；有全部
+租户共用的表时，把它们显式列进 `TenantExempt`：
 
 ```go
-// internal/module/module.go 的 Setup
-if err := pgtx.VerifyTenantIsolation(ctx, m.opts.Pool, Schema,
+// internal/module/module.go 的 Setup（生成物即此形态）
+if err := pgtx.VerifyTenantRLS(ctx, m.opts.Pool, Schema,
     // 全部租户共用、故意不带 tenant_id 的表在这里显式列出。
     pgtx.TenantExempt("rates", "providers"),
 ); err != nil {
@@ -207,7 +208,7 @@ if err := pgtx.VerifyTenantIsolation(ctx, m.opts.Pool, Schema,
 }
 ```
 
-它比按名点检多校验四件事：
+严格校验逐项校验、一次报全：
 
 - **覆盖面**：schema 里每张表要么带 `tenant_id` 并挂全策略，要么列在
   `TenantExempt` 里。没有 `tenant_id` 的表不受 RLS 约束、任何查询都读得到
@@ -225,9 +226,11 @@ if err := pgtx.VerifyTenantIsolation(ctx, m.opts.Pool, Schema,
 
 存量域切过去**不需要补迁移**：v0.9.x 生成的裸调用写法（`tenant_id = f()`）
 与当前的子查询包裹写法（`tenant_id = (SELECT f())`）都认，要做的只是把无
-租户的业务表列进 `TenantExempt`——第一次启动的报错会把它们逐张点出来。想
-顺手拿到子查询包裹的好处（策略条件落成逐行过滤时不再逐行调 plpgsql），
-在新迁移里对每张租户表重跑一次 `TenantPolicySQL`。
+租户的业务表列进 `TenantExempt`。跑 `appkit tenant-exempts -dsn <连接串>`
+生成候选清单初稿——判据与校验完全一致（带租户列的不进、结构相符的基础设施
+表不进、与基础设施表同名但结构不符的进），人工确认后填入即可；第一次启动
+的报错也会把它们逐张点出来。想顺手拿到子查询包裹的好处（策略条件落成逐行
+过滤时不再逐行调 plpgsql），在新迁移里对每张租户表重跑一次 `TenantPolicySQL`。
 
 唯一认可的手写改动：某张表不该参与读全部模式（凭据、密文，连平台运营也
 不该跨租户读），把它的读全部策略写成恒假——这是收紧，严格校验放行：
