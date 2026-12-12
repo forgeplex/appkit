@@ -37,7 +37,7 @@ func InboxWithTransactor(pool *pgxpool.Pool, transactor *pgtx.Transactor, schema
 			return apperr.InvalidArgument("outbox: 事件缺少 ID，无法去重（topic %q）", evt.Topic)
 		}
 		if err := transactor.Do(ctx, func(txctx context.Context) error {
-			tag, err := pgtx.From(txctx, pool).Exec(txctx, insertSQL, consumer, evt.ID, evt.Topic)
+			tag, err := pgtx.Bound(txctx, pool).Exec(txctx, insertSQL, consumer, evt.ID, evt.Topic)
 			if err != nil {
 				return fmt.Errorf("outbox: 写入 inbox（事件 %s）: %w", evt.ID, err)
 			}

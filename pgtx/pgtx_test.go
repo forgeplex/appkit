@@ -67,38 +67,26 @@ func TestTxMarkers(t *testing.T) {
 	}
 }
 
-func TestFromWithoutDB(t *testing.T) {
-	t.Parallel()
-	base := context.Background()
-	fake := fakeTx{}
-	tests := []struct {
-		name string
-		ctx  context.Context
-		want pgtx.DB
-	}{
-		{name: "无事务返回 pool", ctx: base, want: (*pgxpool.Pool)(nil)},
-		{name: "有事务返回该句柄", ctx: tx.With(base, fake), want: fake},
-		{name: "Strip 后回到 pool", ctx: tx.Strip(tx.With(base, fake)), want: (*pgxpool.Pool)(nil)},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := pgtx.From(tc.ctx, nil); got != tc.want {
-				t.Fatalf("From = %#v, want %#v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestFromForeignHandlePanics(t *testing.T) {
-	t.Parallel()
-	ctx := tx.With(context.Background(), "不是 pgx.Tx")
-	defer func() {
-		if recover() == nil {
-			t.Fatal("From 遇到异质事务句柄应当 panic")
+func TestBoundWithoutTransaction(t *testing.T) {
+	base := t.Context()
+	for _, ctx := range []context.Context{nil, base, tx.With(base, fakeTx{}), tx.With(base, "foreign"), tx.Strip(tx.With(base, fakeTx{}))} {
+		w := pgtx.Bound(ctx, nil)
+		if w != nil {
+			t.Fatal("untrusted writer")
 		}
-	}()
-	pgtx.From(ctx, nil)
+		if _, err := w.Exec(ctx, "INSERT"); !errors.Is(err, pgtx.ErrWriterScope) {
+			t.Fatal(err)
+		}
+		if _, err := w.Query(ctx, "DELETE"); !errors.Is(err, pgtx.ErrWriterScope) {
+			t.Fatal(err)
+		}
+		if err := w.QueryRow(ctx, "UPDATE").Scan(); !errors.Is(err, pgtx.ErrWriterScope) {
+			t.Fatal(err)
+		}
+		if err := w.SendBatch(ctx, &pgx.Batch{}).Close(); !errors.Is(err, pgtx.ErrWriterScope) {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestDoForeignHandleErrors(t *testing.T) {
@@ -169,7 +157,7 @@ func testTable(t *testing.T, pool *pgxpool.Pool) string {
 
 func insert(ctx context.Context, t *testing.T, pool *pgxpool.Pool, table, v string) error {
 	t.Helper()
-	_, err := pgtx.From(ctx, pool).Exec(ctx, "INSERT INTO "+table+" (v) VALUES ($1)", v)
+	_, err := pgtx.Bound(ctx, pool).Exec(ctx, "INSERT INTO "+table+" (v) VALUES ($1)", v)
 	return err
 }
 
@@ -350,7 +338,7 @@ func TestDoGoexitReleasesConn(t *testing.T) {
 	defer cancel()
 	var n int
 	if err := tr.Do(ctx, func(ctx context.Context) error {
-		return pgtx.From(ctx, pool).QueryRow(ctx,
+		return pgtx.Bound(ctx, pool).QueryRow(ctx,
 			"SELECT count(*) FROM "+table+" WHERE v = $1", "a").Scan(&n)
 	}); err != nil {
 		t.Fatalf("Goexit 后连接应已归还，后续 Do 失败: %v", err)
@@ -360,58 +348,47 @@ func TestDoGoexitReleasesConn(t *testing.T) {
 	}
 }
 
-func TestFromInsideAndOutsideTx(t *testing.T) {
+func TestBoundInsideAndOutsideTx(t *testing.T) {
 	pool := dbtest.Pool(t)
 	tr := pgtx.New(pool)
 	table := testTable(t, pool)
-
-	// 事务外：返回的就是 pool 本身。
-	if got, ok := pgtx.From(context.Background(), pool).(*pgxpool.Pool); !ok || got != pool {
-		t.Fatalf("事务外 From 应返回 pool 本身，得到 %T", pgtx.From(context.Background(), pool))
-	}
-
-	err := tr.Do(context.Background(), func(ctx context.Context) error {
-		if !tx.HasTx(ctx) {
-			return errors.New("Do 内 HasTx 应为 true")
-		}
-		inTx, ok := pgtx.From(ctx, pool).(pgx.Tx)
-		if !ok {
-			return fmt.Errorf("Do 内 From 应返回 pgx.Tx，得到 %T", pgtx.From(ctx, pool))
-		}
-		if err := insert(ctx, t, pool, table, "a"); err != nil {
-			return err
-		}
-		// 未提交的写：事务内可见，事务外（pool 直查）不可见。
-		if !visible(t, inTx, table, "a") {
-			return errors.New("事务内应看到未提交的写")
-		}
-		if visible(t, pool, table, "a") {
-			return errors.New("事务外不应看到未提交的写")
-		}
-		// Strip 后的 ctx 视同无事务：From 落回 pool。
-		stripped := tx.Strip(ctx)
-		if tx.HasTx(stripped) {
-			return errors.New("Strip 后 HasTx 应为 false")
-		}
-		if _, ok := pgtx.From(stripped, pool).(*pgxpool.Pool); !ok {
-			return errors.New("Strip 后 From 应落回 pool")
-		}
-		return nil
-	})
-	if err != nil {
+	ctx := t.Context()
+	if err := insert(ctx, t, pool, table, "detached"); !errors.Is(err, pgtx.ErrWriterScope) {
 		t.Fatal(err)
 	}
-	if tx.HasTx(context.Background()) {
-		t.Fatal("Do 之外的 ctx 不应带事务标记")
+	if err := tr.Do(ctx, func(tc context.Context) error {
+		if err := insert(tc, t, pool, table, "a"); err != nil {
+			return err
+		}
+		var count int
+		if err := pgtx.Bound(tc, pool).QueryRow(tc, "SELECT count(*) FROM "+table).Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 || visible(t, pool, table, "a") {
+			return errors.New("wrong transaction visibility")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if !visible(t, pool, table, "a") {
-		t.Fatal("提交后应可见")
+	if !visible(t, pool, table, "a") || visible(t, pool, table, "detached") {
+		t.Fatal("unexpected rows")
+	}
+	err := tr.Do(ctx, func(tc context.Context) error {
+		if err := insert(tc, t, pool, table, "b"); err != nil {
+			return err
+		}
+		_ = insert(tx.Strip(tc), t, pool, table, "c")
+		return nil
+	})
+	if !errors.Is(err, pgtx.ErrWriterScope) || visible(t, pool, table, "b") || visible(t, pool, table, "c") {
+		t.Fatalf("stripped scope committed: %v", err)
 	}
 }
 
-// TestFromSendBatch 冒烟：SendBatch 经 From 在事务内可用且随事务提交
+// TestBoundSendBatch 冒烟：SendBatch 经 Bound 在事务内可用且随事务提交
 // （issue #2 的运行时半边；编译半边是 sqlcBatchDBTX 断言）。
-func TestFromSendBatch(t *testing.T) {
+func TestBoundSendBatch(t *testing.T) {
 	pool := dbtest.Pool(t)
 	tr := pgtx.New(pool)
 	table := testTable(t, pool)
@@ -420,7 +397,7 @@ func TestFromSendBatch(t *testing.T) {
 		var b pgx.Batch
 		b.Queue("INSERT INTO "+table+" (v) VALUES ($1)", "a")
 		b.Queue("INSERT INTO "+table+" (v) VALUES ($1)", "b")
-		br := pgtx.From(ctx, pool).SendBatch(ctx, &b)
+		br := pgtx.Bound(ctx, pool).SendBatch(ctx, &b)
 		defer br.Close()
 		for range 2 {
 			if _, err := br.Exec(); err != nil {

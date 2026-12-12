@@ -79,6 +79,33 @@ func TestAtomicWriterDatabaseFacts(t *testing.T) {
 		}
 		t.Logf("attempts=%d committed items/outbox/audit/inbox=%v", attempts, got[1:])
 	}
+	// Use a real restricted login and a non-transactional sequence as a
+	// witness: rollback alone would leave the sequence increment visible.
+	for _, tc := range []struct {
+		name string
+		arg  func(context.Context) context.Context
+		pool *pgxpool.Pool
+	}{
+		{"outer context", func(context.Context) context.Context { return ctx }, p},
+		{"stripped context", tx.Strip, p},
+		{"foreign handle", func(c context.Context) context.Context { return tx.With(c, struct{}{}) }, p},
+		{"unrelated pool", func(c context.Context) context.Context { return c }, admin},
+	} {
+		t.Run("Do/"+tc.name, func(t *testing.T) {
+			err := runner.Do(ctx, func(tcCtx context.Context) error {
+				arg := tc.arg(tcCtx)
+				_, err := pgtx.Bound(arg, tc.pool).Exec(arg, insert)
+				if err == nil {
+					t.Fatal("detached write succeeded")
+				}
+				return err
+			})
+			if !errors.Is(err, pgtx.ErrWriterScope) {
+				t.Fatal(err)
+			}
+			observed(0, 0, 0, 0, 0)
+		})
+	}
 	for _, bad := range []context.Context{context.Background(), tx.WithReadAllTenants(ctx)} {
 		if err := runner.Atomic(bad, func(context.Context, *pgtx.Writer) error {
 			t.Fatal("tenant writer was issued outside a single tenant scope")
@@ -108,7 +135,7 @@ func TestAtomicWriterDatabaseFacts(t *testing.T) {
 					}
 					_, _ = w.Exec(tc, insert)
 				case "independent publisher":
-					return outbox.Publish(tc, p, schema, event)
+					return pgtx.CheckWriter(tc, p)
 				case "invalid row":
 					return w.QueryRow(ctx, insert+" RETURNING id").Scan(new(int))
 				case "invalid batch":
@@ -302,7 +329,7 @@ func TestViewCannotBeUsedForWrites(t *testing.T) {
 	}
 }
 
-func TestAtomicExistingAdapters(t *testing.T) {
+func TestAtomicSinkAdapters(t *testing.T) {
 	admin := dbtest.Pool(t)
 	p := testRole(t, admin, "adapters")
 	schema := dbtest.Schema(t, admin, "adapters", func(s string) string {
@@ -314,12 +341,12 @@ func TestAtomicExistingAdapters(t *testing.T) {
 	})
 	ctx := callctx.With(t.Context(), callctx.Meta{TenantID: "alpha"})
 	runner := pgtx.NewTenant(p)
-	if pgtx.From(ctx, p) != p {
-		t.Fatal("outside a transaction From must return the pool")
+	if pgtx.Bound(ctx, p) != nil {
+		t.Fatal("outside a transaction Bound must refuse the pool")
 	}
 	if err := runner.Do(ctx, func(tc context.Context) error {
-		if pgtx.From(tc, p) != tx.Value(tc) {
-			t.Fatal("ordinary Do must retain its pgx transaction")
+		if pgtx.Bound(tc, p) == nil {
+			t.Fatal("ordinary Do must supply a scoped writer")
 		}
 		return nil
 	}); err != nil {
@@ -369,8 +396,8 @@ func TestAtomicExistingAdapters(t *testing.T) {
 		func(tc context.Context) error { return audit.NewRecorder(other, schema).Record(tc, entry) },
 	} {
 		err = runner.Atomic(ctx, func(tc context.Context, w *pgtx.Writer) error {
-			if pgtx.From(tc, p) != w {
-				t.Fatal("From must retain the bound writer")
+			if pgtx.Bound(tc, p) != w {
+				t.Fatal("Bound must retain the bound writer")
 			}
 			if err := call(tc); !errors.Is(err, pgtx.ErrWriterScope) {
 				t.Fatalf("other pool: %v", err)

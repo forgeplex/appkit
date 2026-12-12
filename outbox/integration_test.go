@@ -41,7 +41,7 @@ func countRows(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
 func publishOne(t *testing.T, pool *pgxpool.Pool, schema string, evt appkit.Event) {
 	t.Helper()
 	err := pgtx.New(pool).Do(context.Background(), func(ctx context.Context) error {
-		return outbox.Publish(ctx, pgtx.From(ctx, pool), schema, evt)
+		return outbox.Publish(ctx, pgtx.Bound(ctx, pool), schema, evt)
 	})
 	if err != nil {
 		t.Fatalf("发布事件 %s: %v", evt.ID, err)
@@ -97,7 +97,7 @@ func TestPublishIntegration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			schema := dbtest.Schema(t, pool, "outbox_test", outbox.MigrationSQL)
 			err := tr.Do(context.Background(), func(ctx context.Context) error {
-				if err := outbox.Publish(ctx, pgtx.From(ctx, pool), schema, tc.evt); err != nil {
+				if err := outbox.Publish(ctx, pgtx.Bound(ctx, pool), schema, tc.evt); err != nil {
 					return err
 				}
 				return tc.fnErr
@@ -186,7 +186,7 @@ func TestRelayIntegration(t *testing.T) {
 			}
 			err := tr.Do(context.Background(), func(ctx context.Context) error {
 				for _, evt := range evts {
-					if err := outbox.Publish(ctx, pgtx.From(ctx, pool), schema, evt); err != nil {
+					if err := outbox.Publish(ctx, pgtx.Bound(ctx, pool), schema, evt); err != nil {
 						return err
 					}
 				}
@@ -342,7 +342,7 @@ func TestInboxIntegration(t *testing.T) {
 				// nested Do/savepoint，repository 再从 ctx 取 DBTX。
 				return serviceTx.Do(hctx, func(sctx context.Context) error {
 					innerErr := serviceTx.Do(sctx, func(nctx context.Context) error {
-						_, err := pgtx.From(nctx, pool).Exec(nctx,
+						_, err := pgtx.Bound(nctx, pool).Exec(nctx,
 							`INSERT INTO `+schema+`.side (v) VALUES ($1)`, evt.ID+"/nested")
 						if err != nil {
 							return err
@@ -352,7 +352,7 @@ func TestInboxIntegration(t *testing.T) {
 					if !errors.Is(innerErr, errNested) {
 						return fmt.Errorf("nested Do = %v, want %v", innerErr, errNested)
 					}
-					if _, err := pgtx.From(sctx, pool).Exec(sctx,
+					if _, err := pgtx.Bound(sctx, pool).Exec(sctx,
 						`INSERT INTO `+schema+`.side (v) VALUES ($1)`, evt.ID); err != nil {
 						return err
 					}
@@ -425,7 +425,7 @@ func TestInboxWithTransactorScopes(t *testing.T) {
 		h := outbox.InboxWithTransactor(pool, txr, schema, "tenant-consumer", func(ctx context.Context, evt appkit.Event) error {
 			calls.Add(1)
 			return txr.Do(ctx, func(ctx context.Context) error {
-				_, err := pgtx.From(ctx, pool).Exec(ctx,
+				_, err := pgtx.Bound(ctx, pool).Exec(ctx,
 					`INSERT INTO `+schema+`.inbox_side (id, tenant_id) VALUES ($1, current_setting('app.tenant_id'))`, evt.ID)
 				return err
 			})
@@ -464,7 +464,7 @@ func TestOutboxEndToEnd(t *testing.T) {
 
 	evt := appkit.Event{ID: uuid.NewString(), Topic: topic, Payload: []byte(`{"n":1}`)}
 	err := tr.Do(context.Background(), func(ctx context.Context) error {
-		return outbox.Publish(ctx, pgtx.From(ctx, pool), schema, evt)
+		return outbox.Publish(ctx, pgtx.Bound(ctx, pool), schema, evt)
 	})
 	if err != nil {
 		t.Fatalf("发布: %v", err)

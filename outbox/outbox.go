@@ -101,12 +101,10 @@ func MigrationSQL(schema string) string {
 var errNoTx = apperr.New(apperr.CodeTxBoundary, http.StatusInternalServerError,
 	"outbox.Publish 必须在事务内调用（tx.Do）：业务写与事件落表必须同事务提交")
 
-// Publish 是发布的低层入口，供 Publisher 与自带 pgtx.DB 的装配代码复用；
-// 业务包应经 Publisher（依赖自定义单方法接口）发事件，避免 import infra。
-// 在当前事务内把事件写入 {schema}.outbox。db 传 pgtx.From(ctx, pool)
-// 的结果或 Atomic 提供的 Writer。evt.ID 为空时生成新 uuid，非空时必须是 uuid。
-// Payload 须为 JSON（jsonb 列），为空时落 JSON null。
-func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) error {
+// Publish enqueues an event through the current transaction writer. The
+// adapter supplies Atomic's writer or obtains it through pgtx.Bound.
+// Empty IDs receive a UUID. An empty payload becomes JSON null.
+func Publish(ctx context.Context, db *pgtx.Writer, schema string, evt appkit.Event) error {
 	// Invalidate a mismatched Writer immediately, while preserving the
 	// existing transaction and event diagnostics for callers without a DB.
 	scopeErr := pgtx.CheckWriter(ctx, db)
@@ -133,17 +131,9 @@ func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) e
 	if len(payload) == 0 {
 		payload = []byte("null")
 	}
-	// 把 callctx 白名单快照进事件 meta：事件是异步的，投递时原请求的 ctx
-	// 早没了，不在这里存下来，链路就断在 outbox 表这一行上。
-	// 写副本而不是改 evt.Meta——调用方传进来的 map 不该被我们改。
-	metaMap := callctx.ToMap(callctx.From(ctx), maps.Clone(evt.Meta))
-	var meta []byte
-	if len(metaMap) > 0 {
-		m, err := json.Marshal(metaMap)
-		if err != nil {
-			return fmt.Errorf("outbox: 序列化事件 meta: %w", err)
-		}
-		meta = m
+	meta, err := eventMeta(ctx, evt)
+	if err != nil {
+		return err
 	}
 
 	insertSQL := fmt.Sprintf(
@@ -153,6 +143,15 @@ func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) e
 		return fmt.Errorf("outbox: 写入 outbox（topic %q）: %w", evt.Topic, err)
 	}
 	return nil
+}
+
+// Preserve the caller's map when attaching the allowlisted call metadata.
+func eventMeta(ctx context.Context, evt appkit.Event) ([]byte, error) {
+	m := callctx.ToMap(callctx.From(ctx), maps.Clone(evt.Meta))
+	if len(m) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(m)
 }
 
 // Publisher 是面向业务层的事件发布器。业务包自定义单方法接口（方法签名
@@ -172,5 +171,5 @@ func NewPublisher(pool *pgxpool.Pool, schema string) *Publisher {
 // Publish 在当前事务内把事件写入 {schema}.outbox。必须在 Do 或同一连接池的 Atomic 内调用，
 // 否则返回 TX_BOUNDARY 错误——语义与包级 Publish 完全一致。
 func (p *Publisher) Publish(ctx context.Context, evt appkit.Event) error {
-	return Publish(ctx, pgtx.From(ctx, p.pool), p.schema, evt)
+	return Publish(ctx, pgtx.Bound(ctx, p.pool), p.schema, evt)
 }

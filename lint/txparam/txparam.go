@@ -1,7 +1,7 @@
 // Package txparam 禁止在函数参数或 struct 字段中显式传递或持有 pgx.Tx。
 //
 // 在 appkit 事务模型中，事务由 tx.Do 回调管理、句柄藏在 context.Context 中，
-// 存储层通过 sqlc.New(pgtx.From(ctx, s.pool)) 自动感知当前事务（DESIGN §5.5）。
+// 存储层通过 sqlc.New(pgtx.Bound(ctx, s.pool)) 自动感知当前事务（DESIGN §5.5）。
 // 显式传递 pgx.Tx 会破坏统一抽象并绕过租户/分区作用域守卫。
 //
 // 默认只查非生成生产代码（_test.go 与生成文件不查），-tests=true 连测试一起查。
@@ -23,7 +23,7 @@ const pgxPkg = "github.com/jackc/pgx/v5"
 // Analyzer 是 txparam 检查器。
 var Analyzer = &analysis.Analyzer{
 	Name: "txparam",
-	Doc:  "禁止在函数参数或 struct 字段中传递或持有 pgx.Tx；事务句柄须经 tx.Do 放入 ctx 并由 pgtx.From(ctx, pool) 获取",
+	Doc:  "禁止在函数参数或 struct 字段中传递或持有 pgx.Tx；事务句柄须经 tx.Do 放入 ctx 并由 pgtx.Bound(ctx, pool) 获取",
 	Run:  run,
 }
 
@@ -52,7 +52,7 @@ func run(pass *analysis.Pass) (any, error) {
 			return
 		}
 		pass.Reportf(f.Type.Pos(),
-			"%s禁止出现 pgx.Tx：事务句柄必须经 tx.Do 藏在 ctx 中，通过 pgtx.From(ctx, s.pool) 自动感知", label)
+			"%s禁止出现 pgx.Tx：事务句柄必须经 tx.Do 藏在 ctx 中，通过 pgtx.Bound(ctx, s.pool) 自动感知", label)
 	}
 
 	visit := func(n ast.Node) bool {
