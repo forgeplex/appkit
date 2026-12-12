@@ -107,10 +107,10 @@ var errNoTx = apperr.New(apperr.CodeTxBoundary, http.StatusInternalServerError,
 // 的结果或 Atomic 提供的 Writer。evt.ID 为空时生成新 uuid，非空时必须是 uuid。
 // Payload 须为 JSON（jsonb 列），为空时落 JSON null。
 func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) error {
-	if err := pgtx.CheckWriter(ctx, db); err != nil {
-		return err
-	}
-	if !tx.HasTx(ctx) {
+	// Invalidate a mismatched Writer immediately, while preserving the
+	// existing transaction and event diagnostics for callers without a DB.
+	scopeErr := pgtx.CheckWriter(ctx, db)
+	if ctx == nil || !tx.HasTx(ctx) {
 		return errNoTx.WithDetail("topic", evt.Topic)
 	}
 	if !schemaRe.MatchString(schema) {
@@ -126,6 +126,9 @@ func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) e
 		return apperr.InvalidArgument("outbox: 事件 ID %q 不是合法 uuid", id).WithCause(err)
 	}
 
+	if scopeErr != nil {
+		return scopeErr
+	}
 	payload := evt.Payload
 	if len(payload) == 0 {
 		payload = []byte("null")
