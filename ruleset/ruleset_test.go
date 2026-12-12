@@ -411,6 +411,7 @@ func TestDomainCI_正式模块整洁检查与私有仓库认证(t *testing.T) {
 	for _, want := range []string{
 		"GOWORK=off go mod tidy -diff",
 		"cd contract && GOWORK=off go mod tidy -diff",
+		"cd contract && GOWORK=off go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@" + ruleset.GolangciLintVersion + " run --config ../.golangci.yml --enable-only depguard ./...",
 		"git status --porcelain -- go.mod go.sum contract/go.mod contract/go.sum",
 		"GH_TOKEN: ${{ github.token }}",
 		`GOPRIVATE="github.com/${GITHUB_REPOSITORY},github.com/${GITHUB_REPOSITORY}/*`,

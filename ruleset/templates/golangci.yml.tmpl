@@ -29,6 +29,21 @@ linters:
     depguard:
       rules:
 {{- if .PackageAllow }}
+        # contract/ 可以引用本域的契约包，不能反向依赖实现。
+        contract-isolation:
+          list-mode: lax
+          files:
+            - "${config-path}/contract/**"
+          allow:
+            - {{ printf "%q" (printf "%s/contract$" .Module) }}
+            - {{ printf "%q" (printf "%s/contract/" .Module) }}
+          deny:
+            - pkg: {{ printf "%q" (printf "%s$" .Module) }}
+              desc: contract 子模块禁止导入本域根包
+            - pkg: {{ printf "%q" (printf "%s/" .Module) }}
+              desc: contract 子模块禁止导入本域实现
+            - pkg: "github.com/gin-gonic/"
+              desc: contract 子模块禁止依赖 gin
         contract-packages:
           list-mode: lax
           files:
