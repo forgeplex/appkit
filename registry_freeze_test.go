@@ -78,6 +78,7 @@ func TestRegistryFrozenDuringRun(t *testing.T) {
 	type lateOnly struct{}
 
 	ready := make(chan struct{})
+	probed := make(chan struct{})
 	result := make(chan error, 1)
 	reg := (*Registry)(nil)
 	m := &testModule{name: "frozen", register: func(r *Registry) error {
@@ -86,18 +87,20 @@ func TestRegistryFrozenDuringRun(t *testing.T) {
 		r.Worker("probe", func(ctx context.Context) error {
 			if got := MustResolve[greeter](reg).Greet(); got != "hello from run" {
 				result <- errors.New("运行期读取已实例化依赖失败: " + got)
-				close(ready)
+				close(probed)
 				return nil
 			}
 			_, err := Resolve[lateOnly](reg)
 			result <- err
-			close(ready)
+			close(probed)
 			return nil
 		})
 		return nil
 	}}
 
-	app := newTestApp([]Module{m}, HTTPAddr("127.0.0.1:0"), ShutdownTimeout(2*time.Second),
+	// The worker may finish before StageServer. Cancel only once both the
+	// registry probe and listener startup have completed.
+	app := newTestApp([]Module{m, gateModule(ready)}, HTTPAddr("127.0.0.1:0"), ShutdownTimeout(2*time.Second),
 		Remote[lateOnly](func(*Registry) (lateOnly, error) {
 			result <- errors.New("Remote 构造函数不应在运行期执行")
 			return lateOnly{}, nil
@@ -112,6 +115,11 @@ func TestRegistryFrozenDuringRun(t *testing.T) {
 	case <-ready:
 	case <-time.After(3 * time.Second):
 		t.Fatal("启动超时")
+	}
+	select {
+	case <-probed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 Registry 读取超时")
 	}
 	cancel()
 	select {
