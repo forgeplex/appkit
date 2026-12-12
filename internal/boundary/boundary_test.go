@@ -125,3 +125,29 @@ func TestExceptionRetirement(t *testing.T) {
 		t.Fatal("waiver not bound to site", r, err)
 	}
 }
+
+func TestExactPackageExpansionAfterSync(t *testing.T) {
+	a, b := checkout(t), checkout(t)
+	v2 := strings.Replace(decl, "version: 1", "version: 2", 1) + "contracts: github.com/forgeplex/sample-contracts/go\npackages:\n  - path: github.com/forgeplex/sample-contracts/go/catalogv1\n"
+	for _, dir := range []string{a, b} {
+		data := v2
+		if dir == b {
+			data += "  - path: github.com/forgeplex/sample-contracts/go/stockv1\n"
+		}
+		write(t, dir, ".appkit.yml", data)
+		if _, err := ruleset.SyncPinned(dir, "v0.19.0", ctx.ToolCommit); err != nil {
+			t.Fatal(err)
+		}
+		if err := ruleset.CheckPinned(dir, "v0.19.0", ctx.ToolCommit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := Compare(ctx, a, b)
+	if err != nil || r.Require("") == nil || !strings.Contains(strings.Join(r.Changes, "\n"), "stockv1") {
+		t.Fatal(r, err)
+	}
+	again, err := Compare(ctx, a, b)
+	if err != nil || again.Require(r.Digest) != nil {
+		t.Fatal(again, err)
+	}
+}

@@ -52,7 +52,7 @@ func matches(pass *analysis.Pass, business bool) bool {
 		Version int    `yaml:"version"`
 		Domain  string `yaml:"domain"`
 	}
-	if yaml.Unmarshal(data, &cfg) != nil || cfg.Version != 1 || (cfg.Kind != "" && cfg.Kind != "domain") || !domainName.MatchString(cfg.Domain) {
+	if yaml.Unmarshal(data, &cfg) != nil || !((cfg.Version == 1 && (cfg.Kind == "" || cfg.Kind == "domain")) || (cfg.Version == 2 && cfg.Kind == "domain")) || !domainName.MatchString(cfg.Domain) {
 		return false
 	}
 	component := "postgres"

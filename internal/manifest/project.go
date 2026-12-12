@@ -1,0 +1,278 @@
+// Package manifest parses the single declaration shared by check, sync and
+// application generation. The legacy readers retain their v1 compatibility.
+package manifest
+
+import (
+	"bytes"
+	"fmt"
+	"go/token"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+	"golang.org/x/mod/module"
+)
+
+const Org = "github.com/forgeplex/"
+const Framework = Org + "appkit"
+
+type Project struct {
+	Version       int       `yaml:"version"`
+	Kind          string    `yaml:"kind"`
+	Domain        string    `yaml:"domain"`
+	System        string    `yaml:"system"`
+	Module        string    `yaml:"module"`
+	Contracts     string    `yaml:"contracts"`
+	AllowRequires []string  `yaml:"allowRequires"`
+	Libraries     []string  `yaml:"libraries"`
+	Packages      []Package `yaml:"packages"`
+	Postgres      bool      `yaml:"postgres"`
+	Tenant        bool      `yaml:"tenant"`
+	Modules       []Module  `yaml:"modules"`
+}
+type Module struct {
+	Path     string `yaml:"path"`
+	Postgres bool   `yaml:"postgres"`
+}
+type Package struct {
+	Path     string     `yaml:"path"`
+	Provides []Instance `yaml:"provides"`
+	Consumes []Use      `yaml:"consumes"`
+	Remotes  []Remote   `yaml:"remotes"`
+}
+type Instance struct {
+	Type string `yaml:"type"`
+	Name string `yaml:"name"`
+}
+type Use struct {
+	Instance `yaml:",inline"`
+	Field    string `yaml:"field"`
+	Optional bool   `yaml:"optional"`
+}
+type Remote struct {
+	Instance `yaml:",inline"`
+	Config   string `yaml:"config"`
+}
+
+var ident = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+var binding = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
+
+// ParseV2 returns nil, nil if the first YAML document does not opt in.
+// The caller then applies its original v1 decoder and compatibility rules.
+func ParseV2(data []byte) (*Project, error) {
+	var header struct {
+		Version int `yaml:"version"`
+	}
+	if yaml.Unmarshal(data, &header) != nil || header.Version != 2 {
+		return nil, nil
+	}
+	var p Project
+	if err := Strict(data, &p); err != nil {
+		return nil, err
+	}
+	if err := p.validate(); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func Strict(data []byte, out any) error {
+	d := yaml.NewDecoder(bytes.NewReader(data))
+	d.KnownFields(true)
+	if err := d.Decode(out); err != nil {
+		return err
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("只允许一个 YAML 文档")
+	}
+	return nil
+}
+
+func (p Project) Name() string {
+	if p.Kind == "system" {
+		return p.System
+	}
+	return p.Domain
+}
+func (p Project) HasRemotes() bool {
+	for _, pkg := range p.Packages {
+		if len(pkg.Remotes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Project) Service() string {
+	if p.Kind == "system" {
+		return p.System
+	}
+	return p.Domain + "d"
+}
+func Under(path, base string) bool {
+	return base != "" && (path == base || strings.HasPrefix(path, base+"/"))
+}
+func nested(path string) string {
+	repo, tail, ok := strings.Cut(strings.TrimPrefix(path, Org), "/")
+	if strings.HasPrefix(path, Org) && ok && repo != "" && repo != "appkit" && Under(tail, "contract") {
+		return Org + repo + "/contract"
+	}
+	return ""
+}
+func (p Project) ContractModule(path string) string {
+	if Under(path, p.Contracts) {
+		return p.Contracts
+	}
+	if Under(path, p.Module+"/contract") {
+		return p.Module + "/contract"
+	}
+	return nested(path)
+}
+
+func isDomain(path string) bool {
+	return strings.HasPrefix(path, Org+"domain-")
+}
+func (p Project) validate() error {
+	if p.Kind != "domain" && p.Kind != "system" {
+		return fmt.Errorf("version 2 需要 kind: domain 或 system")
+	}
+	if !ident.MatchString(p.Name()) || !token.IsIdentifier(p.Name()) || slices.Contains([]string{"appkit", "domain", "main", "internal", "http", "postgres", "module", "inbox", "contract", "cmd", "sqlc", "root", "remote", "test", "db", "vendor"}, p.Name()) {
+		return fmt.Errorf("version 2 的 %s 名称 %q 非法或保留", p.Kind, p.Name())
+	}
+	if err := module.CheckPath(p.Module); err != nil || Under(p.Module, Framework) || nested(p.Module) != "" {
+		return fmt.Errorf("module 无效 %q", p.Module)
+	}
+	if p.Kind == "domain" && (p.System != "" || len(p.Modules) > 0 || p.Tenant && !p.Postgres) {
+		return fmt.Errorf("domain 不能声明 system/modules，tenant 必须使用 postgres")
+	}
+	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant) {
+		return fmt.Errorf("system 只能通过 modules 声明模块资源")
+	}
+	if c := p.Contracts; c != "" && (module.CheckPath(c) != nil || isDomain(c) || Under(c, p.Module) || Under(p.Module, c) || Under(c, Framework) || nested(c) != "") {
+		return fmt.Errorf("contracts 须为独立共享契约模块，得到 %q", c)
+	}
+	seen := map[string]bool{}
+	for _, m := range p.Modules {
+		if module.CheckPath(m.Path) != nil || m.Path == p.Module || p.ContractModule(m.Path) != "" || Under(m.Path, Framework) || seen[m.Path] {
+			return fmt.Errorf("modules 中模块无效或重复 %q", m.Path)
+		}
+		seen[m.Path] = true
+	}
+	for _, list := range [][]string{p.AllowRequires, p.Libraries} {
+		seen = map[string]bool{}
+		for _, v := range list {
+			if module.CheckImportPath(v) != nil || seen[v] || Under(v, Framework) || Under(v, p.Module) || p.ContractModule(v) != "" || isDomain(v) || strings.Contains(v, "-contracts/") || v == "github.com/forgeplex" {
+				return fmt.Errorf("allowRequires/libraries 不能放行域实现、契约或重复项 %q，请在 packages 中声明精确的契约包", v)
+			}
+			seen[v] = true
+		}
+	}
+	seen = map[string]bool{}
+	fields := map[string]bool{}
+	for _, pkg := range p.Packages {
+		base := p.ContractModule(pkg.Path)
+		if module.CheckImportPath(pkg.Path) != nil || base == "" || base == pkg.Path || seen[pkg.Path] {
+			return fmt.Errorf("packages 需要不重复的完整契约包路径，得到 %q", pkg.Path)
+		}
+		seen[pkg.Path] = true
+		if p.Kind == "system" && (len(pkg.Provides) > 0 || len(pkg.Consumes) > 0) {
+			return fmt.Errorf("system 只装配 modules 和 remotes，不提供或消费业务服务")
+		}
+		provided := map[Instance]bool{}
+		consumed := map[Instance]bool{}
+		remote := map[Instance]bool{}
+		for _, v := range pkg.Provides {
+			if !v.valid() || provided[v] {
+				return fmt.Errorf("%s provides 实例无效或重复 %v", pkg.Path, v)
+			}
+			provided[v] = true
+		}
+		for _, v := range pkg.Consumes {
+			if !v.valid() || consumed[v.Instance] || provided[v.Instance] || !token.IsIdentifier(v.Field) || !token.IsExported(v.Field) || fields[v.Field] {
+				return fmt.Errorf("%s consumes 需要唯一的服务实例及导出字段，得到 %v", pkg.Path, v)
+			}
+			fields[v.Field] = true
+			consumed[v.Instance] = true
+		}
+		for _, v := range pkg.Remotes {
+			if !v.valid() || !ident.MatchString(v.Config) || remote[v.Instance] || provided[v.Instance] || p.Kind == "domain" && !consumed[v.Instance] {
+				return fmt.Errorf("%s remotes 实例无效、未消费或重复 %v", pkg.Path, v)
+			}
+			remote[v.Instance] = true
+		}
+	}
+	return nil
+}
+
+func (i Instance) valid() bool {
+	return (i.Type == "Service" || i.Type == "ServiceV2") && (i.Name == "" || binding.MatchString(i.Name))
+}
+
+func (p Project) AllowsModule(path string, contract bool) bool {
+	if path == Framework || path == Framework+"/lint" || path == Framework+"/cache/redis" && !contract {
+		return true
+	}
+	if contract && (path == p.Module || path == p.Module+"/contract") {
+		return false
+	}
+	if path == p.Contracts && path != "" {
+		return true
+	}
+	if path == p.Module+"/contract" && !contract {
+		return true
+	}
+	for _, pkg := range p.Packages {
+		if path == p.ContractModule(pkg.Path) {
+			return true
+		}
+	}
+	if !contract {
+		for _, m := range p.Modules {
+			if m.Path == path {
+				return true
+			}
+		}
+	}
+	if isDomain(path) || p.ContractModule(path) != "" {
+		return false
+	}
+	return slices.Contains(p.AllowRequires, path) || slices.Contains(p.Libraries, path)
+}
+
+// AllowsImport checks project-level imports only. Source-layer restrictions
+// (including contract isolation) are applied separately by archcheck.
+// A go.mod exception never grants permission to import a package.
+func (p Project) AllowsImport(path string) bool {
+	if Under(path, Framework) || Under(path, p.Module) {
+		return true
+	}
+	if p.ContractModule(path) != "" {
+		for _, pkg := range p.Packages {
+			if pkg.Path == path {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range p.Modules {
+		if m.Path == path {
+			return true
+		}
+	}
+	return !strings.HasPrefix(path, Org) || slices.Contains(p.Libraries, path)
+}
+
+// LintAllow uses depguard's exact match suffix for external packages.
+func (p Project) LintAllow() []string {
+	list := []string{Framework + "$", Framework + "/", p.Module + "$", p.Module + "/"}
+	for _, pkg := range p.Packages {
+		list = append(list, pkg.Path+"$")
+	}
+	for _, lib := range p.Libraries {
+		list = append(list, lib+"$")
+	}
+	slices.Sort(list)
+	return list
+}

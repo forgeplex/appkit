@@ -84,8 +84,8 @@ func TestLoadConfig(t *testing.T) {
 			},
 		},
 		{
-			name:    "version 非 1 报错",
-			files:   map[string]string{".appkit.yml": "version: 2\ndomain: ledger\nmodule: m\n"},
+			name:    "version 不受支持时报错",
+			files:   map[string]string{".appkit.yml": "version: 3\ndomain: ledger\nmodule: m\n"},
 			wantErr: "version",
 		},
 		{

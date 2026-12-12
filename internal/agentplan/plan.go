@@ -36,13 +36,7 @@ func SyncPinned(ctx context.Context, root, version, workflowRef string) (workspa
 		return workspace.Plan{}, err
 	}
 	return build(ctx, root, ".appkit.yml", func(data []byte) (map[string][]byte, error) {
-		cfg, err := ruleset.ParseAppConfig(data)
-		if err != nil {
-			return nil, err
-		}
-		return ruleset.Render(ruleset.Config{
-			Domain: cfg.Domain, Module: cfg.Module, Contracts: cfg.Contracts, BuiltinPackages: cfg.BuiltinPackages, Version: version, WorkflowRef: ref,
-		})
+		return ruleset.RenderApp(data, version, ref)
 	})
 }
 

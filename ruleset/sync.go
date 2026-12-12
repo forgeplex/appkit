@@ -10,13 +10,14 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/manifest"
 	yaml "go.yaml.in/yaml/v3"
 )
 
 // appConfigName 是各仓库的框架配置文件名。
 const appConfigName = ".appkit.yml"
 
-// AppConfig 对应 .appkit.yml（版本恒为 1）。
+// AppConfig 是 .appkit.yml 用于物化规则的兼容字段。v2 完整声明交给 RenderApp。
 type AppConfig struct {
 	Version         int      `yaml:"version"`
 	Kind            string   `yaml:"kind"` // domain（默认）或 system
@@ -50,14 +51,28 @@ func ParseAppConfig(data []byte) (AppConfig, error) {
 }
 
 func parseAppConfig(r io.Reader, path string) (AppConfig, error) {
-	dec := yaml.NewDecoder(r)
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	p, err := manifest.ParseV2(data)
+	if err != nil {
+		return AppConfig{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if p != nil {
+		if p.Kind != "domain" {
+			return AppConfig{}, fmt.Errorf("%s: 规则集物化仅适用于域仓库", path)
+		}
+		return AppConfig{Version: 2, Kind: p.Kind, Domain: p.Domain, Module: p.Module, Contracts: p.Contracts, AllowRequires: p.AllowRequires}, nil
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true) // 未知字段直接报错，防手误
 	var c AppConfig
 	if err := dec.Decode(&c); err != nil {
 		return AppConfig{}, fmt.Errorf("解析 %s: %w", path, err)
 	}
 	if c.Version != 1 {
-		return AppConfig{}, fmt.Errorf("%s: version 须为 1，当前为 %d", path, c.Version)
+		return AppConfig{}, fmt.Errorf("%s: version 须为 1 或 2，当前为 %d", path, c.Version)
 	}
 	switch c.Kind {
 	case "", "domain":
@@ -137,14 +152,31 @@ func CheckPinned(dir, version, workflowRef string) error {
 }
 
 func renderFor(dir, version, workflowRef string) (map[string][]byte, error) {
-	ac, err := LoadAppConfig(dir)
+	data, err := os.ReadFile(filepath.Join(dir, appConfigName))
 	if err != nil {
 		return nil, err
 	}
-	return Render(Config{
-		Domain: ac.Domain, Module: ac.Module, Contracts: ac.Contracts, BuiltinPackages: ac.BuiltinPackages,
-		Version: version, WorkflowRef: workflowRef,
-	})
+	return RenderApp(data, version, workflowRef)
+}
+
+// RenderApp applies the same parsed v2 package policy as appkit check.
+// Use Render for legacy v1 callers with a manually constructed Config.
+func RenderApp(data []byte, version, workflowRef string) (map[string][]byte, error) {
+	p, err := manifest.ParseV2(data)
+	if err != nil {
+		return nil, err
+	}
+	if p != nil {
+		if p.Kind != "domain" {
+			return nil, fmt.Errorf("规则集物化仅适用于域仓库")
+		}
+		return render(Config{Domain: p.Domain, Module: p.Module, Contracts: p.Contracts, Version: version, WorkflowRef: workflowRef}, p.LintAllow())
+	}
+	ac, err := ParseAppConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	return Render(Config{Domain: ac.Domain, Module: ac.Module, Contracts: ac.Contracts, BuiltinPackages: ac.BuiltinPackages, Version: version, WorkflowRef: workflowRef})
 }
 
 func sortedKeys(m map[string][]byte) []string {

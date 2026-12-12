@@ -12,7 +12,7 @@ import (
 )
 
 // CheckImports 用 go/parser（ImportsOnly）扫描全部 .go 文件的 import 边界。
-// 跳过 _test.go 与 vendor/、点开头目录，其余一律扫描。规则见 importViolation。
+// v2 的契约源码与测试均检查实现隔离，其他测试仅检查跨仓依赖。v1 保留原有行为。
 func CheckImports(dir string, cfg *Config) ([]Violation, error) {
 	var vs []Violation
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -27,7 +27,7 @@ func CheckImports(dir string, cfg *Config) ([]Violation, error) {
 			return nil
 		}
 		name := d.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		if !strings.HasSuffix(name, ".go") || cfg.Project == nil && strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
 		rel, err := filepath.Rel(dir, path)
@@ -96,8 +96,16 @@ func checkFileImports(path, rel string, cfg *Config) ([]Violation, error) {
 		if uerr != nil {
 			continue
 		}
-		if msg := importViolation(imp, loc, cfg); msg != "" {
-			vs = append(vs, Violation{File: rel, Line: fset.Position(spec.Path.Pos()).Line, Msg: msg})
+		// 先检查文件所在层。即便项目可导入自身实现，contract/ 也不能反向引用它。
+		msg := ""
+		if loc.inContract || !strings.HasSuffix(rel, "_test.go") {
+			msg = importViolation(imp, loc, cfg)
+		}
+		if msg == "" && cfg.Project != nil && !cfg.Project.AllowsImport(imp) {
+			msg = fmt.Sprintf("禁止 import %s，请移除兄弟域实现依赖，或在 .appkit.yml packages 中声明获准的完整契约包路径", imp)
+		}
+		if msg != "" {
+			vs = append(vs, Violation{File: rel, Line: fset.PositionFor(spec.Path.Pos(), false).Line, Msg: msg})
 		}
 	}
 	return vs, nil
@@ -141,7 +149,7 @@ func importViolation(imp string, loc fileLoc, cfg *Config) string {
 		return fmt.Sprintf("import %s：internal/http、internal/inbox 禁止 import internal/postgres（transport 必须走业务包接口）", imp)
 	}
 	// 规则 5：全仓禁 import 其他 forgeplex 域 module（require 铁律的 import 层复查）。
-	if cfg.Kind == KindDomain && strings.HasPrefix(imp, forgeplexPrefix) {
+	if cfg.Project == nil && cfg.Kind == KindDomain && strings.HasPrefix(imp, forgeplexPrefix) {
 		if underPkg(imp, mod) || underPkg(imp, "github.com/forgeplex/appkit") ||
 			(cfg.Contracts != "" && underPkg(imp, cfg.Contracts)) ||
 			isNestedContractImport(imp) {

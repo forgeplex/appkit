@@ -35,12 +35,7 @@ func RenderDomain(o Options) (map[string][]byte, error) {
 	for name, content := range tool {
 		files[name] = content
 	}
-	cfg, err := ruleset.ParseAppConfig(files[".appkit.yml"])
-	if err != nil {
-		return nil, fmt.Errorf("new domain %s: 物化规则集: %w", o.Name, err)
-	}
-	rules, err := ruleset.Render(ruleset.Config{Domain: cfg.Domain, Module: cfg.Module, Contracts: cfg.Contracts,
-		Version: o.AppkitVersion, WorkflowRef: o.WorkflowRef})
+	rules, err := ruleset.RenderApp(files[".appkit.yml"], o.AppkitVersion, o.WorkflowRef)
 	if err != nil {
 		return nil, fmt.Errorf("new domain %s: 物化规则集: %w", o.Name, err)
 	}
