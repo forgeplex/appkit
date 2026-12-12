@@ -375,10 +375,16 @@ var (
 	_ DB = (pgx.Tx)(nil)
 )
 
-// From 返回当前应使用的 DBTX：ctx 携带事务句柄（Do 之内）返回该 pgx.Tx，
-// 否则返回 pool。句柄不是 pgx.Tx 时 panic 而非静默落回 pool——静默落回会把
-// 本应在事务内的写悄悄漏出事务边界。
+// From 在 Atomic 及其保存点内保留受管 Writer，供已有 Publisher 和 Recorder
+// 共用当前事务。传错连接池会使该 Writer 失效，后续写入与提交均被拒绝。
+// 普通 Do 返回 pgx.Tx，事务外返回 pool。未知事务句柄仍会 panic。
 func From(ctx context.Context, pool *pgxpool.Pool) DB {
+	if w, _ := ctx.Value(writerKey{}).(*Writer); w != nil {
+		if w.frame == nil || w.frame.pool != pool {
+			w.invalid.Store(true)
+		}
+		return w
+	}
 	if h := tx.Value(ctx); h != nil {
 		ptx, ok := h.(pgx.Tx)
 		if !ok {

@@ -301,3 +301,89 @@ func TestViewCannotBeUsedForWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAtomicExistingAdapters(t *testing.T) {
+	admin := dbtest.Pool(t)
+	p := testRole(t, admin, "adapters")
+	schema := dbtest.Schema(t, admin, "adapters", func(s string) string {
+		return outbox.MigrationSQL(s) + audit.MigrationSQL(s) + fmt.Sprintf(`
+ CREATE TABLE %[1]s.items (id int PRIMARY KEY);
+ GRANT USAGE ON SCHEMA %[1]s TO %[2]s;
+ GRANT INSERT,SELECT ON ALL TABLES IN SCHEMA %[1]s TO %[2]s;
+ GRANT USAGE ON ALL SEQUENCES IN SCHEMA %[1]s TO %[2]s;`, s, p.Config().ConnConfig.User)
+	})
+	ctx := callctx.With(t.Context(), callctx.Meta{TenantID: "alpha"})
+	runner := pgtx.NewTenant(p)
+	if pgtx.From(ctx, p) != p {
+		t.Fatal("outside a transaction From must return the pool")
+	}
+	if err := runner.Do(ctx, func(tc context.Context) error {
+		if pgtx.From(tc, p) != tx.Value(tc) {
+			t.Fatal("ordinary Do must retain its pgx transaction")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	event := appkit.Event{Topic: "fixture.changed"}
+	entry := audit.Entry{Actor: "tester", Action: "created", Entity: "item"}
+	publisher, recorder := outbox.NewPublisher(p, schema), audit.NewRecorder(p, schema)
+	write := func(tc context.Context, w *pgtx.Writer) error {
+		if _, err := w.Exec(tc, "INSERT INTO "+schema+".items VALUES (1)"); err != nil {
+			return err
+		}
+		if err := runner.Do(tc, func(child context.Context) error {
+			return publisher.Publish(child, event)
+		}); err != nil {
+			return err
+		}
+		return recorder.Record(tc, entry)
+	}
+	check := func(want int) {
+		t.Helper()
+		for _, table := range []string{"items", "outbox", "audit_log"} {
+			var got int
+			if err := admin.QueryRow(ctx, "SELECT count(*) FROM "+schema+"."+table).Scan(&got); err != nil || got != want {
+				t.Fatalf("%s: got %d want %d, err=%v", table, got, want, err)
+			}
+		}
+	}
+	rollback := errors.New("after adapters")
+	if err := runner.Atomic(ctx, func(tc context.Context, w *pgtx.Writer) error {
+		if err := write(tc, w); err != nil {
+			return err
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatalf("same-pool adapters failed before rollback: %v", err)
+	}
+	check(0)
+	// Even a different pool with the same login must not silently participate.
+	other, err := pgxpool.NewWithConfig(ctx, p.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	for _, call := range []func(context.Context) error{
+		func(tc context.Context) error { return outbox.NewPublisher(other, schema).Publish(tc, event) },
+		func(tc context.Context) error { return audit.NewRecorder(other, schema).Record(tc, entry) },
+	} {
+		err = runner.Atomic(ctx, func(tc context.Context, w *pgtx.Writer) error {
+			if pgtx.From(tc, p) != w {
+				t.Fatal("From must retain the bound writer")
+			}
+			if err := call(tc); !errors.Is(err, pgtx.ErrWriterScope) {
+				t.Fatalf("other pool: %v", err)
+			}
+			return nil // discarding the adapter error must still abort the operation
+		})
+		if !errors.Is(err, pgtx.ErrWriterScope) {
+			t.Fatalf("invalid writer committed: %v", err)
+		}
+		check(0)
+	}
+	if err := runner.Atomic(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+}
