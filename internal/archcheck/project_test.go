@@ -173,3 +173,72 @@ import (
 		}
 	}
 }
+
+func TestManagedPrefixParity(t *testing.T) {
+	for _, org := range []string{"github.com/forgeplex", "github.com/exampleorg", "git.example.org/org"} {
+		t.Run(org, func(t *testing.T) {
+			root := org + "/product-sample"
+			peer := org + "/domain-orders"
+			decl := "version: 2\nkind: domain\ndomain: sample\nmodule: " + root + "\n"
+			for _, c := range []struct {
+				path, require                string
+				declare, okImport, okRequire bool
+			}{
+				{peer, peer, false, false, false},
+				{peer + "/contract/line", peer + "/contract", false, false, false},
+				{peer + "/contract/line", peer + "/contract", true, true, true},
+				{peer + "/contract/lines", peer + "/contract", true, false, true},
+				{peer + "/contract/line/sub", peer + "/contract", true, false, true},
+				{peer, peer, true, false, false},
+				{org + "/domain-items/contract/line", org + "/domain-items/contract", true, false, false},
+				{org + "-tools/domain-orders", org + "-tools/domain-orders", false, true, true},
+				{"github.com/forgeplex/domain-other", "github.com/forgeplex/domain-other", false, false, false},
+				{"github.com/google/uuid", "github.com/google/uuid", false, true, true},
+				{"strings", "github.com/google/uuid", false, true, true},
+				{"github.com/forgeplex/appkit/apperr", "github.com/forgeplex/appkit", false, true, true},
+			} {
+				files := map[string]string{".appkit.yml": decl, "go.mod": "module " + root + "\nrequire " + c.require + " v0.1.0\n", "contract/go.mod": "module " + root + "/contract\nrequire " + c.require + " v0.1.0\n"}
+				if c.declare {
+					files[".appkit.yml"] += "packages:\n  - path: " + peer + "/contract/line\n"
+				}
+				for _, file := range []string{"internal/sample/lib.go", "internal/sample/lib_test.go", "contract/api/lib.go", "contract/api/lib_test.go"} {
+					files[file] = "package api\nimport _ " + fmt.Sprintf("%q", c.path) + "\n"
+				}
+				dir := writeRepo(t, files)
+				cfg, err := archcheck.LoadConfig(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				count := 4
+				if c.okImport {
+					count = 0
+				}
+				if vs, err := archcheck.CheckImports(dir, cfg); err != nil || len(vs) != count {
+					t.Fatalf("%+v imports: %v %v", c, vs, err)
+				}
+				count = 2
+				if c.okRequire {
+					count = 0
+				}
+				if vs, err := archcheck.CheckRequires(dir, cfg); err != nil || len(vs) != count {
+					t.Fatalf("%+v requirements: %v %v", c, vs, err)
+				}
+			}
+			for _, field := range []string{"libraries", "allowRequires"} {
+				dir := writeRepo(t, map[string]string{".appkit.yml": decl + field + ": [" + peer + "]\n", "go.mod": "module " + root + "\n"})
+				if _, err := archcheck.LoadConfig(dir); err == nil {
+					t.Errorf("%s waived implementation %s", field, peer)
+				}
+			}
+			files := map[string]string{".appkit.yml": decl, "go.mod": "module " + root + "\nreplace example.com/foo v0.1.0 => " + peer + " v0.2.0\n"}
+			d := writeRepo(t, files)
+			cfg, err := archcheck.LoadConfig(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if vs, err := archcheck.CheckRequires(d, cfg); err != nil || len(vs) != 1 {
+				t.Fatalf("module replacement: %v %v", vs, err)
+			}
+		})
+	}
+}

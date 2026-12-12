@@ -244,3 +244,25 @@ func execute(context.Context,[]string)error{return nil}
 		r = next
 	}
 }
+
+func TestManagedPrefixNarrowingChangesApproval(t *testing.T) {
+	create := func(prefix string) string {
+		d := t.TempDir()
+		const root = "git.example.org/team/services/product"
+		write(t, d, "go.mod", "module "+root+"\n\ngo 1.27.4\n")
+		write(t, d, ".appkit.yml", "version: 2\nkind: domain\ndomain: alpha\nmodule: "+root+"\nmanagedPrefix: "+prefix+"\n")
+		write(t, d, assembly.APIFile, "version: 1\noperations: []\n")
+		if err := assembly.Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	a, b := create("git.example.org/team"), create("git.example.org/team/services")
+	r, err := Compare(ctx, a, b)
+	if err != nil || r.Require("") == nil || !strings.Contains(strings.Join(r.Changes, "\n"), "managedPrefix") {
+		t.Fatalf("missing namespace change: %v %v", r, err)
+	}
+	if err := r.Require(r.Digest); err != nil {
+		t.Fatal(err)
+	}
+}

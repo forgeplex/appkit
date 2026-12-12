@@ -22,6 +22,7 @@ const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type Project struct {
+	ManagedPrefix     string   `yaml:"managedPrefix"`
 	Targets           []Target `yaml:"targets"`
 	Adapters          Adapters `yaml:"adapters"`
 	Settings          bool     `yaml:"settings"`
@@ -130,13 +131,71 @@ func (p Project) Service() string {
 func Under(path, base string) bool {
 	return base != "" && (path == base || strings.HasPrefix(path, base+"/"))
 }
-func nested(path string) string {
-	repo, tail, ok := strings.Cut(strings.TrimPrefix(path, Org), "/")
-	if strings.HasPrefix(path, Org) && ok && repo != "" && repo != "appkit" && Under(tail, "contract") {
-		return Org + repo + "/contract"
+
+// namespace returns a complete module path prefix without a trailing slash.
+// A hosted repository and its nested modules share one owner. Other module
+// paths can name a managed parent explicitly (for example a GitLab group).
+func (p Project) namespace() string {
+	if p.ManagedPrefix != "" {
+		return p.ManagedPrefix
+	}
+	base, _, ok := module.SplitPathVersion(p.Module)
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(base, "/")
+	if len(parts) < 3 {
+		return ""
+	}
+	if parts[0] == "github.com" || parts[0] == "bitbucket.org" {
+		return strings.Join(parts[:2], "/")
+	}
+	return strings.Join(parts[:len(parts)-1], "/")
+}
+
+// ManagedPrefixes is the single policy used for imports, requirements and lint.
+// A trailing slash prevents an owner such as "acme" from matching "acme-tools".
+func (p Project) ManagedPrefixes() []string {
+	prefixes := []string{Org}
+	if ns := p.namespace(); ns != "" && ns+"/" != Org {
+		prefixes = append(prefixes, ns+"/")
+	}
+	return prefixes
+}
+func (p Project) Managed(imp string) bool {
+	for _, base := range p.ManagedPrefixes() {
+		if strings.HasPrefix(imp, base) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Project) nested(path string) string {
+	if Under(path, Framework) {
+		return ""
+	}
+	for _, base := range p.ManagedPrefixes() {
+		rest, ok := strings.CutPrefix(path, base)
+		if !ok {
+			continue
+		}
+		repo, tail, ok := strings.Cut(rest, "/")
+		if ok && repo != "" && Under(tail, "contract") {
+			return base + repo + "/contract"
+		}
 	}
 	return ""
 }
+func (p Project) isDomain(path string) bool {
+	for _, base := range p.ManagedPrefixes() {
+		if strings.HasPrefix(path, base+"domain-") {
+			return true
+		}
+	}
+	return false
+}
+
 func (p Project) ContractModule(path string) string {
 	if Under(path, p.Contracts) {
 		return p.Contracts
@@ -144,12 +203,9 @@ func (p Project) ContractModule(path string) string {
 	if Under(path, p.Module+"/contract") {
 		return p.Module + "/contract"
 	}
-	return nested(path)
+	return p.nested(path)
 }
 
-func isDomain(path string) bool {
-	return strings.HasPrefix(path, Org+"domain-")
-}
 func (p Project) validate() error {
 	if p.Kind != "domain" && p.Kind != "system" {
 		return fmt.Errorf("version 2 需要 kind: domain 或 system")
@@ -157,7 +213,17 @@ func (p Project) validate() error {
 	if !ident.MatchString(p.Name()) || !token.IsIdentifier(p.Name()) || slices.Contains([]string{"appkit", "domain", "main", "internal", "http", "postgres", "module", "inbox", "contract", "cmd", "sqlc", "root", "remote", "test", "db", "vendor"}, p.Name()) {
 		return fmt.Errorf("version 2 的 %s 名称 %q 非法或保留", p.Kind, p.Name())
 	}
-	if err := module.CheckPath(p.Module); err != nil || Under(p.Module, Framework) || nested(p.Module) != "" {
+	if prefix := p.ManagedPrefix; prefix != "" {
+		if module.CheckPath(prefix) != nil || prefix == p.Module || !Under(p.Module, prefix) || prefix == "github.com" || prefix == "bitbucket.org" || prefix == "gitlab.com" {
+			return fmt.Errorf("managedPrefix 必须为本项目所属的上级模块路径，得到 %q", prefix)
+		}
+		if strings.HasPrefix(p.Module, "github.com/") || strings.HasPrefix(p.Module, "bitbucket.org/") {
+			if strings.Count(prefix, "/") != 1 {
+				return fmt.Errorf("managedPrefix 须覆盖完整仓库所有者 %q", prefix)
+			}
+		}
+	}
+	if err := module.CheckPath(p.Module); err != nil || Under(p.Module, Framework) || p.nested(p.Module) != "" {
 		return fmt.Errorf("module 无效 %q", p.Module)
 	}
 	if p.Kind == "domain" && (p.System != "" || len(p.Modules) > 0 || p.Tenant && !p.Postgres) {
@@ -197,7 +263,7 @@ func (p Project) validate() error {
 			return err
 		}
 	}
-	if c := p.Contracts; c != "" && (module.CheckPath(c) != nil || isDomain(c) || Under(c, p.Module) || Under(p.Module, c) || Under(c, Framework) || nested(c) != "") {
+	if c := p.Contracts; c != "" && (module.CheckPath(c) != nil || p.isDomain(c) || Under(c, p.Module) || Under(p.Module, c) || Under(c, Framework) || p.nested(c) != "") {
 		return fmt.Errorf("contracts 须为独立共享契约模块，得到 %q", c)
 	}
 	seen := map[string]bool{}
@@ -217,7 +283,7 @@ func (p Project) validate() error {
 	for _, list := range [][]string{p.AllowRequires, p.Libraries} {
 		seen = map[string]bool{}
 		for _, v := range list {
-			if module.CheckImportPath(v) != nil || seen[v] || Under(v, Framework) || Under(v, p.Module) || p.ContractModule(v) != "" || isDomain(v) || strings.Contains(v, "-contracts/") || v == "github.com/forgeplex" {
+			if module.CheckImportPath(v) != nil || seen[v] || Under(v, Framework) || Under(v, p.Module) || p.ContractModule(v) != "" || p.isDomain(v) || strings.Contains(v, "-contracts/") || slices.Contains(p.ManagedPrefixes(), v+"/") {
 				return fmt.Errorf("allowRequires/libraries 不能放行域实现、契约或重复项 %q，请在 packages 中声明精确的契约包", v)
 			}
 			seen[v] = true
@@ -295,7 +361,7 @@ func (p Project) AllowsModule(path string, contract bool) bool {
 			}
 		}
 	}
-	if isDomain(path) || p.ContractModule(path) != "" {
+	if p.isDomain(path) || p.ContractModule(path) != "" {
 		return false
 	}
 	return slices.Contains(p.AllowRequires, path) || slices.Contains(p.Libraries, path)
@@ -321,7 +387,7 @@ func (p Project) AllowsImport(path string) bool {
 			return true
 		}
 	}
-	return !strings.HasPrefix(path, Org) || slices.Contains(p.Libraries, path)
+	return !p.Managed(path) || slices.Contains(p.Libraries, path)
 }
 
 // LintAllow uses depguard's exact match suffix for external packages.

@@ -144,7 +144,7 @@ func RenderApp(data []byte, version, workflowRef string) (map[string][]byte, err
 	if p.Kind != "domain" {
 		return nil, fmt.Errorf("规则集物化仅适用于域仓库")
 	}
-	return render(Config{Domain: p.Domain, Module: p.Module, BuiltinPackages: p.BuiltinPackages, Contracts: p.Contracts, Version: version, WorkflowRef: workflowRef}, p.LintAllow(), p.HasRemotes())
+	return render(Config{Domain: p.Domain, Module: p.Module, BuiltinPackages: p.BuiltinPackages, Contracts: p.Contracts, Version: version, WorkflowRef: workflowRef}, p.LintAllow(), p.HasRemotes(), p)
 }
 
 func sortedKeys(m map[string][]byte) []string {

@@ -56,10 +56,10 @@ func CheckRequires(dir string, cfg *Config) ([]Violation, error) {
 		if cfg.Project != nil {
 			// A system's selected domains bring their nested contract modules
 			// into the pruned module graph. This does not grant source imports.
-			if cfg.Kind == KindSystem && r.Indirect && isNestedContractModule(mp) {
+			if cfg.Kind == KindSystem && r.Indirect && cfg.Project.ContractModule(mp) == mp && strings.HasSuffix(mp, "/contract") {
 				continue
 			}
-			if strings.HasPrefix(mp, forgeplexPrefix) && !cfg.Project.AllowsModule(mp, false) {
+			if cfg.Project.Managed(mp) && !cfg.Project.AllowsModule(mp, false) {
 				vs = append(vs, Violation{File: "go.mod", Line: r.Syntax.Start.Line, Msg: fmt.Sprintf("禁止 require %s，请使用获准的契约模块并在 .appkit.yml packages 声明具体包", mp)})
 			}
 			continue
@@ -148,7 +148,7 @@ func checkNestedContractRequires(dir string, cfg *Config, allowed map[string]boo
 				Line: line,
 				Msg:  fmt.Sprintf("contract 子模块禁止反向 require 根域模块 %s（避免循环依赖）", mp),
 			})
-		case strings.HasPrefix(mp, forgeplexPrefix):
+		case cfg.Project != nil && cfg.Project.Managed(mp) || cfg.Project == nil && strings.HasPrefix(mp, forgeplexPrefix):
 			if cfg.Project != nil {
 				if !cfg.Project.AllowsModule(mp, true) {
 					vs = append(vs, Violation{File: rel, Line: line, Msg: fmt.Sprintf("contract 子模块禁止 require %s，请检查 .appkit.yml packages 中的契约来源", mp)})
@@ -182,7 +182,7 @@ func checkReplacements(rel string, f *modfile.File, cfg *Config) []Violation {
 		if r.New.Version == "" || r.New.Path == r.Old.Path {
 			continue
 		}
-		if strings.HasPrefix(r.New.Path, forgeplexPrefix) || strings.HasPrefix(r.Old.Path, forgeplexPrefix) || cfg.Project.ContractModule(r.New.Path) != "" || cfg.Project.ContractModule(r.Old.Path) != "" {
+		if cfg.Project.Managed(r.New.Path) || cfg.Project.Managed(r.Old.Path) || cfg.Project.ContractModule(r.New.Path) != "" || cfg.Project.ContractModule(r.Old.Path) != "" {
 			vs = append(vs, Violation{File: rel, Line: r.Syntax.Start.Line, Msg: fmt.Sprintf("禁止通过 replace 将 %s 改指向 %s，请使用已声明的同路径版本", r.Old.Path, r.New.Path)})
 		}
 	}

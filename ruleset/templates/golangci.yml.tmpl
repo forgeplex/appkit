@@ -53,13 +53,15 @@ linters:
             - {{ printf "%q" . }}
 {{- end }}
           deny:
-            - pkg: "github.com/forgeplex/"
+{{- range .ManagedPrefixes }}
+            - pkg: {{ printf "%q" . }}
               desc: 只能引用 .appkit.yml 授权的完整包路径
-{{- if .Contracts }}
-{{- if not (inOrg .Contracts) }}
-            - pkg: {{ printf "%q" .Contracts }}
-              desc: 只能引用 .appkit.yml 授权的完整契约包路径
 {{- end }}
+{{- if .ExternalContracts }}
+            - pkg: {{ printf "%q" (printf "%s$" .Contracts) }}
+              desc: 只能引用 .appkit.yml 授权的完整契约包路径
+            - pkg: {{ printf "%q" (printf "%s/" .Contracts) }}
+              desc: 只能引用 .appkit.yml 授权的完整契约包路径
 {{- end }}
 {{- end }}
         # internal/{{ .Domain }} 是纯业务包，零 infra import（docs/DESIGN.md §4）。
