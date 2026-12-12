@@ -17,47 +17,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/forgeplex/appkit/internal/manifest"
 )
 
+// Groups describe structural roles. A package name never determines business meaning.
 var defaultGroups = []GroupMeta{
-	{ID: "entry", Label: "Entry Gateways & BFFs", Description: "Composition roots, API gateways, BFF portals, and MCP endpoints", Accent: "accent", Order: 1},
-	{ID: "payment", Label: "Payment & Acquiring", Description: "Checkout, invoicing intents, card acquiring, transfers, paychannels, tokenization", Accent: "ok", Order: 2},
-	{ID: "money", Label: "Money, Ledger & Settlement", Description: "Ledger, settlement, treasury, split, virtual accounts, recon, issuing, spend", Accent: "violet", Order: 3},
-	{ID: "risk", Label: "Risk, Compliance & Disputes", Description: "Risk engine, AML screening, chargeback disputes, audit logs", Accent: "err", Order: 4},
-	{ID: "ops", Label: "Merchant, Agent & Operations", Description: "Merchant onboarding, agent hierarchy, ops workflows, analytics, reporting", Accent: "warn", Order: 5},
-	{ID: "infra", Label: "Platform & Infrastructure", Description: "API auth, system config, custom domains, files, webhooks, notifications, messaging", Accent: "cyan", Order: 6},
-}
-
-func classifyDomain(name string) string {
-	n := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(name, "psp-"), "domain-"))
-	switch n {
-	case "psp", "gateway", "bff", "collectiongw", "payoutgw", "gatewayauth", "mcpserver", "bff-admin", "bff-merchant", "bff-agent", "bff-personal":
-		return "entry"
-	case "checkout", "invoice", "cardacquiring", "transfer", "paychannel", "tokenization", "proof":
-		return "payment"
-	case "ledger", "settlement", "treasury", "split", "virtualaccount", "recon", "invoicing", "issuing", "spend", "subscription", "settlementactor", "holdactor", "ledgerqueue", "payoutreconcile":
-		return "money"
-	case "risk", "aml", "dispute", "auditlog":
-		return "risk"
-	case "merchant", "agent", "ops", "analytics", "report", "alertconsumers":
-		return "ops"
-	case "apiauth", "systemconfig", "customdomain", "files", "webhook", "notification", "email", "telegram", "ssosync", "rolecatalog", "adapters", "kms", "pqc":
-		return "infra"
-	default:
-		if strings.Contains(n, "pay") || strings.Contains(n, "card") || strings.Contains(n, "checkout") {
-			return "payment"
-		}
-		if strings.Contains(n, "ledger") || strings.Contains(n, "settle") || strings.Contains(n, "fund") || strings.Contains(n, "bill") {
-			return "money"
-		}
-		if strings.Contains(n, "risk") || strings.Contains(n, "aml") || strings.Contains(n, "dispute") || strings.Contains(n, "audit") {
-			return "risk"
-		}
-		if strings.Contains(n, "merch") || strings.Contains(n, "agent") || strings.Contains(n, "ops") || strings.Contains(n, "report") || strings.Contains(n, "analytic") {
-			return "ops"
-		}
-		return "infra"
-	}
+	{ID: "entry", Label: "Systems", Description: "Composition roots and entry points", Accent: "accent", Order: 1},
+	{ID: "domain", Label: "Domains", Description: "Declared domain modules", Accent: "ok", Order: 2},
+	{ID: "external", Label: "External domains", Description: "Referenced modules outside the workspace", Accent: "violet", Order: 3},
+	{ID: "contract", Label: "Contracts", Description: "Service contracts", Accent: "info", Order: 4},
+	{ID: "event", Label: "Events", Description: "Published and consumed topics", Accent: "warn", Order: 5},
+	{ID: "infra", Label: "Infrastructure", Description: "Adapters and supporting components", Accent: "accent", Order: 6},
 }
 
 func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
@@ -74,7 +45,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 		Groups:       defaultGroups,
 	}
 
-	// 1. Discover shared event constants first (e.g. psp-contracts/go/eventsv1).
+	// 1. Discover shared event constants first.
 	sharedEventMap := map[string]EventTopicSpec{}
 	sharedConstLookup := map[string]string{}
 	discoverSharedEvents(absRoot, sharedEventMap, sharedConstLookup)
@@ -85,11 +56,18 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 
 	type rawRepo struct {
 		dir string
-		cfg appkitConfig
+		cfg *manifest.Project
 	}
 	var rawRepos []rawRepo
 	for _, dir := range repoDirs {
-		cfg := parseAppKitYML(filepath.Join(dir, ".appkit.yml"))
+		data, err := os.ReadFile(filepath.Join(dir, ".appkit.yml"))
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := manifest.ParseV2(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
 		name := filepath.Base(dir)
 		if cfg.Module != "" {
 			localModuleSet[cfg.Module] = name
@@ -119,7 +97,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 		if repo.Kind == "system" {
 			targets := parseTargetRoles(rr.dir)
 			snap.Targets = append(snap.Targets, targets...)
-			subs := scanSystemSubsystems(rr.dir, repo.Name)
+			subs := scanSystemSubsystems(rr.dir, repo.Name, rr.cfg)
 			snap.Subsystems = append(snap.Subsystems, subs...)
 		}
 	}
@@ -141,7 +119,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 
 	// Sort external domains by category then name, and scan their SQL schemas from GOMODCACHE or sibling ../domains/.
 	for _, ext := range externalMap {
-		ext.Category = classifyDomain(ext.Name)
+		ext.Category = "external"
 		scanExternalDomainSchema(absRoot, goModCache, ext)
 		snap.ExternalDomains = append(snap.ExternalDomains, *ext)
 	}
@@ -177,7 +155,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 				pkgToDomain[c.Package] = rn
 			}
 		}
-		c.Category = classifyDomain(c.System)
+		c.Category = "contract"
 	}
 
 	// Aggregate edges by (kind, from, to) to avoid parallel spaghetti lines
@@ -269,7 +247,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 		sort.Strings(et.Publishers)
 		sort.Strings(et.Subscribers)
 		prefix := strings.Split(topic, ".")[0]
-		et.Category = classifyDomain(prefix)
+		et.Category = "event"
 		sharedEventMap[topic] = et
 
 		pubs := et.Publishers
@@ -644,80 +622,10 @@ func discoverAppKitRepos(root string) []string {
 	return dirs
 }
 
-type appkitConfig struct {
-	Version       int
-	Kind          string
-	Domain        string
-	Module        string
-	Contracts     string
-	AllowRequires []string
-}
-
-func parseAppKitYML(path string) appkitConfig {
-	var cfg appkitConfig
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return cfg
-	}
-	inAllow := false
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if inAllow {
-			if strings.HasPrefix(line, "- ") {
-				val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "- ")), `"'`)
-				if val != "" {
-					cfg.AllowRequires = append(cfg.AllowRequires, val)
-				}
-				continue
-			}
-			inAllow = false
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if idx := strings.Index(v, " #"); idx >= 0 {
-			v = strings.TrimSpace(v[:idx])
-		}
-		v = strings.Trim(v, `"'`)
-		switch k {
-		case "version":
-			cfg.Version, _ = strconv.Atoi(v)
-		case "kind":
-			cfg.Kind = v
-		case "domain":
-			cfg.Domain = v
-		case "module":
-			cfg.Module = v
-		case "contracts":
-			cfg.Contracts = v
-		case "allowRequires":
-			if v == "" || v == "[]" {
-				inAllow = (v == "")
-			} else if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
-				inner := strings.TrimSpace(v[1 : len(v)-1])
-				for _, item := range strings.Split(inner, ",") {
-					item = strings.Trim(strings.TrimSpace(item), `"'`)
-					if item != "" {
-						cfg.AllowRequires = append(cfg.AllowRequires, item)
-					}
-				}
-			}
-		}
-	}
-	return cfg
-}
-
 func analyzeRepo(
 	root string,
 	dir string,
-	cfg appkitConfig,
+	cfg *manifest.Project,
 	localModuleSet map[string]string,
 	sharedConstLookup map[string]string,
 	externalMap map[string]*ExternalDomain,
@@ -733,20 +641,10 @@ func analyzeRepo(
 		ContractsRef:  cfg.Contracts,
 		AllowRequires: cfg.AllowRequires,
 	}
-	if repo.Kind == "" {
-		if repo.Domain == "" {
-			repo.Kind = "system"
-		} else {
-			repo.Kind = "domain"
-		}
-	}
 	if repo.Kind == "system" {
 		repo.Category = "entry"
 	} else {
-		repo.Category = classifyDomain(repo.Domain)
-		if repo.Domain == "" {
-			repo.Category = classifyDomain(repo.Name)
-		}
+		repo.Category = "domain"
 	}
 
 	parseGoMod(filepath.Join(dir, "go.mod"), &repo, localModuleSet, externalMap)
@@ -872,7 +770,7 @@ func isInterestingSymbol(name string) bool {
 	return false
 }
 
-func scanSystemSubsystems(repoDir, repoName string) []SubsystemInfo {
+func scanSystemSubsystems(repoDir, repoName string, cfg *manifest.Project) []SubsystemInfo {
 	var subs []SubsystemInfo
 	fset := token.NewFileSet()
 
@@ -887,7 +785,7 @@ func scanSystemSubsystems(repoDir, repoName string) []SubsystemInfo {
 			Repo:     repoName,
 			Name:     name,
 			Role:     role,
-			Category: classifyDomain(id),
+			Category: "infra",
 			RelPath:  relDir,
 		}
 		if role == "gateway" || role == "bff" {
@@ -916,7 +814,7 @@ func scanSystemSubsystems(repoDir, repoName string) []SubsystemInfo {
 			if f, perr := parser.ParseFile(fset, path, data, 0); perr == nil {
 				for _, imp := range f.Imports {
 					p, _ := strconv.Unquote(imp.Path.Value)
-					if strings.Contains(p, "psp-contracts/go/") || strings.Contains(p, "/contract/") {
+					if cfg.ContractModule(p) != "" {
 						base := filepath.Base(p)
 						if (strings.HasSuffix(base, "v1") || strings.HasSuffix(base, "v2")) && !contractSeen[base] {
 							contractSeen[base] = true
@@ -969,11 +867,13 @@ func scanSystemSubsystems(repoDir, repoName string) []SubsystemInfo {
 			}
 			n := e.Name()
 			switch {
-			case n == "collectiongw" || n == "payoutgw" || n == "gatewayauth" || n == "mcpserver":
+			case n == "bff" || n == "testdata" || strings.HasPrefix(n, "."):
+				continue
+			case strings.HasSuffix(n, "gw") || strings.Contains(n, "gateway") || strings.HasSuffix(n, "server"):
 				inspectDir(n, n, "gateway", filepath.Join("internal", n))
-			case strings.HasSuffix(n, "actor") || n == "ledgerqueue" || n == "alertconsumers" || n == "payoutreconcile" || n == "proof" || n == "adapters":
+			case strings.HasSuffix(n, "actor") || strings.HasSuffix(n, "queue") || strings.HasSuffix(n, "worker") || strings.HasSuffix(n, "consumers"):
 				inspectDir(n, n, "orchestrator", filepath.Join("internal", n))
-			case n == "rolecatalog" || n == "ssosync" || n == "actionauth" || n == "kms" || n == "runtime":
+			default:
 				inspectDir(n, n, "infra", filepath.Join("internal", n))
 			}
 		}
@@ -2165,23 +2065,14 @@ func inferRouteDomain(repo *RepoInfo, relFile string) string {
 	if repo.Domain != "" {
 		return repo.Domain
 	}
-	f := filepath.ToSlash(relFile)
-	switch {
-	case strings.Contains(f, "internal/bff/admin/"):
-		return "bff-admin"
-	case strings.Contains(f, "internal/bff/merchant/"):
-		return "bff-merchant"
-	case strings.Contains(f, "internal/bff/agent/"):
-		return "bff-agent"
-	case strings.Contains(f, "internal/bff/personal/"):
-		return "bff-personal"
-	case strings.Contains(f, "internal/collectiongw/") || strings.Contains(f, "internal/gatewayauth/") || strings.Contains(f, "internal/gwcommon/") || strings.Contains(f, "internal/payoutgw/"):
-		return "gateway"
-	case strings.Contains(f, "internal/proof/"):
-		return "proof"
-	default:
-		return repo.Name
+	parts := strings.Split(filepath.ToSlash(relFile), "/")
+	if len(parts) > 3 && parts[0] == "internal" && parts[1] == "bff" {
+		return "bff-" + parts[2]
 	}
+	if len(parts) > 2 && parts[0] == "internal" {
+		return parts[1]
+	}
+	return repo.Name
 }
 
 func parseHTTPMethodConst(expr ast.Expr) string {

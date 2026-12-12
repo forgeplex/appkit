@@ -15,7 +15,7 @@ func TestScanAndLintMountAuthScheme(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sysDir, "go.mod"), []byte("module github.com/forgeplex/demo-sys\n\ngo 1.25.0\n\nrequire github.com/forgeplex/appkit v0.18.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sysDir, ".appkit.yml"), []byte("kind: system\nmodule: github.com/forgeplex/demo-sys\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sysDir, ".appkit.yml"), []byte("version: 2\nkind: system\nsystem: demo\nmodule: github.com/forgeplex/demo-sys\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(sysDir, "cmd", "demo"), 0o755); err != nil {

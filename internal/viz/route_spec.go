@@ -54,7 +54,7 @@ func newEnumIndex() *enumIndex {
 
 func (ei *enumIndex) lookup(entityHint, fieldName string) []string {
 	fn := strings.ToLower(strings.TrimSpace(fieldName))
-	if fn == "" || fn == "id" || fn == "tenant_id" || fn == "merchant_account_id" || fn == "currency" || fn == "locale" {
+	if fn == "" || fn == "id" || fn == "tenant_id" {
 		return nil
 	}
 	// 1. Exact table + column match based on entity hint (e.g. "Session" -> "checkout_sessions", "PaymentLink" -> "payment_links")
@@ -643,10 +643,18 @@ func extractHandlerFuncName(handlerExpr string) string {
 }
 
 func inferEntityHint(fnName, pattern string) string {
-	lower := strings.ToLower(fnName + " " + pattern)
-	for _, kw := range []string{"paymentlink", "payment-links", "prooflink", "proof", "session", "cardrefund", "cardinvoice", "card", "refund", "intent", "transfer", "payout", "settlement", "dispute", "merchant", "agent", "account", "webhook", "report", "batch", "link"} {
-		if strings.Contains(lower, kw) {
-			return strings.ReplaceAll(kw, "-", "")
+	// Prefer the declared type, then the final literal route segment.
+	name := strings.TrimSuffix(strings.TrimSuffix(fnName, "Request"), "Response")
+	for _, prefix := range []string{"Handle", "Create", "Get", "Update", "List", "Delete", "New"} {
+		name = strings.TrimPrefix(name, prefix)
+	}
+	if name != "" && name != fnName {
+		return strings.ToLower(name)
+	}
+	parts := strings.Split(strings.Trim(pattern, "/"), "/")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if len(parts[i]) > 0 && !strings.HasPrefix(parts[i], "{") {
+			return strings.ReplaceAll(strings.ToLower(parts[i]), "-", "")
 		}
 	}
 	return ""
@@ -792,8 +800,8 @@ func analyzeHandlerBody(
 			if strings.Contains(recv, "Query") || recv == "q" || recv == "query" || recv == "params" {
 				if len(call.Args) == 1 {
 					if qName, ok := literalString(call.Args[0]); ok {
-						req := isRequiredQueryParam(qName, r.Pattern)
-						addQuery(qName, inferParamType(qName), req, "")
+						// A lookup alone does not establish a validation requirement.
+						addQuery(qName, inferParamType(qName), false, "")
 					}
 				}
 			}
@@ -1288,16 +1296,6 @@ func inferParamType(name string) string {
 	default:
 		return "string"
 	}
-}
-
-func isRequiredQueryParam(qName, pattern string) bool {
-	if strings.Contains(pattern, "by-idempotency-key") && (qName == "merchant_account_id" || qName == "idempotency_key") {
-		return true
-	}
-	if strings.Contains(pattern, "by-request-no") && (qName == "merchant_account_id" || qName == "request_no") {
-		return true
-	}
-	return false
 }
 
 func appendUnique(list []string, s string) []string {

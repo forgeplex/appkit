@@ -157,7 +157,7 @@ func TestScanWorkspaceFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mustWrite(".appkit.yml", "version: 1\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\n")
+	mustWrite(".appkit.yml", "version: 2\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\npostgres: true\n")
 	mustWrite("go.mod", "module github.com/forgeplex/demo\n\ngo 1.24\n")
 	mustWrite("internal/demo/permission.go", `package demo
 import "github.com/forgeplex/appkit"
@@ -315,7 +315,7 @@ func TestChangedModeDetectsScannedRLSGap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mustWrite(".appkit.yml", "version: 1\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\n")
+	mustWrite(".appkit.yml", "version: 2\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\npostgres: true\n")
 	mustWrite("go.mod", "module github.com/forgeplex/demo\n\ngo 1.24\n")
 	mustWrite("db/migrations/0001_init.sql", "CREATE SCHEMA IF NOT EXISTS demo;\n")
 

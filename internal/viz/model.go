@@ -55,7 +55,7 @@ type RepoInfo struct {
 	RelPath           string           `json:"relPath"`
 	AbsPath           string           `json:"absPath"`
 	Kind              string           `json:"kind"`     // "system" | "domain"
-	Category          string           `json:"category"` // "entry" | "payment" | "money" | "risk" | "ops" | "infra"
+	Category          string           `json:"category"` // structural role in the workspace
 	Domain            string           `json:"domain"`
 	Module            string           `json:"module"`
 	ContractsRef      string           `json:"contractsRef"`
@@ -87,7 +87,7 @@ type RepoInfo struct {
 	TotalGoLines      int              `json:"totalGoLines"`
 }
 
-// SubsystemInfo breaks open a composition root (e.g. psp) into its fine-grained internal modules.
+// SubsystemInfo breaks open a composition root into its fine-grained internal modules.
 type SubsystemInfo struct {
 	ID           string   `json:"id"`
 	Repo         string   `json:"repo"`

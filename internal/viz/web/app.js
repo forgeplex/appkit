@@ -535,7 +535,7 @@ function getActiveTargetModuleSet() {
 function isNodeInTarget(node, targetSet) {
   if (!targetSet) return true;
   if (node.kind === 'system') return true;
-  const domainKey = node.domain || node.name.replace(/^psp-/, '').replace(/^ext:/, '').replace(/^sub:/, '');
+  const domainKey = node.domain || node.name.replace(/^ext:/, '').replace(/^sub:/, '');
   return targetSet.has(domainKey);
 }
 
@@ -698,7 +698,7 @@ function buildSwimlaneLayout(snap) {
     const arr = membersByGroup.get(r.category) || membersByGroup.get('infra');
     arr.push(makeRepoNodeData(r));
     if (r.kind === 'system') {
-      const entrySubs = (snap.subsystems || []).filter((sub) => sub.role === 'gateway' || sub.role === 'bff');
+      const entrySubs = (snap.subsystems || []).filter((sub) => sub.repo === r.name && (sub.role === 'gateway' || sub.role === 'bff'));
       for (const sub of entrySubs) {
         arr.push(makeSubsystemNodeData(sub));
       }
@@ -885,7 +885,7 @@ function makeRepoNodeData(r) {
     id: r.name,
     kind: isSys ? 'system' : 'domain',
     title: r.name,
-    domain: r.domain || r.name.replace(/^psp-/, ''),
+    domain: r.domain || r.name,
     badge: isSys ? `SYSTEM · ${(r.cmdBinaries || []).length} cmds` : `schema:${r.domain}${rpcCount ? ` · ${rpcCount} RPC` : ''}`,
     badgeColor: isSys ? 'var(--accent)' : 'var(--ok)',
     subtitle: isSys ? `${(state.snap.subsystems || []).length} sub · ${r.appkitVersion || ''}` : `${routes} routes · ${tables} tbls · ${(r.layers || []).length}L`,
@@ -1692,14 +1692,21 @@ function renderRouteDocLintBanner(s) {
   el.hidden = false;
   el.className = allOk ? 'audit-banner audit-ok' : 'audit-banner';
 
-  const specExample = `// @route 创建可复用托管支付链接
-// @route desc: 以 request_no 为业务幂等键，支持固定金额或自定义金额
-// @route req: CreatePaymentLinkRequest
-// @route res: 201 PaymentLinkResponse
-// @route query: status string optional [active|paused|archived] 状态筛选
-// @route enum: amount_mode [fixed|custom]
-reg.MountPermission("POST /checkout/v1/payment-links", checkout.PermWrite, handlers.CreatePaymentLink())
+  const specExample = `# api/http.yaml
+version: 1
+operations:
+  - name: GetItem
+    method: GET
+    path: /catalog/v1/items/{id}
+    input: {id: path.id}
+    output: [id, title]
+    permission: catalog:read
+    success: 200
+    idempotency: none
 
+# AI Agent
+make gen
+make verify
 # AI Agent / Pre-commit Incremental Lint (Permissions + RLS + @route):
 appkit viz -root . -lint -changed -fail-on warning
 # Full Workspace Error Gate (CI):
@@ -3241,7 +3248,6 @@ function populateOutboxSchemaSelect(s) {
   const list = [...schemas].sort();
   sel.innerHTML = list.map((sc) => `<option value="${esc(sc)}">${esc(sc)}</option>`).join('');
   if (prev && list.includes(prev)) sel.value = prev;
-  else if (list.includes('checkout')) sel.value = 'checkout';
 }
 
 async function runRuntimeProbe() {
@@ -3270,8 +3276,8 @@ async function runRuntimeProbe() {
 function loadMockRuntimeSnapshot() {
   const s = state.snap;
   if (!s) return;
-  const target = (s.targets || []).find((tr) => tr.name === 'collection') || (s.targets || [])[0];
-  const inTarget = new Set(target ? target.modules : ['checkout', 'invoice', 'merchant']);
+  const target = (s.targets || [])[0];
+  const inTarget = new Set(target ? target.modules : (s.repos || []).map((r) => r.domain).filter(Boolean));
 
   const modules = (s.repos || [])
     .filter((r) => r.kind === 'domain')
@@ -3298,17 +3304,14 @@ function loadMockRuntimeSnapshot() {
     readiness: { url: '/readyz', ok: true, statusCode: 200, latencyMs: 6, body: '{"postgres":"ok","nats":"ok","redis":"ok"}' },
     topologyFound: true,
     topology: {
-      service: 'psp',
+      service: (s.repos || []).find((r) => r.kind === 'system')?.name || 'demo',
       target: target ? target.name : 'all',
       securityMode: 'mixed',
       frozen: true,
       modules,
       bindings,
       startStages: [
-        { stage: 0, modules: ['systemconfig', 'postgres-pool', 'nats-bus'] },
-        { stage: 1, modules: ['merchant', 'paychannel', 'tokenization', 'risk'] },
-        { stage: 2, modules: ['cardacquiring', 'invoice', 'checkout'] },
-        { stage: 3, modules: ['collectiongw', 'outbox-relays', 'http-listener'] },
+        { stage: 0, modules: modules.filter((m) => m.mode === 'local').map((m) => m.name) },
       ],
     },
   };
