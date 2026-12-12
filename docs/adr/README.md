@@ -9,3 +9,4 @@ ADR 记录供实现和兼容审查使用的架构决策。状态为 `Proposed` �
   - [ADR-0047 补充：WebSocket 连接与速率边界](0047-websocket-resource-bounds-proposal.md)（Accepted；是 0047 的组成部分，因独立评审而单独成文）
 - [ADR-0048：出站客户端与配置驱动观测](0048-outbound-clients-and-telemetry.md)（Accepted）
 - [ADR-0049：多级缓存组件（机制归框架、语义归域）](0049-multilevel-cache.md)（Accepted）
+- [ADR-0194　领域独立开发与唯一实现路径](0194-single-development-path.md)（Proposed）
