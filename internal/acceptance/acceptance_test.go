@@ -139,6 +139,7 @@ func assertContractIssue(t *testing.T, err error, location, reason string) {
 }
 
 type contractShape struct {
+	Matrix         bool
 	Additive       bool
 	RemoveMarker   bool
 	BreakSignature bool
