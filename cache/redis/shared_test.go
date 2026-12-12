@@ -5,7 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,33 +16,37 @@ import (
 	appkiredis "github.com/forgeplex/appkit/cache/redis"
 )
 
-// 集成测试需要真实 Redis：PSP 风格 env 门控（与 psp perf lab 同规）。
-// 无 redis-server 时 skip，不阻断 CI。
+// Each test owns a disposable Redis process. Never flush a caller's server.
 func testClient(t *testing.T) *redis.Client {
 	t.Helper()
 	if os.Getenv("APPKIT_CACHE_REDIS_TEST") != "1" {
-		t.Skip("set APPKIT_CACHE_REDIS_TEST=1 (with a local redis-server) to run adapter integration tests")
+		t.Skip("run make test-cache-redis-local with redis-server installed")
 	}
-	addr := os.Getenv("APPKIT_CACHE_REDIS_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:6399"
+	// Use a short path for the Unix socket, including on macOS.
+	dir, err := os.MkdirTemp("/tmp", "appkit-redis-")
+	if err != nil {
+		t.Fatal(err)
 	}
-	rdb := redis.NewClient(&redis.Options{Addr: addr})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "redis.sock")
+	cmd := exec.CommandContext(t.Context(), "redis-server", "--port", "0", "--unixsocket", sock, "--unixsocketperm", "600", "--dir", dir, "--save", "", "--appendonly", "no", "--daemonize", "no")
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	rdb := redis.NewClient(&redis.Options{Network: "unix", Addr: sock})
+	t.Cleanup(func() { _ = rdb.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Fatalf("redis ping %s: %v", addr, err)
+	for {
+		if err := rdb.Ping(ctx).Err(); err == nil {
+			return rdb
+		} else if ctx.Err() != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	// 每个测试用独立 key 前缀，避免互相污染。
-	nonce := strconv.FormatInt(time.Now().UnixNano(), 36)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = rdb.FlushDB(ctx).Err()
-		rdb.Close()
-	})
-	_ = nonce
-	return rdb
 }
 
 type accountView struct {
