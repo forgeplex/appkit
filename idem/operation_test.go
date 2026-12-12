@@ -11,6 +11,19 @@ import (
 	"github.com/forgeplex/appkit/httpserver"
 )
 
+func TestCheckOperationKey(t *testing.T) {
+	for _, keys := range [][]string{nil, {""}, {"a", "a"}, {" "}, {" invalid"}, {"a\x1fb"}, {strings.Repeat("x", 257)}, {"valid"}} {
+		r := httptest.NewRequest("POST", "/", nil)
+		for _, key := range keys {
+			r.Header.Add(HeaderKey, key)
+		}
+		want := len(keys) == 1 && keys[0] == "valid"
+		if (CheckOperationKey(r) == nil) != want {
+			t.Errorf("key validation %q", keys)
+		}
+	}
+}
+
 // The HTTP adapter owns the wire limit. An accepted JSON string may grow
 // during fingerprinting, for example when encoding/json escapes '<'.
 func TestOperationUsesDecodedFieldsWithoutASecondWireLimit(t *testing.T) {

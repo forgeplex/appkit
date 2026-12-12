@@ -35,7 +35,9 @@ type secureObservation struct {
 
 type secureFixtureService struct {
 	*stubService
-	seen chan secureObservation
+	seen    chan secureObservation
+	revoked atomic.Bool
+	granted atomic.Int64
 }
 
 func (s *secureFixtureService) Greet(ctx context.Context, req GreetRequest) (GreetReply, error) {
@@ -43,6 +45,14 @@ func (s *secureFixtureService) Greet(ctx context.Context, req GreetRequest) (Gre
 	_, principal := appkit.ServicePrincipalFrom(ctx)
 	s.seen <- secureObservation{meta: callctx.From(ctx), actor: actor, principal: principal, tx: tx.HasTx(ctx), secret: ctx.Value(secureSecretKey{})}
 	switch req.Name {
+	case "owned", "other":
+		// Object membership is a domain decision. Both bindings make it
+		// against the current state and the same delegated identity.
+		meta := callctx.From(ctx)
+		if req.Name != "owned" || s.revoked.Load() || meta.TenantID != "tenant-1" || meta.Caller != "caller-service" {
+			return GreetReply{}, apperr.PermissionDenied("object unavailable")
+		}
+		s.granted.Add(1)
 	case "fail":
 		return GreetReply{}, apperr.New("SECURE_FIXTURE_FAILED", http.StatusConflict, "fixture failure")
 	case "wait":
@@ -126,6 +136,28 @@ func TestSecureGeneratedClientStrictAppAndLocalBoundary(t *testing.T) {
 						t.Fatalf("route was not reached with verified service identity: %+v", p)
 					}
 				}
+			}
+			beforeGrant := service.granted.Load()
+			for _, tc := range []struct {
+				object         string
+				revoked, allow bool
+			}{
+				{"owned", false, true}, {"other", false, false}, {"owned", true, false},
+			} {
+				service.revoked.Store(tc.revoked)
+				reply, err := binding.svc.Greet(ctx, GreetRequest{Name: tc.object})
+				if tc.allow && (err != nil || reply.Message != "hi owned") || !tc.allow && !apperr.Is(err, apperr.CodePermissionDenied) {
+					t.Fatalf("object %v: %+v %v", tc, reply, err)
+				}
+				if got := <-service.seen; got.meta != meta || got.actor || got.principal || got.tx || got.secret != nil {
+					t.Fatalf("identity: %+v", got)
+				}
+				if binding.name == "secure-remote" {
+					<-verified
+				}
+			}
+			if service.granted.Load() != beforeGrant+1 {
+				t.Fatal("only one authorized object read expected")
 			}
 			before := providerCalls.Load()
 			if _, err := binding.svc.Greet(tx.With(ctx, "fake-tx"), GreetRequest{Name: "Ada"}); !apperr.Is(err, apperr.CodeTxBoundary) {
