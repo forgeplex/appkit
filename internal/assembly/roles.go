@@ -25,7 +25,7 @@ func sourceRoles(m model, rel string) roles {
 		ports:   strings.HasPrefix(rel, "internal/module/"),
 		codec:   strings.HasPrefix(rel, "internal/http/"),
 		inbox:   strings.HasPrefix(rel, "internal/inbox/"),
-		exports: rel == "exports.go",
+		exports: !strings.Contains(rel, "/"),
 		builtin: m.BuiltinPackages && strings.HasPrefix(rel, "builtin/"),
 		pg:      strings.HasPrefix(rel, "internal/postgres/") && !strings.HasPrefix(rel, "internal/postgres/schematool/"),
 		domain:  strings.HasPrefix(rel, "internal/"+m.Domain+"/"),
@@ -34,11 +34,19 @@ func sourceRoles(m model, rel string) roles {
 func (r roles) adapter() bool { return r.ports || r.codec || r.inbox || r.exports || r.builtin }
 func (r roles) supportsImport(imp string) bool {
 	switch imp {
-	case "net/http", manifest.Framework + "/httpserver":
+	case "net":
+		return r.ports || r.codec || r.domain || r.pg || r.builtin
+	case "net/http":
+		return r.ports || r.codec || r.pg || r.builtin
+	case manifest.Framework + "/httpserver":
 		return r.ports || r.codec
 	case manifest.Framework + "/idem":
 		return r.ports
-	case manifest.Framework + "/outbox", manifest.Framework + "/job", manifest.Framework + "/pgtx":
+	case manifest.Framework + "/outbox":
+		return r.ports || r.inbox
+	case manifest.Framework + "/pgtx":
+		return r.ports || r.exports
+	case manifest.Framework + "/job":
 		return r.ports
 	case "github.com/jackc/pgx/v5/pgxpool":
 		return r.ports || r.pg
@@ -67,8 +75,13 @@ func (r roles) supportsSelector(p *manifest.Project, imp string, x *ast.Selector
 			}
 		}
 	case manifest.Framework + "/tx":
-		return r.domain && name == "Transactor"
+		return (r.domain || r.ports || r.pg) && name == "Transactor" || r.inbox && name == "Strip"
+	case manifest.Framework + "/contract":
+		return r.ports && name == "Call"
 	case manifest.Framework + "/pgtx":
+		if (r.exports || r.ports) && name == "IsolationOption" {
+			return true
+		}
 		if r.ports {
 			return name == "New" || name == "NewTenant" || name == "Transactor"
 		}
@@ -87,8 +100,7 @@ func (r roles) supportsSelector(p *manifest.Project, imp string, x *ast.Selector
 		case *ast.Ident:
 			return r.executors[base.Obj] || name == "Query" && r.fields[x]
 		case *ast.CallExpr:
-			sel, ok := base.Fun.(*ast.SelectorExpr)
-			return ok && bound(sel, r.aliases)
+			return r.boundCall(base)
 		}
 	}
 	return false
@@ -96,6 +108,13 @@ func (r roles) supportsSelector(p *manifest.Project, imp string, x *ast.Selector
 
 // Only locally named results of pgtx.Bound can issue direct statements.
 // appkit-lint additionally type-checks pool calls and dynamic SQL.
+func (r roles) boundCall(c *ast.CallExpr) bool {
+	if id, ok := c.Fun.(*ast.Ident); ok {
+		return id.Name == "executor" && id.Obj == nil
+	}
+	sel, ok := c.Fun.(*ast.SelectorExpr)
+	return ok && bound(sel, r.aliases)
+}
 func bound(x *ast.SelectorExpr, aliases map[string]string) bool {
 	q, ok := x.X.(*ast.Ident)
 	return ok && q.Obj == nil && aliases[q.Name] == manifest.Framework+"/pgtx" && x.Sel.Name == "Bound"
@@ -107,12 +126,10 @@ func (r *roles) trackExecutors(f *ast.File, aliases map[string]string) {
 	r.fields = map[*ast.SelectorExpr]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch node := n.(type) {
-		case *ast.KeyValueExpr:
-			if c, ok := node.Value.(*ast.CallExpr); ok {
-				for _, arg := range c.Args {
-					if s, ok := arg.(*ast.SelectorExpr); ok && s.Sel.Name == "Query" {
-						r.fields[s] = true
-					}
+		case *ast.CallExpr:
+			for _, arg := range node.Args {
+				if s, ok := arg.(*ast.SelectorExpr); ok && s.Sel.Name == "Query" {
+					r.fields[s] = true
 				}
 			}
 		case *ast.AssignStmt:
@@ -124,9 +141,7 @@ func (r *roles) trackExecutors(f *ast.File, aliases map[string]string) {
 				c := false
 				if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 					if call, ok := node.Rhs[0].(*ast.CallExpr); ok {
-						if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-							c = bound(sel, aliases)
-						}
+						c = r.boundCall(call)
 					}
 				}
 				prior, found := r.executors[id.Obj]

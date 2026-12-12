@@ -8,3 +8,19 @@ type Endpoints struct {
  {{range .Protocols}}{{.Name}} http.Handler
  {{end}}
 }
+
+// Protocol is the declared transport metadata, including the policy shared
+// by registration and adapter tests. Handler is nil for an unbound adapter.
+type Protocol struct{
+ Pattern,Permission,AuthScheme,AuthPolicy string
+ Public,Internal bool
+ Handler http.Handler
+}
+
+func(e Endpoints)Protocols()[]Protocol{
+ return []Protocol{
+ {{range $g:=.Protocols}}{{range $b:=$g.Routes}}
+ {Pattern:{{printf "%q" $b.Pattern}},Permission:{{printf "%q" $b.Permission}},AuthScheme:{{printf "%q" $b.Scheme}},AuthPolicy:{{printf "%q" $b.Policy}},Public:{{$b.Public}},Internal:{{$b.Internal}},Handler:e.{{$g.Name}}},
+ {{end}}{{end}}
+ }
+}

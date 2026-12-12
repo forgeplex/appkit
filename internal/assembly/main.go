@@ -94,6 +94,18 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 		m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
 		m.Operations = surface.Operations
 		m.Protocols = surface.Protocols
+		if len(m.Protocols) == 0 {
+			if p.Embedded {
+				return model{}, fmt.Errorf("embedded 需要声明协议适配器")
+			}
+			for _, pkg := range p.Packages {
+				for _, use := range pkg.Consumes {
+					if use.NameFrom != "" {
+						return model{}, fmt.Errorf("nameFrom 需要协议适配器的运行选项")
+					}
+				}
+			}
+		}
 		m.Permissions = map[string]bool{p.Domain + ":read": false}
 		if p.Tenant {
 			m.Permissions[p.Domain+":read_all"] = false
@@ -180,6 +192,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	}
 	for _, group := range m.Protocols {
 		fmt.Fprintf(&docs, "## %s\n\n", group.Name)
+		if group.Unless != "" {
+			fmt.Fprintf(&docs, "Disabled by `%s`\n\n", group.Unless)
+		}
 		if group.When != "" {
 			fmt.Fprintf(&docs, "Enabled by `%s`\n\n", group.When)
 		}

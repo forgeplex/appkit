@@ -1,14 +1,22 @@
 package postgres
 
-{{if .Writes}}
 import (
  "context"
+ "github.com/forgeplex/appkit/pgtx"
+ "github.com/jackc/pgx/v5/pgxpool"
+ {{if .Writes}}
  "github.com/forgeplex/appkit"
  "github.com/forgeplex/appkit/outbox"
- "github.com/forgeplex/appkit/pgtx"
  domain "{{.Module}}/internal/{{.Domain}}"
+ {{end}}
 )
 
+// executor never falls back to pool and cannot outlive the caller's transaction.
+func executor(ctx context.Context,pool *pgxpool.Pool)*pgtx.Writer{
+ return pgtx.Bound(ctx,pool)
+}
+
+{{if .Writes}}
 type Writer struct{db *pgtx.Writer}
 
 func BindWrites(svc *domain.Service,t *pgtx.Transactor){

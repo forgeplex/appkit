@@ -7,7 +7,7 @@ import (
  "github.com/forgeplex/appkit"
  domain "{{.Module}}/internal/{{.Domain}}"
  api "{{.Module}}/internal/http"
- {{if or .Operations .Tenant .SharedTables}}"context"{{end}}
+ "context"
  {{if .Operations}}
  "net/http"
  {{end}}
@@ -34,16 +34,29 @@ func New(opts Options,migrations fs.FS)appkit.Module{
 func(m *mod)Name()string{return Schema}
 
 func(m *mod)Register(reg *appkit.Registry)error{
+ {{if .Embedded}}
+ if m.opts.Embedded && m.opts.Pool!=nil{return fmt.Errorf("{{.Domain}}: embedded storage and PostgreSQL cannot be combined")}
+ if !m.opts.Embedded {
+ {{end}}
  if m.migrations!=nil {reg.Migrations(Schema,m.migrations)}
+ reg.Setup(func(context.Context)error{
+   if m.opts.Pool==nil{return fmt.Errorf("{{.Domain}}: PostgreSQL pool required")}
+   return nil
+ })
+ {{if .Embedded}}}{{end}}
  {{with .Retention}}
  if err:=retention.Register(reg,m.opts.Pool,Schema,retention.Policy{
   OutboxDays:{{.OutboxDays}},InboxDays:{{.InboxDays}},CompletedDays:{{.CompletedDays}},AuditDays:{{.AuditDays}},Batch:{{.Batch}},
  },m.opts.Log);err!=nil{return err}
  {{end}}
  {{range $i,$pkg:=.Packages}}{{range .Consumes}}
- appkit.DeclareDependency[c{{$i}}.{{.Type}}](reg,appkit.Dependency{Name:"{{.Name}}",Optional:{{.Optional}}})
+ appkit.DeclareDependency[c{{$i}}.{{.Type}}](reg,appkit.Dependency{Name:{{if .NameFrom}}m.opts.{{.NameFrom}}{{else}}"{{.Name}}"{{end}},Optional:{{.Optional}}{{if and .NameFrom .Optional}} && m.opts.{{.NameFrom}}==""{{end}}})
  {{end}}{{end}}
- reg.Permissions(domain.PermissionCatalog()...)
+ permissions:=domain.PermissionCatalog()
+ {{range $key,$value:=.Permissions}}
+ for _,decl:=range permissions{if decl.Code=={{printf "%q" $key}} && decl.Challenge!={{$value}}{return fmt.Errorf("{{$.Domain}}: conflicting challenge for {{$key}}")}}
+ {{end}}
+ reg.Permissions(permissions...)
  {{if or .Tenant .SharedTables}}
  if m.opts.Pool!=nil {
    reg.Setup(func(ctx context.Context)error {
@@ -54,13 +67,13 @@ func(m *mod)Register(reg *appkit.Registry)error{
  var handlers api.Endpoints
  if err:=m.compose(reg,&handlers);err!=nil{return err}
  {{range $g:=.Protocols}}
- {{if $g.When}}if m.opts.{{$g.When}} { {{end}}
+ {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
  if handlers.{{$g.Name}}==nil {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
  {{range $b:=$g.Routes}}
  // @route {{$g.Name}}
  reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}handlers.{{$g.Name}})
  {{end}}
- {{if $g.When}} } {{end}}
+ {{if or $g.When $g.Unless}} } {{end}}
  {{end}}
  {{if .Operations}}
  opts:=m.opts

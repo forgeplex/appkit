@@ -147,7 +147,7 @@ func TestDomainScaffold(t *testing.T) {
 			// appkit-lint 进 make lint：版本取法与 domain-ci.yml 一致。
 			"lint/cmd/appkit-lint@$(APPKITLINT_VERSION)", "APPKITLINT_VERSION ?=")
 		mustContain(t, "main.go", readFile(t, dir, "cmd/ledgerd/main.go"),
-			"entry.Main(bootstrap.Postgres(bootstrap.Options{", `Service: "ledgerd"`,
+			"entry.Main(bootstrap.Postgres(options()))", "func options() bootstrap.Options", `Service: "ledgerd"`,
 			"Modules: func(d bootstrap.Deps)", "domain0.Module(")
 		mustContain(t, "module.go", readFile(t, dir, "internal/module/module.go"),
 			`Schema = "ledger"`, "reg.Migrations(Schema", "reg.Health(", "appkit.Provide(",

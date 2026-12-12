@@ -102,7 +102,7 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			report(spec, "受管项目生产代码不接受点导入，请显式引用 "+imp)
 		}
 		aliases[name] = imp
-		if contract || roles.supportsImport(imp) {
+		if contract || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
 			continue
 		}
 		switch {
@@ -139,7 +139,7 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
 			}
-			if roles.typed && (unsafeSelector(x.Sel.Name) || imp == "github.com/jackc/pgx/v5/pgxpool" && x.Sel.Name != "Pool") {
+			if roles.typed && (imp == "net/http" && (x.Sel.Name == "Serve" || x.Sel.Name == "Server") || imp == "net" && strings.HasPrefix(x.Sel.Name, "Listen") || unsafeSelector(x.Sel.Name) || imp == "github.com/jackc/pgx/v5/pgxpool" && x.Sel.Name != "Pool") {
 				report(x.Sel, "禁止手写 "+x.Sel.Name+"，入口和路由只能由生成器注册")
 				return true
 			}

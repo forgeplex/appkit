@@ -20,6 +20,7 @@ const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type Project struct {
+	Embedded        bool              `yaml:"embedded"`
 	SharedTables    []string          `yaml:"sharedTables"`
 	BuiltinPackages bool              `yaml:"builtinPackages"`
 	Version         int               `yaml:"version"`
@@ -51,6 +52,7 @@ type Instance struct {
 	Name string `yaml:"name"`
 }
 type Use struct {
+	NameFrom string `yaml:"nameFrom"`
 	Instance `yaml:",inline"`
 	Field    string `yaml:"field"`
 	Optional bool   `yaml:"optional"`
@@ -158,6 +160,9 @@ func (p Project) validate() error {
 	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant || p.BuiltinPackages) {
 		return fmt.Errorf("system 只能通过 modules 声明模块资源")
 	}
+	if p.Embedded && (!p.Postgres || p.Kind != "domain" || p.Retention != nil) {
+		return fmt.Errorf("embedded 需要可嵌入的 PostgreSQL domain，不能为本地执行设置数据库清理任务")
+	}
 	if len(p.SharedTables) > 0 {
 		if !p.Postgres || p.Kind != "domain" {
 			return fmt.Errorf("sharedTables 仅允许 PostgreSQL domain 声明")
@@ -218,6 +223,9 @@ func (p Project) validate() error {
 			provided[v] = true
 		}
 		for _, v := range pkg.Consumes {
+			if v.NameFrom != "" && (v.Name != "" || !token.IsIdentifier(v.NameFrom) || !token.IsExported(v.NameFrom)) {
+				return fmt.Errorf("%s: nameFrom 必须是唯一的导出选项名", pkg.Path)
+			}
 			if !v.valid() || consumed[v.Instance] || provided[v.Instance] || !token.IsIdentifier(v.Field) || !token.IsExported(v.Field) || fields[v.Field] {
 				return fmt.Errorf("%s consumes 需要唯一的服务实例及导出字段，得到 %v", pkg.Path, v)
 			}

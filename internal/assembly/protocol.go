@@ -16,6 +16,7 @@ import (
 // as scalar fields. Adapters supply handlers only. Route selection, the access
 // decision and all calls to Registry.Mount* stay in generated code.
 type protocol struct {
+	Unless string    `yaml:"unless"`
 	Name   string    `yaml:"name"`
 	Routes []binding `yaml:"routes"`
 	When   string    `yaml:"when"`
@@ -46,7 +47,7 @@ var routeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]*$`)
 var routePattern = regexp.MustCompile(`^((GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) )?/[a-zA-Z0-9_./{}:-]+$`)
 
 func (b binding) validate() error {
-	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || (!strings.Contains(b.Pattern, " ") && (!b.Internal || !strings.HasSuffix(b.Pattern, "/"))) {
+	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || (!strings.Contains(b.Pattern, " ") && !b.Internal) {
 		return fmt.Errorf("invalid protocol route %q", b.Pattern)
 	}
 	kinds := 0
@@ -87,6 +88,9 @@ func checkProtocols(p *manifest.Project, groups []protocol, ops []operation) (er
 			return fmt.Errorf("invalid or duplicate protocol %q", group.Name)
 		}
 		names[name] = true
+		if group.Unless != "" && (group.When != "" || !token.IsExported(group.Unless) || !opName.MatchString(group.Unless)) {
+			return fmt.Errorf("invalid exclusion option %q", group.Unless)
+		}
 		if group.When != "" && (!token.IsExported(group.When) || !opName.MatchString(group.When)) {
 			return fmt.Errorf("invalid callback option %q", group.When)
 		}
