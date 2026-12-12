@@ -90,6 +90,8 @@ CREATE TABLE %[1]s.retention_log (
     PRIMARY KEY(kind, reference)
 );
 REVOKE ALL ON %[1]s.retention_log, %[1]s.retention_control FROM PUBLIC;
+COMMENT ON TABLE %[1]s.retention_control IS '保留任务的批准摘要与每类数据的最早执行时间。';
+COMMENT ON TABLE %[1]s.retention_log IS '只追加的保留操作证据、审计原件与最终处置的死信副本。';
 CREATE FUNCTION %[1]s.appkit_keep_retention_log() RETURNS trigger
 LANGUAGE plpgsql AS $keep$
 BEGIN

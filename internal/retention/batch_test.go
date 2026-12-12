@@ -260,6 +260,21 @@ func TestPartitionedBatchLockBudget(t *testing.T) {
 	f.exec(`INSERT INTO {s}.outbox(id,topic,payload,published_at)
 	SELECT gen_random_uuid(),'old','{}',now()-interval '5 days' FROM generate_series(1,50000)`)
 	f.approve()
+	// A concurrent operator holding the control row must not make the worker
+	// wait or touch source rows. Exercise this even on an otherwise idle DB.
+	control, err := f.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Rollback(ctx)
+	if _, err := control.Exec(ctx, "SELECT 1 FROM "+f.s+".retention_control WHERE kind='outbox' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	f.cycle()
+	f.count("outbox", 50000)
+	if err := control.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	held, err := f.admin.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

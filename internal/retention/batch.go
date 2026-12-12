@@ -52,8 +52,12 @@ func batch(ctx context.Context, pool *pgxpool.Pool, schema string, p Policy, c c
 		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='3s'; SET LOCAL TIME ZONE 'UTC'`); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE `+s+`.retention_control SET next_at=clock_timestamp()+interval '1 minute'
-			WHERE kind=$1 AND approved=$2 AND next_at<=clock_timestamp()`, c.name, p.Digest(schema))
+		tag, err := tx.Exec(ctx, `WITH eligible AS MATERIALIZED (
+			SELECT kind FROM `+s+`.retention_control
+			WHERE kind=$1 AND approved=$2 AND next_at<=clock_timestamp()
+			FOR UPDATE SKIP LOCKED)
+			UPDATE `+s+`.retention_control SET next_at=clock_timestamp()+interval '1 minute'
+			WHERE kind IN (SELECT kind FROM eligible)`, c.name, p.Digest(schema))
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

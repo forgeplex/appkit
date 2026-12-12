@@ -9,6 +9,7 @@ import (
 
 	"github.com/forgeplex/appkit/audit"
 	"github.com/forgeplex/appkit/idem"
+	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/outbox"
 	"github.com/forgeplex/appkit/pgtx"
 )
@@ -392,7 +393,7 @@ func TestIntrospectMissingMigrations(t *testing.T) {
 // TestFrameworkTablesAllDocumented 是「框架自己也守这条规矩」的机检：
 // appkit 建的每张基础设施表都必须有 COMMENT ON TABLE。
 //
-// 它不是字符串匹配，而是把三个库函数的 DDL 真跑一遍再从 pg_catalog 读回来——
+// 运行框架库函数生成的 DDL，再从 pg_catalog 读回——
 // 于是新增一张框架表却忘了写说明，这里就会红；schema_migrations 由 pgmigrate
 // 在应用迁移前自己建，一并覆盖到。
 func TestFrameworkTablesAllDocumented(t *testing.T) {
@@ -400,6 +401,7 @@ func TestFrameworkTablesAllDocumented(t *testing.T) {
 		outbox.MigrationSQL("sd_test"),
 		idem.MigrationSQL("sd_test"),
 		audit.MigrationSQL("sd_test"),
+		retention.MigrationSQL("sd_test"),
 	}, "\n"))
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
