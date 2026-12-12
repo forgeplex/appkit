@@ -12,8 +12,8 @@ import (
 )
 
 // InboxWithTransactor 把 next 包装为幂等消费者，并使用 transactor 划定事务边界。
-// transactor 必须与 pool 连接到同一个数据库；pool 仅用于在事务上下文内取得
-// pgtx DBTX，实际查询会落到 transactor 建立的当前 pgx.Tx。
+// pool 必须与 transactor 使用同一个连接池。pgtx.Bound 返回当前事务的
+// *pgtx.Writer，上下文或连接池不匹配时在执行首条 SQL 前失败。
 //
 // 事务由 pgtx.Do 建立而不是手工把 raw pgx.Tx 塞入 ctx：因此仍然保留 pgtx
 // v0.9.3 的私有 marker、事务句柄身份和 tenant/read-all 作用域校验。

@@ -67,9 +67,6 @@ func addAssembly(files map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	if p == nil {
-		return fmt.Errorf("脚手架需要 version 2")
-	}
 	owned, err := assembly.Render(p, files[assembly.APIFile])
 	if err != nil {
 		return err

@@ -252,10 +252,6 @@ func start(ctx context.Context, o Options, r entry.Flags) error {
 	})
 }
 
-func validateHTTPSecurity(o Options, env string, mode appkit.SecurityMode, envPrefix string, migrateOnly bool) error {
-	return validateHTTPSecurityWithOptions(o, env, mode, envPrefix, migrateOnly, SecurityOptions{})
-}
-
 func validateHTTPSecurityWithOptions(o Options, env string, mode appkit.SecurityMode, envPrefix string, migrateOnly bool, security SecurityOptions) error {
 	return launch.ValidateSecurity(o.Service, env, mode, envPrefix, migrateOnly, launch.SecurityOptions(security))
 }
