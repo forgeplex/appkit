@@ -12,9 +12,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/manifest"
-	"golang.org/x/mod/modfile"
 )
 
 // Domain and System share the same mandatory declaration and assembly audit.
@@ -146,7 +147,7 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 	all = append(all, vs...)
 	var tenant *tenantDDL
 	if cfg.Project != nil && cfg.Project.Tenant {
-		tenant = &tenantDDL{schema: cfg.Project.Domain, tables: make(map[string]*tenantTable), shared: cfg.Project.SharedTables}
+		tenant = &tenantDDL{schema: cfg.Project.Domain, tables: make(map[string]*tenantTable), shared: cfg.Project.SharedTables, children: cfg.Project.TenantChildren}
 	}
 	vs, err = checkMigrationDDL(dir, &advice, tenant)
 	if err != nil {

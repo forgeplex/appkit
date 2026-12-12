@@ -47,6 +47,9 @@ func ProvideContractNamed[T any](reg *Registry, name string, ctor func(*Registry
 		if err != nil {
 			return v, err
 		}
+		if nilValue(v) {
+			return v, fmt.Errorf("appkit: 契约 %s 构造结果为空", typeOf[T]())
+		}
 		return wrap(v), nil
 	})
 }
@@ -63,9 +66,6 @@ func ResolveNamed[T any](reg *Registry, name string) (T, error) {
 	if err != nil {
 		return zero, err
 	}
-	if v == nil {
-		return zero, nil
-	}
 	return v.(T), nil
 }
 
@@ -79,9 +79,6 @@ func ResolveOptionalNamed[T any](reg *Registry, name string) (T, bool, error) {
 	v, ok, err := reg.resolveOptional(bindingKey{typ: typeOf[T](), name: name})
 	if err != nil || !ok {
 		return zero, false, err
-	}
-	if v == nil {
-		return zero, true, nil
 	}
 	return v.(T), true, nil
 }

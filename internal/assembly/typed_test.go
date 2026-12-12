@@ -1,0 +1,233 @@
+package assembly
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+)
+
+const typedProject = project + `packages:
+  - path: example.org/catalog/contract/items
+    provides: [{type: ServiceV2}]
+  - path: example.org/catalog/contract/audit
+    consumes: [{type: Service, field: Audit, optional: true, nameFrom: AuditName}]
+`
+
+const typedRoutes = `protocols:
+  - name: Export
+    routes: [{pattern: "GET /catalog/export", public: true}]
+`
+
+func TestTypedApplication(t *testing.T) {
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	api := ops + strings.Replace(readOp, "permission: catalog:read", "public: true", 1) + writeOp + typedRoutes
+	files := map[string]string{
+		declaration: typedProject, APIFile: api,
+		"go.mod":                         fmt.Sprintf("module example.org/catalog\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo),
+		"db/migrations/0001_catalog.sql": "SELECT 1;\n",
+		"sqlc.yaml":                      "version: \"2\"\nsql: [ {engine: postgresql, schema: db/migrations, queries: db/queries} ]\n",
+		"db/queries/read.sql":            "-- name: Read :one\nSELECT 1;\n",
+		"contract/audit/contract.go": `package audit
+ type Service interface {Record()}
+ `,
+		"contract/items/contract.go": `package items
+ import "time"
+ type ServiceV2 interface{Get()string}
+ type TimeoutsV2 struct{Default time.Duration}
+ type wrapper struct{ServiceV2}
+ func(w wrapper)Get()string{return "wrapped "+w.ServiceV2.Get()}
+ func WrapServiceV2(s ServiceV2,t TimeoutsV2)ServiceV2{
+  if t.Default!=time.Second{panic("missing per-service timeout")}
+  return wrapper{s}
+ }
+ `,
+		"internal/catalog/logic.go": `package catalog
+ import("context";"github.com/forgeplex/appkit")
+ type state struct{}
+ type Writes interface{Publish(context.Context,appkit.Event)error}
+ func protocolPermissions()[]appkit.PermissionDecl{return nil}
+ type GetItemOutput struct{ID,Title string}
+ func(*Service)GetItem(_ context.Context,in GetItemInput)(GetItemOutput,error){return GetItemOutput{in.ID,"read"},nil}
+ type CreateItemOutput struct{ID,Title string}
+ func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}
+ func createItem(_ context.Context,_ Writes,in CreateItemInput)(CreateItemOutput,error){return CreateItemOutput{in.ID,in.Title},nil}
+ `,
+		"internal/module/ports.go": `package module
+ import ("context";"io/fs";"net/http";"log/slog";"time"
+ "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/outbox";"github.com/jackc/pgx/v5/pgxpool"
+ "example.org/catalog/contract/items";domain "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http")
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool; Bus outbox.Bus;AuditName string;Missing bool;SkipHandler bool;TypedNil bool}
+ type mod struct{opts Options;migrations fs.FS}
+ type adapter struct{}
+ func(adapter)Get()string{return "ok"}
+ func(m *mod)compose(r *appkit.Registry,e *api.Endpoints,b *providers)error{
+  appkit.Provide(r,func(*appkit.Registry)(*domain.Service,error){return &domain.Service{},nil})
+  if m.opts.Missing{return nil}
+  b.ProvideItemsServiceV2Timeouts.Default=time.Second
+  b.ProvideItemsServiceV2=func(r *appkit.Registry)(items.ServiceV2,error){
+   if _,_,err:=m.resolveAudit(r);err!=nil{return nil,err}
+   return adapter{},nil
+  }
+  r.Setup(func(context.Context)error{
+   s,err:=appkit.Resolve[items.ServiceV2](r)
+   if err!=nil{return err}
+   if m.opts.TypedNil{e.Export=http.HandlerFunc(nil)}else if !m.opts.SkipHandler{e.Export=http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){w.Write([]byte(s.Get()))})}
+   return nil
+  })
+  return nil
+ }
+ `,
+		"catalog_test.go": `package catalog
+ import ("testing";"strings";"net/http/httptest";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool")
+ func TestBindings(t *testing.T){
+  pool:=new(pgxpool.Pool)
+  build:=func(o Options)(*appkit.App,error){
+   a:=appkit.New([]appkit.Module{Module(o)},appkit.SkipMigrations(),appkit.Security(appkit.SecurityMixed))
+   return a,a.BuildHandlers(t.Context())
+  }
+  for _,tc:=range []struct{o Options;want string}{
+    {Options{},"pool required"},{Options{Pool:pool,Missing:true},"missing contract factory"},
+    {Options{Pool:pool,TypedNil:true},"missing protocol adapter"},
+    {Options{Pool:pool,SkipHandler:true},"missing protocol adapter"},
+    {Options{Pool:pool,AuditName:"absent"},"absent"},
+  }{if _,err:=build(tc.o);err==nil||!strings.Contains(err.Error(),tc.want){t.Fatalf("wanted %s, got %v",tc.want,err)}}
+  a,err:=build(Options{Pool:pool}); if err!=nil{t.Fatal(err)}
+  for path,want:=range map[string]string{"/catalog/export":"wrapped ok","/catalog/v1/items/a123":"a123"}{
+   w:=httptest.NewRecorder()
+   a.Handler().ServeHTTP(w,httptest.NewRequest("GET",path,nil))
+   if w.Code!=200||!strings.Contains(w.Body.String(),want){t.Fatalf("%s: %d %s",path,w.Code,w.Body.String())}
+  }
+ }
+ `,
+	}
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "test", "-mod=mod", "./...")
+}
+
+func TestTypedProtocolValidation(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(typedProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ from, to string }{
+		{"public: true", "public: false"},
+		{"public: true", "public: true, permission: catalog:read"},
+		{"public: true", "scheme: signed"},
+		{"GET /catalog/export", "/catalog/export"},
+		{"GET /catalog/export", "GET /catalog/v1/items/{key}"},
+		{"Export", "GetItem"},
+		{"Export", "Export\n    when: Enabled"},
+		{"Export", "Export\n    unless: enabled"},
+		{"public: true", "public: true, undocumented: 1"},
+	} {
+		api := ops + readOp + strings.Replace(typedRoutes, tc.from, tc.to, 1)
+		if _, err := Render(p, []byte(api)); err == nil {
+			t.Errorf("accepted %q", tc.to)
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(typedProject, "AuditName", "unexported", 1),
+		strings.Replace(typedProject, "nameFrom: AuditName", "nameFrom: AuditName, name: fixed", 1),
+		strings.Replace(typedProject, "ServiceV2", "StreamingServiceV2", 1),
+	} {
+		pp, err := manifest.ParseV2([]byte(bad))
+		if err == nil {
+			_, err = Render(pp, []byte(empty))
+		}
+		if err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestTypedCodeOwnership(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(typedProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := resolve(p, []byte(empty+typedRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ports = "internal/module/ports.go"
+	const store = "internal/postgres/internal.go"
+	const analytics = "internal/postgres/analytics/report.go"
+	const imports = `package module
+ import (a "github.com/forgeplex/appkit"; billing "example.org/catalog/contract/audit";items "example.org/catalog/contract/items";q "example.org/catalog/internal/postgres/sqlc")
+ `
+	for _, tc := range []struct{ file, body string }{
+		{ports, "func main(){}"},
+		{ports, "func setup(){ reg.MountPublic(path,handler) }"},
+		{ports, "func setup(){ a.ResolveOptional[billing.Service](r) }"},
+		{ports, "func setup(){ a.ProvideValue(r,foreign) }"},
+		{ports, "func setup(){ a.Provide(r,func(*a.Registry)(items.ServiceV2,error){return raw,nil}) }"},
+		{ports, "func setup(){ a.ProvideContract(r,func(*a.Registry)(billing.Service,error){return raw,nil},w) }"},
+		{ports, "func setup(){ b:=a.Resolve[billing.Service];b(r) }"},
+		{ports, "func setup(){ items.WrapServiceV2(v,t) }"},
+		{ports, "func setup(){ raw:=m.opts.Pool;raw.Exec(ctx,statement) }"},
+		{ports, "func setup(){ m.opts.Pool.Query(ctx,statement) }"},
+		{store, "func run(){alias:=s.pool;q.New(alias)}"},
+		{store, "func run(){db:=executor(ctx,s.pool);db=s.pool;q.New(db)}"},
+		{store, "func run(){newQuery:=q.New;newQuery(s.pool)}"},
+		{analytics, "type Client struct{conn unrelated};func(c *Client)read(){c.conn.Query(ctx,sql)}"},
+		{analytics, "func run(){c.queryer.Query(ctx,sql)}"},
+	} {
+		issues := inspectSource(m, tc.file, []byte(imports+tc.body))
+		if len(issues) == 0 {
+			t.Errorf("accepted %s", tc.body)
+		}
+	}
+	for _, body := range []string{
+		"func setup(){a.Resolve[items.ServiceV2](r)}",
+		"func setup(){m.resolveAudit(r)}",
+	} {
+		if v := inspectSource(m, ports, []byte(imports+body)); len(v) != 0 {
+			t.Errorf("%s: %v", body, v)
+		}
+	}
+}
+
+func TestGeneratedSQLCReceiverOwnership(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := resolve(p, []byte(ops+readOp+writeOp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const imports = `package postgres
+ import (q "example.org/catalog/internal/postgres/sqlc";"github.com/forgeplex/appkit/pgtx")
+ `
+	for _, tc := range []struct {
+		body    string
+		allowed bool
+	}{
+		{"func(w *Writer)save(){q.New(w.db)}", true},
+		{"func(w *Store)save(){q.New(w.db)}", false},
+		{"func(w *Writer)save(){if w:=other();w!=nil{q.New(w.db)}}", false},
+		{"func(s *Store)readOne(){s.read(ctx,func(tc context.Context,db pgtx.DB)error{q.New(db);return nil})}", true},
+		{"func(s *Other)readOne(){s.read(ctx,func(tc context.Context,db pgtx.DB)error{q.New(db);return nil})}", false},
+		{"func(s *Store)readOne(){s.read(ctx,func(tc context.Context,db pgtx.DB)error{db=pool;q.New(db);return nil})}", false},
+	} {
+		v := inspectSource(m, "internal/postgres/items.go", []byte(imports+tc.body))
+		if (len(v) == 0) != tc.allowed {
+			t.Errorf("%s: %v", tc.body, v)
+		}
+	}
+}

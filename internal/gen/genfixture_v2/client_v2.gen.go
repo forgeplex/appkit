@@ -16,44 +16,56 @@ import (
 	"github.com/forgeplex/appkit/httpserver"
 )
 
-// wrappedServiceV2 applies contract.Call to V2 Unary implementations.
-type wrappedServiceV2 struct {
-	inner   ServiceV2
-	timeout time.Duration
+// TimeoutsV2 sets the same per-method limits for local and remote unary calls.
+// A nonpositive field uses Default, then contract.DefaultTimeout.
+type TimeoutsV2 struct {
+	Default     time.Duration
+	PingTimeout time.Duration
 }
 
-// WrapServiceV2 applies the standard contract boundary; timeout <= 0 uses the framework default.
-func WrapServiceV2(inner ServiceV2, timeout time.Duration) ServiceV2 {
-	if timeout <= 0 {
-		timeout = contract.DefaultTimeout
+func (t TimeoutsV2) limit(d time.Duration) time.Duration {
+	if d > 0 {
+		return d
 	}
-	return wrappedServiceV2{inner: inner, timeout: timeout}
+	return t.Default
+}
+
+// wrappedServiceV2 applies contract.Call to V2 unary implementations.
+type wrappedServiceV2 struct {
+	inner  ServiceV2
+	limits TimeoutsV2
+}
+
+// WrapServiceV2 applies the standard contract boundary.
+func WrapServiceV2(inner ServiceV2, limits TimeoutsV2) ServiceV2 {
+	return wrappedServiceV2{inner: inner, limits: limits}
 }
 
 func (w wrappedServiceV2) Ping(ctx context.Context, req PingRequestV2) (PingResponseV2, error) {
-	return contract.Call(ctx, "greet", "Ping", w.timeout, func(ctx context.Context) (PingResponseV2, error) { return w.inner.Ping(ctx, req) })
+	return contract.Call(ctx, "greet", "Ping", w.limits.limit(w.limits.PingTimeout), func(ctx context.Context) (PingResponseV2, error) { return w.inner.Ping(ctx, req) })
 }
 
 // ClientV2 is the generated remote binding for V2 Unary methods.
 type ClientV2 struct {
-	base string
-	hc   *http.Client
+	base   string
+	hc     *http.Client
+	limits TimeoutsV2
 }
 
 // NewSecureClientV2 creates the authenticated HTTPS client for V2 Unary methods.
-func NewSecureClientV2(base string, opts contract.SecureClientOptions) (*ClientV2, error) {
+func NewSecureClientV2(base string, opts contract.SecureClientOptions, limits TimeoutsV2) (*ClientV2, error) {
 	hc, err := contract.NewSecureHTTPClient(base, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &ClientV2{base: strings.TrimSuffix(base, "/"), hc: hc}, nil
+	return &ClientV2{base: strings.TrimSuffix(base, "/"), hc: hc, limits: limits}, nil
 }
 
 var _ ServiceV2 = (*ClientV2)(nil)
 
 func (c *ClientV2) Ping(ctx context.Context, req PingRequestV2) (PingResponseV2, error) {
 	call := func() (PingResponseV2, error) {
-		return contract.Call(ctx, "greet", "Ping", 0, func(ctx context.Context) (PingResponseV2, error) {
+		return contract.Call(ctx, "greet", "Ping", c.limits.limit(c.limits.PingTimeout), func(ctx context.Context) (PingResponseV2, error) {
 			body, err := json.Marshal(req)
 			if err != nil {
 				return PingResponseV2{}, apperr.Internal(err)

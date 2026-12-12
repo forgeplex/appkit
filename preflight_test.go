@@ -181,3 +181,48 @@ func TestPreflightRejectsLateRegistration(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeRequirementBeforeSideEffects(t *testing.T) {
+	missing := errors.New("missing application pool")
+	for _, operation := range []string{"run", "handlers", "migrate", "other target"} {
+		t.Run(operation, func(t *testing.T) {
+			var counts phases
+			opts := counts.options()
+			if operation == "other target" {
+				opts = append(opts, ak.Target("ready"))
+			}
+			mods := []ak.Module{
+				ak.ModuleFunc("ready", func(r *ak.Registry) error {
+					ak.Provide(r, func(*ak.Registry) (int, error) { counts.construct++; return 1, nil })
+					return nil
+				}),
+				ak.ModuleFunc("storage", func(r *ak.Registry) error {
+					r.Migrations("storage", fstest.MapFS{})
+					r.RequireRuntime(missing)
+					r.Setup(func(context.Context) error { counts.setup++; return nil })
+					return nil
+				})}
+			app := ak.New(mods, opts...)
+			switch operation {
+			case "migrate":
+				if err := app.Migrate(t.Context()); err != nil || counts != (phases{migrate: 1}) {
+					t.Fatalf("migration %v %v", counts, err)
+				}
+			case "other target":
+				if err := app.BuildHandlers(t.Context()); err != nil || counts != (phases{construct: 1}) {
+					t.Fatalf("selected %v %v", counts, err)
+				}
+			default:
+				var err error
+				if operation == "handlers" {
+					err = app.BuildHandlers(t.Context())
+				} else {
+					err = app.Run(t.Context())
+				}
+				if !errors.Is(err, missing) || counts != (phases{}) || !strings.Contains(err.Error(), "storage") {
+					t.Fatalf("preflight %v %v", counts, err)
+				}
+			}
+		})
+	}
+}

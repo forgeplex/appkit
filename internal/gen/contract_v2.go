@@ -82,6 +82,7 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 	if hasUnary {
 		for name, owner := range map[string]string{
 			"ServiceV2":         "V2 unary Service interface",
+			"TimeoutsV2":        "V2 unary timeout limits",
 			"ClientV2":          "V2 Unary client type",
 			"WrapServiceV2":     "V2 unary wrapper function",
 			"NewClientV2":       "V2 client constructor",

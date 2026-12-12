@@ -16,14 +16,14 @@ import (
 func init() {
 	register(Command{
 		Name:    "tenant-exempts",
-		Summary: "生成租户豁免清单初稿：列出 schema 里须 TenantExempt 显式声明的无租户表",
+		Summary: "列出需要审核归属的无租户列表",
 		Run:     runTenantExempts,
 	})
 }
 
 // runTenantExempts 连库 introspect schema，列出「没有 tenant_id 列、又不被认出
 // 是基础设施表」的表——这些是严格校验（VerifyTenantRLS / VerifyTenantIsolation）
-// 要求经 pgtx.TenantExempt 显式豁免的表。输出可直接粘贴进 module.go 的清单。
+// 可能是共享表或归属子表，需要在 .appkit.yml 分别声明。
 //
 // 这是升级辅助工具：appkit v0.19.0 起 VerifyTenantRLS 走严格校验，存量域若
 // 有未豁免的无租户业务表会启动即红；跑本子命令生成初稿，人工确认后填入。
@@ -84,15 +84,11 @@ func runTenantExempts(args []string) error {
 		return nil
 	}
 
-	fmt.Printf("schema %q 有 %d 张表须显式豁免（无 tenant_id 列、又不是基础设施表）。", schema, len(candidates))
-	fmt.Println("逐张确认：确实全租户共用的填入清单；属于租户的补 tenant_id 列并用 pgtx.TenantPolicySQL 挂策略。")
-	fmt.Println()
-	fmt.Println("# 逐表审核后在 .appkit.yml 声明，运行 appkit gen app")
-	fmt.Println("sharedTables:")
+	fmt.Printf("schema %q 有 %d 张无 tenant_id 的业务表。逐表审核归属后更新 .appkit.yml。\\n", schema, len(candidates))
 	for _, name := range candidates {
-		fmt.Printf("  - %q\n", name)
+		fmt.Printf("  - %q\\n", name)
 	}
-	fmt.Println()
-	fmt.Println("提示：带 tenant_id 的表不能豁免（清单里出现会启动即红）；清单里写了不存在的表也会启动即红。")
+	fmt.Println("跨租户共用的字典列入 sharedTables。按父表归属的子表使用 tenantChildren，直接归属的表补 tenant_id。")
+	fmt.Println("日分区由父表声明管理。更新声明后运行 appkit gen app，并在隔离库核验策略。")
 	return nil
 }

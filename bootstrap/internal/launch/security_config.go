@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -140,10 +141,11 @@ type OIDCVerifierConfig struct {
 }
 
 type oidcRealmConfig struct {
-	Issuer     string `koanf:"issuer"`
-	Audience   string `koanf:"audience"`
-	JWKSURL    string `koanf:"jwks_url"`
-	RequireOrg bool   `koanf:"require_org"`
+	PublicKeyFile *string `koanf:"public_key_file"`
+	Issuer        string  `koanf:"issuer"`
+	Audience      string  `koanf:"audience"`
+	JWKSURL       string  `koanf:"jwks_url"`
+	RequireOrg    bool    `koanf:"require_org"`
 }
 
 func (c OIDCVerifierConfig) Verifier(env string) (*authn.OIDCVerifier, error) {
@@ -152,7 +154,17 @@ func (c OIDCVerifierConfig) Verifier(env string) (*authn.OIDCVerifier, error) {
 	}
 	realms := make([]authn.OIDCRealm, 0, len(c.Realms))
 	for _, r := range c.Realms {
-		if env != "dev" {
+		var keys map[string]crypto.PublicKey
+		if r.PublicKeyFile != nil {
+			if r.JWKSURL != "" || !r.RequireOrg {
+				return nil, errors.New("security.oidc.realms[].public_key_file 要求 require_org 为 true，不能同时指定 jwks_url")
+			}
+			pub, err := offlineKey(*r.PublicKeyFile)
+			if err != nil {
+				return nil, err
+			}
+			keys = map[string]crypto.PublicKey{"default": pub}
+		} else if env != "dev" {
 			rawURL := strings.TrimSpace(r.JWKSURL)
 			if rawURL == "" {
 				rawURL = strings.TrimRight(strings.TrimSpace(r.Issuer), "/") + "/.well-known/jwks.json"
@@ -163,6 +175,7 @@ func (c OIDCVerifierConfig) Verifier(env string) (*authn.OIDCVerifier, error) {
 			}
 		}
 		realms = append(realms, authn.OIDCRealm{
+			StaticKeys: keys,
 			Issuer:     r.Issuer,
 			Audience:   r.Audience,
 			JWKSURL:    r.JWKSURL,
@@ -189,7 +202,8 @@ type httpSecurityConfig struct {
 }
 
 type RuntimeSecurityConfig struct {
-	Security httpSecurityConfig `koanf:"security"`
+	RemovedAuthn map[string]any     `koanf:"authn"`
+	Security     httpSecurityConfig `koanf:"security"`
 }
 
 // SecurityOptions 是可选的服务身份与用户验签器装配。独立于既有 Options/Base，避免给

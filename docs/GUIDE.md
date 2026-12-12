@@ -1,7 +1,7 @@
 # appkit 使用手册
 
 > 以 SSO 的域划分为例。使用 v2 声明的项目从[受管应用开发](APPLICATIONS.md)开始。
-> 本手册同时保留旧仓迁移、特殊协议与嵌入式宿主的说明。架构与检查强度见 [DESIGN.md](DESIGN.md)。
+> 所有应用必须迁到 v2。普通接口使用 operations，文件、流和签名回调按[专有协议](APPLICATIONS.md#需要专有协议的接口)装配。架构与检查强度见 [DESIGN.md](DESIGN.md)。
 
 ## 0. 你最终会得到什么
 

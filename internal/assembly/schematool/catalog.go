@@ -59,12 +59,15 @@ SET LOCAL bytea_output = 'hex'; SET LOCAL lc_monetary = 'C'`); err != nil {
 	if err := catalogFunctions(ctx, tx, schema, emit); err != nil {
 		return "", err
 	}
+	// sqlc targets logical tables. Preserve each partition key and the
+	// parent's columns, indexes, constraints, triggers and policies. Never
+	// turn a physical partition into another application table.
 	relations, err := catalogRows[catRelation](ctx, tx, `
 SELECT c.oid,c.relname,c.relkind::text,c.relpersistence::text,c.relrowsecurity,c.relforcerowsecurity,
        obj_description(c.oid,'pg_class'),
-       CASE WHEN c.relkind='v' THEN pg_get_viewdef(c.oid,false) ELSE '' END
+       CASE WHEN c.relkind='v' THEN pg_get_viewdef(c.oid,false) WHEN c.relkind='p' THEN pg_get_partkeydef(c.oid) ELSE '' END
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname=$1 AND c.relkind IN ('r','v') AND c.relname<>'schema_migrations'
+WHERE n.nspname=$1 AND c.relkind IN ('r','p','v') AND NOT c.relispartition AND c.relname<>'schema_migrations'
 ORDER BY c.relname COLLATE "C"`, schema)
 	if err != nil {
 		return "", err
@@ -75,7 +78,7 @@ ORDER BY c.relname COLLATE "C"`, schema)
 		if err != nil {
 			return "", err
 		}
-		if r.kind != "r" {
+		if r.kind == "v" {
 			continue
 		}
 		var cols []string
@@ -102,7 +105,14 @@ ORDER BY c.relname COLLATE "C"`, schema)
 		if r.persistence == "u" {
 			prefix = "CREATE UNLOGGED TABLE "
 		}
-		emit(prefix + qualified(schema, r.name) + " (\n" + strings.Join(cols, ",\n") + "\n)")
+		ddl := prefix + qualified(schema, r.name) + " (\n" + strings.Join(cols, ",\n") + "\n)"
+		if r.kind == "p" {
+			if strings.TrimSpace(r.view) == "" {
+				return "", fmt.Errorf("missing partition key for %s", r.name)
+			}
+			ddl += " PARTITION BY " + r.view
+		}
+		emit(ddl)
 	}
 	// PK/UNIQUE must exist before any FK, even when table names sort oppositely
 	// or the reference graph is cyclic. Constraint-owned indexes are not repeated.
@@ -110,7 +120,7 @@ ORDER BY c.relname COLLATE "C"`, schema)
 SELECT c.relname,k.conname,k.contype::text,pg_get_constraintdef(k.oid,false)
 FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
 JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname=$1 AND c.relname<>'schema_migrations' AND k.contype IN ('p','u','c','f')
+WHERE n.nspname=$1 AND NOT c.relispartition AND c.relname<>'schema_migrations' AND k.contype IN ('p','u','c','f')
 ORDER BY CASE WHEN k.contype='f' THEN 1 ELSE 0 END,c.relname COLLATE "C",k.conname COLLATE "C"`, schema)
 	if err != nil {
 		return "", err
@@ -122,7 +132,7 @@ ORDER BY CASE WHEN k.contype='f' THEN 1 ELSE 0 END,c.relname COLLATE "C",k.conna
 SELECT pg_get_indexdef(i.indexrelid,0,false)
 FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid
 JOIN pg_class idx ON idx.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname=$1 AND c.relname<>'schema_migrations'
+WHERE n.nspname=$1 AND NOT c.relispartition AND c.relname<>'schema_migrations'
 AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid=i.indexrelid)
 ORDER BY c.relname COLLATE "C",idx.relname COLLATE "C"`, schema)
 	if err != nil {
@@ -136,7 +146,7 @@ ORDER BY c.relname COLLATE "C",idx.relname COLLATE "C"`, schema)
 	}
 	for _, r := range relations {
 		name := qualified(schema, r.name)
-		if r.kind == "r" {
+		if r.kind != "v" {
 			enabled, forced := "DISABLE", "NO FORCE"
 			if r.rls {
 				enabled = "ENABLE"
@@ -421,7 +431,7 @@ func catalogTriggersPolicies(ctx context.Context, tx pgx.Tx, schema string, emit
 	triggers, err := catalogRows[catTrigger](ctx, tx, `
 SELECT c.relname,t.tgname,pg_get_triggerdef(t.oid,false),t.tgenabled::text,obj_description(t.oid,'pg_trigger')
 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname=$1 AND c.relname<>'schema_migrations' AND NOT t.tgisinternal
+WHERE n.nspname=$1 AND NOT c.relispartition AND c.relname<>'schema_migrations' AND NOT t.tgisinternal
 ORDER BY c.relname COLLATE "C",t.tgname COLLATE "C"`, schema)
 	if err != nil {
 		return err
@@ -443,7 +453,7 @@ SELECT c.relname,p.polname,p.polcmd::text,p.polpermissive,
              FROM unnest(p.polroles) x ORDER BY CASE WHEN x=0 THEN '' ELSE pg_get_userbyid(x)::text END COLLATE "C"),
        COALESCE(pg_get_expr(p.polqual,p.polrelid,false),''),COALESCE(pg_get_expr(p.polwithcheck,p.polrelid,false),''),obj_description(p.oid,'pg_policy')
 FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname=$1 AND c.relname<>'schema_migrations' ORDER BY c.relname COLLATE "C",p.polname COLLATE "C"`, schema)
+WHERE n.nspname=$1 AND NOT c.relispartition AND c.relname<>'schema_migrations' ORDER BY c.relname COLLATE "C",p.polname COLLATE "C"`, schema)
 	if err != nil {
 		return err
 	}
@@ -475,11 +485,15 @@ func rejectCatalogFeatures(ctx context.Context, tx pgx.Tx, schema string) error 
 	// This is deliberately conservative. Adding a supported feature requires its
 	// DDL renderer and roundtrip coverage, not deleting the corresponding guard.
 	checks := []struct{ feature, query string }{
-		{"partitioned, inherited, foreign, materialized, temporary or composite relations", `
+		{"inherited, mixed-schema partitioned, foreign, materialized, temporary or composite relations", `
 SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname=$1 AND c.relname<>'schema_migrations' AND
-(c.relkind NOT IN ('r','v','i','S','t') OR c.relispartition OR c.relpersistence='t'
- OR EXISTS(SELECT 1 FROM pg_inherits h WHERE h.inhrelid=c.oid OR h.inhparent=c.oid)))`},
+(c.relkind NOT IN ('r','p','v','i','I','S','t') OR c.relpersistence='t'
+ OR EXISTS(SELECT 1 FROM pg_inherits h JOIN pg_class child ON child.oid=h.inhrelid
+           JOIN pg_class parent ON parent.oid=h.inhparent
+           WHERE c.oid IN (child.oid,parent.oid)
+             AND (NOT child.relispartition OR parent.relkind NOT IN ('p','I')
+                  OR parent.relnamespace<>n.oid OR child.relnamespace<>n.oid OR h.inhdetachpending))))`},
 		{"relation storage options, tablespaces, non-heap access methods or replica identity", `
 SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_am am ON am.oid=c.relam
 WHERE n.nspname=$1 AND c.relname<>'schema_migrations' AND
@@ -488,7 +502,7 @@ WHERE n.nspname=$1 AND c.relname<>'schema_migrations' AND
 SELECT EXISTS(SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
 WHERE n.nspname=$1 AND t.typtype<>'e'
 AND NOT EXISTS(SELECT 1 FROM pg_type base WHERE base.typarray=t.oid)
-AND NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.oid=t.typrelid AND c.relkind IN ('r','v')))`},
+AND NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.oid=t.typrelid AND c.relkind IN ('r','p','v')))`},
 		{"non-identity sequences or identity sequence type overrides", `
 SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_sequence s ON s.seqrelid=c.oid
 WHERE n.nspname=$1 AND c.relkind='S' AND NOT EXISTS(
@@ -499,7 +513,7 @@ WHERE n.nspname=$1 AND c.relkind='S' AND NOT EXISTS(
 		{"generated columns, custom column collation/storage or foreign/composite column types", `
 SELECT EXISTS(SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
 JOIN pg_type t ON t.oid=a.atttypid JOIN pg_namespace tn ON tn.oid=t.typnamespace
-WHERE n.nspname=$1 AND c.relkind IN ('r','v') AND c.relname<>'schema_migrations' AND a.attnum>0 AND NOT a.attisdropped AND
+WHERE n.nspname=$1 AND c.relkind IN ('r','p','v') AND c.relname<>'schema_migrations' AND a.attnum>0 AND NOT a.attisdropped AND
 (a.attgenerated<>'' OR a.attcollation<>t.typcollation OR a.attstorage<>t.typstorage OR a.attcompression<>''
  OR tn.nspname NOT IN ('pg_catalog',$1) OR t.typtype='c'
  OR EXISTS(SELECT 1 FROM pg_type element WHERE element.oid=t.typelem AND element.typtype='c')))`},

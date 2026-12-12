@@ -6,6 +6,20 @@ import (
 	"strings"
 )
 
+// RequireRuntime records the first missing prerequisite of an enabled module.
+// Register may only pass a value, never a callback. Start and BuildHandlers
+// check it before any constructor or migration. Migrate deliberately ignores
+// runtime dependencies because a separate migrator may own its connection.
+func (r *Registry) RequireRuntime(err error) {
+	r.guardWritable("RequireRuntime")
+	if !r.registeringModule || r.registered {
+		panic("appkit: RequireRuntime 只能在 Register 阶段声明")
+	}
+	if err != nil && r.runtimeErr == nil {
+		r.runtimeErr = fmt.Errorf("appkit: 模块 %q 缺少运行依赖: %w", r.current, err)
+	}
+}
+
 // Dependency describes a service used by one enabled module. The zero value
 // requests the required unnamed binding. Optional permits absence only.
 type Dependency struct {
@@ -210,5 +224,5 @@ func (a *App) preflight(start bool) error {
 			return err
 		}
 	}
-	return nil
+	return a.reg.runtimeErr
 }

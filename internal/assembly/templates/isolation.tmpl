@@ -2,8 +2,15 @@ package postgres
 
 import "github.com/forgeplex/appkit/pgtx"
 
-// TenantIsolation lists the exact shared relations reviewed in the manifest.
-// Live verification rejects missing tables and tables with tenant_id.
+// TenantIsolation mirrors the exact ownership map. The verifier uses one
+// catalog snapshot for the tables, policies and physical partitions.
 func TenantIsolation()pgtx.IsolationOption{
- return pgtx.TenantExempt({{range .SharedTables}}{{printf "%q" .}},{{end}})
+ return (pgtx.TenantLayout{
+ {{if .SharedTables}}SharedTables:[]string{ {{range .SharedTables}}{{printf "%q" .}},{{end}} },{{end}}
+ {{if .SharedRows}}SharedRows:[]string{ {{range .SharedRows}}{{printf "%q" .}},{{end}} },{{end}}
+ {{if .TenantChildren}}TenantChildren:[]pgtx.ChildTable{
+ {{range .TenantChildren}}{Table:{{printf "%q" .Table}},Parent:{{printf "%q" .Parent}},Column:{{printf "%q" .Column}},DailyPartitions:{{.DailyPartitions}}},
+ {{end}}
+ },{{end}}
+ }).Isolation()
 }

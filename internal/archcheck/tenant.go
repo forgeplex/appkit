@@ -8,15 +8,17 @@ import (
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/schemadoc"
+	"github.com/forgeplex/appkit/internal/tenantplan"
 )
 
 // Only infer facts from conventional, literal migration statements. The
 // effective catalog (including inherited columns and partition indexes) is
 // checked again by pgtx at startup. No SQL is executed by appkit check.
 type tenantDDL struct {
-	shared []string
-	schema string
-	tables map[string]*tenantTable
+	shared   []string
+	children []tenantplan.ChildTable
+	schema   string
+	tables   map[string]*tenantTable
 }
 
 type tenantTable struct {
@@ -161,6 +163,13 @@ func (d *tenantDDL) check(advice *[]Violation) []Violation {
 	for _, name := range slices.Sorted(maps.Keys(d.tables)) {
 		t := d.tables[name]
 		at := t.at
+		if slices.ContainsFunc(d.children, func(c tenantplan.ChildTable) bool { return c.Table == name }) {
+			if t.typ != "" {
+				at.Msg = fmt.Sprintf("%s.%s 有 tenant_id，不能声明为间接归属", d.schema, name)
+				vs = append(vs, at)
+			}
+			continue
+		}
 		if slices.Contains(d.shared, name) {
 			if t.typ != "" {
 				at.Msg = fmt.Sprintf("%s.%s 包含 tenant_id，禁止声明为共享表", d.schema, name)

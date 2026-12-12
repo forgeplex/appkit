@@ -60,6 +60,9 @@ func Run(ctx context.Context, o Settings, r Flags, copts config.Options, securit
 			return fmt.Errorf("%s: 加载 HTTP 安全配置: %w", o.Service, err)
 		}
 	}
+	if len(securityConfig.RemovedAuthn) != 0 {
+		return fmt.Errorf("%s: 旧 authn 配置已移除，请迁移到 security.oidc.realms", o.Service)
+	}
 	securityMode := securityConfig.Security.Mode
 
 	if r.Minimal && r.MigrateOnly {

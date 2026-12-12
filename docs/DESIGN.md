@@ -606,6 +606,10 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 
 | 规则 | 落点 | 强度 |
 |---|---|---|
+| 协议路由、权限与服务绑定 | `gen app` 先编译全部 HTTP 模式。受管文件注册路由和访问策略，用声明生成服务包装和精确依赖查找。`Setup` 校验有效处理器并复制到路由槽 | ▲ 生成代码与编译器约束签名，运行时拒绝绑定缺失和空值。源码扫描限制常见旁路，不能证明业务授权或处理器内部行为 |
+| 选中目标的运行前提 | `RequireRuntime` 记录缺少的资源。启动和构建处理器在注册后、服务构造和迁移前消费，迁移命令独立校验迁移集 | ▲ 仅限已声明的前提。注册函数本身必须无外部副作用，依赖数据库目录及远程可用性的检查仍在连接后执行 |
+| SQL 执行器和批处理 | 已生成的 Store 只读回调和 Writer 字段、受管适配器的 `executor` 与 `readView` 绑定 sqlc。显式租户批处理逐次授权并暂停父作用域 | ▲ 源码检查跟踪直接调用及常见别名，运行时校验事务身份与作用域。授权规则由域负责，数据库仍需最小权限与 RLS |
+| 租户表归属 | `sharedTables`、`sharedRows`、`tenantChildren` 与策略生成共用解析结果。目录检查校验父键和分区实际边界 | ▲ 声明约束与 PostgreSQL 目录检查不能代替业务权限或同进程隔离 |
 | 受保护的租户业务入口使用可信范围 | 由项目声明生成 HTTP、Inbox 检查。HTTP 角色与传播租户一致，投递租户须存在且匹配已记录范围。受管 POST 先验键，再按当前授权回放 | ★ 生成路径运行时拒绝。公开入口和基础设施事务保留现有语义。对象归属与外部结果由领域判断 |
 | 消费仓升级对照使用固定提交 | [框架验收](FRAMEWORK_ACCEPTANCE.md)在独立副本按发布版本测试根模块和契约，候选替换另列，`-verify` 复验输入 | ▲ 维护者实测，受检源码和测试范围有限，实际环境及业务效果需另验 |
 | SSE 不暴露双向能力 | `contract.ServerStream[T]` 仅含 `Recv/Close`，生成式 SSE dial 返回该接口；`ClientStream` 保留双向方法 | ★ 类型/代码生成级；Local/SSE/WSS 的共同接收语义由 `streamtest.VerifyServer` 验证，双向另由 `Verify` 验证 |
@@ -651,7 +655,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | HTTP 安全模式不能遗漏 | 仅在启用业务 HTTP 时 `App.Run` 与 Bootstrap Profile 才校验 `SecurityMode`；bootstrap 还要求 `security.mode`，并把 `disabled` 限于 `env=dev`；Headless 无业务 HTTP，Probe-only 走独立的 loopback/认证策略；`App.Migrate` 显式豁免 | ▲ 运行时 + 装配级：业务 Listener 零值不能启动；调用方仍可显式选 `SecurityDisabled`（测试/开发逃生口），自建 Listener 不在该边界内 |
 | Headless 不静默丢弃 HTTP 行为 | `appkit.Headless()` 在 route/pprof 校验处拒绝已声明业务路由；Bootstrap 把关闭的 Bus/Migrations capability 覆盖性写入 App，并在声明 Consumer/Migration 时 fail-fast | ▲ 运行时守卫 + 测试级；只覆盖 Registry 声明面，模块自行开启的网络 Listener 仍须由调用方治理 |
 | Probe Listener 默认不暴露公网 | `ProbeOptions` 默认 `127.0.0.1:8081`；非 loopback 需显式确认网络边界并提供认证 middleware；处理器只匹配两个精确路径 | ▲ Bootstrap 装配级：不可信 middleware 的认证强度无法静态证明，网络策略仍须独立验证 |
-| OS Signal 不被多个层重复拥有 | `App.Run` 与 `bootstrap.Runner.Run` 是进程入口；`App.Start` / `Core.Start` / `Core.Execute` 不注册框架 Signal Handler | ▲ API 路径 + 子进程测试级；应用仍可自行安装 handler，必须避免与框架入口叠加 |
+| OS Signal 不被多个层重复拥有 | 生成的 `entry.Main` 调用框架宿主；`App.Start` / `Core.Start` / `Core.Execute` 不注册框架 Signal Handler | ▲ API 路径 + 子进程测试级；应用仍可自行安装 handler，必须避免与框架入口叠加 |
 | Core 资源按依赖逆序关闭 | `Core` LIFO cleanup stack：可选资源先关、Telemetry 最后 flush；一项失败不跳过后续 hook，错误通过 `errors.Join` 保留 | ▲ 运行时 + 测试级；只保证注册入 Core 栈的资源，外部资源要显式纳入生命周期 |
 | 严格模式没有未分类根路由 | 裸 `(*Registry).Mount` 已移除，只提供 `MountPublic`/`MountAuthenticated`/`MountPermission`/`MountInternalService`，全部 Setup 后、listen 前校验模式矩阵并包上用户/权限/服务 guard | ★ 编译器级（无未分类挂点）+ ▲ 运行时守卫（模式矩阵） |
 | 网络身份输入不继承为可信 ctx | 所有安全模式统一将 `identityBoundary` 强制在可配 Middleware 最外层，清 Actor/ServicePrincipal/tenant/caller 及三个 unsigned 头；`HTTPServer` Option 之后统一强制恢复根 handler | ▲ 运行时信任边界：中间件顺序和 Handler Option 不能把边界挪掉，但边界内的受信 Middleware 若重新信头仍可自伤 |
@@ -747,9 +751,8 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
   对无订阅 topic 返回 `ErrNoSubscriber`，relay 不会把空投递标记成功；bootstrap
   默认拒绝 `target != all` 继续隐式使用 DirectBus，特殊场景必须明确 opt-in。
   模块经 `reg.Consumer(topic, handler)` 声明消费（handler 用
-  `outbox.InboxWithTransactor(pool, txr, schema, consumer, handler)` 去重；普通域的
-  兼容入口 `outbox.Inbox` 使用 plain `pgtx.New`；routed 域传空 schema，让同一
-  事务级 `search_path` 同时定位 inbox 与业务表），
+  `outbox.InboxWithTransactor(pool, txr, schema, consumer, handler)` 去重，
+  固定 schema 内的消费标记和业务写入共用事务），
   App 以 `appkit.Bus(...)` 装配；声明了消费者却未配 Bus 属启动错误（fail-fast）。
   持久化 Broker 可额外实现 `appkit.ManagedSubscriber`：`Connect` 在监听前完成，
   `Run` 作为受管 Worker 传播消费循环错误，`Ready` 接入 readiness；关停按
@@ -764,7 +767,7 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
   最老待投递年龄以 gauge 观测（告警看年龄而不是条数）。传输字节按 SSE ResponseWriter 实际接受量或 WebSocket JSON envelope payload 计算，不含 HTTP/RFC6455 framing、TLS、控制帧或代理封装；协议错误只表示被拒绝的应用帧，强制关闭按 Hub 管理连接去重。标签集在 `internal/metrics` 钉死，
   业务无法追加维度——指标事故几乎都源于"顺手加一个标签"。
 - **跨边界元数据走 `callctx` 白名单**：契约 ctx 防火墙剥掉一切值，
-  只有 request/partition/tenant/caller 四个具名字段被放回；事件 meta 也由 outbox/relay
+  只有 request/tenant/caller 三个具名字段被放回；事件 meta 也由 outbox/relay
   快照与还原。但 HTTP 根入站是另一道信任边界：严格模式只保留 request id，
   unsigned 身份头会被清空；用户 tenant 由 authn 从已验 tid 重建，服务 caller
   来自已验 sub，租户/分区委托须通过显式策略。生成的 `NewSecureClient` 使用
@@ -777,8 +780,7 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
 
 ## 9. 风险与代价（诚实评估）
 
-1. **appkit 是全系统单点**。MVS 依赖钻石要求 appkit 近乎永久向后兼容；核心稳定面
-   只依赖 stdlib 正是为此（gin/pgx 换代不波及 Module 契约）。仍需一个实质"框架 owner"。
+1. **appkit 是全系统单点**。MVS 在一个构建中选取统一版本。破坏性 minor 必须协调契约、域、组合仓的正式版本，逐层独立验收。根包只依赖标准库，模块契约与具体驱动解耦。
 2. **多 repo 税是结构性的**：改一个跨域功能 = contracts、域 repo、psp 三处 PR + tag。
    go.work 只救本地不救发版。appkit 能减摩（dev/sync/Renovate/reusable CI），不能消除。
 3. **双模式语义漂移压不死**：接口一致 ≠ 语义一致。ctx 防火墙、运行时守卫、拦截器对齐

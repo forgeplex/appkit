@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go/format"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"text/template"
@@ -39,7 +40,15 @@ func intact(name string, data []byte) bool {
 	return ok && bytes.Equal(mark(name, body), data)
 }
 
+// providerSlot names one contract factory. Registration, wrapping and the
+// exact binding key are generated together and cannot be chosen by the port.
+type providerSlot struct {
+	manifest.Instance
+	Package int
+	Field   string
+}
 type model struct {
+	Providers []providerSlot
 	*manifest.Project
 	Database, Remotes, Writes, Inbox bool
 	Ping                             string
@@ -94,7 +103,37 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 		m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
 		m.Operations = surface.Operations
 		m.Protocols = surface.Protocols
+		slots := map[string]bool{}
+		for i, pkg := range p.Packages {
+			for _, use := range pkg.Consumes {
+				if use.Type == "StreamingServiceV2" && len(m.Protocols) == 0 {
+					return model{}, fmt.Errorf("streaming consumption requires protocol adapters")
+				}
+			}
+			for _, v := range pkg.Provides {
+				if len(m.Protocols) == 0 {
+					if v.Type == "StreamingServiceV2" {
+						return model{}, fmt.Errorf("streaming provision requires protocol adapters")
+					}
+					continue
+				}
+				base := path.Base(pkg.Path)
+				words := strings.FieldsFunc(base+"_"+v.Name, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') })
+				if len(words) == 0 {
+					return model{}, fmt.Errorf("invalid contract slot: %s", pkg.Path)
+				}
+				field := "Provide" + exported(strings.Join(words, "_")) + v.Type
+				if slots[field] {
+					return model{}, fmt.Errorf("duplicate contract slot: %s", field)
+				}
+				slots[field] = true
+				m.Providers = append(m.Providers, providerSlot{v, i, field})
+			}
+		}
 		if len(m.Protocols) == 0 {
+			if p.TenantBatch {
+				return model{}, fmt.Errorf("tenantBatch 需要受管持久化适配器")
+			}
 			if p.Embedded {
 				return model{}, fmt.Errorf("embedded 需要声明协议适配器")
 			}
@@ -163,7 +202,7 @@ func (m model) renderFiles() (map[string][]byte, error) {
 			return nil, err
 		}
 		maps.Copy(out, tools)
-		if len(m.SharedTables) > 0 {
+		if m.Layout.Declared() {
 			if err := add("isolation", "internal/postgres/isolation.gen.go"); err != nil {
 				return nil, err
 			}

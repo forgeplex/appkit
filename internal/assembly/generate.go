@@ -198,7 +198,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" {
-		if len(p.SharedTables) == 0 {
+		if !p.Layout.Declared() {
 			const iso = "internal/postgres/isolation.gen.go"
 			if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
 				return workspace.Plan{}, err

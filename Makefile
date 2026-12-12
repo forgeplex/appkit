@@ -14,7 +14,7 @@ GO_TEST_FLAGS ?=
 
 .PHONY: check ci fmt vet build test test-db test-db-local test-downstream-local test-acceptance test-lint test-cache-redis test-cache-redis-local test-rules changelog tag all
 
-# 完成的定义（AGENTS.md）：这条全绿，且动了公开 API 时 apidiff 相对最新 tag 零 incompatible。
+# 完成的定义（AGENTS.md）：这条全绿，公开 API 需对最近 tag 运行 apidiff。破坏性 minor 须逐项说明迁移路径。
 check: fmt vet build test
 
 # gofmt 只报不改：这里要的是"有没有未格式化的文件"这个答案，而不是顺手改掉。

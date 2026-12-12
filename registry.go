@@ -25,10 +25,11 @@ var ErrNotProvided = errors.New("appkit: 依赖未注册")
 // 的惰性解析返回错误，而不是静默构造。冻结后的读取（Resolve 已实例化的绑定）
 // 安全，可在运行期并发调用。
 type Registry struct {
-	needs     []requirement
-	settingUp bool
-	bindings  map[bindingKey]*binding
-	remotes   map[bindingKey]*binding
+	runtimeErr error
+	needs      []requirement
+	settingUp  bool
+	bindings   map[bindingKey]*binding
+	remotes    map[bindingKey]*binding
 	// contributions 使用独立于 binding 的 (type, name) 集合命名空间。
 	contributions         map[bindingKey]*binding
 	contributionsResolved bool
@@ -343,6 +344,9 @@ func ProvideContract[T any](reg *Registry, ctor func(*Registry) (T, error), wrap
 		if err != nil {
 			return v, err
 		}
+		if nilValue(v) {
+			return v, fmt.Errorf("appkit: 契约 %s 构造结果为空", typeOf[T]())
+		}
 		return wrap(v), nil
 	})
 }
@@ -355,9 +359,6 @@ func Resolve[T any](reg *Registry) (T, error) {
 	if err != nil {
 		return zero, err
 	}
-	if v == nil {
-		return zero, nil
-	}
 	return v.(T), nil
 }
 
@@ -368,9 +369,6 @@ func ResolveOptional[T any](reg *Registry) (T, bool, error) {
 	v, ok, err := reg.resolveOptional(bindingKey{typ: typeOf[T]()})
 	if err != nil || !ok {
 		return zero, false, err
-	}
-	if v == nil {
-		return zero, true, nil
 	}
 	return v.(T), true, nil
 }
@@ -429,6 +427,9 @@ func (r *Registry) resolve(key bindingKey) (any, error) {
 	b.inflight = false
 	if err != nil {
 		return nil, fmt.Errorf("appkit: 构造 %s（模块 %q）失败: %w", key, b.module, err)
+	}
+	if nilValue(v) {
+		return nil, fmt.Errorf("appkit: 构造 %s（模块 %q）结果为空", key, b.module)
 	}
 	b.value = v
 	b.resolved = true

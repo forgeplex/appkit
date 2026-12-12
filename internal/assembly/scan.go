@@ -102,7 +102,13 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			report(spec, "受管项目生产代码不接受点导入，请显式引用 "+imp)
 		}
 		aliases[name] = imp
-		if contract || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
+		// Analytical storage is a distinct query adapter. No PostgreSQL
+		// handle, sqlc package or framework transactor may cross that boundary.
+		if roles.analytics && (manifest.Under(imp, p.Module+"/internal/postgres") || manifest.Under(imp, "github.com/jackc/pgx") || manifest.Under(imp, manifest.Framework+"/tx")) ||
+			!roles.analytics && manifest.Under(imp, "github.com/ClickHouse/clickhouse-go") {
+			report(spec, "分析读取驱动只能出现在独立的 internal/postgres/analytics 包，不能接入 PostgreSQL")
+		}
+		if contract || (roles.builtin || roles.settings) && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
 			continue
 		}
 		switch {
@@ -118,12 +124,50 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			report(spec, "禁止在受管项目中手写缓存装配 "+imp)
 		}
 	}
-	if roles.typed && pg && !sqlc {
-		roles.trackExecutors(f, aliases)
+	if roles.ports {
+		roles.local = localBindings(f, aliases, p)
+	}
+	if roles.analytics {
+		roles.reads = analyticalReads(f, aliases)
+	}
+	var nonSQL map[*ast.SelectorExpr]bool
+	if !pg && !contract {
+		nonSQL = nonDatabaseCalls(f)
+	}
+	if pg && !sqlc {
+		roles.trackExecutors(f, aliases, p.Module+"/internal/"+p.Domain)
+	}
+	// sqlc.New is only valid on a scoped executor or the read-only
+	// capability passed to a generated readView callback. Disallow aliases
+	// of the constructor and direct pool arguments, including nested calls.
+	allowedNew := map[*ast.SelectorExpr]bool{}
+	if pg && !sqlc {
+		ast.Inspect(f, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok || len(c.Args) != 1 {
+				return true
+			}
+			sel, ok := c.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "New" {
+				return true
+			}
+			switch arg := c.Args[0].(type) {
+			case *ast.CallExpr:
+				allowedNew[sel] = roles.boundCall(arg)
+			case *ast.Ident:
+				allowedNew[sel] = roles.executors[arg.Obj] || roles.views[arg.Obj]
+			case *ast.SelectorExpr:
+				allowedNew[sel] = (!roles.typed || m.Writes) && roles.receiver(arg, "Writer", "db")
+			}
+			return true
+		})
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncDecl:
+			if roles.settings && x.Name.IsExported() && x.Name.Name != "Load" {
+				report(x, "配置包仅允许导出 Load")
+			}
 			if roles.ports && x.Name.Name == "Register" {
 				report(x.Name, "协议提供者不能另行 Register")
 			}
@@ -139,11 +183,24 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
 			}
-			if roles.typed && (imp == "net/http" && (x.Sel.Name == "Serve" || x.Sel.Name == "Server") || imp == "net" && strings.HasPrefix(x.Sel.Name, "Listen") || unsafeSelector(x.Sel.Name) || imp == "github.com/jackc/pgx/v5/pgxpool" && x.Sel.Name != "Pool") {
+			if imp == p.Module+"/internal/postgres/sqlc" && x.Sel.Name == "New" && !allowedNew[x] {
+				report(x.Sel, "sqlc.New 只能绑定生成的 executor 或 readView")
+			}
+			if roles.ports && p.ContractModule(imp) != "" && strings.HasPrefix(x.Sel.Name, "WrapService") {
+				report(x.Sel, "契约包装一律由 provides 生成")
+			}
+			if roles.typed && (imp == manifest.Framework+"/idem" && roles.codec && x.Sel.Name != "HeaderKey" || roles.settings && (imp == manifest.Framework+"/bootstrap" && x.Sel.Name != "Deps" || imp == manifest.Framework || x.Sel.Name == "Pool" || x.Sel.Name == "Bus" || x.Sel.Name == "Exec" || x.Sel.Name == "Query" || x.Sel.Name == "QueryRow") || imp == "github.com/redis/go-redis/v9" && x.Sel.Name != "Client" ||
+				imp == manifest.Framework+"/httpserver" && x.Sel.Name == "OpenLoopback" && !roles.builtin ||
+				imp == p.Module && x.Sel.Name == "Module" ||
+				imp == "net/http" && roles.exports && x.Sel.Name != "Client" ||
+				imp == "net/http" && (x.Sel.Name == "Serve" || x.Sel.Name == "Server") || imp == "net" && strings.HasPrefix(x.Sel.Name, "Listen") || unsafeSelector(x.Sel.Name) || imp == "github.com/jackc/pgx/v5/pgxpool" && x.Sel.Name != "Pool") {
 				report(x.Sel, "禁止手写 "+x.Sel.Name+"，入口和路由只能由生成器注册")
 				return true
 			}
-			if restricted(p, imp, x.Sel.Name, pg, sqlc, remote) && !roles.supportsSelector(p, imp, x) {
+			if roles.analytics && (x.Sel.Name == "Exec" || x.Sel.Name == "AsyncInsert" || x.Sel.Name == "PrepareBatch" || x.Sel.Name == "Begin" || x.Sel.Name == "BeginTx" || x.Sel.Name == "SendBatch") {
+				report(x.Sel, "分析适配器只允许读取")
+			}
+			if restricted(p, imp, x.Sel.Name, pg, sqlc, remote) && !nonSQL[x] && !roles.supportsSelector(p, imp, x) {
 				report(x.Sel, "禁止手写 "+x.Sel.Name+" 旁路，请使用生成的 Service、契约或受管 Store")
 			}
 		}
@@ -161,7 +218,7 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "Remote", "RemoteNamed", "WithActor", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
 			return true
 		}
-		return strings.HasPrefix(sel, "Resolve") || strings.HasPrefix(sel, "MustResolve")
+		return registryFunction(sel)
 	case manifest.Framework + "/pgtx":
 		return sel != "DB"
 	case manifest.Framework + "/tx":
@@ -177,9 +234,9 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 	if p.ContractModule(imp) != "" && (strings.HasPrefix(sel, "NewClient") || strings.HasPrefix(sel, "NewSecureClient") || strings.HasPrefix(sel, "WrapService") || strings.HasPrefix(sel, "Client")) {
 		return true
 	}
-	if pg && !sqlc {
+	if !sqlc {
 		switch sel {
-		case "Exec", "Query", "QueryRow", "Begin", "BeginTx", "WithTx", "SendBatch", "Commit", "Rollback", "CopyFrom":
+		case "Acquire", "AcquireFunc", "AcquireAllIdle", "AcquireForBuild", "Exec", "Query", "QueryRow", "Begin", "BeginTx", "WithTx", "SendBatch", "Commit", "Rollback", "CopyFrom":
 			return true
 		}
 	}

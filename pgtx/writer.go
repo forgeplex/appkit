@@ -34,6 +34,7 @@ type Writer struct {
 	tenant  string
 	role    string
 	invalid atomic.Bool
+	atomic  bool
 }
 
 var _ DB = (*Writer)(nil)
@@ -61,6 +62,7 @@ func (t *Transactor) Atomic(ctx context.Context, fn func(context.Context, *Write
 		if _, err := w.checked(tc); err != nil {
 			return err
 		}
+		w.atomic = true
 		return fn(tc, w)
 	}
 	if tx.HasTx(ctx) {

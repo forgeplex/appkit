@@ -148,6 +148,9 @@ func Publish(ctx context.Context, db *pgtx.Writer, schema string, evt appkit.Eve
 // Preserve the caller's map when attaching the allowlisted call metadata.
 func eventMeta(ctx context.Context, evt appkit.Event) ([]byte, error) {
 	m := callctx.ToMap(callctx.From(ctx), maps.Clone(evt.Meta))
+	if evt.OmitTenant {
+		delete(m, callctx.KeyTenantID)
+	}
 	if len(m) == 0 {
 		return nil, nil
 	}
