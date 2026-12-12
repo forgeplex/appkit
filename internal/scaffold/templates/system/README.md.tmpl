@@ -7,17 +7,16 @@
 ## 快速开始
 
 ```sh
-GOWORK=off go mod tidy  # 固定发布版本后初始化
 make gen
-make run-minimal # 尚未接数据库时，显式只起探针验证入口
-make run       # 配好 database.url 后以 -target=all 单体形态起服
+GOWORK=off go mod tidy  # 固定发布版本后初始化
 make verify
+make run       # 启用全部声明模块。选择带库域时需配置 database.url
 ```
 
 ## 结构
 
 ```
-cmd/{{.Name}}/       唯一 composition root：-target 过滤模块，其余契约落 Remote 绑定
+cmd/{{.Name}}/       由 make gen 生成的唯一入口，-target 过滤模块
 config/              dev/prod.yaml，含逐部署 security.mode；密钥走环境变量
 deploy/              部署说明：同一镜像、不同 -target（见 deploy/README.md）
 ```

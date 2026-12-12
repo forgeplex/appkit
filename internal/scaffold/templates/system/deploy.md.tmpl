@@ -1,7 +1,6 @@
 # {{.Name}} 部署
 
-同一镜像按 `-target` 决定进程角色（Loki 模式，DESIGN §5）：
-部署形态是启动参数，不是架构决策。
+构建时由 `.appkit.yml` 选择模块与依赖。运行时由 `-target` 决定实际启用的模块。
 
 ## 上线前的 HTTP 安全配置
 
@@ -42,16 +41,10 @@ pprof 不允许出现在 `user_facing` 模式；在 `internal_service/mixed` 开
 
 ## 拆分（之后的部署决策）
 
-以下命令只适用于模块名和总线能力均已匹配的部署。当前 PostgreSQL 生成入口使用进程内总线，禁止直接拆分。
+仅使用实际声明的域名选择目标。Outbox relay 随域启动，无独立的 relay 目标。
+当前带库入口使用进程内总线。拆分投递须先接入经过验证的外部总线能力。
 
-```
-{{.Name}} -target=gateway          # 边缘服务
-{{.Name}} -target=ledger           # 账务服务
-{{.Name}} -target=relay            # outbox relay worker
-```
-
-- target 之外的契约自动落到 Remote 绑定（合约仓库生成的 HTTP client）；
-- 拆分进程前须由框架提供对应的外部总线能力；
+- 缺少本地提供者时，只使用已声明的同名远程绑定。缺少必需服务会拒绝启动。
 - 每个进程都暴露 /healthz（liveness）与 /readyz（readiness）；
   SIGTERM 后 readyz 先置 503 摘流量再优雅关停，K8s 配 preStop 缓冲。
 

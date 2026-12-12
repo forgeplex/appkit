@@ -6,10 +6,10 @@ security:
   # bootstrap 仅允许 env=dev 显式关闭；staging/prod 会拒绝 disabled。
   mode: disabled
 database:
-  # 各域共用一个库（每域独占自己的 schema）。require 域仓库并取消 main.go
-  # 里 pool 注释后填写，形如：
+  # 在 .appkit.yml 的 modules 中为带库域声明 postgres: true，运行 make gen。
+  # 只选择无库域时忽略此配置。带库域共用数据库，各自独占 schema。
   # url: postgres://postgres:dev@127.0.0.1:5432/{{.Name}}_dev?sslmode=disable
-  # 留空时正常启动会 fail closed；尚未接库只验证入口请 make run-minimal。
+  # 选择带库域时正常启动需要连接串。本地只验证入口可用 make run-minimal。
   url: ""
 log:
   level: debug

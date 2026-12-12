@@ -37,7 +37,7 @@ func System(o Options, out io.Writer) error {
 	summarize(out, "组合仓库", o.Dir, []string{
 		"在 .appkit.yml 的 modules 中列出域，固定 go.mod 版本并运行 make gen",
 		"make verify   # 独立检查、构建和测试",
-		"make run-minimal # 尚未接数据库时显式验证入口；配好 database.url 后 make run",
+		"make run      # 选择带库域时先配置 database.url。本地只验证探针用 make run-minimal",
 	})
 	return nil
 }

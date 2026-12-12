@@ -63,7 +63,11 @@ func TestSystemScaffold(t *testing.T) {
 	})
 
 	t.Run("配置与部署说明", func(t *testing.T) {
-		mustContain(t, "config/dev.yaml", readFile(t, dir, "config/dev.yaml"),
+		dev := readFile(t, dir, "config/dev.yaml")
+		if strings.Contains(dev, "main.go") || strings.Contains(readFile(t, dir, "deploy/README.md"), "-target=relay") {
+			t.Fatal("组合仓文档不能要求手改入口或使用未声明的独立 relay 目标")
+		}
+		mustContain(t, "config/dev.yaml", dev, "postgres: true", "make gen", "只选择无库域时忽略",
 			"env: dev", "security:", "mode: disabled", "env=dev", "staging/prod",
 			"telemetry:", "traces:", "metrics:", "enabled: false", "/v1/traces", "/v1/metrics")
 		mustContain(t, "Makefile", readFile(t, dir, "Makefile"), "run-minimal:", "-minimal")
@@ -72,7 +76,7 @@ func TestSystemScaffold(t *testing.T) {
 			"internal_service/mixed", "fail closed", "pprof: false",
 			"telemetry:", "traces:", "metrics:", "enabled: false", "otel.example.com/v1/traces", "otel.example.com/v1/metrics")
 		mustContain(t, "deploy/README.md", readFile(t, dir, "deploy/README.md"),
-			"-target=all", "-target=relay",
+			"-target=all", "Outbox relay 随域启动",
 			"security.mode", "security.oidc", "internal_service/mixed",
 			"fail closed", "-migrate", "不要求 security.mode",
 			// 迁移与告警是部署时才想起来的两件事，写在这里而不是散在别处。
