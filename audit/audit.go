@@ -93,7 +93,15 @@ func Record(ctx context.Context, w *pgtx.Writer, schema string, e Entry) error {
 }
 
 func recordToSchema(ctx context.Context, executor func() pgtx.DB, schema string, e Entry) error {
+	if ctx == nil {
+		return pgtx.ErrWriterScope
+	}
 	if !tx.HasTx(ctx) {
+		// Losing the transaction must invalidate the managed writer even
+		// when the caller discards the error. Keep the ordinary Do diagnostic.
+		if w, managed := executor().(*pgtx.Writer); managed {
+			return pgtx.CheckWriter(ctx, w)
+		}
 		return apperr.New(apperr.CodeTxBoundary, 500,
 			"审计必须与业务写在同一事务内（在 tx.Do 中调用 Record）")
 	}

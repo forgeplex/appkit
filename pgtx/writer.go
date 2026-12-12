@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -81,14 +82,27 @@ func (w *Writer) reject() error {
 
 // CheckWriter protects framework sinks accepting a legacy DB interface.
 // A managed context can only be used with its own Writer. A managed Writer
-// cannot be applied to an unmarked context either.
+// cannot be applied to an unmarked context either. A missing legacy
+// executor, including an interface containing a nil pointer, is invalid.
 func CheckWriter(ctx context.Context, db DB) error {
 	provided, managed := db.(*Writer)
 	if ctx == nil {
 		return provided.reject()
 	}
 	bound, _ := ctx.Value(writerKey{}).(*Writer)
-	if bound != provided || managed && (provided == nil || provided.invalid.Load()) {
+	if bound == nil && !managed {
+		v := reflect.ValueOf(db)
+		switch v.Kind() {
+		case reflect.Invalid:
+			return ErrWriterScope
+		case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+			if v.IsNil() {
+				return ErrWriterScope
+			}
+		}
+		return nil
+	}
+	if bound == nil || bound != provided || provided.invalid.Load() || !tx.HasTx(ctx) {
 		if bound != nil {
 			bound.invalid.Store(true)
 		}
