@@ -1,0 +1,34 @@
+package catalog_test
+
+import (
+ "log/slog"
+ "net/http"
+ "net/http/httptest"
+ "testing"
+ "example.test/catalog"
+ domain "example.test/catalog/internal/catalog"
+ "github.com/forgeplex/appkit"
+)
+
+func TestRead(t *testing.T){
+ var actor appkit.Actor
+ app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log:slog.Default()})},appkit.Security(appkit.SecurityUserFacing),
+ appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+    if actor.UserID!=""{r=r.WithContext(appkit.WithActor(r.Context(),actor))}
+    h.ServeHTTP(w,r)
+ })}))
+ if err:=app.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+ for _,tc:=range []struct{user,perm,path string;want int;calls int64}{
+    {"","","/catalog/ping",204,0},
+    {"","","/catalog/v1/items/a",401,0},
+    {"u","","/catalog/v1/items/a",403,0},
+    {"u","catalog:read","/catalog/v1/items/a?injected=1",422,0},
+    {"u","catalog:read","/catalog/v1/items/a",200,1},
+ }{
+    actor=appkit.Actor{UserID:tc.user,Perms:[]string{tc.perm}}
+    rec:=httptest.NewRecorder()
+    app.Handler().ServeHTTP(rec,httptest.NewRequestWithContext(t.Context(),"GET",tc.path,nil))
+    if rec.Code!=tc.want||domain.Reads.Load()!=tc.calls{t.Fatalf("%v: %d %s calls=%d",tc,rec.Code,rec.Body.String(),domain.Reads.Load())}
+    if tc.want==200 && rec.Body.String()!=`{"id":"a","title":"example"}`{t.Fatal(rec.Body.String())}
+ }
+}

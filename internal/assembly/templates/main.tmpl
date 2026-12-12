@@ -1,0 +1,59 @@
+package main
+
+import (
+    "github.com/forgeplex/appkit"
+    "github.com/forgeplex/appkit/bootstrap/entry"
+    {{if .Database}}"github.com/forgeplex/appkit/bootstrap"
+    {{if .Ping}}"net/http"{{end}}{{end}}
+    {{range $i,$m:=.Modules}}domain{{$i}} "{{$m.Path}}"
+    {{end}}
+    {{if .Remotes}}
+    "github.com/forgeplex/appkit/contract"
+    "{{.Module}}/internal/remote"
+    {{range $i,$pkg:=.Packages}}{{if .Remotes}}c{{$i}} "{{$pkg.Path}}"
+    {{end}}{{end}}
+    {{end}}
+)
+{{define "modules"}}[]appkit.Module{
+    {{range $i,$m:=.Modules}}
+    domain{{$i}}.Module(domain{{$i}}.Options{Log:d.Log,{{if $m.Postgres}}Pool:d.Pool,Bus:d.Bus,{{end}}}),
+    {{end}}
+}{{end}}
+{{if .Remotes}}
+func remotes()[]appkit.Option{
+    return []appkit.Option{
+        {{range $i,$pkg:=.Packages}}{{range .Remotes}}
+        appkit.Remote{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}]({{if .Name}}"{{.Name}}",{{end}}
+            func(*appkit.Registry)(c{{$i}}.{{.Type}},error){
+                origin,audience,provider,err:=remote.Lookup("{{.Config}}")
+                if err!=nil{return nil,err}
+                return c{{$i}}.NewSecureClient{{if eq .Type "ServiceV2"}}V2{{end}}(origin,contract.SecureClientOptions{Audience:audience,Credentials:provider})
+            }),
+        {{end}}{{end}}
+    }
+}
+{{end}}
+
+func main(){
+    {{if .Database}}
+    entry.Main(bootstrap.Postgres(bootstrap.Options{
+        Service:"{{.Service}}",
+        Modules:func(d bootstrap.Deps)([]appkit.Module,error){
+            return {{template "modules" .}},nil
+        },
+        {{if .Remotes}}AppOptions:func(bootstrap.Deps)[]appkit.Option{return remotes()},{{end}}
+        Minimal:func(bootstrap.Deps)([]appkit.Module,error){
+            {{if .Ping}}
+            return []appkit.Module{appkit.ModuleFunc("{{.Ping}}",func(reg *appkit.Registry)error{
+                reg.MountPublic("GET /{{.Ping}}/ping",http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){_,_=w.Write([]byte("pong (最小模式)\n"))}))
+                return nil
+            })},nil
+            {{else}}return nil,nil{{end}}
+        },
+    }))
+    {{else}}
+    entry.Main(entry.HTTP("{{.Service}}",func(d entry.Deps)([]appkit.Module,[]appkit.Option,error){
+        return {{template "modules" .}},{{if .Remotes}}remotes(){{else}}nil{{end}},nil
+    }))
+    {{end}}
+}

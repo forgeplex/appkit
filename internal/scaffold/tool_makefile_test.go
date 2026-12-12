@@ -136,6 +136,20 @@ func main() { fmt.Printf("tool=%s mode=%%s dependency=%%s GOWORK=%%s GOFLAGS=%%s
 				if err == nil || !strings.Contains(out, "nested test was reached") {
 					t.Fatalf("verify did not propagate the nested failure: %v\n%s", err, out)
 				}
+			} else {
+				// With a single main, go build defaults to a binary in the root.
+				// Only make build should emit a binary, under bin/.
+				writeToolFixture(t, filepath.Join(dir, "cmd/sample/main.go"), []byte("package main\nfunc main() {}\n"))
+				if out, err := runToolMake(t, makeBinary, dir, env, "-s", "verify", "GO="+goBinary); err != nil {
+					t.Fatalf("verify system: %v\n%s", err, out)
+				}
+				for _, name := range []string{"sample", "sample.exe", "bin"} {
+					if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+						t.Fatalf("make verify left system build output %s", name)
+					} else if !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+				}
 			}
 			// A deliberately supplied local binary remains usable for unpublished
 			// source development. No implicit fallback is inferred from go.work.

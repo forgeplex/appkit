@@ -63,6 +63,9 @@ func CheckLayout(dir string, cfg *Config) ([]Violation, error) {
 		"module":   true,
 	}
 
+	if cfg.Project != nil && cfg.Project.HasRemotes() {
+		allowedTop["remote"] = true
+	}
 	var vs []Violation
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {

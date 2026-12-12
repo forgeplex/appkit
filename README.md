@@ -1,7 +1,7 @@
 # appkit
 
-forgeplex 的 Go 后端运行时框架：任何业务域拿来即用；用工具链硬约束防止架构漂移；
-每个业务域独立 repo，由组合 repo 装配为完整系统，单二进制与微服务按 `-target` 切换。
+AppKit 是面向独立 Go 领域仓库的后端框架。业务仓声明操作和依赖，框架生成入口、路由、调用和装配。
+**新项目请先读[受管应用开发](docs/APPLICATIONS.md)**，从一个 GET、一个 POST 和一个事件入口开始。
 
 **使用手册：[docs/GUIDE.md](docs/GUIDE.md)**（从零构建一个系统的完整步骤，以 SSO 为例）。
 **设计文档：[docs/DESIGN.md](docs/DESIGN.md)**（仓库拓扑、约束分级、组合机制、请求路径）。
@@ -18,7 +18,7 @@ forgeplex 的 Go 后端运行时框架：任何业务域拿来即用；用工具
 | `appkit`（根） | 运行时核心：`Module` / `Registry` / `Provide` / `Resolve` / `App.Run`，只依赖标准库；`App.Start` 属于 ADR-0047 新 Host API，稳定性见候选政策 |
 | `contract` | 跨模块契约调用边界：事务守卫、ctx 防火墙、超时、错误规范化 |
 | `config` | koanf 分层配置（file→env）+ 强类型校验，启动 fail-fast |
-| `bootstrap` | 保留现有完整 HTTP/PostgreSQL/Bus 入口；新 `Core` 可组合 Headless、Probe-only、One-shot、Embedded 与进程 Runner |
+| `bootstrap/entry` 与 `bootstrap` | 生成入口共用 `entry.Main`，按构建能力选择宿主。已有 Core 和嵌入式入口保留 |
 | `apperr` | 统一错误形态：错误身份 = 错误码，RFC 9457 problem+json |
 | `health` | liveness/readiness 探针注册表 |
 | `telemetry` | slog + OpenTelemetry 三信号统一初始化 |
@@ -42,24 +42,28 @@ go run github.com/forgeplex/appkit/cmd/appkit help
 | 命令 | 作用 |
 |---|---|
 | `appkit doctor` | 环境体检：GOPRIVATE、git 私有仓库凭据、go.work、docker，附修复命令 |
-| `appkit new domain <name>` | 生成业务域仓库骨架（含 outbox/idem/audit 基础迁移，离线可编译） |
-| `appkit new system <name>` | 生成组合仓库骨架（`-target` 单体↔微服务） |
+| `appkit new domain <name>` | 生成业务域仓库骨架（默认 PostgreSQL，`-no-db` 生成无库域） |
+| `appkit new system <name>` | 生成组合仓库骨架（用 `modules` 选择域，`-target` 控制启用范围） |
 | `appkit dev` | go.work 多仓本地联调（幂等） |
 | `appkit sync [--check]` | 物化/校验 lint 配置与 CI 引用（漂移即 CI 失败） |
-| `appkit check` | 架构检查：域间依赖铁律、import 方向矩阵、SQL 跨 schema、迁移编号 |
+| `appkit check` | 核对架构、受管生成物、依赖、SQL 与规则 |
+| `appkit gen app [-check]` | 从 v2 声明生成应用入口、装配与操作，也可只检查漂移 |
+| `appkit boundary` | 受保护工作流对照基线与候选，检查边界差异与批准范围 |
 | `appkit schema [-check]` | 从迁移派生 schema 文档；需要临时数据库 |
 | `appkit gen events\|errors\|wrap` | 从 yaml 生成事件/错误码；从接口生成 contract.Call 拦截 wrapper |
 | `appkit gen contract [-check]` | 从契约 YAML 生成五份产物，或只读检查生成漂移 |
-| `appkit plan sync\|contract\|events\|errors\|wrap\|new` | 输出带输入/输出前置条件的规范 JSON 文件变更计划，不写目标 |
+| `appkit plan app\|sync\|contract\|events\|errors\|wrap\|new` | 输出带输入/输出前置条件的规范 JSON 文件变更计划，不写目标 |
 | `appkit plan schema -allow-temp-db` | 在临时库执行可信迁移，输出绑定目录快照的文档计划；apply 不再连 DB |
 | `appkit apply -plan <file>` | 应用已审查计划，拒绝漂移，支持故障恢复与幂等重放 |
 | `appkit contract-check -base <yaml> -candidate <yaml>` | 保守比较 AppKit 契约模型，JSON 列出不兼容点，不写文件 |
 
 ## 快速开始
 
-见 [examples/greeter](examples/greeter)：两个模块 + 组合根，
-`-target=all` 单二进制、`-target=gateway` 拆分部署（另一模块自动落到远程绑定）。
-新项目直接 `appkit new domain <name>`，生成即合规（骨架自身通过 `check` 与 `sync --check`）。
+用 `appkit new domain catalog` 创建数据库域，`-no-db` 创建无库域。组合仓用
+`appkit new system shop`。同一套开发流程使用 `make gen` 和 `make verify`，
+单仓验证不需要相邻代码仓或外层工作区。见[受管应用开发](docs/APPLICATIONS.md)。
+
+[examples/greeter](examples/greeter) 演示底层宿主与契约 API，供嵌入和旧仓迁移参考。
 
 可选引用见 [examples/refsorder](examples/refsorder)：同一个订单类型表达 PSP 四个引用与无 merchant 的门店订单，
 `go run ./examples/refsorder` 无需数据库即可运行；真实业务归属与存储仍由域实现。

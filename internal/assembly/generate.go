@@ -1,0 +1,212 @@
+package assembly
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
+)
+
+const maxFile = 8 << 20
+const declaration = ".appkit.yml"
+
+var operationFile = regexp.MustCompile(`^op_[a-z][a-z0-9]*\.gen\.go$`)
+
+type Problem struct {
+	File    string
+	Line    int
+	Message string
+}
+type Report struct {
+	Files    map[string][]byte
+	Problems []Problem
+	Access   map[string]string
+}
+
+func required(dir, path string) ([]byte, workspace.File, error) {
+	b, f, err := workspace.ReadFile(dir, path, maxFile)
+	if err == nil && !f.Exists {
+		err = fmt.Errorf("%s: 缺少声明文件", path)
+	}
+	return b, f, err
+}
+
+// Inspect is deliberately source-only. In particular, it never loads a
+// candidate Go package or runs generators from the candidate checkout.
+func Inspect(dir string, p *manifest.Project) (Report, error) {
+	var api []byte
+	var err error
+	if p.Kind == "domain" {
+		api, _, err = required(dir, APIFile)
+		if err != nil {
+			return Report{}, err
+		}
+	}
+	m, err := resolve(p, api)
+	if err != nil {
+		return Report{}, err
+	}
+	out, err := m.renderFiles()
+	if err != nil {
+		return Report{}, err
+	}
+	report := Report{Files: out, Access: map[string]string{}}
+	for _, o := range m.Operations {
+		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
+		if o.Public {
+			access = "public"
+		}
+		report.Access[o.Pattern()] = access
+		if o.Inbox != "" {
+			report.Access["inbox "+o.Inbox] = o.Pattern()
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(out)) {
+		b, f, e := workspace.ReadFile(dir, name, maxFile)
+		if e != nil {
+			return Report{}, e
+		}
+		if f.Exists && bytes.Equal(b, out[name]) {
+			continue
+		}
+		why := "内容不一致"
+		if !f.Exists {
+			why = "缺失"
+		}
+		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
+	}
+	extra, err := scan(dir, p, out)
+	report.Problems = append(report.Problems, extra...)
+	return report, err
+}
+
+// Generate checks or atomically updates a single v2 application. The inputs
+// and unchanged outputs participate as assertions in the same workspace plan.
+func Generate(ctx context.Context, dir string, check bool) error {
+	plan, err := inspectPlan(ctx, dir, check)
+	if err != nil || check || plan.SnapshotDigest() == plan.FinalDigest() {
+		return err
+	}
+	_, err = workspace.Apply(ctx, dir, plan)
+	return err
+}
+
+// Plan is the exact same generation as gen app, detached for Agent review.
+func Plan(ctx context.Context, dir string) (workspace.Plan, error) {
+	return inspectPlan(ctx, dir, false)
+}
+
+func inspectPlan(ctx context.Context, dir string, check bool) (workspace.Plan, error) {
+	var plan workspace.Plan
+	err := workspace.WithReadLock(ctx, dir, func() error {
+		data, f, err := required(dir, declaration)
+		if err != nil {
+			return err
+		}
+		p, err := manifest.ParseV2(data)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return fmt.Errorf("gen app 需要 .appkit.yml version 2，旧仓请先完成显式迁移")
+		}
+		if check {
+			r, err := Inspect(dir, p)
+			if err != nil {
+				return err
+			}
+			if len(r.Problems) > 0 {
+				v := r.Problems[0]
+				return fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
+			}
+			return nil
+		}
+		plan, err = prepare(dir, p, f)
+		return err
+	})
+	return plan, err
+}
+
+func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.Plan, error) {
+	before := map[string]workspace.File{declaration: config}
+	changes := []workspace.Change{{Path: declaration, Operation: workspace.OperationAssert}}
+	var api []byte
+	var err error
+	if p.Kind == "domain" {
+		api, before[APIFile], err = required(dir, APIFile)
+		if err != nil {
+			return workspace.Plan{}, err
+		}
+		changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert})
+	}
+	out, err := Render(p, api)
+	if err != nil {
+		return workspace.Plan{}, err
+	}
+	// Only former per-operation paths can disappear when editing the API.
+	// Never remove a directory, an arbitrary path from a manifest or an
+	// unrecognised file based on its generated header.
+	if p.Kind == "domain" {
+		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Domain} {
+			entries, e := os.ReadDir(filepath.Join(dir, base))
+			if e != nil && !os.IsNotExist(e) {
+				return workspace.Plan{}, e
+			}
+			for _, entry := range entries {
+				name := base + "/" + entry.Name()
+				if operationFile.MatchString(entry.Name()) && out[name] == nil {
+					out[name] = nil
+				}
+			}
+		}
+	}
+
+	for _, path := range slices.Sorted(maps.Keys(out)) {
+		want := out[path]
+		b, f, e := workspace.ReadFile(dir, path, maxFile)
+		if e != nil {
+			return workspace.Plan{}, e
+		}
+		before[path] = f
+		c := workspace.Change{Path: path, Operation: workspace.OperationAssert}
+		if !f.Exists || !bytes.Equal(b, want) {
+			if f.Exists && !intact(path, b) {
+				hint := "请先恢复手改或移走同名文件"
+				if strings.HasPrefix(path, "internal/postgres/schematool/") {
+					hint = "请核对工具版本并显式执行 appkit schema-tool"
+				}
+				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，%s", path, hint)
+			}
+
+			if want == nil {
+				c.Operation = workspace.OperationDelete
+			} else {
+				c.Content, c.Mode = want, 0644
+				c.Operation = workspace.OperationCreate
+				if f.Exists {
+					c.Operation = workspace.OperationUpdate
+				}
+			}
+		}
+		changes = append(changes, c)
+	}
+
+	plan, err := workspace.BuildPlan(dir, changes)
+	if err != nil {
+		return workspace.Plan{}, err
+	}
+	for _, f := range plan.Preconditions() {
+		if f != before[f.Path] {
+			return workspace.Plan{}, fmt.Errorf("%s: 生成期间文件已变更，请重试", f.Path)
+		}
+	}
+	return plan, nil
+}

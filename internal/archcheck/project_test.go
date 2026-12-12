@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/ruleset"
 )
 
@@ -152,6 +153,7 @@ func TestV2ContractCannotImportItsImplementation(t *testing.T) {
 				".appkit.yml":     v2base + packages,
 				"go.mod":          v2module,
 				"contract/go.mod": "module " + root + "/contract\n\ngo 1.27.4\n",
+				assembly.APIFile:  "version: 1\noperations: []\n",
 				file: fmt.Sprintf(`package contract
 import (
 	_ %q
@@ -160,6 +162,9 @@ import (
 )
 `, imp, root+"/contract/messages"),
 			})
+			if err := assembly.Generate(t.Context(), dir, false); err != nil {
+				t.Fatal(err)
+			}
 			vs, err := archcheck.Run(dir)
 			if err != nil || len(vs) != 1 || vs[0].Line != 3 || vs[0].File != file ||
 				!strings.Contains(vs[0].Msg, "禁止反向 import 根域模块 "+imp) {

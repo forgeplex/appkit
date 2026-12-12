@@ -11,7 +11,7 @@ APPKIT_VERSION ?= $(filter v%,$(shell GOWORK=off $(GO) list -m github.com/forgep
 APPKIT_FROM_VERSION := $(if $(filter undefined,$(origin APPKIT)),yes,no)
 APPKIT ?= GOWORK=off $(GO) run github.com/forgeplex/appkit/cmd/appkit@$(APPKIT_VERSION)
 
-.PHONY: build run run-minimal dev check test check-tool-version check-appkit-version
+.PHONY: build run run-minimal dev gen check test verify check-tool-version check-appkit-version
 
 build:
 	$(GO) build -o bin/{{.Name}} ./cmd/{{.Name}}
@@ -28,6 +28,15 @@ run-minimal:
 # GOWORK=off 只隔离工具构建；dev 按当前目录扫描并显式指定新 go.work 执行 go work。
 dev: check-tool-version
 	$(APPKIT) dev
+
+gen: check-tool-version
+	$(APPKIT) gen app
+
+verify: export GOWORK := off
+verify:
+	$(MAKE) check
+	$(GO) build -mod=readonly -o /dev/null ./...
+	$(GO) test -mod=readonly ./...
 
 check: check-tool-version
 	$(APPKIT) check

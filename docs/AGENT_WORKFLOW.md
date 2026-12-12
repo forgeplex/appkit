@@ -11,6 +11,25 @@ mkit 保留为设计与机制参考，不再作为需要同步建设的第二套
 经额外确认修复的 email/RBAC 测试夹具见验收记录；未改变业务逻辑或部署配置。
 既有 tenant 机制保持独立，业务 merchant_id 不加入通用实例标识。
 
+## 在受管项目中开发普通操作
+
+先读[应用开发指南](APPLICATIONS.md)。v2 使用 `.appkit.yml` 声明能力与依赖，
+`api/http.yaml` 声明域的普通接口。不要直接调用下文的底层注册 API 修改生成入口。
+日常操作使用 `make gen` 和 `make verify`。需要预览时，在目标仓库根目录执行以下流程。
+
+```sh
+task_plan_dir=$(mktemp -d)
+appkit plan app -dir . > "$task_plan_dir/app.json"
+# 核对文件列表和操作
+appkit apply -dir . -plan "$task_plan_dir/app.json"
+appkit gen app -dir . -check
+```
+
+该计划与 `appkit gen app` 共用渲染和写入逻辑。预览不改目标文件。计划绑定声明、
+受管输出和待删除的旧操作文件。应用前输入或已捕获文件变化必须重新计划。它不冻结
+任意手写目录的全部成员。应用后仍要检查额外文件。数据库域另由 `make gen` 执行 sqlc。
+新建无库域可用 `appkit plan new domain labels -no-db -dir . -target labels`。
+规则声明变更后单独运行 `appkit sync`，必要的批准由[受保护检查](BOUNDARY.md)完成。
 ## 同一契约的多个实例
 
 新增 `ProvideNamed`、`ProvideValueNamed`、`ProvideContractNamed`、`ResolveNamed`、

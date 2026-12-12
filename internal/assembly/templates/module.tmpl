@@ -1,0 +1,95 @@
+package module
+
+import (
+    "context"
+    "io/fs"
+    "log/slog"
+    "net/http"
+    "github.com/forgeplex/appkit"
+    {{if .Postgres}}
+    "fmt"
+    "github.com/jackc/pgx/v5/pgxpool"
+    "github.com/forgeplex/appkit/health"
+    "github.com/forgeplex/appkit/outbox"
+    "github.com/forgeplex/appkit/pgtx"
+    "{{.Module}}/internal/postgres"
+    {{end}}
+    {{if .Writes}}"github.com/forgeplex/appkit/idem"{{end}}
+    {{if .Inbox}}"{{.Module}}/internal/inbox"{{end}}
+    domain "{{.Module}}/internal/{{.Domain}}"
+    api "{{.Module}}/internal/http"
+    {{range $i,$pkg:=.Packages}}{{if or .Consumes .Provides}}c{{$i}} "{{$pkg.Path}}"
+    {{end}}{{end}}
+)
+const Schema="{{.Domain}}"
+type Options struct {
+    Log *slog.Logger
+    {{if .Postgres}}
+    Pool *pgxpool.Pool
+    Bus outbox.Bus
+    {{end}}
+}
+
+func New(opts Options,migrations fs.FS)appkit.Module{
+    if opts.Log==nil{opts.Log=slog.Default()}
+    return appkit.ModuleFunc(Schema,func(reg *appkit.Registry) error {
+        {{if .Postgres}}
+        txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool)
+        reg.Migrations(Schema,migrations)
+        reg.Health("postgres",health.CheckFunc(func(ctx context.Context)error{return opts.Pool.Ping(ctx)}))
+        if opts.Bus!=nil {
+            relay:=outbox.NewRelay(opts.Pool,Schema,opts.Bus)
+            reg.Worker("outbox-relay",relay.Run)
+        }
+        {{end}}
+        {{range $i,$pkg:=.Packages}}{{range .Consumes}}
+        appkit.DeclareDependency[c{{$i}}.{{.Type}}](reg,appkit.Dependency{Name:"{{.Name}}",Optional:{{.Optional}}})
+        {{end}}{{range .Provides}}
+        appkit.ProvideContract{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](reg,{{if .Name}}"{{.Name}}",{{end}}
+            func(r *appkit.Registry)(c{{$i}}.{{.Type}},error){
+                svc,err:=appkit.Resolve[*domain.Service](r)
+                if err!=nil{return nil,err}
+                return svc,nil
+            },
+            func(s c{{$i}}.{{.Type}})c{{$i}}.{{.Type}}{return c{{$i}}.Wrap{{.Type}}(s,0)})
+        {{end}}{{end}}
+        appkit.Provide(reg,func(r *appkit.Registry)(*domain.Service,error){
+            {{if .Postgres}}if opts.Pool==nil{return nil,fmt.Errorf("{{.Domain}}: 缺少 PostgreSQL 资源，请检查 modules[].postgres")}{{end}}
+            var deps domain.Dependencies
+            {{range $i,$pkg:=.Packages}}{{range .Consumes}}
+            {
+                v,{{if .Optional}}_,{{end}}err:=appkit.Resolve{{if .Optional}}Optional{{end}}{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](r{{if .Name}},"{{.Name}}"{{end}})
+                if err!=nil{return nil,err}
+                deps.{{.Field}}=v
+            }
+            {{end}}{{end}}
+            return {{if .Postgres}}postgres.NewService(deps,txr){{else}}domain.NewService(deps){{end}},nil
+        })
+        reg.Permissions(domain.PermissionCatalog()...)
+        var svc *domain.Service
+        var ping http.Handler
+        reg.MountPublic(api.PingPattern,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ping.ServeHTTP(w,r)}))
+        {{range .Operations}}
+        var handle{{.Name}} http.Handler
+        // @route {{.Name}}
+        reg.Mount{{if .Public}}Public("{{.Pattern}}",{{else}}Permission("{{.Pattern}}","{{.Permission}}",{{end}}http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){handle{{.Name}}.ServeHTTP(w,r)}))
+        {{if .Inbox}}
+        reg.Consumer("{{.Inbox}}",func(ctx context.Context,evt appkit.Event)error{
+            command,err:=inbox.Prepare{{.Name}}(ctx,svc,evt)
+            if err!=nil{return err}
+            return outbox.InboxWithTransactor(opts.Pool,txr,Schema,Schema+".{{.Inbox}}",command)(ctx,evt)
+        })
+        {{end}}{{end}}
+        reg.Setup(func(ctx context.Context)error{
+            {{if .Tenant}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema);err!=nil{return err}{{end}}
+            svc=appkit.MustResolve[*domain.Service](reg)
+            ping=api.NewPingHandler(opts.Log,svc)
+            {{if .Writes}}replay:=idem.Operation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}
+            {{range .Operations}}
+            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if .Write}},replay{{end}})
+            {{end}}
+            return nil
+        })
+        return nil
+    })
+}

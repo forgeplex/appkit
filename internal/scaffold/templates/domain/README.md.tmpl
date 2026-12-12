@@ -1,6 +1,6 @@
 # {{.Name}}
 
-{{.Name}} 业务域仓库，由 `appkit new domain {{.Name}}{{if .Tenant}} -tenant{{end}}` 生成（框架见
+{{.Name}} 业务域仓库，由 `appkit new domain {{.Name}}{{if .Tenant}} -tenant{{end}}{{if .NoDatabase}} -no-db{{end}}` 生成（框架见
 github.com/forgeplex/appkit，设计文档 docs/DESIGN.md）。
 {{- if .Tenant}}
 
@@ -20,10 +20,12 @@ RLS 策略（样例见 `db/migrations/0002_demo_notes.sql`，建真表照抄）�
 {{if .Devel}}appkit dev      # 源码联调，工作区须包含本地 AppKit
 {{else}}GOWORK=off go mod tidy # 仅新仓首次初始化，提交 go.mod 和 go.sum
 {{end -}}
-make run-minimal # ★ 显式零依赖试跑（仅 /healthz /readyz /ping，数据面未启用）
+{{if .NoDatabase}}make run         # 无数据库开发运行
+{{else}}make run-minimal # ★ 显式零依赖试跑（仅 /healthz /readyz /ping，数据面未启用）
 make run-db    # 完整模式：自动起一次性开发 Postgres（docker）并注入 database.url
 make migrate   # 只应用迁移然后退出（生产上这一步跑在 initContainer/Job 里）
 make schema    # 从迁移重新生成 db/SCHEMA.md 与 db/schema/（表结构总览 + ER 图）
+{{end}}make gen       # 由 api/http.yaml 和 .appkit.yml 生成受管文件
 make verify    # 固定 AppKit 发布版本后，独立执行架构检查、lint 和单仓测试
 ```
 
@@ -38,12 +40,11 @@ CI 都会校验未漂移（改松规则不会让检查变绿）。CI 先验漂�
 其中 `security.mode: disabled` 只供本地开发；任何监听 HTTP 的 staging/prod
 进程都必须按暴露面显式选择严格模式并装配对应验签器，裸 `reg.Mount` 会在
 严格模式下于监听前被拒绝。`user_facing` 配置用户验签器；
-`internal_service/mixed` 必须配置 `security.service` 或通过
-`bootstrap.MainWithSecurity` 注入 `authn.ServiceVerifier`，缺失时 fail closed。
+`internal_service/mixed` 必须配置 `security.service` ，缺失时 fail closed。
 服务 JWT 的接收方、可信签发方、公钥与服务主体必须显式列出，租户委托
 默认拒绝；详细契约见 AppKit 的 `docs/SERVICE_AUTH.md`。
 
-**已应用的迁移不可再改**：历史表存着每个文件的 sha256，改动已应用的文件会让服务
+{{if not .NoDatabase}}**已应用的迁移不可再改**：历史表存着每个文件的 sha256，改动已应用的文件会让服务
 以 `MIGRATION_DRIFT` 拒绝启动（错误信息里带修复命令）。改结构一律新增 `000N_*.sql`。
 迁移因此是一条追加日志，读不出「这张表现在长什么样」——`make schema` 把它重放一遍，
 产出 `db/SCHEMA.md`（表清单 + ER 图）与 `db/schema/<表>.{sql,md}`，提交进仓库。
@@ -67,34 +68,14 @@ CI 都会校验未漂移（改松规则不会让检查变绿）。CI 先验漂�
 快照是 sqlc/阅读输入，不是部署备份；只支持一个 PostgreSQL SQL 项和一个快照
 输入，不含权限与数据，不支持的结构明确报错。迁移和测试服务器须可信。
 
-## 结构
+{{end}}
+## 修改功能
 
-```
-{{.Name}}.go             唯一导出面：func Module() —— 只被组合仓库与本仓库 cmd/ import
-cmd/{{.Name}}d/          独立部署入口：只装本模块，外域契约绑 Remote client
-internal/{{.Name}}/      业务包：领域类型 + 不变量 + 用例编排 + 所需接口（Store、Publisher）
-internal/postgres/       实现业务包接口；数据访问在此，cmd/、internal/module 可装配 pgx / sqlc
-internal/http/           transport：实现合约生成的 server 接口，只做 DTO 映射
-internal/inbox/          外域事件消费者：inbox 去重后调业务包
-internal/module/         装配层：Provide / Mount / Migrations / Health
-db/migrations/           只允许操作 "{{.Name}}" schema；0001 为 appkit 基础设施表
-db/SCHEMA.md             ★ 看表结构从这进：表清单 + ER 图（make schema 生成，禁手改）
-db/schema/               每表一份 DDL 与详情页；框架表隔在 _appkit/
-db/queries/              sqlc 查询源；make gen 生成 internal/postgres/sqlc
-```
+按照 `AGENTS.md` 编辑 `api/http.yaml`、`internal/{{.Name}}/` 的用例与测试。
+{{if not .NoDatabase}}存储接口放在业务包，实现在 `internal/postgres/`，查询在 `db/queries/`。
+查询使用只读 Store，写入仅使用受管 Writes，业务效果由领域唯一键保护。
+{{end}}运行 `make gen` 更新装配与 `api/http.gen.md`，提交前运行 `make verify`。
+`cmd/`、`internal/module/`、`internal/http/` 和 `internal/inbox/` 由工具独占。
 
-## 提交前验证
-
-`make verify` 依次运行 `check`、`lint`、`test`，诊断会给出位置和修法。
-改过查询或迁移先按 `AGENTS.md` 刷新产物。
-
-## 架构边界
-
-1. `internal/{{.Name}}` 零 infra import——纯业务，禁止 pgx / gin / net/http；
-2. SQL 走 `db/queries` 和 `internal/postgres`；`cmd/`、`internal/module` 只装配连接与依赖；
-3. `internal/http`、`internal/inbox` 不得 import `internal/postgres`——
-   transport 必须经业务包接口走业务逻辑。
-
-另有仓库级铁律：域 repo 之间禁止互相 require，跨域调用只依赖
-psp-contracts 生成的契约类型；跨模块一致性只走契约调用（可失败、须幂等）
-或 outbox 事件，禁止跨模块共享事务与跨 schema JOIN。
+跨域只经 `.appkit.yml` 中声明的契约。导入许可精确到完整包名。
+不允许域仓库直接依赖其他域的实现或跨域共享事务。

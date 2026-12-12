@@ -43,7 +43,8 @@ type Options struct {
 	// Tenant 生成「租户域」形态（仅 domain）：行级隔离——业务表带 tenant_id
 	// 列并挂 RLS 策略（pgtx.TenantPolicySQL），每次事务把租户身份落成事务级
 	// GUC（pgtx.NewTenant）。
-	Tenant bool
+	Tenant     bool
+	NoDatabase bool
 }
 
 // nameRe 与 DESIGN 的域名约束一致：业务包名 = Postgres schema。
@@ -53,11 +54,14 @@ var nameRe = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 var reservedNames = map[string]bool{
 	"main": true, "internal": true, "cmd": true, "db": true, "vendor": true,
 	"postgres": true, "http": true, "inbox": true, "module": true,
-	"sqlc": true, "appkit": true, "go": true, "test": true,
+	"domain": true, "root": true, "contract": true, "remote": true, "sqlc": true, "appkit": true, "go": true, "test": true,
 }
 
 // normalize 校验并补全默认值。
 func (o *Options) normalize() error {
+	if o.Tenant && o.NoDatabase {
+		return fmt.Errorf("-tenant 需要数据库，不能与 -no-db 同用")
+	}
 	if !nameRe.MatchString(o.Name) {
 		return fmt.Errorf("名字 %q 不合法：须匹配 %s（业务包名 = Postgres schema）", o.Name, nameRe)
 	}
@@ -87,7 +91,9 @@ type tmplData struct {
 	AppkitVersion string // v1.2.3；Devel 时模板不引用
 	Devel         bool   // appkit 无发布版本（源码构建）：go.mod 不 require appkit
 	Tenant        bool   // 租户域：业务表挂 RLS，租户身份经事务级 GUC 下沉到存储
+	NoDatabase    bool
 	EnvPrefix     string // 环境变量前缀（LEDGERD / PSP）
+	SQLCCommand   string
 	PgxVersion    string // 生成 go.mod 里 pgx 的版本（跟随 appkit 自身依赖）
 	// lint 工具链版本取自 ruleset：Makefile 与 domain-ci.yml 必须同版本。
 	GolangciVersion string
@@ -102,7 +108,9 @@ func newData(o Options, envPrefix string) tmplData {
 		AppkitVersion: o.AppkitVersion,
 		EnvPrefix:     envPrefix,
 		PgxVersion:    pgxVersion(),
+		SQLCCommand:   sqlcCommand,
 		Tenant:        o.Tenant,
+		NoDatabase:    o.NoDatabase,
 
 		GolangciVersion: ruleset.GolangciLintVersion,
 		ArchLintVersion: ruleset.ArchLintVersion,

@@ -1,0 +1,159 @@
+# 从声明到用例
+
+本页适用于 `.appkit.yml` 的 `version: 2`。AppKit 决定入口、调用顺序、框架依赖与检查方式。领域决定业务规则、对象授权和业务唯一性。已有 v1 仓库继续使用原有校验，升级工具不会自动改写应用。
+
+## 一个 Agent 接手一个仓库
+
+先读 `.appkit.yml`、`api/http.yaml` 和本仓的 `AGENTS.md`。已使用 v2 的项目只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
+
+```sh
+make gen
+make verify
+```
+
+```text
+api/http.yaml → 生成 HTTP 适配器 → 具体 Service → 本域接口 → PostgreSQL 适配器 → sqlc
+                         Inbox ──→ 同一个写用例
+.appkit.yml   → 依赖许可、实例绑定、模块和宿主 → 每个服务二进制唯一的 main
+```
+
+| 需求 | 手写位置 |
+|---|---|
+| 增、改、重命名、删除普通 JSON 操作 | `api/http.yaml`、相应的用例与测试 |
+| 查询或写入数据库 | 本域接口、`internal/postgres/` 的实现、`db/queries/`，需要改表时追加迁移 |
+| 改变跨域依赖 | `.appkit.yml` 和版本依赖，运行 `appkit sync` 刷新域仓规则，独立审查权限差异 |
+| 组合已发布域 | System 的 `modules`、依赖版本和运行配置 |
+| 增加远程绑定 | 目标宿主的 `packages[].remotes` 与 `internal/remote/provider.go` |
+
+不手写 `main`、`init`、Router、中间件、Handler、消费者或 `internal/module`。生成目录的变动和调用方向由 `appkit check` 复核。需要新协议、后台任务类型或新的外部适配能力时先在框架中扩展声明和验收。保留已有流式契约、嵌入式宿主和旧 URL 的兼容入口。
+
+### 创建新仓库
+
+使用同一发布版本的 CLI、运行时和 lint 模块。首次安装依赖后提交 `go.mod` 与 `go.sum`。下列示例需要包含 v2 功能的版本。开发分支的源码联调不能充当正式依赖验证。
+
+```sh
+appkit new domain catalog
+cd catalog
+make gen
+GOWORK=off go mod tidy
+make verify
+```
+
+默认域使用 PostgreSQL。租户域用 `appkit new domain catalog -tenant`，纯查询且不需要数据库的域用 `appkit new domain labels -no-db`。两项互斥。组合仓通过 `appkit new system shop` 创建，按下文选择域。首次生成或新增依赖需要 `go mod tidy`，日常验证不应更新模块文件。`appkit dev` 仅供主动多仓联调。
+
+## 一个读取和一个创建操作
+
+在 `catalog` 域中，`api/http.yaml` 采用独立的协议格式版本。下面的输入与[可执行验收](../internal/acceptance/managed_test.go)一致。
+
+```yaml
+version: 1
+operations:
+  - name: GetItem
+    method: GET
+    path: /catalog/v1/items/{id}
+    input: {id: path.id}
+    output: [id, title]
+    permission: catalog:read
+    success: 200
+    idempotency: none
+  - name: CreateItem
+    method: POST
+    path: /catalog/v1/items
+    input: {id: body.key, title: body.title, code: query.code}
+    output: [id, title]
+    permission: catalog:create
+    success: 201
+    idempotency: required
+    inbox: catalog.item.create.v1
+```
+
+`name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
+
+- 路径为 `/<domain>/v<非零主版本>/<资源>`，可追加 `/{id}`。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
+- 当前输入均为必填字符串，来源为 `path.id`、`query.<字段>` 或 POST 的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失字段均拒绝。
+- 输出只允许声明的 Go 原生标量 `string`、`bool`、`int`、`int32`、`int64`、`uint`、`uint32`、`uint64`。私有数据不会因结构体增加字段而自动公开。
+- GET 固定 200 和 `none`。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。POST 要求数据库、200 或 201、`required` 和 `Idempotency-Key`。
+- 受保护请求经身份清洗、请求 ID、恢复、日志、追踪、身份验证及路由授权后进入生成的输入解析。业务错误用 `apperr` 返回，框架统一输出 RFC 9457。缺身份、缺权限或解析失败不会进入用例。
+
+### 查询
+
+在 `internal/catalog/item_service.go` 写出输出和业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
+
+```go
+type GetItemOutput struct {
+    ID, Title, Private string
+}
+
+func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, error) {
+    return s.store.Item(ctx, in.ID)
+}
+```
+
+将 `Item(context.Context, string) (GetItemOutput, error)` 加到本域 `Store`。在 `internal/postgres/` 实现 `(*Store).Item`，用 `s.read` 的只读回调和 `sqlc.New(db)`，传递回调的 Context。GET 的输出仅含 `id`、`title`。无库域直接用本域数据或已声明的契约依赖。
+
+### 创建与重试
+
+生成器负责 `(*Service).CreateItem` 的事务入口。领域提供 `CreateItemOutput` 和以下两个签名对应的实现。
+
+```go
+func (s *Service) AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error
+func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOutput, error)
+```
+
+1. `AuthorizeCreateItem` 在本次请求回放前执行，可读库。不能确认当前身份、租户和对象访问权时返回错误。写事务内仍需用约束或条件写保护并发变化中的业务前提。
+2. `createItem` 在事务中通过消费方 `Writes` 接口操作。实现位于 `internal/postgres/` 的 `*Writer`，只用 `sqlc.New(w.db)` 和命令收到的 `ctx`。事件用 `w.Publish(ctx, event)`。需要审计时由同一适配器把 `w.db` 交给 `audit.Record`。不得保存写入能力、回退连接池、开独立事务或在写入期间调用远程服务。
+3. 任何失败都返回错误。执行器在写入前核对事务、连接池、角色和租户作用域。传入外层请求 Context、其他事务、失效句柄或在租户域用跨租户只读权限申请写入时拒绝。合法派生 Context 与同作用域的受管保存点仍属于同一次提交。
+4. 同一个 HTTP 键按当前用户与租户隔离，指纹包含全部解析后的业务输入。业务提交与响应记录之间可能中断。为命令选稳定的业务标识，在同一事务保存唯一效果并能恢复原结果。验收示例对相同 `id` 校验 `title`，只在首次插入时发事件。HTTP 去重无法替代这个约束。
+5. 需要事件入口时填写 `inbox`。投递数据为按用例输入名组成的 JSON，例如 `{"id":"c","title":"Event","code":"ok"}`。事件投递不能继承上游事务，生成入口会在调用授权前拒绝此类投递。每次正常投递先解码并执行相同授权，再以消费者和事件 ID 去重。Inbox 占位、业务和 Outbox 一起提交或回滚。事件必须具有可信来源，不能用载荷自报用户身份。RPC 重试独立遵循契约声明。
+
+完整样例见[领域用例](../internal/acceptance/testdata/managed_item.go.tmpl)、[消费方接口](../internal/acceptance/testdata/managed_store.go.tmpl)、[持久化实现](../internal/acceptance/testdata/managed_postgres.go.tmpl)和[请求、丢失响应与投递测试](../internal/acceptance/testdata/managed_delivery_test.go.tmpl)。其中计数器、模拟身份和故障开关只用于验收。
+
+## 跨域调用与组合
+
+域仓 `.appkit.yml` 示例只授权两个完整包。第一个包只有类型，第二个包需要指定服务。
+
+```yaml
+version: 2
+kind: domain
+domain: catalog
+module: github.com/forgeplex/catalog
+postgres: true
+contracts: github.com/forgeplex/sample-contracts/go
+packages:
+  - path: github.com/forgeplex/sample-contracts/go/labels
+  - path: github.com/forgeplex/domain-stock/contract/stockv1
+    consumes:
+      - {type: Service, name: primary, field: Stock}
+      - {type: Service, name: backup, field: BackupStock, optional: true}
+    remotes:
+      - {type: Service, name: primary, config: west}
+```
+
+`contracts` 是共享契约模块路径。嵌套契约使用 `github.com/forgeplex/<仓库>/contract/<包>`。模块许可不会授予整个模块的包权限。`allowRequires` 仅处理通用模块例外，`libraries` 逐包列出获准的通用库。生产和测试源码都检查跨域 import。共享包的子目录、前缀相近包、同模块其他包各自独立。
+
+- 消费方通过 `s.deps.Stock` 调用。可选依赖缺席时检查 `s.deps.BackupStock == nil`。具名实例不会退回无名实例。
+- 提供方在同一契约路径下写 `provides: [{type: Service, name: primary}]`，具体 `*Service` 必须实现契约。框架生成本地包装，保留事务守卫、Context 防火墙、超时与错误规范化。服务类型支持 `Service` 或 `ServiceV2`。
+- 远程配置属于实际启动的宿主。域独立启动时使用域的 `remotes`，组合启动时由 System 声明所需的 `remotes`。同类型同名本地提供者优先。只构造实际选中的远程绑定。凭据适配点固定为 `internal/remote/provider.go` 的 `func Lookup(config string) (origin, audience string, provider contract.ServiceCredentialProvider, err error)`。返回 HTTPS 地址、受众和凭据提供者。生成器构造契约客户端。无远程配置时无需此文件。
+- 装配预检识别缺失的必需绑定、已声明的循环和消费者能力。选中的构造器失败会中止启动。预检不探测远端可达性。`provides` 注册进程内契约，远端服务端的发布与传输策略仍需独立设计。
+
+组合仓选择已经发布的域根模块，并在 `go.mod` 固定对应版本。下面假设 `domain-stock` 在本地提供 `primary`，`labels` 是无库域。
+
+```yaml
+version: 2
+kind: system
+system: shop
+module: github.com/forgeplex/shop
+modules:
+  - {path: github.com/forgeplex/catalog, postgres: true}
+  - {path: github.com/forgeplex/domain-stock, postgres: true}
+  - {path: github.com/forgeplex/labels}
+```
+
+每个 `modules[].postgres` 必须与域的构建能力一致。只选择无库域的专用程序不编译 pgx 或 Outbox。选择带库域的程序包含所选模块的依赖并集，运行时 `-target` 只改变启用范围。默认进程内总线适用于单进程。需要进程间投递的拆分部署要先接入经过验证的总线适配能力，不能通过手改生成入口解除启动限制。
+
+## 验收与迁移
+
+- `appkit plan app` 预览受管应用的变更，`appkit apply` 校验并应用，见 [Agent 流程](AGENT_WORKFLOW.md)。计划不执行 sqlc。数据库域的 `make gen` 还会单独生成查询代码。
+- `appkit gen app -check` 核对应用生成物。`appkit check` 同时核对源码、模块、SQL 与规则。已有查询的数据库域由固定版本 sqlc 在独立目录重建，比较文件集合及每一份内容。支持迁移或 `db/schema.sql` 快照。改名、删除后若 sqlc 留下旧文件，按诊断核实并移除。工具不会自动删除来源无法确认的 SQL 产物。
+- `make verify` 忽略外层工作区，域仓分别验证根模块与存在的 `contract/`。只在消费方真的改动依赖时扩测。候选契约单独验证，不能替代正式版本。独立批准见[架构边界](BOUNDARY.md)。
+- 现有仓库先记录例外和行为，再逐仓迁移。对原有 URL、鉴权、错误、重复请求和事务效果做同一组回归。失败时恢复上一个已验证的工具、声明与生成物。手写宿主、特殊协议和旧格式仍走兼容评审，不混入 v2 的日常生成路径。

@@ -20,6 +20,9 @@
 
 ## 布局速查
 
+- v2 项目声明由 `internal/manifest` 解析，应用生成与归属检查在 `internal/assembly`，独立边界比对在 `internal/boundary`。日常开发路径见 [受管应用开发](docs/APPLICATIONS.md)。
+- 修改受管生成流程时同步验证 `internal/acceptance` 的独立域、组合仓、真实数据库读写与投递。领域规则归消费方。
+
 - 运行时：根包（Module/Registry/Run）、`contract`、`config`、`apperr`、
   `health`、`telemetry`、`httpserver`、`authn`、`tx`/`pgtx`（含租户
   RLS 机制件）、`pgmigrate`、`outbox`、`idem`、`money`、`audit`

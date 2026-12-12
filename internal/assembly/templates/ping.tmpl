@@ -1,0 +1,19 @@
+package http
+
+import (
+    "log/slog"
+    "net/http"
+    "github.com/forgeplex/appkit/httpserver"
+    domain "{{.Module}}/internal/{{.Domain}}"
+)
+const PingPattern = "GET /{{.Domain}}/ping"
+
+func NewPingHandler(log *slog.Logger, svc *domain.Service) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if err:=svc.Ping(r.Context());err!=nil{
+            httpserver.WriteError(log,w,err)
+            return
+        }
+        w.WriteHeader(http.StatusNoContent)
+    })
+}

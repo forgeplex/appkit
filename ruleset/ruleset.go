@@ -81,10 +81,10 @@ func (c Config) validateRepository() error {
 // Render 渲染全部规则集文件；key 是相对仓库根的落盘路径，
 // 每个文件均以生成头开始（含 appkit 版本，CI 借此发现版本漂移）。
 func Render(cfg Config) (map[string][]byte, error) {
-	return render(cfg, nil)
+	return render(cfg, nil, false)
 }
 
-func render(cfg Config, allow []string) (map[string][]byte, error) {
+func render(cfg Config, allow []string, remote bool) (map[string][]byte, error) {
 	if cfg.Version == "" {
 		cfg.Version = "(devel)"
 	}
@@ -105,7 +105,8 @@ func render(cfg Config, allow []string) (map[string][]byte, error) {
 		if err := tmpls.ExecuteTemplate(&buf, t.tmpl, struct {
 			Config
 			PackageAllow []string
-		}{cfg, allow}); err != nil {
+			Remote       bool
+		}{cfg, allow, remote}); err != nil {
 			return nil, fmt.Errorf("渲染 %s: %w", t.tmpl, err)
 		}
 		out[t.path] = buf.Bytes()

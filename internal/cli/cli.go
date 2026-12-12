@@ -9,7 +9,10 @@ import (
 	"os"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
+
+	"golang.org/x/mod/module"
 )
 
 // Command 是一个子命令。Run 收到的 args 已去掉命令名本身。
@@ -82,8 +85,23 @@ func usage() {
 
 // Version 返回 CLI 的模块版本（go install 时为 tag，源码构建为 devel）。
 func Version() string {
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		return info.Main.Version
+	info, _ := debug.ReadBuildInfo()
+	return buildVersion(info)
+}
+
+func buildVersion(info *debug.BuildInfo) string {
+	if info == nil || info.Main.Version == "" {
+		return "(devel)"
 	}
-	return "(devel)"
+	// Go may infer a pseudo-version from a local checkout. Such a build has
+	// VCS metadata, unlike an installed module. Use the actual source commit
+	// for workflow provenance instead of fetching an unpushed version.
+	if info.Main.Path == "github.com/forgeplex/appkit" && (strings.HasSuffix(info.Main.Version, "+dirty") || module.IsPseudoVersion(info.Main.Version)) {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" && s.Value != "" {
+				return "(devel)"
+			}
+		}
+	}
+	return info.Main.Version
 }

@@ -19,7 +19,7 @@ func init() {
 
 func runNew(args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("用法: appkit new domain|system <name> [-module <path>] [-dir <path>] [-tenant]")
+		return fmt.Errorf("用法: appkit new domain|system <name> [-module <path>] [-dir <path>] [-tenant|-no-db]")
 	}
 	kind, name := args[0], args[1]
 	fs := flag.NewFlagSet("new "+kind, flag.ContinueOnError)
@@ -27,6 +27,7 @@ func runNew(args []string) error {
 	dir := fs.String("dir", "", "输出目录（默认 ./<name>）")
 	workflowRef := fs.String("workflow-ref", "", "AppKit workflow 的完整 40 位 commit SHA（省略时解析当前版本）")
 	timeout := fs.Duration("timeout", 30*time.Second, "workflow 来源解析超时")
+	noDB := fs.Bool("no-db", false, "生成无数据库域，不引入 Postgres 或消息驱动")
 	tenant := fs.Bool("tenant", false,
 		"租户域：行级隔离（业务表挂 RLS，租户身份经事务级 GUC 下沉到存储，仅 domain）")
 	if err := fs.Parse(args[2:]); err != nil {
@@ -48,8 +49,12 @@ func runNew(args []string) error {
 		}
 		opts.WorkflowRef = ref
 		opts.Tenant = *tenant
+		opts.NoDatabase = *noDB
 		return scaffold.Domain(opts, os.Stdout)
 	case "system":
+		if *noDB {
+			return fmt.Errorf("-no-db 只适用于 domain，system 根据所选模块推导")
+		}
 		if *tenant {
 			return fmt.Errorf("-tenant 只适用于 domain（组合仓库没有自己的 schema）")
 		}

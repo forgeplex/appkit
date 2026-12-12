@@ -2,10 +2,12 @@
 package cli
 
 import (
+	"context"
 	"flag"
 	"fmt"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/internal/scaffold"
 	"github.com/forgeplex/appkit/ruleset"
 )
 
@@ -51,6 +53,9 @@ func runCheck(args []string) error {
 		return fmt.Errorf("共 %d 处违规", len(vs))
 	case driftErr != nil:
 		return driftErr
+	}
+	if err := scaffold.CheckSQLC(context.Background(), *dir, cfg.Project); err != nil {
+		return err
 	}
 	fmt.Println("检查通过，无违规")
 	return nil
