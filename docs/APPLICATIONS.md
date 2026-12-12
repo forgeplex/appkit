@@ -149,7 +149,7 @@ protocols:
 - `internal/http` 解码报文、调用本域 Service、编码结果。`internal/module/ports.go` 的 `compose` 装配业务依赖，填充生成的 `Endpoints`。处理器缺失或有类型的空值会在 Setup 被拒绝。权限元数据由本域 `protocolPermissions` 声明。路由、访问策略和普通操作由生成器统一挂载。
 - `packages[].provides` 生成类型明确的服务工厂槽，工厂仅返回实现。框架注册并包装一元契约。消费方按 `consumes[].field` 使用生成的解析函数。`optional` 仅允许未提供，构造失败或返回空值都会中止。`nameFrom` 从模块选项取实例名，指定了名字就必须精确找到它。仅使用值类型的包只填 `path`。
 - 重新生成 V2 契约及所有消费者。`WrapServiceV2` 的第二个参数与 `NewSecureClientV2` 的第三个参数均为 `TimeoutsV2`。未覆盖的策略用零值，长操作用 `<方法名>Timeout`，本地和远端传入相同策略。流式能力独立声明，走生成的本地流或安全传输客户端。不要把流声明为普通远端 RPC。
-- `settings: true` 只开放 `internal/module/settings/options.go` 的 `Load` 配置读取。连接池、事件总线和日志由框架注入。配置离线 OIDC 验签时，`security.oidc.realms` 下的 `public_key_file` 只接受单个 Ed25519 PKIX 公钥，不能同时配置 JWKS。旧 `authn` 配置会被拒绝。
+- `settings: true` 只开放 `internal/module/settings/options.go` 的 `Load` 配置读取。返回本域 `internal/module.Options`，直接引用装配包中的字段类型和结构体字面量，禁止反向导入根包或调用模块构造函数。连接池、事件总线和日志由框架注入。配置离线 OIDC 验签时，`security.oidc.realms` 下的 `public_key_file` 只接受单个 Ed25519 PKIX 公钥，不能同时配置 JWKS。旧 `authn` 配置会被拒绝。
 - 本域业务实现拥有 `state`，生成器拥有 `Service`。持久化代码在 `internal/postgres`，命令使用 `executor(tc, pool)`。独立只读操作使用 `readView` 的回调参数。分析读取适配器只能在 `internal/postgres/analytics` 使用分析驱动。外部网络和文件传输在数据库事务外完成。
 - 共享表在 `sharedTables` 逐一列出。`sharedRows` 标记允许读取全局行的租户表。`tenantChildren` 每条指定 `table`、`column`、`parent`，通过唯一父键定位所有者。按日分区时加 `dailyPartitions: true`。普通写不得切换租户。经审查的跨租户批处理需声明 `tenantBatch` 并实现 `authorizeTenantWrite`，用已验证业务归属逐个授权。失败使外层事务回滚。
 - `embedded: true` 表示声明了嵌入式存储能力。运行时 `Embedded` 与 PostgreSQL 连接池互斥。无库可执行文件仍要独立验证编译依赖。启动与构建处理器在构造前检查运行前提，单独迁移无需运行期业务依赖。
