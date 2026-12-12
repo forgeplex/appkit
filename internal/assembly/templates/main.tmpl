@@ -36,7 +36,16 @@ func remotes()[]appkit.Option{
 
 func main(){
     {{if .Database}}
-    entry.Main(bootstrap.Postgres(bootstrap.Options{
+    entry.Main(bootstrap.Postgres(options()))
+    {{else}}
+    entry.Main(entry.HTTP("{{.Service}}",func(d entry.Deps)([]appkit.Module,[]appkit.Option,error){
+        return {{template "modules" .}},{{if .Remotes}}remotes(){{else}}nil{{end}},nil
+    }))
+    {{end}}
+}
+{{if .Database}}
+func options() bootstrap.Options {
+    return bootstrap.Options{
         Service:"{{.Service}}",
         Modules:func(d bootstrap.Deps)([]appkit.Module,error){
             return {{template "modules" .}},nil
@@ -50,10 +59,6 @@ func main(){
             })},nil
             {{else}}return nil,nil{{end}}
         },
-    }))
-    {{else}}
-    entry.Main(entry.HTTP("{{.Service}}",func(d entry.Deps)([]appkit.Module,[]appkit.Option,error){
-        return {{template "modules" .}},{{if .Remotes}}remotes(){{else}}nil{{end}},nil
-    }))
-    {{end}}
+    }
 }
+{{end}}

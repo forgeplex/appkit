@@ -146,7 +146,7 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 	all = append(all, vs...)
 	var tenant *tenantDDL
 	if cfg.Project != nil && cfg.Project.Tenant {
-		tenant = &tenantDDL{schema: cfg.Project.Domain, tables: make(map[string]*tenantTable)}
+		tenant = &tenantDDL{schema: cfg.Project.Domain, tables: make(map[string]*tenantTable), shared: cfg.Project.SharedTables}
 	}
 	vs, err = checkMigrationDDL(dir, &advice, tenant)
 	if err != nil {

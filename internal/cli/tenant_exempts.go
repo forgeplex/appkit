@@ -87,19 +87,10 @@ func runTenantExempts(args []string) error {
 	fmt.Printf("schema %q 有 %d 张表须显式豁免（无 tenant_id 列、又不是基础设施表）。", schema, len(candidates))
 	fmt.Println("逐张确认：确实全租户共用的填入清单；属于租户的补 tenant_id 列并用 pgtx.TenantPolicySQL 挂策略。")
 	fmt.Println()
-	fmt.Println("// 粘贴进 internal/module/module.go 的 Setup，作为 VerifyTenantRLS 的 opts：")
-	if len(candidates) == 1 {
-		fmt.Printf("pgtx.TenantExempt(%q)\n", candidates[0])
-	} else {
-		fmt.Println("pgtx.TenantExempt(")
-		for i, name := range candidates {
-			sep := ","
-			if i == len(candidates)-1 {
-				sep = ""
-			}
-			fmt.Printf("\t%q%s\n", name, sep)
-		}
-		fmt.Println(")")
+	fmt.Println("# 逐表审核后在 .appkit.yml 声明，运行 appkit gen app")
+	fmt.Println("sharedTables:")
+	for _, name := range candidates {
+		fmt.Printf("  - %q\n", name)
 	}
 	fmt.Println()
 	fmt.Println("提示：带 tenant_id 的表不能豁免（清单里出现会启动即红）；清单里写了不存在的表也会启动即红。")

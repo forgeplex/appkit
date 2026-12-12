@@ -1,0 +1,78 @@
+package module
+
+import (
+ "io/fs"
+ "fmt"
+ "log/slog"
+ "github.com/forgeplex/appkit"
+ domain "{{.Module}}/internal/{{.Domain}}"
+ api "{{.Module}}/internal/http"
+ {{if or .Operations .Tenant .SharedTables}}"context"{{end}}
+ {{if .Operations}}
+ "net/http"
+ {{end}}
+ {{if .Writes}}
+ "github.com/forgeplex/appkit/idem"
+ {{end}}
+ {{if or .Writes .Tenant .SharedTables}}"github.com/forgeplex/appkit/pgtx"{{end}}
+ {{if or .Writes .SharedTables}}"{{.Module}}/internal/postgres"{{end}}
+ {{if .Inbox}}
+ "github.com/forgeplex/appkit/outbox"
+ "{{.Module}}/internal/inbox"
+ {{end}}
+ {{if .Retention}}"github.com/forgeplex/appkit/retention"{{end}}
+ {{range $i,$pkg:=.Packages}}{{if $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
+ {{end}}{{end}}
+)
+
+const Schema="{{.Domain}}"
+func New(opts Options,migrations fs.FS)appkit.Module{
+ if opts.Log==nil{opts.Log=slog.Default()}
+ return &mod{opts:opts,migrations:migrations}
+}
+
+func(m *mod)Name()string{return Schema}
+
+func(m *mod)Register(reg *appkit.Registry)error{
+ if m.migrations!=nil {reg.Migrations(Schema,m.migrations)}
+ {{with .Retention}}
+ if err:=retention.Register(reg,m.opts.Pool,Schema,retention.Policy{
+  OutboxDays:{{.OutboxDays}},InboxDays:{{.InboxDays}},CompletedDays:{{.CompletedDays}},AuditDays:{{.AuditDays}},Batch:{{.Batch}},
+ },m.opts.Log);err!=nil{return err}
+ {{end}}
+ {{range $i,$pkg:=.Packages}}{{range .Consumes}}
+ appkit.DeclareDependency[c{{$i}}.{{.Type}}](reg,appkit.Dependency{Name:"{{.Name}}",Optional:{{.Optional}}})
+ {{end}}{{end}}
+ reg.Permissions(domain.PermissionCatalog()...)
+ {{if or .Tenant .SharedTables}}
+ if m.opts.Pool!=nil {
+   reg.Setup(func(ctx context.Context)error {
+     return pgtx.VerifyTenantRLS(ctx,m.opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .SharedTables}},postgres.TenantIsolation(){{end}})
+   })
+ }
+ {{end}}
+ var handlers api.Endpoints
+ if err:=m.compose(reg,&handlers);err!=nil{return err}
+ {{range $g:=.Protocols}}
+ {{if $g.When}}if m.opts.{{$g.When}} { {{end}}
+ if handlers.{{$g.Name}}==nil {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
+ {{range $b:=$g.Routes}}
+ // @route {{$g.Name}}
+ reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}handlers.{{$g.Name}})
+ {{end}}
+ {{if $g.When}} } {{end}}
+ {{end}}
+ {{if .Operations}}
+ opts:=m.opts
+ {{if .Writes}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
+ var svc *domain.Service
+ {{template "mountOperations" .}}
+ reg.Setup(func(ctx context.Context)error{
+  svc=appkit.MustResolve[*domain.Service](reg)
+  {{if .Writes}}postgres.BindWrites(svc,txr){{end}}
+  {{template "setupOperations" .}}
+  return nil
+ })
+ {{end}}
+ return nil
+}

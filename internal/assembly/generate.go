@@ -95,6 +95,15 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			report.Access["inbox "+o.Inbox] = o.Pattern()
 		}
 	}
+	for _, group := range m.Protocols {
+		for _, b := range group.Routes {
+			access := b.Access()
+			if group.When != "" {
+				access += " when=" + group.When
+			}
+			report.Access[b.Pattern] = access + " adapter=" + group.Name
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(out)) {
 		b, f, e := workspace.ReadFile(dir, name, maxFile)
 		if e != nil {
@@ -109,7 +118,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		}
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
 	}
-	extra, err := scan(dir, p, out)
+	extra, err := scan(dir, m, out)
 	report.Problems = append(report.Problems, extra...)
 	return report, err
 }
@@ -189,6 +198,14 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" {
+		if len(p.SharedTables) == 0 {
+			const iso = "internal/postgres/isolation.gen.go"
+			if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
+				return workspace.Plan{}, err
+			} else if f.Exists {
+				out[iso] = nil
+			}
+		}
 		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Domain} {
 			entries, e := os.ReadDir(filepath.Join(dir, base))
 			if e != nil && !os.IsNotExist(e) {

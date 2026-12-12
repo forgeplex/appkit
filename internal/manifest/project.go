@@ -20,6 +20,7 @@ const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type Project struct {
+	SharedTables    []string          `yaml:"sharedTables"`
 	BuiltinPackages bool              `yaml:"builtinPackages"`
 	Version         int               `yaml:"version"`
 	Kind            string            `yaml:"kind"`
@@ -60,6 +61,7 @@ type Remote struct {
 }
 
 var ident = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+var tableName = regexp.MustCompile(`^[a-z_][a-z_0-9]{0,62}$`)
 var binding = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 
 // ParseV2 is the only project decoder. Reject older formats before processing
@@ -155,6 +157,18 @@ func (p Project) validate() error {
 	}
 	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant || p.BuiltinPackages) {
 		return fmt.Errorf("system 只能通过 modules 声明模块资源")
+	}
+	if len(p.SharedTables) > 0 {
+		if !p.Postgres || p.Kind != "domain" {
+			return fmt.Errorf("sharedTables 仅允许 PostgreSQL domain 声明")
+		}
+		seen := map[string]bool{}
+		for _, name := range p.SharedTables {
+			if seen[name] || !tableName.MatchString(name) {
+				return fmt.Errorf("sharedTables 需逐个声明合法、唯一的表名 %q", name)
+			}
+			seen[name] = true
+		}
 	}
 	if p.Retention != nil {
 		if !p.Postgres || p.Kind != "domain" {

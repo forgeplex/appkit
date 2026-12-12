@@ -1,0 +1,9 @@
+package postgres
+
+import "github.com/forgeplex/appkit/pgtx"
+
+// TenantIsolation lists the exact shared relations reviewed in the manifest.
+// Live verification rejects missing tables and tables with tenant_id.
+func TenantIsolation()pgtx.IsolationOption{
+ return pgtx.TenantExempt({{range .SharedTables}}{{printf "%q" .}},{{end}})
+}

@@ -1,0 +1,24 @@
+package postgres
+
+{{if .Writes}}
+import (
+ "context"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/outbox"
+ "github.com/forgeplex/appkit/pgtx"
+ domain "{{.Module}}/internal/{{.Domain}}"
+)
+
+type Writer struct{db *pgtx.Writer}
+
+func BindWrites(svc *domain.Service,t *pgtx.Transactor){
+ svc.BindWrites(func(ctx context.Context,fn func(context.Context,domain.Writes)error)error{
+    return t.Atomic(ctx,func(tc context.Context,w *pgtx.Writer)error{
+      return fn(tc,&Writer{db:w})
+    })
+ })
+}
+func(w *Writer)Publish(ctx context.Context,event appkit.Event)error{
+ return outbox.Publish(ctx,w.db,"{{.Domain}}",event)
+}
+{{end}}

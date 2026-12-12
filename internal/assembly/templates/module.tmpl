@@ -77,25 +77,12 @@ func New(opts Options,migrations fs.FS)appkit.Module{
         var svc *domain.Service
         var ping http.Handler
         reg.MountPublic(api.PingPattern,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ping.ServeHTTP(w,r)}))
-        {{range .Operations}}
-        var handle{{.Name}} http.Handler
-        // @route {{.Name}}
-        reg.Mount{{if .Public}}Public("{{.Pattern}}",{{else}}Permission("{{.Pattern}}","{{.Permission}}",{{end}}http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){handle{{.Name}}.ServeHTTP(w,r)}))
-        {{if .Inbox}}
-        reg.Consumer("{{.Inbox}}",func(ctx context.Context,evt appkit.Event)error{
-            command,err:=inbox.Prepare{{.Name}}(ctx,svc,evt)
-            if err!=nil{return err}
-            return outbox.InboxWithTransactor(opts.Pool,txr,Schema,Schema+".{{.Inbox}}",command)(ctx,evt)
-        })
-        {{end}}{{end}}
+       {{template "mountOperations" .}}
         reg.Setup(func(ctx context.Context)error{
-            {{if .Tenant}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}));err!=nil{return err}{{end}}
+            {{if or .Tenant .SharedTables}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .SharedTables}},postgres.TenantIsolation(){{end}});err!=nil{return err}{{end}}
             svc=appkit.MustResolve[*domain.Service](reg)
             ping=api.NewPingHandler(opts.Log,svc)
-            {{if .Writes}}replay:=idem.Operation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}
-            {{range .Operations}}
-            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if .Write}},replay{{end}})
-            {{end}}
+           {{template "setupOperations" .}}
             return nil
         })
         return nil

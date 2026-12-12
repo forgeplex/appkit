@@ -17,7 +17,8 @@ import (
 
 // scan enforces ownership, even for ignored build tags, aliases and files
 // claiming to be generated. It is a source policy, not a Go execution sandbox.
-func scan(dir string, p *manifest.Project, out map[string][]byte) ([]Problem, error) {
+func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
+	p := m.Project
 	var issues []Problem
 	err := filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -53,15 +54,16 @@ func scan(dir string, p *manifest.Project, out map[string][]byte) ([]Problem, er
 		if err != nil {
 			return err
 		}
-		issues = append(issues, inspectSource(p, rel, src)...)
+		issues = append(issues, inspectSource(m, rel, src)...)
 		return nil
 	})
 	return issues, err
 }
 
-func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
+func inspectSource(m model, rel string, src []byte) []Problem {
+	p := m.Project
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, rel, src, parser.ParseComments|parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
 	if err != nil {
 		return []Problem{{rel, 1, err.Error()}}
 	}
@@ -76,11 +78,12 @@ func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
 	pg := p.Postgres && strings.HasPrefix(rel, "internal/postgres/") && !strings.HasPrefix(rel, "internal/postgres/schematool/")
 	sqlc := pg && strings.HasPrefix(rel, "internal/postgres/sqlc/")
 	contract := p.Kind == "domain" && strings.HasPrefix(rel, "contract/")
+	roles := sourceRoles(m, rel)
 	remote := p.HasRemotes() && rel == "internal/remote/provider.go"
 	switch {
 	case operationFile.MatchString(path.Base(rel)):
 		report(f.Name, "过期或多余的操作生成物，请执行 appkit gen app")
-	case !domain && !pg && !contract && !remote:
+	case !domain && !pg && !contract && !remote && !roles.adapter():
 		report(f.Name, "受管目录禁止额外 Go 文件，路由、中间件和装配由 appkit gen app 管理")
 	case ast.IsGenerated(f) && !contract && !sqlc:
 		report(f.Name, "非受管文件的生成标记无效，请移除伪造生成头")
@@ -99,7 +102,7 @@ func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
 			report(spec, "受管项目生产代码不接受点导入，请显式引用 "+imp)
 		}
 		aliases[name] = imp
-		if contract {
+		if contract || roles.supportsImport(imp) {
 			continue
 		}
 		switch {
@@ -115,9 +118,15 @@ func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
 			report(spec, "禁止在受管项目中手写缓存装配 "+imp)
 		}
 	}
+	if roles.typed && pg && !sqlc {
+		roles.trackExecutors(f, aliases)
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncDecl:
+			if roles.ports && x.Name.Name == "Register" {
+				report(x.Name, "协议提供者不能另行 Register")
+			}
 			if x.Recv == nil && (x.Name.Name == "init" || x.Name.Name == "main") {
 				report(x.Name, "禁止手写 "+x.Name.Name+"，入口由 appkit gen app 管理")
 			}
@@ -127,10 +136,14 @@ func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
 			}
 			id, _ := x.X.(*ast.Ident)
 			imp := ""
-			if id != nil {
+			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
 			}
-			if restricted(p, imp, x.Sel.Name, pg, sqlc, remote) {
+			if roles.typed && (unsafeSelector(x.Sel.Name) || imp == "github.com/jackc/pgx/v5/pgxpool" && x.Sel.Name != "Pool") {
+				report(x.Sel, "禁止手写 "+x.Sel.Name+"，入口和路由只能由生成器注册")
+				return true
+			}
+			if restricted(p, imp, x.Sel.Name, pg, sqlc, remote) && !roles.supportsSelector(p, imp, x) {
 				report(x.Sel, "禁止手写 "+x.Sel.Name+" 旁路，请使用生成的 Service、契约或受管 Store")
 			}
 		}

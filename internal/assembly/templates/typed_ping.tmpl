@@ -1,0 +1,10 @@
+package http
+
+import "net/http"
+
+// Endpoints is filled by the typed adapters. The generated module fixes
+// every pattern and policy and rejects missing bindings during registration.
+type Endpoints struct {
+ {{range .Protocols}}{{.Name}} http.Handler
+ {{end}}
+}

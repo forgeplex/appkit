@@ -14,6 +14,7 @@ import (
 // effective catalog (including inherited columns and partition indexes) is
 // checked again by pgtx at startup. No SQL is executed by appkit check.
 type tenantDDL struct {
+	shared []string
 	schema string
 	tables map[string]*tenantTable
 }
@@ -160,6 +161,13 @@ func (d *tenantDDL) check(advice *[]Violation) []Violation {
 	for _, name := range slices.Sorted(maps.Keys(d.tables)) {
 		t := d.tables[name]
 		at := t.at
+		if slices.Contains(d.shared, name) {
+			if t.typ != "" {
+				at.Msg = fmt.Sprintf("%s.%s 包含 tenant_id，禁止声明为共享表", d.schema, name)
+				vs = append(vs, at)
+			}
+			continue
+		}
 		if t.pending {
 			at.Msg = fmt.Sprintf("%s.%s 的列或约束变更待验证，请在隔离数据库核验最终结构", d.schema, name)
 			*advice = append(*advice, at)
