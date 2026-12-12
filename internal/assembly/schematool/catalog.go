@@ -176,7 +176,7 @@ ORDER BY c.relname COLLATE "C",idx.relname COLLATE "C"`, schema)
 	if err := catalogTriggersPolicies(ctx, tx, schema, emit); err != nil {
 		return "", err
 	}
-	return out.String(), nil
+	return strings.TrimSuffix(out.String(), "\n"), nil
 }
 
 func quoteName(name string) string         { return pgx.Identifier{name}.Sanitize() }

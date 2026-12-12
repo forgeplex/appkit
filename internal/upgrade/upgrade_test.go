@@ -20,7 +20,9 @@ func TestReportedGoIsUsedForSubprocesses(t *testing.T) {
 	// The caller's PATH may point to an older go binary that started this
 	// tool via automatic toolchain switching. Reproduce with no go on PATH.
 	t.Setenv("PATH", t.TempDir())
-	r := runner{ctx: t.Context(), env: []string{"GOENV=off", "GOWORK=off", "GOTOOLCHAIN=local", "HOME=" + t.TempDir()}}
+	// go env GOVERSION needs no home or caches. A temporary HOME lets Go
+	// telemetry create files asynchronously while TempDir is being removed.
+	r := runner{ctx: t.Context(), env: []string{"GOENV=off", "GOWORK=off", "GOTOOLCHAIN=local"}}
 	out, result := r.run(t.TempDir(), "toolchain", "go", "env", "GOVERSION")
 	if result.Status != "pass" || strings.TrimSpace(string(out)) != runtime.Version() {
 		t.Fatalf("report=%s, subprocess=%q status=%v", runtime.Version(), out, result.Status)

@@ -222,6 +222,9 @@ func TestEditCycle(t *testing.T) {
 		if err != nil || len(r.Problems) > 0 {
 			t.Fatal(err, r.Problems)
 		}
+		if doc := r.Files["api/http.gen.md"]; !bytes.HasSuffix(doc, []byte("\n")) || bytes.HasSuffix(doc, []byte("\n\n")) {
+			t.Error("HTTP reference must have one terminating newline")
+		}
 		return r.Files
 	}
 	generate := func(data string) map[string][]byte {

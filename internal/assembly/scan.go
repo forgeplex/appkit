@@ -142,7 +142,12 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			imp == p.Module+"/internal/module/"+path.Base(path.Dir(rel)) {
 			continue
 		}
-		if contract || (roles.builtin || roles.settings) && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
+		// The settings adapter is below internal/module. Referencing the
+		// project root here would reverse the root -> module dependency.
+		if roles.settings && imp == p.Module+"/internal/module" {
+			continue
+		}
+		if contract || roles.builtin && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
 			continue
 		}
 		switch {
@@ -196,8 +201,22 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			return true
 		})
 	}
+	// Record type positions before visiting their selectors. Go rejects
+	// values in these positions, even when an import has been renamed.
+	var optionTypes map[ast.Expr]bool
+	if roles.settings {
+		optionTypes = make(map[ast.Expr]bool)
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.Field:
+			if roles.settings {
+				optionTypes[x.Type] = true
+			}
+		case *ast.CompositeLit:
+			if roles.settings {
+				optionTypes[x.Type] = true
+			}
 		case *ast.FuncDecl:
 			if roles.settings && x.Name.IsExported() && x.Name.Name != "Load" {
 				report(x, "配置包仅允许导出 Load")
@@ -216,6 +235,9 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			imp := ""
 			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
+			}
+			if roles.settings && imp == p.Module+"/internal/module" && !optionTypes[x] {
+				report(x.Sel, "配置读取只能引用装配选项的字段类型和结构体字面量")
 			}
 			if imp == p.Module+"/internal/postgres/sqlc" && x.Sel.Name == "New" && !allowedNew[x] {
 				report(x.Sel, "sqlc.New 只能绑定生成的 executor 或 readView")

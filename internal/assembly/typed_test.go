@@ -29,7 +29,14 @@ func TestTypedApplication(t *testing.T) {
 	dir := t.TempDir()
 	api := ops + strings.Replace(readOp, "permission: catalog:read", "public: true", 1) + writeOp + typedRoutes
 	files := map[string]string{
-		declaration: typedProject, APIFile: api,
+		declaration: typedProject + "settings: true\n", APIFile: api,
+		"internal/module/settings/options.go": `package settings
+ import (
+  options "example.org/catalog/internal/module"
+  "github.com/forgeplex/appkit/bootstrap"
+ )
+ func Load(d bootstrap.Deps)(options.Options,error){return options.Options{},nil}
+ `,
 		"go.mod":                         fmt.Sprintf("module example.org/catalog\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo),
 		"db/migrations/0001_catalog.sql": "SELECT 1;\n",
 		"sqlc.yaml":                      "version: \"2\"\nsql: [ {engine: postgresql, schema: db/migrations, queries: db/queries} ]\n",
@@ -255,5 +262,46 @@ func TestBuiltinWiringIsExact(t *testing.T) {
 		if vs := inspectSource(m, tc.rel, src); (len(vs) == 0) != tc.ok {
 			t.Errorf("%+v %v", tc, vs)
 		}
+	}
+}
+
+func TestSettingsOnlyUsesWiringTypes(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(typedProject + "settings: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := resolve(p, []byte(empty+typedRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const file = "internal/module/settings/options.go"
+	const header = `package settings
+ import (
+  app "github.com/forgeplex/appkit/bootstrap"
+  wiring "example.org/catalog/internal/module"
+ )
+ `
+	good := header + `
+ type local struct{Delivery wiring.DeliveryOptions}
+ func Load(d app.Deps)(wiring.Options,error){return wiring.Options{Delivery:wiring.DeliveryOptions{}},nil}
+ `
+	if problems := inspectSource(m, file, []byte(good)); len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	for _, src := range []string{
+		strings.Replace(good, "example.org/catalog/internal/module", "example.org/catalog", 1),
+		strings.Replace(good, "internal/module", "internal/module/alternate", 1),
+		header + "var build = wiring.New",
+		header + "func helper(){ wiring.New(opts,nil) }",
+		header + "func Load(d app.Deps){ d.Pool.Ping(ctx) }",
+		header + "func Start(){}",
+		header + "func helper(){ app.Postgres(opts) }",
+	} {
+		if len(inspectSource(m, file, []byte(src))) == 0 {
+			t.Errorf("accepted %s", src)
+		}
+	}
+	if len(inspectSource(m, "internal/module/settings/more.go", []byte(good))) == 0 {
+		t.Fatal("accepted second loader")
 	}
 }

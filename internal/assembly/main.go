@@ -253,7 +253,7 @@ func (m model) renderFiles() (map[string][]byte, error) {
 		docs.WriteByte('\n')
 	}
 	const doc = "api/http.gen.md"
-	out[doc] = mark(doc, []byte(docs.String()))
+	out[doc] = mark(doc, []byte(strings.TrimSuffix(docs.String(), "\n")))
 	return out, nil
 }
 
