@@ -17,6 +17,9 @@ types:
 methods:
   - name: Echo
     path: /echo
+{{- if .Matrix }}
+    idempotent: true
+{{- end }}
     doc: Reports fixture identity and the boundary context it observed.
     request:
       - {name: payload, type: string}

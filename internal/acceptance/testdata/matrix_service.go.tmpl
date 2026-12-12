@@ -1,0 +1,69 @@
+package probe
+
+import (
+ "context"
+ "errors"
+ "sync"
+ "sync/atomic"
+
+ api "{{.Model}}"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/apperr"
+ "github.com/forgeplex/appkit/callctx"
+ "github.com/forgeplex/appkit/tx"
+)
+
+type Service struct{
+ Latest atomic.Pointer[callctx.Meta]
+ Calls,Attempts,Effects,Unsafe,Coded,Exhausted atomic.Int64
+ Revoked atomic.Bool
+ once sync.Once
+ Started chan struct{}
+ Finished chan struct{}
+}
+
+func (s *Service) Meta()callctx.Meta {
+ if v:=s.Latest.Load();v!=nil{return *v}
+ return callctx.Meta{}
+}
+
+func(s *Service) Echo(ctx context.Context,q api.EchoRequest)(api.EchoReply,error){
+ s.Calls.Add(1)
+ meta:=callctx.From(ctx)
+ s.Latest.Store(&meta)
+ if meta.Caller!="caller" || meta.TenantID!="a" || s.Revoked.Load() || q.Payload=="other"{
+  return api.EchoReply{},apperr.PermissionDenied("scope")
+ }
+ switch q.Payload{
+ case "fail":return api.EchoReply{},errors.New("private fixture cause")
+ case "coded":s.Coded.Add(1);return api.EchoReply{},apperr.New("FIXTURE_REJECTED",409,"rejected")
+ case "new-code":
+  {{if .New}}return api.EchoReply{},apperr.New("FIXTURE_ADDITIONAL",422,"new rejection")
+  {{else}}return api.EchoReply{},apperr.New("FIXTURE_REJECTED",409,"rejected"){{end}}
+ case "unavailable":s.Exhausted.Add(1);return api.EchoReply{},apperr.Unavailable(errors.New("still unavailable"))
+ case "cancel":
+  close(s.Started)
+  <-ctx.Done()
+  close(s.Finished)
+  return api.EchoReply{},ctx.Err()
+ case "wait":<-ctx.Done();return api.EchoReply{},ctx.Err()
+ case "retry":
+  // One logical key. Its effect is durable within the fixture lifetime.
+  s.once.Do(func(){s.Effects.Add(1)})
+  if s.Attempts.Add(1)<3{return api.EchoReply{},apperr.Unavailable(errors.New("ack lost"))}
+ }
+ _,actor:=appkit.ActorFrom(ctx)
+ _,principal:=appkit.ServicePrincipalFrom(ctx)
+ _,deadline:=ctx.Deadline()
+ return api.EchoReply{
+   Message:q.Payload,RequestID:meta.RequestID,TenantID:meta.TenantID,Caller:meta.Caller,
+   Forbidden:actor||principal||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||ctx.Value("matrix-private")!=nil,
+   HasDeadline:deadline,
+   {{if .New}}Revision:2, Capability:"supported:"+q.Tag,{{else}}Revision:1,{{end}}
+ },nil
+}
+
+func(s *Service) Ping(context.Context)error{
+ s.Unsafe.Add(1)
+ return apperr.Unavailable(errors.New("non-repeatable"))
+}
