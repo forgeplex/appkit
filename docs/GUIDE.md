@@ -127,18 +127,17 @@ appkit new domain clients  -dir clients
 改坏了框架无从知情"的部分已经收进 `bootstrap`——`cmd/identityd/main.go` 只剩一份
 模块清单，二十来行。
 
-生成后立刻执行（每个域仓库都要）：
+使用正式版 CLI 新建域仓库后，在本仓初始化依赖并提交 `go.mod` 和 `go.sum`。已有仓库检出后可直接验证。
 
 ```sh
 cd identity
-appkit dev       # 生成 go.work：同根目录下的兄弟仓库全部纳入联调。go.mod 已
-                 # require 发版的 appkit，按发版版本构建不依赖工作区；要吃本地
-                 # 未发布的 appkit 改动，才把 appkit checkout 也 go work use 进来
-                 #（appkit 不在同一根目录下时按 dev 的提示手动 use）
-make run-minimal # 显式零依赖试跑（仅 /healthz /readyz /identity/ping）
-make run-db      # 完整模式：自动起一次性开发 Postgres（docker）并注入 database.url
-make verify    # 依次运行 check、lint、test（CI 还会跑漂移与数据库检查）
+GOWORK=off go mod tidy  # 仅新仓首次初始化
+make verify             # 检查架构、lint，分别测试根模块和已有嵌套契约
 ```
+
+需要试跑时，`make run-minimal` 启动最小模式，`make run-db` 会通过 Docker 启动开发用 PostgreSQL。
+只有主动联调未发布的代码才运行 `appkit dev`。此时 `make test` 使用当前工作区。
+源码版 CLI 生成的域尚未固定 AppKit 版本，须先联调，待固定正式依赖后再做独立验证。
 
 旧版域骨架没有 `verify` 目标时，执行 `make check && make lint && make test` 即可。
 `appkit sync` 只刷新 lint/CI 配置，不覆盖业务仓的 Makefile 或 AGENTS.md。
@@ -1486,16 +1485,33 @@ jobs:
     uses: forgeplex/appkit/.github/workflows/domain-ci.yml@<40 位 commit SHA>
 ```
 
-这条流水线做：gofmt → vet → build → `test -race`（带 Postgres service）→
-`appkit check` → `appkit sync --check`（lint 配置漂移即失败）→ `appkit schema -check`
-（改了迁移没跑 `make schema` 即失败，见 4.1）→ **golangci-lint +
-go-arch-lint** → `go mod tidy` 漂移检查。
-顺序不是随手排的：**先验规则集未漂移，再按规则集跑检查器**——反过来就可能在
-一份被改松的配置上跑出绿色。`appkit check` 本身也查规则集漂移（含配置文件被删），
-所以本地 `make check` 就能拦下"把规则改松让检查变绿"这条路，不必等 CI。
+**单仓测试。** 只检出本仓，准备好已发布的私有模块访问权限。共享 CI 使用一次性 PostgreSQL，
+以 `go mod tidy -diff` 检查模块文件，分别记录下表中的结果。CI 记录进入测试的模块版本、
+替换来源与 `go test` 用时，禁用测试结果缓存。构建缓存和模块缓存仍可复用。
+
+| 结果 | 运行条件 | 依赖来源 |
+|---|---|---|
+| 根模块 | 每次 | 关闭工作区，验证根 `go.mod` 选中的已发布依赖 |
+| 嵌套契约 | 有 `contract/go.mod` | 在该目录独立验证，根目录的 `./...` 不包含它 |
+| 本仓候选 | 有嵌套契约且 `contract/` 变更，或无法确认比较基线 | 仅在临时工作区把本仓契约替换为 `./contract`，重测根模块 |
+
+在根目录和已有的 `contract/` 目录分别用同一条命令复现各自的正式依赖测试。需要数据库的用例还须提供一次性测试库。
+
+```sh
+GOWORK=off go test -mod=readonly -race -count=1 ./...
+```
+
+`GOWORK=off` 不会关闭 `go.mod` 中的 `replace`。CI 会拒绝正式测试实际使用的本地目录替换。
+任一验证失败，整个检查失败。若仅候选支持新增方法，先独立发布契约，再升级根模块引用并重验，
+通过后才能发布根模块。只使用现有契约的同事无须检出任何兄弟域。
+
+流水线还运行 gofmt、vet、build、契约生成漂移检查、`appkit check`、`appkit sync --check` 和
+`appkit schema -check`，验过物化规则再跑域仓检查器。提交前可用 `make verify`。
+新版域骨架的该目标忽略联调工作区，旧仓的 Makefile 不由 `appkit sync` 覆盖。
 reusable workflow 固定到域仓库 appkit 版本对应的完整 commit，不追随 `main`；
 GitHub Actions 本身固定完整 commit SHA，workflow 默认只有 `contents: read`。
-配合 main/release tag protection，**约束在 CI 不可绕过**；`//nolint` 必须写理由（nolintlint）。
+消费仓还须保护工作流及合并条件。本地检查通过只说明当前配置与物化规则一致，不能代替独立授权。
+`//nolint` 必须写理由（nolintlint）。
 仓库 ruleset、紧急升级和回滚步骤见 [CI_SECURITY.md](CI_SECURITY.md)。
 
 两个检查器的版本由 `ruleset.GolangciLintVersion` / `ruleset.ArchLintVersion` 钉死，

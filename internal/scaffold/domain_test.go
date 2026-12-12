@@ -232,11 +232,17 @@ func TestDomainScaffold(t *testing.T) {
 // TestDomainGoModVersioned 断言发布版本直接写进 require，不留占位提示。
 func TestDomainGoModVersioned(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "pay")
+	var out strings.Builder
 	if err := Domain(Options{
 		Name: "pay", AppkitVersion: "v0.7.3", Dir: dir,
 		WorkflowRef: "0123456789abcdef0123456789abcdef01234567",
-	}, nil); err != nil {
+	}, &out); err != nil {
 		t.Fatalf("Domain: %v", err)
+	}
+	for _, text := range []string{out.String(), readFile(t, dir, "README.md")} {
+		if !strings.Contains(text, "GOWORK=off go mod tidy") || strings.Contains(text, "\nappkit dev") || strings.Contains(text, "\n  appkit dev") {
+			t.Errorf("发布版本应先用正式依赖初始化，不应先生成多仓工作区：%s", text)
+		}
 	}
 	gomod := readFile(t, dir, "go.mod")
 	mustContain(t, "go.mod", gomod, "github.com/forgeplex/appkit v0.7.3")

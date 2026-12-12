@@ -1,0 +1,185 @@
+package scaffold
+
+import (
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	yaml "go.yaml.in/yaml/v3"
+)
+
+// Run the reusable workflow's actual commands, not a second implementation of
+// module selection. The file proxy contains only the fixture's tagged versions.
+func TestDomainCIModuleIsolation(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("domain-ci runs on a Bash runner")
+	}
+	type step struct {
+		ID       string
+		If       string
+		Run      string
+		Dir      string `yaml:"working-directory"`
+		Optional bool   `yaml:"continue-on-error"`
+	}
+	var wf struct {
+		Jobs struct {
+			CI struct {
+				Env   map[string]string
+				Steps []step
+			}
+		}
+	}
+	body, err := os.ReadFile(filepath.Join(appkitRoot(t), ".github/workflows/domain-ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		t.Fatal(err)
+	}
+	job := wf.Jobs.CI
+	if job.Env["GOWORK"] != "off" {
+		t.Fatal("domain-ci must ignore ambient workspaces")
+	}
+	steps := make(map[string]step)
+	for _, s := range job.Steps {
+		if s.ID != "" {
+			steps[s.ID] = s
+		}
+	}
+	if steps["scope"].If != "hashFiles('contract/go.mod') != ''" {
+		t.Fatal("only repositories containing contract/go.mod need nested checks")
+	}
+	for id, condition := range map[string]string{
+		"published": "steps.tool.outcome == 'success'",
+		"nested":    "steps.scope.outcome == 'success'",
+		"candidate": "steps.scope.outputs.candidate == 'true'",
+	} {
+		s := steps[id]
+		if s.Optional || s.If != "${{ !cancelled() && "+condition+" }}" {
+			t.Fatalf("%s must report its own failures even if a preceding test failed: %s", id, s.If)
+		}
+		if !strings.Contains(s.Run, "go test -mod=readonly -race -count=1 ./...") {
+			t.Fatalf("%s lost the uncached, read-only race test", id)
+		}
+	}
+	const module = "example.test/alpha/contract"
+	const mod = "module " + module + "\n\ngo 1.26.0\n"
+	const old = "package contract\nfunc Value() int { return 1 }\n"
+	const fresh = old + "func Added() int { return 2 }\n"
+	proxy, dir := t.TempDir(), filepath.Join(t.TempDir(), "only this domain")
+	for v, src := range map[string]string{"v0.1.0": old, "v0.1.1": fresh} {
+		writeToolProxyModule(t, proxy, module, v, map[string]string{"go.mod": mod, "api.go": src})
+	}
+	env := toolMakeEnvironment(map[string]string{
+		"GOWORK": job.Env["GOWORK"], "MODULE_LINE": job.Env["MODULE_LINE"],
+		"GOENV": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "-modcacherw", "GORACE": "atexit_sleep_ms=0",
+		"GOPROXY": (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String(),
+		"GOSUMDB": "off", "GOPRIVATE": "", "GONOPROXY": "none", "GOVCS": "*:off",
+		"GOMODCACHE": t.TempDir(), "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test",
+		"GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test",
+	})
+	write := func(name, contents string) {
+		t.Helper()
+		writeToolFixture(t, filepath.Join(dir, name), []byte(contents))
+	}
+	command := func(binary string, args ...string) string {
+		t.Helper()
+		out, err := runToolMake(t, binary, dir, env, args...)
+		if err != nil {
+			t.Fatalf("%s %v: %v\n%s", binary, args, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	commit := func() string {
+		t.Helper()
+		command("git", "add", ".")
+		command("git", "commit", "-qm", "fixture")
+		return command("git", "rev-parse", "HEAD")
+	}
+	checkScope := func(base string, wantCandidate bool) {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "output")
+		writeToolFixture(t, file, nil)
+		e := append(env, "BASE_SHA="+base, "GITHUB_OUTPUT="+file)
+		out, err := runToolMake(t, bash, dir, e, "--noprofile", "--norc", "-eo", "pipefail", "-c", steps["scope"].Run)
+		result, readErr := os.ReadFile(file)
+		if err != nil || readErr != nil || (strings.TrimSpace(string(result)) == "candidate=true") != wantCandidate {
+			t.Fatalf("scope: want candidate=%t, got %q, %v %v\n%s", wantCandidate, result, err, readErr, out)
+		}
+	}
+	check := func(id, want, failure string) {
+		t.Helper()
+		s := steps[id]
+		tmp := t.TempDir()
+		e := append(env, "TMPDIR="+tmp)
+		out, err := runToolMake(t, bash, filepath.Join(dir, s.Dir), e, "--noprofile", "--norc", "-eo", "pipefail", "-c", s.Run)
+		if (err != nil) != (failure != "") || !strings.Contains(out, want) || !strings.Contains(out, failure) {
+			t.Fatalf("%s: expected %q, failure %q, got %v\n%s", id, want, failure, err, out)
+		}
+		t.Logf("%s: %s", id, out)
+		if diff := command("git", "status", "--porcelain", "--untracked-files=all"); diff != "" {
+			t.Fatalf("%s modified checkout: %s", id, diff)
+		}
+		if files, err := os.ReadDir(tmp); err != nil || len(files) != 0 {
+			t.Fatalf("%s leaked temporary workspace: %v %v", id, files, err)
+		}
+	}
+
+	const root = "module example.test/alpha\n\ngo 1.26.0\n"
+	const use = "package alpha\nimport c \"example.test/alpha/contract\"\nvar V = c.Value()\n"
+	write("go.mod", root)
+	write("alpha.go", "package alpha\n")
+	write("alpha_test.go", "package alpha\nimport \"testing\"\nfunc TestDomain(t *testing.T) {}\n")
+	command("git", "init", "-q")
+	commit()
+	check("published", "example.test/alpha main", "")
+
+	// The published root can pass even when the separately versioned module fails.
+	write("go.mod", root+"\nrequire "+module+" v0.1.0\n")
+	write("alpha.go", use)
+	write("contract/go.mod", mod)
+	write("contract/api.go", old)
+	write("contract/api_test.go", "package contract\nimport \"testing\"\nfunc TestAlone(t *testing.T) {t.Fatal(\"nested-only error\")}\n")
+	command("go", "mod", "tidy")
+	commit()
+	check("published", module+" v0.1.0", "")
+	check("nested", module+" main", "nested-only error")
+
+	write("contract/api_test.go", "package contract\nimport \"testing\"\nfunc TestAlone(t *testing.T) {}\n")
+	// A broken local workspace must neither be read nor overwritten by these steps.
+	write("go.work", "invalid developer workspace\n")
+	write("go.work.sum", "do not overwrite\n")
+	base := commit()
+	write("alpha.go", use+"var Other = 42\n")
+	ordinary := commit()
+	checkScope(base, false)
+
+	// Only the candidate provides Added. Re-run the published step afterwards
+	// to prove the temporary replacement did not leak across commands.
+	write("contract/api.go", fresh)
+	write("alpha.go", use+"var Other = c.Added()\n")
+	commit()
+	check("nested", module+" main", "")
+	check("published", module+" v0.1.0", "undefined: c.Added")
+	checkScope(ordinary, true)
+	check("candidate", module+" v0.1.0 => ", "")
+	check("published", module+" v0.1.0", "undefined: c.Added")
+
+	command("go", "mod", "edit", "-require="+module+"@v0.1.1")
+	command("go", "mod", "tidy")
+	commit()
+	check("published", module+" v0.1.1", "")
+	write("contract/api.go", old)
+	commit()
+	checkScope("", true)
+	check("candidate", module+" v0.1.1 => ", "undefined: c.Added")
+
+	command("go", "mod", "edit", "-replace="+module+"=./contract")
+	commit()
+	check("published", module+" v0.1.1 => ./contract", "根模块引用本地目录")
+}

@@ -662,6 +662,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 多实现扩展集合不污染 binding 命名空间 | `Contribute` 使用独立 `(reflect.Type, name)` map；target 过滤后仅对已注册条目 eager 构造一次，保留 Module 并稳定排序；`ResolveContributions` 只读缓存快照 | ▲ Register/启动解析守卫 + 本地测试；不提供授权或租户隔离语义 |
 | Agent 不用旧生成结果覆盖已修改的目标 | plan 绑定输入及全部输出的选定文件快照，`apply` 在协作锁内复核；schema 另绑定迁移/产出目录成员 | ▲ 工具运行时级；非整个仓库摘要，外部编辑器不受锁约束 |
 | 多文件生成失败可恢复 | 同文件系统暂存、备份、持久日志、回滚与 exact-plan replay | ▲ 工具运行时级；非外部读者的全局原子可见性，非授权/签名证明 |
+| 正式依赖与本仓候选可区分 | [域仓共享 CI](../.github/workflows/domain-ci.yml) 关闭工作区，根模块和嵌套契约分别用只读模式验证，拒绝实际使用的本地目录替换。契约变更或缺少比较基线时，在临时工作区单列候选结果 | ▲ CI 级。新骨架的 `make verify` 忽略联调工作区。候选通过不能抵消正式失败，发布前仍须核对实际版本和消费仓采用的工作流 |
 | 契约生成检查不改工作区 | `gen contract -check` 复用内存 renderer；V1 比对五份产物，V2 比对独立的四份 `_v2` 产物 | ▲ 本地/CI 级；不等于跨版本语义兼容检查 |
 | 复用模块升级不靠肉眼猜测 | `internal/acceptance` 的四个独立 Go module 验证两消费者共享实现、兼容升级与指定编译拒绝；含本地/HTTP 边界断言 | ▲ 测试/CI 级；只证明夹具及断言范围，不是任意业务语义证明 |
 | 契约升级的结构性破坏可提前发现 | `contract-check` 比较 V1 方法/字段/路径/重试语义；V2 另比较调用形态、方向字段、cursor 与终态元数据 | ▲ 本地/CI 级；保守模型门禁，不替代通用 OpenAPI、滚动版本或消费方测试 |
@@ -802,7 +803,7 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
   HTTPS 和每跳新服务凭证，不转发用户令牌；旧 `NewClient` 的 `callctx.Transport`
   仅传播候选元数据，不是身份证明。`apptest.ConformWithMeta` 可使用合法业务
   租户/分区对拍；真实严格 App + TLS 集成另验证完整身份链。
-- **本地开发**：`appkit dev` 自动 `go work init/use`（go.work 不提交）；
+- **本地开发。** 普通业务改动在本仓运行 `make verify`。主动联调未发布代码时才运行 `appkit dev` 生成临时工作区，`go.work` 不提交。
   发版联动用 Renovate 自动升 require。私有库配 `GOPRIVATE=github.com/forgeplex/*`。
 - **对账（reconciliation）是 PSP 一等公民**：appkit 提供 recovery point 表约定与
   对账 worker 骨架（比较 gateway 侧与 ledger 侧状态、外部渠道对账文件），不是运维脚本。

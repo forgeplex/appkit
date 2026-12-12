@@ -151,8 +151,8 @@ make dev-db     # 一次性本地 Postgres（与 dev.yaml 匹配）
 make migrate    # 只应用迁移然后退出（生产上跑在 initContainer/Job 里）
 make check      # 架构检查：依赖/import 边界/跨 schema SQL/迁移序号/规则集漂移
 make lint       # golangci-lint + go-arch-lint + appkit-lint
-make verify     # 依次运行 check、lint、test（提交前）
-make test       # 全部测试（集成测试需 TEST_DATABASE_URL，缺省自动 skip）
+make verify     # 提交前忽略 go.work，执行 check、lint 和根模块、嵌套契约各自的测试
+make test       # 当前工作区的根模块测试（集成测试需 TEST_DATABASE_URL，缺省自动 skip）
 appkit dev      # 联调本地未发布的 appkit（生成 go.work，不提交）
 appkit sync     # 升级 appkit 后刷新 lint/CI 配置
 appkit doctor   # 环境体检（GOPRIVATE/git 凭据/工作区）

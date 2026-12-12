@@ -402,16 +402,16 @@ func TestArchLintEveryComponentAllowsItself(t *testing.T) {
 	}
 }
 
-func TestDomainCI_嵌套Contract工作区与私有仓库认证(t *testing.T) {
+func TestDomainCI_正式模块整洁检查与私有仓库认证(t *testing.T) {
 	body, err := os.ReadFile("../.github/workflows/domain-ci.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(body)
 	for _, want := range []string{
-		`go work edit -replace "${cmod}=./contract"`,
-		"GOWORK=off go vet ./...",
-		"rm -f go.work go.work.sum",
+		"GOWORK=off go mod tidy -diff",
+		"cd contract && GOWORK=off go mod tidy -diff",
+		"git status --porcelain -- go.mod go.sum contract/go.mod contract/go.sum",
 		"GH_TOKEN: ${{ github.token }}",
 		`GOPRIVATE="github.com/${GITHUB_REPOSITORY},github.com/${GITHUB_REPOSITORY}/*`,
 		`http.https://github.com/${GITHUB_REPOSITORY}.extraheader`,
@@ -421,8 +421,8 @@ func TestDomainCI_嵌套Contract工作区与私有仓库认证(t *testing.T) {
 			t.Errorf("domain-ci.yml 缺少 %q", want)
 		}
 	}
-	if strings.Contains(s, "go work init . ./contract") {
-		t.Error("domain-ci.yml 不应直接使用 go work init . ./contract")
+	if strings.Contains(s, "go work init . ./contract") || strings.Contains(s, "rm -f go.work") {
+		t.Error("候选验证只允许临时替换本仓契约，不得修改或删除检出目录的工作区")
 	}
 }
 

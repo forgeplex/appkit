@@ -59,8 +59,12 @@ func Domain(o Options, out io.Writer) error {
 	if err := writeRenderedFiles(o.Dir, files); err != nil {
 		return fmt.Errorf("new domain %s: %w", o.Name, err)
 	}
+	setup := "GOWORK=off go mod tidy  # 新仓首次解析已发布依赖，提交 go.mod 和 go.sum"
+	if o.AppkitVersion == "(devel)" {
+		setup = "appkit dev    # 源码联调，工作区须包含本地 AppKit"
+	}
 	summarize(out, "域仓库", o.Dir, []string{
-		"appkit dev    # 生成 go.work 联调兄弟仓库；要吃本地未发布的 appkit 改动，把 appkit 也纳入",
+		setup,
 		"make run-minimal # 显式零依赖试跑；make run-db 进完整模式",
 		"make verify   # 固定 AppKit 发布版本后：check + lint + test",
 	})
