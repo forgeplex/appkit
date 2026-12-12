@@ -12,7 +12,7 @@ GO_CMD = GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO)
 GOFMT ?= $(shell GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) env GOROOT)/bin/gofmt
 GO_TEST_FLAGS ?=
 
-.PHONY: check ci fmt vet build test test-db test-db-local test-downstream-local test-acceptance test-lint test-rules changelog tag all
+.PHONY: check ci fmt vet build test test-db test-db-local test-downstream-local test-acceptance test-lint test-cache-redis test-cache-redis-local test-rules changelog tag all
 
 # 完成的定义（AGENTS.md）：这条全绿，且动了公开 API 时 apidiff 相对最新 tag 零 incompatible。
 check: fmt vet build test
@@ -75,6 +75,9 @@ test-cache-redis:
 	cd cache/redis && $(GO_CMD) build ./...
 	cd cache/redis && $(GO_CMD) vet ./...
 	cd cache/redis && $(GO_CMD) test -count=1 ./...
+
+test-cache-redis-local:
+	cd cache/redis && APPKIT_CACHE_REDIS_TEST=1 $(GO_CMD) test -count=1 -race -v ./...
 
 # 规则集端到端：生成一个「每个组件都有子包」的域仓库，用钉版本的
 # golangci-lint 与 go-arch-lint 真跑一遍，再植入已知违规确认它们会红。

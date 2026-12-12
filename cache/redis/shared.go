@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -26,10 +27,8 @@ return {d, v or '0'}
 // KEYS[1]=数据键 KEYS[2]=版本标记 KEYS[3]=索引集
 // ARGV[1]=原始值 ARGV[2]=数据 TTL 毫秒 ARGV[3]=捕获版本 ARGV[4]=索引成员 ARGV[5]=索引 TTL 毫秒
 const casWriteScript = `
-local cur = redis.call('GET', KEYS[2])
-local curn = 0
-if cur then curn = tonumber(cur) end
-if curn ~= tonumber(ARGV[3]) then return 0 end
+local cur = redis.call('GET', KEYS[2]) or '0'
+if cur ~= ARGV[3] then return 0 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
 redis.call('SADD', KEYS[3], ARGV[4])
 redis.call('PEXPIRE', KEYS[3], ARGV[5])
@@ -38,11 +37,11 @@ return 1
 
 // bumpScript 写路径原子对：INCR 版本标记 + DEL 数据键。标记存活于数据失效
 // （ADR-0049：标记随数据一起删会让围栏形同虚设）。
-// KEYS[1]=版本标记 KEYS[2]=数据键。返回新标记值。
+// KEYS[1]=版本标记 KEYS[2]=数据键 KEYS[3]=索引集。返回准确的十进制标记。
 const bumpScript = `
-local v = redis.call('INCR', KEYS[1])
-redis.call('DEL', KEYS[2])
-return v
+redis.call('INCR', KEYS[1])
+redis.call('DEL', KEYS[2], KEYS[3])
+return redis.call('GET', KEYS[1])
 `
 
 // Config configures a Store.
@@ -58,7 +57,7 @@ type Config[V any] struct {
 	Serializer Serializer[V]
 
 	// IndexKeyPrefix is the Redis key prefix holding the per-key index sets
-	// that enable prefix invalidation without Redis KEYS/SCAN.
+	// that enable prefix invalidation via SCAN.
 	// Defaults to "appkit:cache:idx:".
 	IndexKeyPrefix string
 
@@ -129,23 +128,26 @@ func (s *store[V]) versionKey(key string) string { return s.verPfx + key }
 // Get implements Store.Get with fail-open degradation and automatic
 // write-back fencing: the version marker is captured together with the data
 // read (single round trip), and the miss-path write-back is conditional on
-// that captured version (SetIfVersion). A reader whose load spanned a
-// business change therefore never caches the stale value it may have read.
+// that captured version (SetIfVersion). Only successful invalidations
+// with retained markers fence a concurrent reader.
 func (s *store[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, error) {
 	var zero V
 	if loader == nil {
 		return zero, errors.New("redis: loader is nil")
 	}
 	res, err := s.rdb.Eval(ctx, getDataVerScript, []string{s.dataKey(key), s.versionKey(key)}).Result()
-	if err != nil {
-		// Redis 故障：fail-open——无法捕获版本，降级为不带围栏的尽力写入
-		//（SetIfVersion 在 Redis 恢复前也会失败，值照常返回，正确性不依赖缓存）。
-		return s.load(ctx, key, 0, loader)
+	arr, ok := res.([]any)
+	if err != nil || !ok || len(arr) != 2 {
+		// A value is still useful to the caller. Without a valid snapshot,
+		// never publish it, even when Redis recovers while loading.
+		v, _, err := loader(ctx, key)
+		return v, err
 	}
-	arr, ok := res.([]interface{})
-	if !ok || len(arr) != 2 {
-		// 防御：脚本返回形态异常按 miss 处理（fail-open）。
-		return s.load(ctx, key, 0, loader)
+	rawVersion, _ := arr[1].(string)
+	captured, err := strconv.ParseInt(rawVersion, 10, 64)
+	if err != nil || captured < 0 {
+		v, _, err := loader(ctx, key)
+		return v, err
 	}
 	if arr[0] != nil {
 		raw, convErr := toBytes(arr[0])
@@ -153,17 +155,10 @@ func (s *store[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, er
 			if v, uerr := s.ser.Unmarshal(raw); uerr == nil {
 				return v, nil
 			}
-			// 损坏/漂移条目：丢弃并按 miss 走（fail-open），带着已捕获的版本。
-			_, _ = s.rdb.Del(ctx, s.dataKey(key)).Result()
+			// Only replace corrupt data through the conditional write below.
+			// A blind DEL here could erase a concurrent writer's new entry.
 		}
 	}
-	captured := parseVersion(arr[1])
-	return s.load(ctx, key, captured, loader)
-}
-
-// load 运行 loader 并做围栏写回：仅当版本标记仍等于捕获值才缓存。
-// 写回失败（围栏拒绝或 Redis 故障）不影响返回值——值已在手，下次读再 miss。
-func (s *store[V]) load(ctx context.Context, key string, captured int64, loader Loader[V]) (V, error) {
 	v, ok, err := loader(ctx, key)
 	if err != nil || !ok {
 		return v, err
@@ -183,13 +178,9 @@ func (s *store[V]) BumpVersion(ctx context.Context, key string) (int64, error) {
 
 // BumpAndInvalidate implements Store.BumpAndInvalidate（原子：INCR 标记 + DEL 数据）。
 func (s *store[V]) BumpAndInvalidate(ctx context.Context, key string) (int64, error) {
-	res, err := s.rdb.Eval(ctx, bumpScript, []string{s.versionKey(key), s.dataKey(key)}).Result()
+	n, err := s.rdb.Eval(ctx, bumpScript, []string{s.versionKey(key), s.dataKey(key), s.indexKey(key)}).Int64()
 	if err != nil {
 		return 0, fmt.Errorf("%w: bump+invalidate %q: %v", ErrUnavailable, key, err)
-	}
-	n, ok := res.(int64)
-	if !ok {
-		return 0, fmt.Errorf("%w: bump+invalidate %q: unexpected script result %T", ErrUnavailable, key, res)
 	}
 	return n, nil
 }
@@ -216,10 +207,8 @@ func (s *store[V]) SetIfVersion(ctx context.Context, key string, captured int64,
 
 // Invalidate implements Store.Invalidate.
 func (s *store[V]) Invalidate(ctx context.Context, key string) error {
-	if _, err := s.rdb.Del(ctx, s.dataKey(key)).Result(); err != nil {
-		return fmt.Errorf("%w: invalidate %q: %v", ErrUnavailable, key, err)
-	}
-	return nil
+	_, err := s.BumpAndInvalidate(ctx, key)
+	return err
 }
 
 // InvalidatePrefix implements Store.InvalidatePrefix. Index bookkeeping
@@ -234,33 +223,34 @@ func (s *store[V]) Invalidate(ctx context.Context, key string) error {
 //
 // Two documented contracts:
 //
-//   - prefix is used as a Redis glob pattern component: glob metacharacters
-//     ("*", "?", "[") in prefix change the match semantics. Callers pass
-//     data-key prefixes (typically produced by cache.KeyBuilder), which do
-//     not contain them; validating user-supplied input is the caller's job.
+//   - prefix is literal, matching the L1 byte-prefix semantics.
 //   - a Get that repopulates a key between sweep collection and the per-key
 //     bump leaves its new value deleted (harmless — it repopulates on next
 //     read) while the bump still fences any reader that snapshotted before
 //     the sweep. Neither breaks correctness.
 func (s *store[V]) InvalidatePrefix(ctx context.Context, prefix string) (int, error) {
 	// Collect member keys from every index set whose name starts with prefix.
-	var members []string
-	var indexSets []string
+	members := map[string]bool{}
+	escape := strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\?", "[", "\\[", "]", "\\]")
+	pattern := escape.Replace(s.idxPfx+prefix) + "*"
 	var cursor uint64
 	for {
 		var batch []string
 		var err error
-		batch, cursor, err = s.rdb.Scan(ctx, cursor, s.idxPfx+prefix+"*", 100).Result()
+		batch, cursor, err = s.rdb.Scan(ctx, cursor, pattern, 100).Result()
 		if err != nil {
 			return 0, fmt.Errorf("%w: scan index %q: %v", ErrUnavailable, prefix, err)
 		}
 		for _, idx := range batch {
-			indexSets = append(indexSets, idx)
 			setMembers, merr := s.rdb.SMembers(ctx, idx).Result()
 			if merr != nil && !errors.Is(merr, redis.Nil) {
 				return 0, fmt.Errorf("%w: index %q: %v", ErrUnavailable, idx, merr)
 			}
-			members = append(members, setMembers...)
+			for _, key := range setMembers {
+				if strings.HasPrefix(key, prefix) && idx == s.indexKey(key) {
+					members[key] = true
+				}
+			}
 		}
 		if cursor == 0 {
 			break
@@ -271,16 +261,14 @@ func (s *store[V]) InvalidatePrefix(ctx context.Context, prefix string) (int, er
 	}
 	// 每个成员原子 bump+DEL（非事务 pipeline：逐键原子即够，清扫无需跨键事务）。
 	pipe := s.rdb.Pipeline()
-	for _, k := range members {
-		pipe.Eval(ctx, bumpScript, []string{s.versionKey(k), s.dataKey(k)})
+	for k := range members {
+		pipe.Eval(ctx, bumpScript, []string{s.versionKey(k), s.dataKey(k), s.indexKey(k)})
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		return 0, fmt.Errorf("%w: prefix %q sweep: %v", ErrUnavailable, prefix, err)
 	}
-	// Drop the collected index sets; a stale index only causes no-op bumps.
-	for _, idx := range indexSets {
-		_, _ = s.rdb.Del(ctx, idx).Result()
-	}
+	// The script deletes the old index in the same operation as its data.
+	// A later refill cannot lose its new index to a second, delayed DEL.
 	return len(members), nil
 }
 
@@ -294,18 +282,4 @@ func toBytes(v interface{}) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("redis: unexpected bulk value type %T", v)
 	}
-}
-
-// parseVersion 把脚本返回的标记字符串解析为 int64；异常形态按 0 计
-// （0 与「无标记」同义，围栏失败方向是不缓存，见 casWriteScript 注释）。
-func parseVersion(v interface{}) int64 {
-	s, ok := v.(string)
-	if !ok {
-		return 0
-	}
-	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil {
-		return 0
-	}
-	return n
 }

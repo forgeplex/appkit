@@ -8,13 +8,11 @@ import (
 )
 
 // keySep separates the tenant prefix from the caller-supplied key segments.
-// A NUL byte cannot appear in callctx tenant ids or in the caller segments
-// (they are identifiers), so it is an unambiguous separator.
+// Key rejects a NUL byte inside any component before joining.
 const keySep = "\x00"
 
 // KeyBuilder constructs tenant-scoped cache keys. It welds the tenant identity
-// taken from the context so that forgetting the tenant is a type-level
-// impossibility rather than a per-domain discipline (ADR-0049 §2).
+// taken from the context and checks its presence at runtime (ADR-0049 §2).
 //
 // A KeyBuilder is safe for concurrent use.
 type KeyBuilder struct {
@@ -58,6 +56,9 @@ func (b *KeyBuilder) Key(ctx context.Context, segments ...string) (string, error
 		return "", ErrNoTenant
 	}
 	tenant := strings.TrimSpace(callctx.From(ctx).TenantID)
+	if strings.Contains(b.prefix, keySep) || strings.Contains(tenant, keySep) {
+		return "", ErrInvalidKey
+	}
 	if tenant == "" {
 		if !b.allowTenantless {
 			return "", ErrNoTenant
@@ -73,6 +74,9 @@ func (b *KeyBuilder) Key(ctx context.Context, segments ...string) (string, error
 		sb.WriteString(keySep)
 	}
 	for i, seg := range segments {
+		if strings.Contains(seg, keySep) {
+			return "", ErrInvalidKey
+		}
 		if i > 0 {
 			sb.WriteString(keySep)
 		}
