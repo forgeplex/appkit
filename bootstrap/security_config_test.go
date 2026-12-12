@@ -18,18 +18,19 @@ import (
 
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/authn"
+	"github.com/forgeplex/appkit/bootstrap/internal/launch"
 	"github.com/forgeplex/appkit/config"
 )
 
-func serviceConfigFixture(t *testing.T) (serviceVerifierConfig, ed25519.PrivateKey) {
+func serviceConfigFixture(t *testing.T) (launch.ServiceVerifierConfig, ed25519.PrivateKey) {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return serviceVerifierConfig{Audience: "catalog", Issuers: []serviceIssuerConfig{{
+	return launch.ServiceVerifierConfig{Audience: "catalog", Issuers: []launch.ServiceIssuerConfig{{
 		Issuer: "https://issuer.example.test", Subjects: []string{"gateway"},
-		Keys: []serviceKeyConfig{{ID: "key.1", PublicKey: base64.StdEncoding.EncodeToString(pub)}},
+		Keys: []launch.ServiceKeyConfig{{ID: "key.1", PublicKey: base64.StdEncoding.EncodeToString(pub)}},
 	}}}, key
 }
 
@@ -44,7 +45,7 @@ func TestServicePublicKeyEncodings(t *testing.T) {
 	}
 	validPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 	for _, raw := range []string{validPEM, base64.StdEncoding.EncodeToString(pub)} {
-		got, err := servicePublicKey(raw)
+		got, err := launch.ServicePublicKey(raw)
 		if err != nil || !pub.Equal(got) {
 			t.Fatalf("public key roundtrip: %v", err)
 		}
@@ -55,7 +56,7 @@ func TestServicePublicKeyEncodings(t *testing.T) {
 	}
 	privatePEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateDER}))
 	for _, raw := range []string{"", "malformed-secret", privatePEM, base64.StdEncoding.EncodeToString(key), validPEM + validPEM, validPEM + "trailing", "prefix\n" + validPEM} {
-		_, err := servicePublicKey(raw)
+		_, err := launch.ServicePublicKey(raw)
 		if err == nil {
 			t.Fatal("invalid key was accepted")
 		}
@@ -68,33 +69,35 @@ func TestServicePublicKeyEncodings(t *testing.T) {
 func TestServiceConfigurationRejectsInvalidTrustAndScope(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		modify func(*serviceVerifierConfig)
+		modify func(*launch.ServiceVerifierConfig)
 	}{
-		{"empty", func(c *serviceVerifierConfig) { *c = serviceVerifierConfig{} }},
-		{"duplicate issuer", func(c *serviceVerifierConfig) { c.Issuers = append(c.Issuers, c.Issuers[0]) }},
-		{"duplicate kid", func(c *serviceVerifierConfig) { c.Issuers[0].Keys = append(c.Issuers[0].Keys, c.Issuers[0].Keys[0]) }},
-		{"no subjects", func(c *serviceVerifierConfig) { c.Issuers[0].Subjects = nil }},
-		{"unknown delegation subject", func(c *serviceVerifierConfig) {
-			c.Delegations = []serviceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "other", TenantID: "tenant"}}
+		{"empty", func(c *launch.ServiceVerifierConfig) { *c = launch.ServiceVerifierConfig{} }},
+		{"duplicate issuer", func(c *launch.ServiceVerifierConfig) { c.Issuers = append(c.Issuers, c.Issuers[0]) }},
+		{"duplicate kid", func(c *launch.ServiceVerifierConfig) {
+			c.Issuers[0].Keys = append(c.Issuers[0].Keys, c.Issuers[0].Keys[0])
 		}},
-		{"wildcard scope", func(c *serviceVerifierConfig) {
-			c.Delegations = []serviceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "gateway", TenantID: "*"}}
+		{"no subjects", func(c *launch.ServiceVerifierConfig) { c.Issuers[0].Subjects = nil }},
+		{"unknown delegation subject", func(c *launch.ServiceVerifierConfig) {
+			c.Delegations = []launch.ServiceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "other", TenantID: "tenant"}}
 		}},
-		{"invalid scope", func(c *serviceVerifierConfig) {
-			c.Delegations = []serviceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant\nforged"}}
+		{"wildcard scope", func(c *launch.ServiceVerifierConfig) {
+			c.Delegations = []launch.ServiceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "gateway", TenantID: "*"}}
 		}},
-		{"empty scope", func(c *serviceVerifierConfig) {
-			c.Delegations = []serviceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "gateway"}}
+		{"invalid scope", func(c *launch.ServiceVerifierConfig) {
+			c.Delegations = []launch.ServiceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant\nforged"}}
 		}},
-		{"duplicate scope", func(c *serviceVerifierConfig) {
-			rule := serviceDelegationRule{Issuer: c.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant"}
-			c.Delegations = []serviceDelegationRule{rule, rule}
+		{"empty scope", func(c *launch.ServiceVerifierConfig) {
+			c.Delegations = []launch.ServiceDelegationRule{{Issuer: c.Issuers[0].Issuer, Subject: "gateway"}}
+		}},
+		{"duplicate scope", func(c *launch.ServiceVerifierConfig) {
+			rule := launch.ServiceDelegationRule{Issuer: c.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant"}
+			c.Delegations = []launch.ServiceDelegationRule{rule, rule}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, _ := serviceConfigFixture(t)
 			tc.modify(&cfg)
-			if _, err := cfg.verifier(); err == nil {
+			if _, err := cfg.Verifier(); err == nil {
 				t.Fatal("invalid configuration was accepted")
 			}
 		})
@@ -103,8 +106,8 @@ func TestServiceConfigurationRejectsInvalidTrustAndScope(t *testing.T) {
 
 func TestConfiguredDelegationMatchesExactTuple(t *testing.T) {
 	cfg, key := serviceConfigFixture(t)
-	cfg.Delegations = []serviceDelegationRule{{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant-a", MerchantID: "merchant-a"}}
-	v, err := cfg.verifier()
+	cfg.Delegations = []launch.ServiceDelegationRule{{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", TenantID: "tenant-a", MerchantID: "merchant-a"}}
+	v, err := cfg.Verifier()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +168,7 @@ security:
 	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := config.Load[runtimeSecurityConfig](config.Options{Files: []string{path}})
+	loaded, err := config.Load[launch.RuntimeSecurityConfig](config.Options{Files: []string{path}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,24 +179,24 @@ security:
 	o := Options{Service: "serviceload", Modules: func(Deps) ([]appkit.Module, error) { return nil, nil }, Minimal: func(Deps) ([]appkit.Module, error) { return nil, assembled }}
 	err = Run(t.Context(), o, RunOptions{Minimal: true, ConfigFile: path})
 	if !errors.Is(err, assembled) {
-		t.Fatalf("configured verifier did not reach module assembly: %v", err)
+		t.Fatalf("configured Verifier did not reach module assembly: %v", err)
 	}
 	service, _ := serviceSecurityFixture(t)
 	err = RunWithSecurity(t.Context(), o, RunOptions{Minimal: true, ConfigFile: path}, service)
 	if err == nil || !strings.Contains(err.Error(), "不能同时配置") {
-		t.Fatalf("ambiguous verifier accepted: %v", err)
+		t.Fatalf("ambiguous Verifier accepted: %v", err)
 	}
 }
 
 func TestDynamicServiceDelegationAuthorizer(t *testing.T) {
 	cfg, _ := serviceConfigFixture(t)
-	cfg.Delegations = []serviceDelegationRule{
+	cfg.Delegations = []launch.ServiceDelegationRule{
 		{Issuer: cfg.Issuers[0].Issuer, Subject: "gateway", TenantID: "merchant-1"},
 	}
 
 	// Dynamic authorizer overrides declarative rules when rules are absent, and rejects conflicts.
 	badCfg := cfg
-	if _, err := badCfg.verifierWithPolicy(func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil }); err == nil {
+	if _, err := badCfg.VerifierWithPolicy(func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil }); err == nil {
 		t.Fatal("expected conflict between declarative delegations and dynamic authorizer")
 	}
 	dynCfg, dynKey := serviceConfigFixture(t)

@@ -12,14 +12,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/forgeplex/appkit/config"
-	"github.com/forgeplex/appkit/contract"
-	"github.com/forgeplex/appkit/httpserver"
-	"github.com/forgeplex/appkit/outbound"
 	"go.opentelemetry.io/otel"
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/forgeplex/appkit/bootstrap/internal/launch"
+	"github.com/forgeplex/appkit/config"
+	"github.com/forgeplex/appkit/contract"
+	"github.com/forgeplex/appkit/httpserver"
+	"github.com/forgeplex/appkit/outbound"
 )
 
 func TestServiceYAMLAutomaticallyExportsOutboundClients(t *testing.T) {
@@ -79,7 +81,7 @@ func TestServiceYAMLAutomaticallyExportsOutboundClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := config.Options{Files: []string{path}}
-	tel, err := initTelemetry(context.Background(), options, "outbound-test", "test", "info", "json")
+	tel, err := launch.InitTelemetry(context.Background(), options, "outbound-test", "test", "info", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
