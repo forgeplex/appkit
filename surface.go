@@ -485,7 +485,7 @@ func (a *App) surfaceMountsPath(surface, targetPath string) bool {
 	return false
 }
 
-func (a *App) buildSurfaceMux(s surfaceConfig) (mux *http.ServeMux, err error) {
+func (a *App) buildSurfaceMux(s surfaceConfig, dry bool) (mux *http.ServeMux, err error) {
 	mux = http.NewServeMux()
 	if s.probes {
 		hreg := s.effectiveHealth(a.reg.health)
@@ -505,7 +505,7 @@ func (a *App) buildSurfaceMux(s surfaceConfig) (mux *http.ServeMux, err error) {
 		}
 		mountPprof(mux, guard)
 	}
-	hasRoot, err := a.mountRoutesIntoMux(mux, s.name)
+	hasRoot, err := a.mountRoutesIntoMux(mux, s.name, dry)
 	if err != nil {
 		return nil, err
 	}
@@ -567,13 +567,8 @@ func (a *App) BuildHandlers(ctx context.Context) error {
 	if err := a.register(enabled); err != nil {
 		return err
 	}
-	if a.cfg.httpEnabled {
-		if err := validateSecurityMode(a.cfg.securityMode); err != nil {
-			return err
-		}
-	}
-	if err := a.validateDeclaredSurfaces(); err != nil {
-		return err
+	if err := a.preflight(false); err != nil {
+		return fmt.Errorf("appkit: target=%q 预检: %w", a.cfg.target, err)
 	}
 	if err := a.reg.resolveAll(); err != nil {
 		return err
@@ -584,21 +579,8 @@ func (a *App) BuildHandlers(ctx context.Context) error {
 	if err := a.reg.runSetups(ctx); err != nil {
 		return err
 	}
-	if a.cfg.httpEnabled {
-		if err := a.reg.validateRouteSecurity(a.cfg.securityMode, a.cfg.pprof); err != nil {
-			return err
-		}
-	} else if err := a.validateHeadlessRoutes(); err != nil {
-		return err
-	}
-	activeSurfaces, err := a.validateActiveSurfaces(false)
+	activeSurfaces, err := a.validateRoutes(false)
 	if err != nil {
-		return err
-	}
-	if err := a.reg.validatePermBindings(); err != nil {
-		return err
-	}
-	if err := a.reg.validateAuthSchemes(); err != nil {
 		return err
 	}
 	a.reg.frozen = true
@@ -612,7 +594,7 @@ func (a *App) BuildHandlers(ctx context.Context) error {
 		a.surfaceState.setDefaultHandler(a.wrap(mux))
 	}
 	for _, s := range activeSurfaces {
-		mux, err := a.buildSurfaceMux(s)
+		mux, err := a.buildSurfaceMux(s, false)
 		if err != nil {
 			return err
 		}

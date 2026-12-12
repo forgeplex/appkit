@@ -25,8 +25,10 @@ var ErrNotProvided = errors.New("appkit: 依赖未注册")
 // 的惰性解析返回错误，而不是静默构造。冻结后的读取（Resolve 已实例化的绑定）
 // 安全，可在运行期并发调用。
 type Registry struct {
-	bindings map[bindingKey]*binding
-	remotes  map[bindingKey]*binding
+	needs     []requirement
+	settingUp bool
+	bindings  map[bindingKey]*binding
+	remotes   map[bindingKey]*binding
 	// contributions 使用独立于 binding 的 (type, name) 集合命名空间。
 	contributions         map[bindingKey]*binding
 	contributionsResolved bool
@@ -183,15 +185,21 @@ func (r *Registry) mountOn(surface, pattern string, h http.Handler, security rou
 }
 
 // Setup 注册一个装配回调：在全部模块 Register 完、依赖图解析通过之后、
-// OnStart 之前按注册顺序执行。需要 Resolve 依赖的初始化放这里。
+// OnStart 之前按注册顺序执行。需要 Resolve 依赖的初始化放这里。执行时不能再追加 Setup。
 func (r *Registry) Setup(fn HookFunc) {
 	r.guardWritable("注册 Setup")
+	if r.settingUp {
+		panic("appkit: Setup 阶段不能追加 Setup")
+	}
 	r.setups = append(r.setups, namedHook{fn: fn, module: r.current})
 }
 
-// Migrations 声明本模块的 schema 迁移。
+// Migrations 只在 Register 阶段声明本模块的 schema 迁移。
 func (r *Registry) Migrations(schema string, fsys fs.FS) {
 	r.guardWritable(fmt.Sprintf("声明迁移 %q", schema))
+	if r.registered {
+		panic("appkit: 只能在 Register 阶段声明迁移")
+	}
 	r.migrations = append(r.migrations, MigrationSet{Schema: schema, FS: fsys, Module: r.current})
 }
 
@@ -295,10 +303,12 @@ func (r *Registry) ManagedService(name string, policy ServicePolicy, factory Man
 func (r *Registry) HealthRegistry() *health.Registry { return r.health }
 
 // MigrationSets 返回全部已声明迁移（供框架迁移 runner 与 appkit check 使用）。
-func (r *Registry) MigrationSets() []MigrationSet { return r.migrations }
+func (r *Registry) MigrationSets() []MigrationSet {
+	return append([]MigrationSet(nil), r.migrations...)
+}
 
 // Consumers 返回全部已声明消费者（供 Bus 装配使用）。
-func (r *Registry) Consumers() []ConsumerReg { return r.consumers }
+func (r *Registry) Consumers() []ConsumerReg { return append([]ConsumerReg(nil), r.consumers...) }
 
 // Provide 注册 T 的本地实现（惰性构造，装配阶段统一实例化并缓存）。
 // 同一类型重复 Provide 在启动期报错——契约实现必须唯一。
@@ -436,7 +446,12 @@ func (r *Registry) cyclePath(key bindingKey) string {
 }
 
 // resolveAll 强制实例化全部本地绑定：缺依赖、循环依赖、构造失败都在启动期暴露。
-func (r *Registry) resolveAll() error {
+func (r *Registry) resolveAll() (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("appkit: 依赖构造 %v panic: %v", r.resolving, p)
+		}
+	}()
 	for _, key := range sortedBindingKeys(r.bindings) {
 		if _, err := r.resolve(key); err != nil {
 			return err
@@ -448,7 +463,7 @@ func (r *Registry) resolveAll() error {
 		}
 	}
 	r.contributionsResolved = true
-	return nil
+	return r.resolveDeclared()
 }
 
 func sortedBindingKeys(bindings map[bindingKey]*binding) []bindingKey {
@@ -499,6 +514,8 @@ func (r *Registry) resolveContribution(key bindingKey) error {
 }
 
 func (r *Registry) runSetups(ctx context.Context) (err error) {
+	r.settingUp = true
+	defer func() { r.settingUp = false; r.current = "" }()
 	for _, s := range r.setups {
 		if e := r.runSetup(ctx, s); e != nil {
 			return e

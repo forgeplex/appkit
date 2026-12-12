@@ -53,13 +53,8 @@ func (a *App) runHost(host *RunningApp) error {
 	if err := a.register(enabled); err != nil {
 		return err
 	}
-	if a.cfg.httpEnabled {
-		if err := validateSecurityMode(a.cfg.securityMode); err != nil {
-			return err
-		}
-	}
-	if err := a.validateDeclaredSurfaces(); err != nil {
-		return err
+	if err := a.preflight(true); err != nil {
+		return fmt.Errorf("appkit: target=%q 预检: %w", a.cfg.target, err)
 	}
 	cancelBus := a.registerBusLifecycle(ctx)
 	defer cancelBus()
@@ -80,27 +75,13 @@ func (a *App) runHost(host *RunningApp) error {
 		return err
 	}
 	// Setup 也允许挂路由，因此校验必须发生在 buildMux/listen 之前。
-	if a.cfg.httpEnabled {
-		if err := a.reg.validateRouteSecurity(a.cfg.securityMode, a.cfg.pprof); err != nil {
-			return err
-		}
-	} else if err := a.validateHeadlessRoutes(); err != nil {
-		return err
-	}
-	activeSurfaces, err := a.validateActiveSurfaces(true)
+	activeSurfaces, err := a.validateRoutes(true)
 	if err != nil {
 		return err
 	}
-	if err := a.reg.validatePermBindings(); err != nil {
-		return err
-	}
-	if err := a.reg.validateAuthSchemes(); err != nil {
-		return err
-	}
-	// 装配完成：全部合法写入到此为止，Registry 自此只读（并发契约见 Registry 注释）。
 	a.reg.frozen = true
 	a.surfaceState.setRoutes(a.reg.mounts)
-	if err := a.subscribeConsumers(); err != nil {
+	if err := a.validateConsumers(); err != nil {
 		return err
 	}
 
@@ -120,7 +101,7 @@ func (a *App) runHost(host *RunningApp) error {
 		hasDefaultServer = true
 	}
 	for _, s := range activeSurfaces {
-		mux, err := a.buildSurfaceMux(s)
+		mux, err := a.buildSurfaceMux(s, false)
 		if err != nil {
 			return err
 		}
@@ -136,6 +117,7 @@ func (a *App) runHost(host *RunningApp) error {
 		})
 	}
 
+	a.subscribeConsumers()
 	host.setState(hostStarting)
 	maxStage, startErr := a.startHooks(ctx, servers)
 	if startErr == nil {
@@ -206,7 +188,7 @@ func (a *App) runHost(host *RunningApp) error {
 // readiness、异常传播与反序关停。普通进程内 Subscriber 保持原行为。
 func (a *App) registerBusLifecycle(ctx context.Context) context.CancelFunc {
 	bus, ok := a.cfg.bus.(ManagedSubscriber)
-	if !ok {
+	if !ok || nilValue(bus) {
 		return func() {}
 	}
 	busCtx, cancelBus := context.WithCancel(context.WithoutCancel(ctx))
@@ -266,18 +248,15 @@ func (a *App) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := a.register(enabled); err != nil {
+	if err := a.registerModules(enabled); err != nil {
+		return err
+	}
+	if err := a.validateMigrations(true); err != nil {
 		return err
 	}
 	if len(a.reg.migrations) == 0 {
 		a.cfg.logger.Info("appkit: 无迁移可应用", "target", a.cfg.target)
 		return nil
-	}
-	if a.cfg.disableMigrations {
-		return fmt.Errorf("appkit: Profile 未启用迁移 capability，但模块 %q 声明了迁移", a.reg.migrations[0].Module)
-	}
-	if a.cfg.migrator == nil {
-		return fmt.Errorf("appkit: Migrate 需要迁移执行器：注入 appkit.Migrator(pgmigrate.Runner(pool))")
 	}
 	a.cfg.logger.Info("appkit: 应用迁移", "target", a.cfg.target, "sets", len(a.reg.migrations))
 	if err := a.cfg.migrator(ctx, a.reg.migrations); err != nil {
@@ -296,17 +275,9 @@ func (a *App) migrate(ctx context.Context) error {
 	if len(sets) == 0 {
 		return nil
 	}
-	if a.cfg.disableMigrations {
-		return fmt.Errorf("appkit: Profile 未启用迁移 capability，但模块 %q 声明了迁移", sets[0].Module)
-	}
 	if a.cfg.skipMigrations {
 		a.cfg.logger.Info("appkit: 跳过迁移（SkipMigrations）", "sets", len(sets))
 		return nil
-	}
-	if a.cfg.migrator == nil {
-		return fmt.Errorf("appkit: 有 %d 个迁移集待应用（如模块 %q 的 schema %q）但未注入迁移执行器："+
-			"注入 appkit.Migrator(pgmigrate.Runner(pool))，或以 appkit.SkipMigrations() 声明由进程外施加",
-			len(sets), sets[0].Module, sets[0].Schema)
 	}
 	if err := a.cfg.migrator(ctx, sets); err != nil {
 		return fmt.Errorf("appkit: 迁移失败: %w", err)
@@ -314,29 +285,36 @@ func (a *App) migrate(ctx context.Context) error {
 	return nil
 }
 
-// subscribeConsumers 把 Registry.Consumer 登记的消费者逐条订阅到 Bus。
-// 有消费者却未注入 Bus 属装配错误，fail-fast。
-func (a *App) subscribeConsumers() error {
+// Validate the complete set before the first Subscribe call.
+func (a *App) validateConsumers() error {
 	if len(a.reg.consumers) == 0 {
 		return nil
 	}
-	if a.cfg.bus == nil {
+	if nilValue(a.cfg.bus) {
 		c := a.reg.consumers[0]
 		return fmt.Errorf("appkit: 登记了 %d 个事件消费者（如模块 %q 的 topic %q）但未通过 appkit.Bus 注入订阅端",
 			len(a.reg.consumers), c.Module, c.Topic)
 	}
-	namedBus, hasNamed := a.cfg.bus.(NamedSubscriber)
+	_, hasNamed := a.cfg.bus.(NamedSubscriber)
 	for _, c := range a.reg.consumers {
-		if c.Name != "" {
-			if !hasNamed {
-				return fmt.Errorf("appkit: 模块 %q 的命名消费者 %q（topic %q）需要实现 appkit.NamedSubscriber 的事件总线", c.Module, c.Name, c.Topic)
-			}
-			namedBus.SubscribeNamed(c.Name, c.Topic, c.Handler, c.Options)
-			continue
+		if c.Handler == nil || c.Topic == "" {
+			return fmt.Errorf("appkit: 模块 %q 的消费者缺少 topic 或处理器", c.Module)
 		}
-		a.cfg.bus.Subscribe(c.Topic, c.Handler)
+		if c.Name != "" && !hasNamed {
+			return fmt.Errorf("appkit: 模块 %q 的命名消费者 %q（topic %q）需要实现 appkit.NamedSubscriber 的事件总线", c.Module, c.Name, c.Topic)
+		}
 	}
 	return nil
+}
+
+func (a *App) subscribeConsumers() {
+	for _, c := range a.reg.consumers {
+		if c.Name != "" {
+			a.cfg.bus.(NamedSubscriber).SubscribeNamed(c.Name, c.Topic, c.Handler, c.Options)
+		} else {
+			a.cfg.bus.Subscribe(c.Topic, c.Handler)
+		}
+	}
 }
 
 func (a *App) validateHeadlessRoutes() error {
@@ -352,7 +330,9 @@ func (a *App) validateHeadlessRoutes() error {
 }
 
 // buildMux 组装根路由：探针 + 各模块 Mount。重复 pattern 转为启动错误。
-func (a *App) buildMux() (*http.ServeMux, error) {
+func (a *App) buildMux() (*http.ServeMux, error) { return a.defaultMux(false) }
+
+func (a *App) defaultMux(dry bool) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", a.reg.health.LiveHandler())
 	mux.Handle("/readyz", a.reg.health.ReadyHandler())
@@ -363,13 +343,13 @@ func (a *App) buildMux() (*http.ServeMux, error) {
 		}
 		mountPprof(mux, guard)
 	}
-	if _, err := a.mountRoutesIntoMux(mux, ""); err != nil {
+	if _, err := a.mountRoutesIntoMux(mux, "", dry); err != nil {
 		return nil, err
 	}
 	return mux, nil
 }
 
-func (a *App) mountRoutesIntoMux(mux *http.ServeMux, surface string) (hasRoot bool, err error) {
+func (a *App) mountRoutesIntoMux(mux *http.ServeMux, surface string, dry bool) (hasRoot bool, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			if surface != "" {
@@ -384,7 +364,7 @@ func (a *App) mountRoutesIntoMux(mux *http.ServeMux, surface string) (hasRoot bo
 			continue
 		}
 		h := m.handler
-		if m.security == routeAuthScheme {
+		if !dry && m.security == routeAuthScheme {
 			wrap, wrapErr := a.reg.resolveAuthWrapper(m.module, m.authScheme)
 			if wrapErr != nil {
 				if surface != "" {

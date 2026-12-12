@@ -98,6 +98,9 @@ func Remote[T any](ctor func(*Registry) (T, error)) Option {
 	return func(c *appConfig) {
 		c.remotes = append(c.remotes, func(reg *Registry) error {
 			key := bindingKey{typ: typeOf[T]()}
+			if ctor == nil {
+				return fmt.Errorf("appkit: %s Remote 构造器为空", key)
+			}
 			reg.remotes[key] = &binding{
 				module: "remote",
 				ctor:   func(r *Registry) (any, error) { return ctor(r) },
@@ -166,13 +169,21 @@ func New(modules []Module, opts ...Option) *App {
 
 // enabledModules 按 target 过滤模块集，target 中的未知模块名报错。
 func (a *App) enabledModules() ([]Module, error) {
-	if strings.TrimSpace(a.cfg.target) == "" || a.cfg.target == "all" {
-		return a.modules, nil
-	}
+	all := strings.TrimSpace(a.cfg.target) == "" || a.cfg.target == "all"
 	byName := make(map[string]Module, len(a.modules))
 	for _, m := range a.modules {
+		if nilValue(m) || strings.TrimSpace(m.Name()) == "" {
+			return nil, fmt.Errorf("appkit: 模块或模块名为空")
+		}
+		if _, exists := byName[m.Name()]; exists {
+			return nil, fmt.Errorf("appkit: 重复模块 %q", m.Name())
+		}
 		byName[m.Name()] = m
 	}
+	if all {
+		return a.modules, nil
+	}
+	selected := map[string]bool{}
 	var enabled []Module
 	for name := range strings.SplitSeq(a.cfg.target, ",") {
 		name = strings.TrimSpace(name)
@@ -183,6 +194,10 @@ func (a *App) enabledModules() ([]Module, error) {
 		if !ok {
 			return nil, fmt.Errorf("appkit: -target 里的模块 %q 未注册（可用：%s）", name, moduleNames(a.modules))
 		}
+		if selected[name] {
+			return nil, fmt.Errorf("appkit: -target 重复模块 %q", name)
+		}
+		selected[name] = true
 		enabled = append(enabled, m)
 	}
 	if len(enabled) == 0 {
@@ -206,6 +221,10 @@ func (a *App) register(enabled []Module) error {
 			return err
 		}
 	}
+	return a.registerModules(enabled)
+}
+
+func (a *App) registerModules(enabled []Module) error {
 	for _, m := range enabled {
 		if err := a.registerModule(m); err != nil {
 			return err

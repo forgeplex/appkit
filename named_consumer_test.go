@@ -93,7 +93,7 @@ func TestNamedConsumerSubscribesWithIsolationAndRejectsPlainBus(t *testing.T) {
 	if !strings.Contains(err.Error(), "NamedSubscriber") {
 		t.Fatalf("expected error mentioning NamedSubscriber, got: %v", err)
 	}
-	if len(plainBus.topics) != 1 || plainBus.topics[0] != "legacy.event.v1" {
-		t.Fatalf("expected only legacy plain consumer subscribed before failure, got %+v", plainBus.topics)
+	if len(plainBus.topics) != 0 {
+		t.Fatalf("expected no partial subscriptions before failure, got %+v", plainBus.topics)
 	}
 }
