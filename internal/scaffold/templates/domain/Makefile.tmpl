@@ -1,6 +1,6 @@
 # {{.Name}} 域仓库开发入口。
 # lint/CI 配置已在 new 时物化（appkit sync 可随 appkit 升级刷新）；
-# 本地联调先跑 appkit dev（生成 go.work）。
+# 单仓验证使用已发布依赖，只有主动联调才需要 appkit dev。
 
 GO ?= go
 DEV_DB_URL := postgres://postgres:dev@127.0.0.1:54329/{{.Name}}_dev?sslmode=disable
@@ -88,11 +88,14 @@ check: check-tool-version
 test:
 	$(GO) test ./...
 
-# 日常提交前验证；SQL 或迁移变动仍须先刷新生成物。
+# 提交前忽略开发工作区，根模块的 ./... 不会进入独立的 contract 模块。
+# 单独执行 make test 仍可使用主动选择的联调工作区。
+verify: export GOWORK := off
 verify:
 	$(MAKE) check
 	$(MAKE) lint
-	$(MAKE) test
+	$(MAKE) test GOFLAGS="$$GOFLAGS -mod=readonly"
+	@if [ -f contract/go.mod ]; then cd contract && $(GO) test -mod=readonly ./...; fi
 
 check-appkit-version:
 	@if [ -z "$(APPKIT_VERSION)" ]; then echo "APPKIT_VERSION / APPKITLINT_VERSION 为空：请显式指定已发布版本" >&2; exit 1; fi
