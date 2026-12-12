@@ -88,6 +88,9 @@ func TestCatalogRoundTripDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasSuffix(first, ";\n") {
+		t.Fatal("catalog must end with a terminated statement and one newline")
+	}
 	if first != second {
 		t.Fatal("fresh databases produced different catalog snapshots")
 	}
