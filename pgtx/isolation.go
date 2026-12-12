@@ -59,6 +59,8 @@ func TenantExempt(tables ...string) IsolationOption {
 // 校验，摘要与 DDL 脱节时用例变红。清单与 internal/schemadoc 的
 // frameworkTables 是同一份。
 var infraTables = map[string]map[string]string{
+	"retention_control": {"kind": "text", "approved": "text", "next_at": pgTimestamptz},
+	"retention_log":     {"kind": "text", "reference": "text", "actor": "text", "recorded_at": pgTimestamptz, "reason": "text", "content": "jsonb", "checksum": "bytea"},
 	"outbox": {
 		"id": "uuid", "topic": "text", "payload": "jsonb", "meta": "jsonb",
 		"attempts": "integer", "next_attempt_at": pgTimestamptz, "claimed_until": pgTimestamptz,

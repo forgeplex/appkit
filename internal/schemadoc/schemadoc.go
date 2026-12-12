@@ -43,6 +43,8 @@ const (
 // 隔进 _appkit/ 子目录、总览里只列名字、不进 ER 图——否则新建仓库的 schema
 // 视图会是 100% 框架表，业务表反而被淹没。
 var frameworkTables = map[string]bool{
+	"retention_control": true,
+	"retention_log":     true,
 	"outbox":            true,
 	"inbox":             true,
 	"idempotency_keys":  true,

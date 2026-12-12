@@ -157,6 +157,8 @@ func TestRecordedAttributes(t *testing.T) {
 	OutboxDelivery(ctx, "ledger.entry.posted", nil, start)
 	OutboxDelivery(ctx, "ledger.entry.posted", boom, start)
 	OutboxDead(ctx, "ledger.entry.posted")
+	Retention(ctx, "audit", "archive", 3, nil)
+	Retention(ctx, "audit", "batch", 0, boom)
 	JobRun(ctx, "ledger.cleanup", OutcomeSkipped, start)
 	DBQueryOp(ctx, Operation("SELECT 1"), nil, start)
 	HTTPClientCall(ctx, "private-method", "unexpected-status", context.DeadlineExceeded, start)
@@ -182,6 +184,12 @@ func TestRecordedAttributes(t *testing.T) {
 	}
 
 	ob := attrsOf(t, find(t, ms, "appkit.outbox.delivery.duration"))
+	ret := attrsOf(t, find(t, ms, "appkit.retention.operations"))
+	for action, outcome := range map[string]string{"archive": OutcomeOK, "batch": OutcomeError} {
+		if !hasAttrs(ret, map[string]string{"appkit.retention.kind": "audit", "appkit.retention.action": action, AttrOutcome: outcome}) {
+			t.Fatalf("missing retention result: %v", ret)
+		}
+	}
 	for _, oc := range []string{OutcomeOK, OutcomeError} {
 		if !hasAttrs(ob, map[string]string{AttrTopic: "ledger.entry.posted", AttrOutcome: oc}) {
 			t.Errorf("outbox 投递指标缺 outcome=%s: %v", oc, ob)

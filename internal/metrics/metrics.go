@@ -92,6 +92,7 @@ type instruments struct {
 	httpClientDuration metric.Float64Histogram
 	outbox             metric.Float64Histogram
 	dead               metric.Int64Counter
+	retention          metric.Int64Counter
 	job                metric.Float64Histogram
 	db                 metric.Float64Histogram
 	streamActive       metric.Int64UpDownCounter
@@ -125,9 +126,10 @@ var inst = sync.OnceValue(func() *instruments {
 			"出站 HTTP 请求耗时"),
 		outbox: histogram(m, "appkit.outbox.delivery.duration",
 			"outbox relay 单条事件的投递耗时"),
-		dead: counter(m, "appkit.outbox.dead", "投递重试达上限、转入死信的事件数"),
-		job:  histogram(m, "appkit.job.run.duration", "周期任务单轮执行耗时"),
-		db:   histogram(m, "appkit.db.query.duration", "数据库查询耗时"),
+		dead:      counter(m, "appkit.outbox.dead", "投递重试达上限、转入死信的事件数"),
+		retention: counter(m, "appkit.retention.operations", "已提交的保留操作行数或失败批次数"),
+		job:       histogram(m, "appkit.job.run.duration", "周期任务单轮执行耗时"),
+		db:        histogram(m, "appkit.db.query.duration", "数据库查询耗时"),
 		streamActive: upDownCounter(m, "appkit.contract.stream.active",
 			"当前活动的本地契约流数量", "{stream}"),
 		streamOpened: counter(m, "appkit.contract.stream.opened", "成功建立的本地契约流数量"),
@@ -541,6 +543,19 @@ func OutboxDelivery(ctx context.Context, topic string, err error, start time.Tim
 // OutboxDead 记录一条转入死信的事件。这条曲线非零就该有人看。
 func OutboxDead(ctx context.Context, topic string) {
 	inst().dead.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrTopic, topic)))
+}
+
+// Retention accepts only the fixed operation and class vocabulary of the
+// internal retention package. No tenant, event, operator or error text.
+func Retention(ctx context.Context, kind, action string, n int64, err error) {
+	if err != nil {
+		n = 1
+	}
+	inst().retention.Add(ctx, n, metric.WithAttributes(
+		attribute.String("appkit.retention.kind", kind),
+		attribute.String("appkit.retention.action", action),
+		attribute.String(AttrOutcome, Outcome(err)),
+	))
 }
 
 // JobRun 记录周期任务的一轮。outcome 取 OutcomeOK/Error/Skipped
