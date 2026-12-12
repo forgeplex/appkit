@@ -10,6 +10,7 @@ import (
 
 	"github.com/forgeplex/appkit/internal/archcheck"
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/scaffold"
 	"github.com/forgeplex/appkit/ruleset"
 )
@@ -36,6 +37,38 @@ const createItem = `  - name: CreateItem
     idempotency: required
     inbox: catalog.item.create.v1
 `
+
+// Keep the published examples on the path the actual processes exercise.
+func TestApplicationGuide(t *testing.T) {
+	data := string(read(t, "../../docs/APPLICATIONS.md"))
+	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
+	if len(snippets) != 3 {
+		t.Fatalf("expected API, domain and system YAML examples, got %d", len(snippets))
+	}
+	for i := range snippets {
+		var ok bool
+		snippets[i], _, ok = strings.Cut(snippets[i], "\x60\x60\x60")
+		if !ok {
+			t.Fatal("unterminated example")
+		}
+	}
+	if snippets[0] != readItem+createItem {
+		t.Fatal("GUIDE API and executable acceptance use different inputs")
+	}
+	for i, kind := range []string{"domain", "system"} {
+		p, err := manifest.ParseV2([]byte(snippets[i+1]))
+		if err != nil || p == nil || p.Kind != kind {
+			t.Fatalf("%s declaration: %v", kind, err)
+		}
+		var api []byte
+		if kind == "domain" {
+			api = []byte(snippets[0])
+		}
+		if _, err := assembly.Render(p, api); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+}
 
 // Only this synthetic compatibility test uses a local replacement. All child
 // builds run with GOWORK=off and the compiled dependency graph is inspected.

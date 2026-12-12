@@ -222,46 +222,30 @@ psp-contracts/
 > 一个 repo 就是一个业务域；repo 内部只保留三条**方向性约束**（见下），不叠 DDD 楼阁。
 > 参照：Go 官方 modules/layout、Ben Johnson Standard Package Layout。
 
+v2 项目由两份职责分离的输入生成。`.appkit.yml` 决定模块、能力、契约路径和实例。
+`api/http.yaml` 决定普通 HTTP 操作和可选的事件入口。格式和可运行示例见[受管应用开发](APPLICATIONS.md)。
+
+```text
+ledger/
+  .appkit.yml                    项目和跨域边界
+  api/http.yaml                 普通操作协议
+  api/http.gen.md               生成的接口文档
+  ledger.go                     生成的模块入口
+  cmd/ledgerd/main.go           生成的可执行入口
+  internal/module/              生成的依赖绑定、资源装配和注册
+  internal/http/                生成的请求绑定与响应投影
+  internal/inbox/               按声明生成的事件入口
+  internal/ledger/              手写用例、输出与领域接口，生成 Service 定义与输入
+  internal/postgres/            手写 Store 和 Writer 的方法，框架生成执行器接线
+    sqlc/                       从查询和迁移或快照生成
+    schematool/                 AppKit 维护的快照工具
+  internal/remote/provider.go   仅在远程绑定时解析配置及凭据
+  db/migrations/                仅追加
+  db/queries/                   业务 SQL
+  contract/                     可选的独立契约模块
 ```
-ledger/                          # module github.com/forgeplex/ledger
-├── go.mod                       # require: appkit、psp-contracts/go。
-│                                # ★ CI 检查：require 里出现其他域 module 即失败
-├── ledger.go                    # 唯一导出面：func Module() appkit.Module
-│                                # （只被 psp 和本域 cmd/ import，别的域看不到也不需要看）
-├── cmd/ledgerd/                 # 独立微服务部署入口：只装本模块，
-│                                #   外域契约一律绑 Remote client（见 §5）
-├── internal/
-│   ├── ledger/                  # ★ 业务包：领域类型 + 不变量 + 业务逻辑/编排 + 所需接口
-│   │   ├── account.go           #   按功能分【文件】，功能名前置成簇：account.go 放类型与
-│   │   ├── account_service.go   #   不变量，account_service.go 放该功能的用例（同一个 *Service）
-│   │   ├── posting.go  hold.go  #   域真的大了再按功能拆子包——嵌套在业务包下
-│   │   ├── service.go           #   （internal/ledger/account、internal/ledger/posting），
-│   │   ├── store.go             #   不按层拆、不拆成平级包（见下）
-│   │   └── errors.go            #   service.go 只留 Service 本体与公共件；store.go 接口放消费方
-│   │                            #   （Store 接口 + 外域窄接口）；errors.go = apperr + contracts 错误码
-│   │                            # 允许 import：stdlib、appkit 无驱动包（tx/money/apperr/outbox
-│   │                            #   接口面）、contracts 类型。禁止 pgx/gin/net/http（机检）
-│   ├── postgres/                # ★ 全 repo 唯一允许 import pgx/sqlc 的包；实现 ledger 包的接口
-│   │   ├── store.go             #   按表分文件，文件名 = 表名（复数）= db/queries 文件名
-│   │   └── sqlc/                #   sqlc 生成物，禁手改，CI drift check
-│   ├── http/                    # 对外 HTTP handler；契约端点直接挂 contracts 生成的
-│   │                            #   NewHTTPHandler(包 WrapService 的实现)；业务路由只做
-│   │                            #   DTO↔ledger 类型映射；禁业务规则/SQL（机检）
-│   │                            #   每个资源一个文件（account.go / posting.go），handler.go 只留装配与公共件
-│   ├── inbox/                   # 事件消费者：去重后调 ledger 业务包（处理外域事件）
-│   └── module/                  # Module 实现：Register 里装配路由/迁移/consumer/health
-├── db/
-│   ├── migrations/              # ★ 只允许操作 "ledger" schema；
-│   │                            #   每域独占 Postgres schema + 独立迁移历史表
-│   ├── queries/                 # sqlc .sql 源；appkit check 扫描跨 schema 表引用
-│   ├── SCHEMA.md                # 表清单 + 按外键分簇的 Mermaid ER 图（人的入口）
-│   └── schema/                  # 每表一份 .sql（DDL，给 agent/grep）+ .md（给 review）；
-│                                #   _appkit/ 下隔离框架表。全部由 appkit schema 从
-│                                #   migrations 派生，禁手改，CI drift check（见 §7）
-├── .golangci.yml                # appkit sync 物化（带 appkit 版本头），CI 校验未漂移
-├── .go-arch-lint.yml            # 方向性约束矩阵
-└── .github/workflows/ci.yml     # 一行 uses: forgeplex/appkit/ci
-```
+
+无库域没有数据库目录或写入能力。框架不知晓领域实体、业务规则、金额口径或业务幂等键。
 
 三条方向性约束（等价于 DDD 分层想保证的全部东西，但包更少、名字是 Go 的）：
 
@@ -286,17 +270,9 @@ http 包直接依赖它，不为它预备接口；接口只出现在真正需要
 
 ## 5. 组合 repo（psp）与组合机制
 
-```
-psp/                             # module github.com/forgeplex/psp
-├── go.mod                       # require appkit + psp-contracts/go + auth/ledger/gateway/merchant
-├── cmd/psp/main.go              # ★ 唯一 composition root（见下）
-├── config/                      # dev/staging/prod.yaml，按模块前缀分区
-├── deploy/                      # K8s：同一镜像，不同 Deployment 传不同 -target
-│   ├── monolith/                #   -target=all
-│   └── services/                #   -target=gateway / -target=ledger / -target=relay …
-├── Makefile                     # make dev → appkit dev（生成 go.work，进 .gitignore 不提交）
-└── .github/workflows/           # 集成 CI：拉各域 tag 编译 + 双模式集成测试
-```
+组合仓在 `.appkit.yml` 选择已发布域与启动资源，按版本在 `go.mod` 引用各域根模块。
+应用生成器唯一维护 `cmd/<system>/main.go`。手写范围限于配置、部署、测试和声明启用的远程配置适配点。
+业务路由、业务 SQL 和跨域编排归发起域。
 
 ### 5.1 根包核心边界（只依赖 stdlib）
 
@@ -373,32 +349,17 @@ loopback 必须同时提供网络边界确认与认证 middleware。Host `Readin
 Telemetry 最后关闭；每项清理失败后仍继续，并用 `errors.Join` 保留错误。`Core` 本身不
 安装 OS Signal Handler；只应由独立的进程级 `Runner` 注册一次，不能再叠加 `App.Run`。
 
-### 5.2 组装（psp/cmd/psp/main.go）
+### 5.2 组装
 
-```go
-modules := []appkit.Module{
-    auth.Module(), merchant.Module(),
-    ledger.Module(), gateway.Module(),
-}
-app := appkit.New(modules,
-    appkit.Security(appkit.SecurityUserFacing),       // 必须显式；零值拒绝 Run
-    appkit.Middleware(authn.Middleware(pub, issuer)), // user_facing 的主体重建器
-    appkit.Target(cfg.Target),                       // "all" | "gateway" | "ledger,relay" …
-    // target 之外的契约自动落到 Remote 绑定（contracts 生成的 HTTP client，实现同一接口）：
-    appkit.Remote[ledgerv1.Service](func(*appkit.Registry) (ledgerv1.Service, error) {
-        return ledgerv1.NewSecureClient(cfg.LedgerHTTPS, ledgerCredentials)
-    }),
-    // 其他远程绑定同样使用 NewSecureClient；credentials 的 Audience 与接收端一致。
-)
-app.Run(ctx)
-```
+每个程序只有一个生成的 `entry.Main`。生成器在构建时从模块资源声明选择
+`entry.HTTP` 或 `bootstrap.Postgres`。只生成无库模块时不会引入 pgx 或 Outbox。
+运行时 `Target` 决定注册哪些模块。显式全量程序保留编译依赖并集。
 
-机制（Loki 式 target）：
-- 在 target 集内的模块本地实例化并 `Provide` 自己的契约实现；
-- 被 `Resolve` 但不在 target 集内的契约，appkit 自动用 `Remote` 构造器满足；
-- 同一镜像在 K8s 里以不同 `-target` 部署，即得 modular monolith ↔ 微服务切换；
-- 模块内部通过 `Resolve[merchantv1.Service](reg)` 取依赖——类型是公开的 contracts 类型，
-  解析发生在模块自己的代码里，psp 只做 Provide/Remote/target 配置。
+注册时，生成代码用 `DeclareDependency` 记录必需、可选与具名依赖。服务提供者用
+`ProvideContract` 或具名版本，消费方按类型和实例名使用 `s.deps`。命中的本地实现优先，
+否则构造已声明的远程客户端。注册结束后先按操作预检，再解析。可静态判定的缺失不触发迁移。
+仅迁移不构造服务或执行 Setup。嵌入的 `BuildHandlers` 保留迁移和 Setup，不订阅或监听。
+启动在 Setup 后重新验证消费者和路由。完整生命周期见[宿主设计](adr/0047-app-host-and-streaming.md)。
 
 ### 5.3 进程内调用 ≠ 裸方法调用（ServiceWeaver 的教训，反向落地）
 
@@ -636,16 +597,15 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 逃生舱不进 API：跨租户批处理逐租户 `callctx.With` + Do；
 迁移内跨租户回填在同一文件里先回填后挂 policy（DDL 顺序自控）。
 
-## 6. 请求完整路径（以"记一笔账"POST 为例）
+## 6. 普通 JSON 命令的请求路径
 
-| # | 层 | 做什么 | 禁止什么（执行手段） |
-|---|---|---|---|
-| 1 | HTTP 根链 | 最外层 identity boundary 清洗 unsigned 身份 → httpserver Base（request id / recover / OTel / access log）→ authn 验用户令牌重建 Actor/tenant → `Mount*` 路由守卫 → **idem claim**（独立短事务 `INSERT…ON CONFLICT` 占位：completed→回放缓存响应；executed→409 且禁止重执行；进行中→409；同 key 异 payload→422） | 绕过根路由分类（启动守卫）；业务逻辑写进标准中间件 |
-| 2 | internal/http | 实现 contracts 生成的 server 接口；解码、结构校验、DTO↔ledger 类型映射 | SQL、pgx、import internal/postgres、业务规则（depguard + arch-lint） |
-| 3 | internal/ledger（service.go 编排） | `tx.Do(ctx, fn)` 开事务；调不变量；经 Store 接口读写；经消费方接口发事件（wiring 注入 outbox.Publisher，同事务落表）；recovery point；审计 | import gin/pgx（depguard）；事务内跨模块调用（**运行时守卫**） |
-| 4 | internal/ledger（类型与不变量） | 纯函数/实体方法：借贷平衡、币种一致、Money 精度 | 一切 I/O、float64（arch-lint + analyzer） |
-| 5 | internal/postgres | Store 实现；sqlc Querier 从 ctx 取 DBTX（有 tx 用 tx 无则 pool）；业务表 UNIQUE 约束兜底幂等 | 业务决策；跨 schema 表引用（appkit check 扫 .sql） |
-| 6 | 提交后 | 业务表 + outbox + 幂等结果 + 审计同事务 commit → relay（`-target=relay` 或同进程 worker）SKIP LOCKED 拉取 → Bus（directbus/NATS/Kafka）→ 消费方 inbox 去重 → usecase | — |
+| 阶段 | 责任 |
+|---|---|
+| 宿主 | 清洗身份，按统一顺序执行请求 ID、恢复、日志、追踪、身份验证和路由授权 |
+| 生成的适配器 | 限制并解析声明输入。把同一份输入交给当次对象授权和 HTTP 回放逻辑 |
+| 具体 Service | 读取用例经本域 Store。写用例由生成方法接收 `Writes`，执行领域函数 |
+| 持久化适配器 | 查询经只读 `View`。命令用 `sqlc.New(w.db)`，业务唯一性、Outbox 与审计同事务提交 |
+| 响应与重复投递 | 只投影声明字段。回放不能替代业务去重。Inbox 将去重记录与同一写用例置于一个外层事务 |
 
 ## 7. 约束落地对照表（诚实分级）
 
@@ -662,6 +622,11 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 多实现扩展集合不污染 binding 命名空间 | `Contribute` 使用独立 `(reflect.Type, name)` map；target 过滤后仅对已注册条目 eager 构造一次，保留 Module 并稳定排序；`ResolveContributions` 只读缓存快照 | ▲ Register/启动解析守卫 + 本地测试；不提供授权或租户隔离语义 |
 | Agent 不用旧生成结果覆盖已修改的目标 | plan 绑定输入及全部输出的选定文件快照，`apply` 在协作锁内复核；schema 另绑定迁移/产出目录成员 | ▲ 工具运行时级；非整个仓库摘要，外部编辑器不受锁约束 |
 | 多文件生成失败可恢复 | 同文件系统暂存、备份、持久日志、回滚与 exact-plan replay | ▲ 工具运行时级；非外部读者的全局原子可见性，非授权/签名证明 |
+| v2 唯一入口和普通协议 | `internal/assembly` 从同一声明生成域与 System 的主程序、路由、权限、输入、事件入口和文档。`gen app -check` 逐文件核对，扫描额外源码 | ▲ 生成与检查级。重新生成时校验摘要防误覆盖。静态源码规则无法证明任意 Go 程序的运行行为 |
+| 普通 JSON 只分派给具体 Service | 生成适配器声明方法表达式的准确类型，构造器接收 `*domain.Service`。响应仅允许明确选择的原生标量 | ★ 生成代码中的接收者、参数、返回类型由编译器保证。修改生成器或手改文件还要由独立来源与漂移检查约束 |
+| 写入重放与事件重投 | 授权先于 HTTP 回放与 Inbox 占位。写事务和身份范围由运行时验证 | ▲ 框架测试覆盖错误上下文、回滚、重试和响应丢失。业务唯一标识、对象授权、事件是否齐全与 RPC 重试语义由领域验证 |
+| v2 查询生成物 | `appkit check` 在临时目录用固定 sqlc 重建完整文件集合。未启用查询的初始骨架跳过 | ▲ CLI 与 CI 验证。独立审批流程不执行生成器，仍需常规检查通过 |
+| 域间写权限 | 受管入口不向业务层或 System 注入连接池。独立低权限登录验证对象、列、继承和 PUBLIC 有效授权 | ▲ 数据库只能按连接角色分隔。共享登录同进程仍需源代码边界，不能证明生产环境实际授权 |
 | 生成入口按编译目标裁剪驱动 | 同一 `entry.Main` 使用公共启动流程，只有数据库目标引入 PostgreSQL 适配器。无库程序拒绝 `-migrate` | ▲ 编译与进程实测。`internal/assembly` 编译两个独立程序并发请求，覆盖驱动依赖和关停。含数据库模块的组合程序仍编译所选能力的并集 |
 | 受管原子写 | `pgtx.Atomic` 提供限回调使用的 `*pgtx.Writer`，每次发出 SQL 前检查事务、池、登录和执行角色、租户及保存点。`audit.Record` 与 `outbox.Publish` 只接受同一受管执行器。`View` 独立使用只读事务 | ▲ 类型、运行时与真实 PostgreSQL。角色取池配置的登录用户，每次检查有额外往返。旧 `Do` 和 `From` 保留原接口，无法替未迁移的代码证明原子性。写入能力与 pgx 事务一样仅限顺序使用 |
 | v2 包授权 | `internal/manifest` 解析同一声明，`appkit check` 按完整 import 路径检查生产、测试、嵌套模块，`sync` 给域生成 depguard 精确允许项 | ▲ 静态检查与真实 lint。模块许可不授予包，包许可不装配服务。v1 继续按旧语义解析，声明变更需独立审查 |
@@ -673,9 +638,9 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 契约升级的结构性破坏可提前发现 | `contract-check` 比较 V1 方法/字段/路径/重试语义；V2 另比较调用形态、方向字段、cursor 与终态元数据 | ▲ 本地/CI 级；保守模型门禁，不替代通用 OpenAPI、滚动版本或消费方测试 |
 | Agent 初始化/单文件生成共享同一事实源 | events/errors/wrap 使用捕获字节的纯 renderer；new 的直接生成和计划复用内置模板及 DDL 库函数 | ▲ 工具运行时级；new 只 create，wrap 显式选接口源文件 |
 | Schema 计划不漏掉新增迁移或误清手写文件 | 捕获迁移内容为不可变 fs.FS；v1alpha2 绑定迁移及输出目录成员；只为带生成头的旧文档规划删除 | ▲ 工具运行时级；SQL 在授权的临时库执行而非沙箱，apply 是离线文件变更 |
-| 域 repo 互不依赖、看不到彼此实现 | 独立 module + internal/ + CI 检查 go.mod require 清单 | ★ 编译器级，不可绕过 |
-| 跨域只经契约类型 | 唯一可见类型就是 contracts 生成接口 | ★ 编译器级 |
-| 契约/事件/错误码单一事实源 | 只有生成物，无手写类型 | ★ 生成级 + drift check |
+| 域间实现依赖 | Go 约束 `internal/`，其余由模块声明、import 与规则校验 | ★ Go 内部包可见性。▲ 其他依赖约束由检查器与 CI 执行 |
+| 跨域契约 | 精确包路径、实例声明和生成的契约绑定 | ▲ 编译期接口一致性与静态检查。直接导入未批准包由检查器拒绝 |
+| 契约、事件与错误码 | 由对应声明生成，验证已接入的生成目标 | ▲ 生成物比对覆盖已声明产物，手写语义由测试和评审核实 |
 | http 包不写 SQL、业务包零 infra import、通用正确性与安全基线 | depguard + go-arch-lint + golangci-lint 后端基线（`bidichk`/`bodyclose`/`contextcheck`/`durationcheck`/`errchkjson`/`errorlint`/`exhaustive`/`fatcontext`/`gosec`/`modernize`/`nilerr`/`nilnil`/`noctx`/`rowserrcheck`/`sloglint`/`sqlclosecheck` + `forbidigo` 禁 `fmt.Print*`、`time.NewTicker/Tick`、`http.Error`、全局 `http.Get/Post/DefaultClient`、`os.Exit`、`log.Fatal*/Panic*`、`http.ListenAndServe*`、`signal.Notify*`）：配置由 `appkit sync` 物化，CI 先验未漂移**再按它跑这两个检查器**，版本与域仓库 `make lint` 同源（`ruleset.GolangciLintVersion` / `ArchLintVersion`） | ▲ CI 级，nolint 需写理由 |
 | 公开内置适配器的依赖方向 | 域在 `.appkit.yml` 声明 `builtinPackages: true` 后，`appkit sync` 将 `builtin/` 及其子目录归入 `builtin-adapters` 组件。域名仍可取 `builtin`，其业务包位于 `internal/builtin/`，属于 `domain` 组件。适配器可使用同组件、合约、领域代码和模块根公开 API，不能直接依赖 PostgreSQL 或 HTTP 适配器。 | CI 检查 |
 | Go 层禁止的写法（金额、事务、身份、JSON、错误、后台任务等） | [appkit-lint 检查器清单](../lint/README.md#检查器) 是唯一清单；其中业务包默认拒绝直接构造普通错误和直接读系统时钟；域 `internal/postgres` 的可识别 pgx 调用拒绝内联动态 SQL 拼接 | ▲ 本地 `make lint` 与 CI 同版本；静态规则不证明所有返回错误都有错误码，也不追踪 SQL 变量或跨函数数据流；存量可用 `.appkit-lint-baseline.json` 冻结（analyzer+文件+消息+次数，不含行号），新债仍红——基线是偿还清单，不是免检名单

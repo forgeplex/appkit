@@ -23,6 +23,12 @@ func readGuideFixture(t *testing.T, path string) string {
 // can write Git config, start services or require secrets). Keep covered
 // commands as plain appkit/make invocations in fenced shell blocks.
 func TestGuideCommandReferences(t *testing.T) {
+	for _, doc := range []string{"GUIDE.md", "APPLICATIONS.md", "AGENT_WORKFLOW.md"} {
+		t.Run(doc, func(t *testing.T) { checkGuide(t, doc) })
+	}
+}
+
+func checkGuide(t *testing.T, doc string) {
 	makeTargets := map[string]bool{}
 	target := regexp.MustCompile(`(?m)^([a-z][a-z0-9-]*):(?:\s|$)`)
 	for _, kind := range []string{"domain", "system"} {
@@ -37,7 +43,7 @@ func TestGuideCommandReferences(t *testing.T) {
 	invocation := regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z_0-9]*=\S+\s+)*(appkit|make)\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?`)
 	fence := regexp.MustCompile("^(`{3,})([a-z]*)$")
 	fenceWidth, shell, checked := 0, false, 0
-	for i, line := range strings.Split(readGuideFixture(t, "docs/GUIDE.md"), "\n") {
+	for i, line := range strings.Split(readGuideFixture(t, "docs/"+doc), "\n") {
 		line = strings.TrimSpace(line)
 		if m := fence.FindStringSubmatch(line); m != nil {
 			if fenceWidth == 0 {
@@ -60,16 +66,16 @@ func TestGuideCommandReferences(t *testing.T) {
 			checked++
 			if m[1] == "make" {
 				if !makeTargets[m[2]] {
-					t.Errorf("GUIDE.md:%d: 不存在的脚手架 make 目标 %s", i+1, m[2])
+					t.Errorf("%s:%d: 不存在的脚手架 make 目标 %s", doc, i+1, m[2])
 				}
 				continue
 			}
 			if _, ok := commands[m[2]]; !ok && m[2] != "version" && m[2] != "help" {
-				t.Errorf("GUIDE.md:%d: 未注册的 appkit 命令 %s", i+1, m[2])
+				t.Errorf("%s:%d: 未注册的 appkit 命令 %s", doc, i+1, m[2])
 				continue
 			}
 			if subcmds[m[2]] && !guideSubcommand(m[2], m[3]) {
-				t.Errorf("GUIDE.md:%d: 未知子命令 appkit %s %s", i+1, m[2], m[3])
+				t.Errorf("%s:%d: 未知子命令 appkit %s %s", doc, i+1, m[2], m[3])
 			}
 		}
 	}

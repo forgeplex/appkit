@@ -1,7 +1,7 @@
 # appkit 使用手册
 
-> 以"从零构建一个 SSO 系统"为全程实例。设计原理见 [DESIGN.md](DESIGN.md)，
-> 本手册只讲怎么做。所有命令都经过实际执行验证。
+> 以 SSO 的域划分为例。使用 v2 声明的项目从[受管应用开发](APPLICATIONS.md)开始。
+> 本手册同时保留旧仓迁移、特殊协议与嵌入式宿主的说明。架构与检查强度见 [DESIGN.md](DESIGN.md)。
 
 ## 0. 你最终会得到什么
 
@@ -97,41 +97,24 @@ appkit new domain authn    -dir authn
 appkit new domain clients  -dir clients
 ```
 
-每个仓库生成 24 个文件（含 `new` 时自动物化的 lint / CI 配置——不需要再跑
-`appkit sync`，它只在升级 appkit 后用来刷新），**生成即合规**（骨架自身通过
-`appkit check` 与 `appkit sync --check`）。以 identity 为例，你需要知道的文件：
+`appkit new domain` 生成 v2 声明、应用文件、规则和 CI 入口。新域可用 `-no-db` 创建无库程序。
 
-| 文件 | 是什么 | 你要做什么 |
-|---|---|---|
-| `internal/identity/` | ★ 业务包：领域类型、不变量、用例编排、所需接口 | **主战场**。零 infra import（lint 机检） |
-| `internal/postgres/` | Store 实现，全仓唯一可 import pgx/sqlc 的包 | 实现业务包声明的 Store 接口 |
-| `internal/http/` | transport：DTO ↔ 业务类型映射 | 实现 handler，禁业务规则/SQL（机检） |
-| `internal/inbox/` | 外域事件消费者 | 按 topic 写 handler |
-| `internal/module/module.go` | 唯一 wiring 落点：Provide/Mount/Migrations/Health | 每加一个用例/路由在这里挂 |
-| `db/migrations/0001_appkit_base.sql` | outbox/inbox/幂等/审计四张基础表（生成期由框架库函数拼装） | 别动；自己的表从 `0002_` 开始；框架升级另起版本迁移 |
-| `db/queries/` + `sqlc.yaml` | SQL 唯一存在地；sqlc 生成到 `internal/postgres/sqlc` | 写 `.sql`，`make gen` |
-| `db/SCHEMA.md` + `db/schema/` | 表结构总览 + ER 图 + 每表详情，从迁移派生（要连 DB，所以 `new` 时不生成） | 改过迁移就 `make schema`；**禁止手改**（见 4.1） |
-| `identity.go` | 唯一导出面：`Module()`（只有组合仓库和本仓 cmd/ 会 import） | 一般不动 |
-| `cmd/identityd/` | 独立微服务部署入口：只声明"装哪些模块"，装配本身在 `appkit/bootstrap` | 一般不动 |
-| `config/dev.yaml` | 运行配置；任意键可被 `IDENTITYD_*` 环境变量覆盖 | 开发骨架显式写 `security.mode: disabled`；完整模式时再填 `database.url` |
-| `.appkit.yml` | 框架配置：`check`/`sync`/`dev` 读取 | 接入合约仓库后填 `contracts:` |
-| `.gitattributes` | 钉 `*.sql eol=lf`（迁移校验和跨平台一致）+ 折叠生成物 | 别动（`appkit sync` 维护） |
-
-`0001_appkit_base.sql` 已应用后不可编辑。若后续需要框架表结构变化，
-在域仓库新增版本迁移文件；新生成的域则直接通过 `outbox.MigrationSQL`、
-`idem.MigrationSQL`、`audit.MigrationSQL` 得到最新版基础 DDL。
-
-**三类代码是分开的，这是刻意的**：框架在 module cache 里（0444 只读，改不到）；
-框架生成的公共代码（lint/CI 配置、sqlc 产物、基础迁移）带生成头且由 `appkit check`
-守着漂移；你写的代码只在 `internal/` 那几个包里。启动装配这种"每个仓库一字不差、
-改坏了框架无从知情"的部分已经收进 `bootstrap`——`cmd/identityd/main.go` 只剩一份
-模块清单，二十来行。
+| 位置 | 谁来改 |
+|---|---|
+| `.appkit.yml` | 维护者声明域名、资源能力、契约包与实例。变更后刷新规则并审查边界差异 |
+| `api/http.yaml` | 开发者维护所有普通 JSON 操作。接口文档 `api/http.gen.md` 自动生成 |
+| `internal/identity/` | 开发者按功能提供用例、输出类型、对象授权和消费方接口。Service 定义、输入与写入入口由框架生成 |
+| `db/migrations/`、`db/queries/` | 开发者追加业务迁移和查询。基础迁移由 AppKit 生成 |
+| `internal/postgres/` | 开发者实现查询和写入方法。框架提供只读回调与绑定的写执行器，sqlc 生成查询 |
+| `cmd/`、域根入口、`internal/module/`、`internal/http/`、`internal/inbox/` | 框架生成。新增用例不手动挂载 |
+| `config/` | 宿主环境配置，私密配置由运行环境提供 |
 
 使用正式版 CLI 新建域仓库后，在本仓初始化依赖并提交 `go.mod` 和 `go.sum`。已有仓库检出后可直接验证。
 
 ```sh
 cd identity
-GOWORK=off go mod tidy  # 仅新仓首次初始化
+make gen
+GOWORK=off go mod tidy  # 仅首次初始化或调整依赖后
 make verify             # 检查架构、lint，分别测试根模块和已有嵌套契约
 ```
 
@@ -159,9 +142,9 @@ make verify             # 检查架构、lint，分别测试根模块和已有�
 appkit new domain docs -tenant -dir docs
 ```
 
-与分区域域（§3.1）的差别在隔离层级：这里全部租户**共表**，靠 `tenant_id`
-列 + 行级安全（RLS）在存储层隔开；业务代码的形态与普通域**完全一样**——
-事务照旧 `tx.Do`、SQL 照旧带 schema 前缀，没有任何「租户分支」。
+这里全部租户共表，靠 `tenant_id` 和行级安全（RLS）在存储层隔开。
+业务代码沿用同一套 Store 和 Writes 接口。SQL 带 schema 前缀。写入要求当前租户，
+跨租户读取能力只用于经过授权的独立读取。
 
 机制四件（生成物里都已就位，读懂即可，不必重写）：
 
@@ -251,26 +234,18 @@ read-all 与实际路由 schema，内层只能沿用同一范围和原 callback 
 应改为让最外层 `pgtx.Do` 创建事务。需要切租户时，结束当前事务后再开新事务。
 此守卫防止框架嵌套误用；它不阻止受信代码直接执行 `SET LOCAL` SQL。
 
-跨租户的**读**有正门：管理面用例（运营看全部商户的订单、全局搜索、总览
-看板）先过跨租户权限码，再打标记后开事务——
+跨租户读取要求领域先核验专用权限。受管 GET 在用例内将读取标记交给 Store，
+由适配器使用 `s.read` 和同一 Context 查询。标记不经契约防火墙或事件传播。
 
 ```go
-// internal/order/service_admin.go —— 运营视角：跨租户分页
-func (s *Service) AllOrders(ctx context.Context, f AdminFilter, page Page) ([]AdminOrderView, error) {
-    ctx = tx.WithReadAllTenants(ctx) // handler 已 Require("order:read_all")
-    return s.txr.Do(ctx, func(ctx context.Context) error { /* 照常查，RLS 对 SELECT 放开全部行 */ })
+func (s *Service) AllOrders(ctx context.Context, in AllOrdersInput) (AllOrdersOutput, error) {
+    // 对应操作声明 permission 为 order:read_all，并在这里完成必要的对象授权。
+    return s.store.AllOrders(tx.WithReadAllTenants(ctx), in)
 }
 ```
 
-只放开 SELECT：写入仍只能落当前租户，代某商户写要显式
-`callctx.With(ctx, callctx.Meta{TenantID: 目标})` 切过去再 `Do`。标记是进程内
-ctx 值——不进 callctx、契约防火墙剥掉、事件不带，「读全部」不跨边界传播；
-标记必须在最外层 `Do` 之前打，嵌套 `Do` 内切换直接报错。无租户 + 读全部
-是合法形态（系统级跨租户批处理），此时写入照样被拒。
-
-逃生舱（不在 API 里，写在这里）：逐租户写的批处理 `callctx.With(ctx,
-callctx.Meta{TenantID: t})` + `Do`，循环即得；迁移内跨租户回填数据时，把
-回填语句放在挂 policy 的语句**之前**（同一文件内 DDL 顺序自控）。
+受管租户写入必须有唯一的当前租户。`Atomic` 不接受跨租户读取标记，跨租户批处理
+需逐租户验证身份并单独提交。旧仓原有的 `Do` 行为保留。
 
 schema 文档支持本形态：RLS 如实渲染进 `db/schema/<表>.sql`，策略被删或
 FORCE 被摘，CI 漂移检查跟着变红。租户模型本身（层级、生命周期、目录表）
@@ -282,133 +257,35 @@ SaaS schema partition 路由。多个 `-tenant` 域怎么拼成「运营平台 +
 （租户身份分层、跨租户管理、组合根拆分），见进阶教程
 [TENANTS.md](TENANTS.md)。
 
-## 4. 第三步：写第一个用例（identity 的"创建用户"）
+## 4. 第三步：写第一个用例
 
-**① 迁移与查询**（只允许操作 `identity` schema，跨 schema 引用会被 `appkit check` 拒绝）：
+以 `identity` 域为例，先在 `api/http.yaml` 声明 `GetUser`，路径为
+`GET /identity/v1/users/{id}`，权限为 `identity:read`。在 `internal/identity/user_service.go`
+提供 `GetUserOutput` 和 `(*Service).GetUser`。用例从本域 `Store` 查询，按当前身份判断能否查看该用户。
 
-```sql
--- db/migrations/0002_users.sql
-CREATE TABLE identity.users (
-    id            uuid PRIMARY KEY,
-    email         text NOT NULL UNIQUE,
-    password_hash text NOT NULL,
-    created_at    timestamptz NOT NULL DEFAULT now()
-);
-COMMENT ON TABLE identity.users IS '登录主体：email 唯一，密码只存 argon2id 摘要。';
+创建操作同样由接口声明决定。框架生成写入入口，业务实现 `AuthorizeCreateUser` 和
+`createUser(ctx, w, in)`。授权在回放前执行。写入时从受管的 `Writes` 调用持久化方法，
+对应实现通过 `sqlc.New(w.db)` 使用当前事务。在同一事务中保护业务唯一性、写入结果、记录审计和事件。
+身份数据和密码摘要不进入公开响应。完整的一读、一写、一次事件投递示例见
+[受管应用开发](APPLICATIONS.md#一个读取和一个创建操作)。
+
+```sh
+make gen
+make verify
 ```
 
-`COMMENT ON TABLE` 不是可选的客套话：表的用途属于 schema 设计，写在迁移里才会
-跟着表一起演进；写在别处的说明，改表的人不会同步。缺了它 `db/SCHEMA.md` 会标
-⚠（见下），不阻断 CI，但 review 时看得见。
-
-```sql
--- db/queries/users.sql
--- name: InsertUser :exec
-INSERT INTO identity.users (id, email, password_hash) VALUES ($1, $2, $3);
-```
-
-`make gen` 生成类型安全的查询代码（sqlc 版本已钉死、经 `go run` 执行，无需预装；
-基础迁移里已含 `CREATE SCHEMA`，sqlc 的静态分析开箱即通）。
-
-改完迁移再跑 `make schema`（见 4.1），把 schema 文档一并更新后提交。
-
-**② 业务包**（`internal/identity/`）——用例的标准形态：
-
-```go
-// service.go：事务边界 + 不变量 + 事件，一个都不缺
-func (s *Service) CreateUser(ctx context.Context, in CreateUser) (User, error) {
-    if err := in.validate(); err != nil {          // 不变量校验，纯函数
-        return User{}, err
-    }
-    u := newUser(in)
-    err := s.txr.Do(ctx, func(ctx context.Context) error {
-        if err := s.store.InsertUser(ctx, u); err != nil {   // Store 接口，实现在 postgres 包
-            return err
-        }
-        // 事件类型来自 §5 的合约仓库生成物（identityv1）；可先完成 §5 再回来接这两行。
-        evt, err := identityv1.UserCreated{UserID: u.ID, Email: u.Email}.Event()
-        if err != nil {
-            return err
-        }
-        return s.pub.Publish(ctx, evt)             // outbox：与业务写同事务落表
-    })
-    return u, err
-}
-```
-
-事务提交后，模块自带的 outbox relay（骨架已装配，`Options.Bus` 注入时启动）
-自动把事件投递给订阅方——你不需要也**不能**"手动发消息"（事务外发布会被
-运行时守卫拒绝，忘发事件则根本写不出来）。消费方持续失败到重试上限的事件进
-死信（不再占用投递热路径），修好消费方后一条命令放回重投：
+改迁移后还要更新 schema 文档，见下一节。
+模块配置总线时，Outbox relay 在提交后投递已记录的事件。业务是否需要发事件由领域测试确认。
+达到重试上限的事件进入死信。修复消费方后由运维核对并重投。
 
 ```sh
 appkit outbox -schema <域> -dsn <...>          # 列出死信：ID、失败原因、失败时间
 appkit outbox -schema <域> -dsn <...> <ID>…    # 按事件 ID 放回（-all 全放）
 ```
 
-**③ Store 实现**（`internal/postgres/`）：从 ctx 取事务（`pgtx.From`），调 sqlc 生成代码。
-
-**④ handler**（`internal/http/`）：解码 → 调 `Service` → `httpserver.WriteError` 统一出错出口
-（RFC 9457 problem+json，错误码即错误身份）。
-
-**⑤ 挂进 module**（`internal/module/module.go`）。HTTP 路由必须显式声明安全类别；
-建用户是需要权限的写接口，先声明权限码，再用 `MountPermission`
-绑定。同时用幂等中间件包住 handler，客户端带 `Idempotency-Key` 头：
-
-```go
-reg.Permissions(appkit.PermissionDecl{
-	Code: "identity:users:create", Name: "创建用户", Category: "identity",
-})
-store := idem.NewStore(m.opts.Pool, Schema)
-reg.MountPermission("POST /identity/users", "identity:users:create",
-	idem.ProtectWrite(store, m.opts.Log, usersHandler))
-```
-
-默认指纹绑定原始字节：客户端重试时若重新序列化（金额 "80" 变 "80.00"、字段
-顺序或空白变化），同键会被判为异 payload 而 422。入站 DTO 已走
-`money.ParseCanonical` 的域，把同款口径接进中间件层，等值形态的重试就能拿到
-回放；多租户/多账本再用作用域键隔离键空间（别手拼 `{tenant}:` 前缀——前缀
-是可拼造出碰撞的）：
-
-```go
-protected := idem.ProtectWrite(store, m.opts.Log, usersHandler,
-	idem.WithCanonicalizer(func(r *http.Request, body []byte) ([]byte, error) {
-		var req struct {
-			Amount string `json:"amount"`
-		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			return nil, apperr.New(apperr.CodeInvalidArgument, http.StatusBadRequest,
-				"body 不是 JSON").WithCause(err)
-		}
-		m, err := money.ParseCanonical(req.Amount, "USD")
-		if err != nil {
-			return nil, err // 非规范金额在 claim 之前拒绝，不留悬挂的 in_progress
-		}
-		return []byte(m.Amount().String()), nil // "80"/"80.00" 都是 "80"
-	}),
-	idem.WithKeyScope(func(r *http.Request, _ string) (string, error) {
-		// 租户身份唯一来源：callctx（authn 已从令牌 tid 焊入；租户域见 §3.1）。
-		// 别信请求头自报的租户——认证请求里它已被令牌覆盖/清零。
-		return callctx.From(r.Context()).TenantID, nil
-	}),
-)
-```
-
-哈希纪律（method/path 绑定、分隔符防歧义拼接）留在框架里，实现方只须保证
-「等值请求 → 相同字节」。换规范化口径是单向门：存量记录的 payload_hash 全部
-失配、completed 又不过期，旧键会持续 422 到客户端换键为止——接入时选一次，
-别来回换。作用域模式下键与作用域含控制字节会被 400 拒绝（RFC 7230 头值
-本就不允许），这是分隔符不可伪造的前提。
-
-响应缓存有 1 MiB 上限。业务 handler 已经执行而响应超限、短写或底层写出失败时，
-幂等记录会进入 `executed` 终态：同一个 key 后续只返回 409
-`IDEMPOTENCY_RESULT_UNAVAILABLE`，不会释放 claim 重新执行业务，也不会回放截断响应。
-业务提交与结果落库之间仍存在进程崩溃窗口；写操作必须用业务唯一键、结果查询或对账
-收敛，不能把幂等中间件理解成 exactly-once。
-
-敏感变更再加 `audit.Recorder`（与业务写同事务）；金额存储/运算用
-`decimal.Decimal`（sqlc 脚手架已全局 override NUMERIC），需要"币种+金额"
-绑定时用领域层的 `money.Money`（不落库，币种另列存），JSON 边界一律字符串。
+敏感变更由持久化适配器调用 `audit.Record(ctx, w.db, schema, entry)`。
+金额的 NUMERIC 列由 sqlc 映射为 `decimal.Decimal`。领域层需要币种与金额时使用 `money.Money`，
+数据库另列存币种，JSON 边界用字符串。
 
 ### 4.1 看清整个域的 schema（`make schema`）
 
@@ -909,25 +786,10 @@ AppKit 的默认 message 与 error 事件，不实现浏览器 EventSource、自
 DTO 中的终态。共享一致性套件 `streamtest.VerifyServer` 覆盖 Local/SSE/WSS 的接收
 能力，`streamtest.Verify` 单独覆盖 Local/WSS 双向能力。
 
-然后：
-
-- **提供方 identity**：`.appkit.yml` 填 `contracts: github.com/forgeplex/sso-contracts/go`，
-  module 里用 `appkit.ProvideContract` 注册——实现被强制包上 `identityv1.WrapService`
-  （每次跨模块调用都经 `contract.Call`：事务守卫、ctx 防火墙、超时、错误规范化）：
-
-  ```go
-  appkit.ProvideContract(reg,
-      func(*appkit.Registry) (identityv1.Service, error) { return newContractImpl(svc), nil },
-      func(s identityv1.Service) identityv1.Service { return identityv1.WrapService(s, 0) })
-  ```
-
-- **消费方 authn**：`Setup` 里 `appkit.MustResolve[identityv1.Service](reg)`，
-  拿到的永远是已包裹的实现。**事务内发起契约调用会直接报错**
-  （`TX_BOUNDARY`）——跨域一致性走事件，不走共享事务。
-- **消费事件**：authn 的 module 里把与 Service 相同作用域的 `txr` 传入：
-  `reg.Consumer(identityv1.TopicUserCreated, outbox.InboxWithTransactor(pool, txr, "authn", "authn", handler))`
-  ——inbox 按 (consumer, event_id) 去重，handler 的嵌套 `txr.Do` 使用 savepoint，
-  占位与业务写同事务；普通域也可用兼容入口 `outbox.Inbox`。
+普通 v2 域在 `.appkit.yml` 声明 `contracts: github.com/forgeplex/sso-contracts/go` 和
+`packages[].path`。提供方用 `provides` 指明服务，消费方用 `consumes` 获得 `s.deps` 里的
+类型化字段。包装器、依赖注册和解析均由框架生成。事务内发起跨域调用会返回 `TX_BOUNDARY`。
+声明 `inbox` 时，去重记录与命令共用外层事务。详见[跨域调用与组合](APPLICATIONS.md#跨域调用与组合)。
 
 ### 给契约加一条一致性测试（`apptest`）
 
@@ -984,58 +846,37 @@ func verify(email, pw string) func(context.Context, identityv1.Service) (any, er
 
 ```sh
 appkit new system sso -dir sso
-cd sso && appkit dev
+cd sso
 ```
 
-按 `cmd/sso/main.go` 里的注释样例完成装配（这是全系统唯一的组合根）：
+在 `go.mod` 固定各域已发布版本，在 `.appkit.yml` 声明模块和能力。此处三个域均使用 PostgreSQL。
 
-```go
-pool, err := pgtx.NewPool(ctx, cfg.Database.URL)     // 各域共用连接池（按库共享；
-// ...                                               //  骨架 config 已含 database 段）
-bus := outbox.NewDirectBus()                          // 单体单库：进程内直投，无 broker
-app := appkit.New(
-    []appkit.Module{
-        // 同一个 bus 传给每个模块：模块用它跑自己的 outbox relay。
-        identity.Module(identity.Options{Log: log, Pool: pool, Bus: bus}),
-        authn.Module(authn.Options{Log: log, Pool: pool, Bus: bus}),
-        clients.Module(clients.Options{Log: log, Pool: pool, Bus: bus}),
-    },
-    appkit.Target(target),
-    appkit.Bus(bus),                                  // 消费者订阅端
-    appkit.Migrator(pgmigrate.Runner(pool)),          // 启动时按 schema 应用各域迁移
-    appkit.Middleware(httpserver.Base(log)...),
-    appkit.Middleware(authn.Middleware(cfg.Authn.PublicKey, cfg.Authn.Issuer)),
-    appkit.Security(appkit.SecurityUserFacing),       // 任何 App.Run 都必须显式选模式
-    appkit.HTTPAddr(cfg.Addr),
-    appkit.Logger(log),
-    // target 之外的域落到远程绑定：注入生成的 HTTP client（实现同一契约接口，
-    // 错误经 apperr.FromProblem 重建——错误码身份跨网络不变）。
-    // appkit.Remote[identityv1.Service](func(*appkit.Registry) (identityv1.Service, error) {
-    //     return identityv1.NewSecureClient(cfg.Endpoints.Identity, secureIdentityOptions)
-    // }),
-)
-return app.Run(ctx)
+```yaml
+version: 2
+kind: system
+system: sso
+module: github.com/forgeplex/sso
+modules:
+  - {path: github.com/forgeplex/identity, postgres: true}
+  - {path: github.com/forgeplex/authn, postgres: true}
+  - {path: github.com/forgeplex/clients, postgres: true}
 ```
 
-`go.mod` require 三个域 + 合约仓库——**这是打 tag 发版之后的形态**；未发版期间
-不要写这些 require（对不存在版本的 require 会去代理拉取而失败），依赖全部由
-`appkit dev -root ..` 生成的 go.work 提供（go.work 在 .gitignore，不提交；
-发版节奏见 FAQ）。
+```sh
+make gen
+GOWORK=off go mod tidy
+make verify
+```
 
-**部署矩阵（同一镜像）：**
+`cmd/sso/main.go` 由框架生成。组合仓不能加入业务路由、SQL 或用例。开发期联调未发布代码时再用
+`appkit dev -root ..`。生产验证复用固定版本。装配远程服务见[跨域调用与组合](APPLICATIONS.md#跨域调用与组合)。
 
-| 场景 | 命令 |
-|---|---|
-| 单体（起步推荐） | `./sso -target=all` |
-| authn 独立扩容 | `./sso -target=authn` + 其余 `-target=identity,clients` |
-| 专职 relay 角色 | `./sso -target=relay`（模块把 relay 挂在自己的 OnStart，target 里含哪个域就跑哪个域的 relay） |
+`-target=all` 启用全部选中模块。运行时缩小目标范围不会重编译程序。带库域的分进程投递依赖经过验证的
+外部总线适配能力。当前受管模板提供进程内总线，缺少跨进程能力时保留启动拒绝。以下是框架集成方接入
+Broker 时需要保持的生命周期。
 
-拆分部署必须通过 `bootstrap.Options.NewBus` 把 `outbox.DirectBus` 换成 NATS/Kafka
-实现；框架在 `target != all` 且仍使用隐式 DirectBus 时拒绝启动。只有确认事件绝不
-跨进程的特殊部署才可显式设置 `AllowDirectBusForSplit`。
-
-持久化 Broker 除实现发布与订阅接口外，应实现 `appkit.ManagedSubscriber`。框架会
-在监听端口前调用 `Connect`，以受管 Worker 运行 `Run` 消费循环，将 `Ready` 接入
+持久化 Broker 应实现 `appkit.ManagedSubscriber`。框架在监听端口前调用 `Connect`，
+以受管 Worker 运行 `Run` 消费循环，将 `Ready` 接入
 `/readyz`；消费循环异常会触发整个应用关停。关停时保持消费循环存活，先用关停
 预算执行 `Drain`（停止拉取并等待在途消费），随后取消并等待消费循环退出，最后
 `Close` 连接；即使 `Connect` 部分初始化后失败也会执行 `Close`。生产者只有在 Broker 返回 durable ack 后才能让
@@ -1171,10 +1012,7 @@ curl -i localhost:8080/identity/ping       # → 204（占位用例走了真实�
 make run                                   # -target=all 单体
 curl localhost:8080/healthz                # 存活探针
 curl localhost:8080/readyz                 # 就绪探针（含各域 postgres 检查）
-curl -X POST localhost:8080/identity/users \
-     -d '{"email":"a@b.c","password":"..."}' \
-     -H 'Idempotency-Key: 5f0c...'         # 重发同 key 同 body → 回放缓存响应
-                                           #（响应头 Idempotency-Replayed: true）
+curl -i localhost:8080/identity/ping        # 完整模式通过域 Service 探测连接
 ```
 
 端口被占时不用改文件：`SSO_ADDR=:18080 make run`（域仓库同理，
@@ -1184,8 +1022,8 @@ curl -X POST localhost:8080/identity/users \
 不会自动降级。最小模式只用于本地占位验证，必须显式传 `-minimal`（生成仓库的
 `make run-minimal`），且 `staging` / `prod` 会拒绝该模式。
 
-测试：单测不需要任何环境。`TEST_DATABASE_URL` 是**给你将来写的数据层集成
-测试**的全系统约定（appkit 自身与 CI 流水线都用它；骨架初始没有测试文件）：
+业务单元测试不要求外部环境。数据库集成测试使用单独的 `TEST_DATABASE_URL`，
+只能指向可丢弃的测试数据库。
 
 ```sh
 TEST_DATABASE_URL='postgres://postgres:dev@127.0.0.1:54329/identity_dev?sslmode=disable' make test
@@ -1574,7 +1412,7 @@ security:
 | `internal_service` | 公开探针 + 服务身份路由 | 需要 security.service 或 SecurityOptions.ServiceVerifier，缺失/无效则拒绝启动 |
 | `mixed` | 同一进程同时有用户与服务路由 | 同时需要用户和服务验签配置，两份凭证的委托范围不能冲突 |
 
-严格模式（除 `disabled` 外）要求每个根路由选四类之一：
+v2 普通路由始终由声明生成。框架适配器和旧仓迁移审查时，需要识别底层的四种路由分类。
 
 ```go
 reg.MountPublic("POST /login", loginHandler)
@@ -1606,39 +1444,12 @@ ctx 里预置的 `Actor` / `ServicePrincipal` 以及 `callctx` 的 tenant/caller
 在 appkit，鉴权语义（角色模型、令牌签发、MFA）在提供方域（如 rbac）
 ——换提供方，业务域与框架代码零改动（DESIGN §5.4）。
 
-### ① 权限声明（域仓库，Register 阶段）
+### 路由权限与对象授权
 
-脚手架生成的 module.go 已带样例：
-
-```go
-reg.Permissions(appkit.PermissionDecl{
-    Code: "files:read", Name: "读取", Category: "files",
-    // Description: "…",           // 供管理界面展示
-    // Challenge:  true,           // 高危码：持码之外还须新鲜 step-up 证明
-})
-```
-
-码全应用唯一（撞码启动报错，报出双方模块）；声明只允许 Register 阶段——
-提供方（如 rbac）在 Setup 期从 `reg.PermissionDecls()` 读**全应用目录**
-同步落库，权限清单不用再手工维护。
-
-### ② 绑码（端点）
-
-```go
-reg.MountPermission("POST /files", "files:write", handler)
-
-// 只有模块内部 mux 才需要低层 Require；根挂载仍须声明分类。
-mux.Handle("DELETE /files/{id}", reg.Require("files:delete", deleteHandler))
-reg.MountAuthenticated("/files/", mux)
-```
-
-绑定的码必须在某处声明过（跨模块绑码合法，gateway 可以绑别域的码）；拼错
-的码在启动时直接失败，不会拖到运行时 403：
-
-```text
-appkit: 模块 "files" 绑定了未声明的权限码 "files:wirte"——在 Register 阶段用 reg.Permissions 声明
-```
-
+v2 域在 `api/http.yaml` 为操作声明 `permission` 和可选的 `challenge`。
+框架生成权限目录、路由绑定及访问策略。显式公开的读取需要独立审查。
+对象授权由领域提供。写请求每次回放之前都重新鉴权，读取在返回数据前校验。
+旧仓迁移时保留原有策略并比对行为，特殊协议的底层挂载 API 仅供框架适配器使用。
 ### ③ `user_facing` 组合根挂验签（OIDC）
 
 用户面验签统一走 OIDC（`authn.OIDCVerifier`）。推荐在配置文件中填写 `security.oidc`
@@ -1778,7 +1589,9 @@ keyset 恒定代价、翻到哪都稳。offset 只在小表的后台管理页可
 
 ## 10. 规则速查
 
-| 你想做 | 正确做法 | 错误做法（会被什么拦住） |
+v2 域仓和组合仓按[受管应用开发](APPLICATIONS.md)操作。下表列出旧仓迁移和框架适配器需要保持的行为。
+
+| 旧代码的意图 | 迁移时需识别的旧 API 或规则 | 原有约束 |
 |---|---|---|
 | 域 A 调域 B | 合约接口 + `Resolve`，事务外调用 | 直接 require B 仓库（check/编译失败）；事务内调用（运行时守卫报 TX_BOUNDARY） |
 | 跨域取数据做报表 | 订阅事件构建本域读模型 | 跨 schema JOIN（check 拒绝 SQL） |
