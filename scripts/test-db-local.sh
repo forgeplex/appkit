@@ -98,7 +98,9 @@ appkit_db_started=1
 "$appkit_db_bin/pg_ctl" -D "$appkit_db_data" -l "$appkit_db_root/postgres.log" -w -t 20 \
   -o "-c listen_addresses='' -c unix_socket_directories='$appkit_db_socket' -c max_connections=100" start
 "$appkit_db_bin/createdb" -h "$appkit_db_socket" -U appkit_test appkit_test
-export TEST_DATABASE_URL="postgresql:///appkit_test?host=$appkit_db_socket&user=appkit_test&sslmode=disable"
+# Consumers use URL.User to open a second connection with a restricted role.
+# A user in the query string would silently override that role in pgx.
+export TEST_DATABASE_URL="postgresql://appkit_test@/appkit_test?host=$appkit_db_socket&sslmode=disable"
 printf 'Isolated test database: %s\n' "$TEST_DATABASE_URL"
 "$appkit_db_bin/psql" -X --dbname="$TEST_DATABASE_URL" --no-psqlrc --tuples-only --command='SELECT version();'
 cd "$appkit_db_repo"

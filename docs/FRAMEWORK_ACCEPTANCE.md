@@ -27,6 +27,8 @@ go run ./internal/upgrade -repo "$consumer" -commit "$sha" -to "$version" -verif
 2. `Original` 在原提交运行，`Upgrade` 在另一副本只更新 AppKit 版本、整理依赖、
    同步域规则并刷新已有 v2 生成物。每个模块分别构建和测试，使用 `GOWORK=off`
    和 `-mod=readonly`。每次测试通过 `scripts/test-db-local.sh` 启动独立临时数据库。
+   连接串的登录身份只写在 `URL.User`，便于消费方连接自己创建的低权限角色。
+   用 `current_user` 核对实际身份。
    预存的替换会阻止正式验证。仅当根模块依赖本仓契约时，另列 `candidate/test` 的临时替换结果。
 3. 先排查 `Existing` 中的原有问题，再处理 `Regressions` 的新增差异。
    `Unverified` 和 `Review` 记录未验项与仍需核对的业务影响。
