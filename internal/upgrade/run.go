@@ -217,6 +217,10 @@ func (r runner) lane(root, version string, upgrade bool, cfg *archcheck.Config) 
 			}
 			if upgrade && cfg.Project != nil {
 				cli("generate", "gen", "app")
+				// Reproduce the target generator, never run the consumer Makefile.
+				if cfg.Project.Kind == "domain" && cfg.Project.Postgres && semver.Compare(version, "v0.21.0") >= 0 {
+					cli("sqlc", "gen", "sqlc")
+				}
 			}
 			cli("architecture", "check")
 			if cfg.Kind == archcheck.KindDomain {

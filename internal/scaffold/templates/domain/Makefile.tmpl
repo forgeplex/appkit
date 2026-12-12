@@ -40,12 +40,10 @@ run-db: dev-db
 migrate: dev-db
 	{{.EnvPrefix}}_DATABASE__URL='$(DEV_DB_URL)' $(GO) run ./cmd/{{.Name}}d -migrate
 
-# 重新生成 sqlc 代码（生成物禁手改，CI drift check）。
-# 钉版本经 go run 执行，无需预装；本机装了 sqlc 可 SQLC=sqlc make gen。
-SQLC ?= $(GO) run {{.SQLCCommand}}
+# 应用装配和查询代码分步生成。固定版本 sqlc 只由框架调用。
 gen: check-tool-version
 	$(APPKIT) gen app
-	$(SQLC) generate --no-remote
+	$(APPKIT) gen sqlc
 
 # 重新生成 db/SCHEMA.md 与 db/schema/（表结构总览 + ER 图）。改过迁移就跑一次。
 # 迁移会被应用到一次性临时库再读回结构，开发库本身不受影响（生成物禁手改）。

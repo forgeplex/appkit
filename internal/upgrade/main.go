@@ -69,6 +69,9 @@ func (p *report) compare() {
 	if p.Manifest == 1 {
 		p.Review = append(p.Review, "存量声明不自动转为 v2。逐项复核迁移文件集、租户表及策略。")
 	}
+	if _, ok := p.Upgrade.Checks["sqlc"]; ok {
+		p.Review = append(p.Review, "核对数据库域 Makefile 的 gen 目标和 sqlc.gen.sha256。旧版先在输入未改动时接管，再改查询。")
+	}
 }
 
 func (r runner) compare(repo, commit, target string) (report, error) {

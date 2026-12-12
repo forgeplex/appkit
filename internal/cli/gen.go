@@ -1,4 +1,4 @@
-// gen 子命令薄壳：只做 flag 解析，实现全部在 internal/gen。
+// gen 子命令薄壳，装配、sqlc 与契约生成分别由对应实现负责。
 package cli
 
 import (
@@ -8,18 +8,28 @@ import (
 
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/gen"
+	"github.com/forgeplex/appkit/internal/scaffold"
 )
 
 func init() {
-	register(Command{Name: "gen", Summary: "代码生成：gen app|contract|events|errors|wrap", Run: runGen})
+	register(Command{Name: "gen", Summary: "代码生成：gen app|sqlc|contract|events|errors|wrap", Run: runGen})
 }
 
 func runGen(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: appkit gen <app|contract|events|errors|wrap> [flags]")
+		return errors.New("用法: appkit gen <app|sqlc|contract|events|errors|wrap> [flags]")
 	}
 	fs := flag.NewFlagSet("gen "+args[0], flag.ContinueOnError)
 	switch args[0] {
+	case "sqlc":
+		dir := fs.String("dir", ".", "v2 数据库域根目录")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("gen sqlc 不接受位置参数")
+		}
+		return scaffold.GenerateSQLC(context.Background(), *dir)
 	case "app":
 		dir := fs.String("dir", ".", "应用仓库根目录")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
@@ -64,6 +74,6 @@ func runGen(args []string) error {
 		}
 		return gen.Wrap(*src, *iface, *system, *out)
 	default:
-		return errors.New("未知 gen 子命令 " + args[0] + "（可用: app|contract|events|errors|wrap）")
+		return errors.New("未知 gen 子命令 " + args[0] + "（可用: app|sqlc|contract|events|errors|wrap）")
 	}
 }
