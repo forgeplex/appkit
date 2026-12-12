@@ -1,12 +1,12 @@
 # ADR-0194　领域独立开发与唯一实现路径
 
-**Proposed** · 2026-12-12 · 源自 [#194](https://github.com/forgeplex/appkit/issues/194) · 代码基线 [3adb501](https://github.com/forgeplex/appkit/tree/3adb50192843f20822c47a9f031f99774e4a453b)
+**Accepted** · 2026-12-12 · 源自 [#194](https://github.com/forgeplex/appkit/issues/194) · 代码基线 [3adb501](https://github.com/forgeplex/appkit/tree/3adb50192843f20822c47a9f031f99774e4a453b)
 
 **让 Agent 只决定业务该怎么做。** 对同一版工具、同一份声明和相同的用例签名，两个独立检出目录生成的入口、装配、路由和中间件应逐字节相同。给已有领域加一个受支持的普通接口，手写装配文件的改动数应为 **0**。只检出本域就能验证这次改动。
 
-这份提案定义目标行为和验收边界。A1–A5 沿用 #194 的范围。B1–B6 记录配套的开发路径，单独验收。下文的新输入和限制尚未生效，当前用法见 [GUIDE](../GUIDE.md)。合并后，实现任务应引用已合并的 ADR，分批更新 [DESIGN §7](../DESIGN.md#7-约束落地对照表诚实分级) 的实际约束强度。
+本决策定义框架支持的开发路径和验收边界。A1–A5 沿用 #194 的范围，B1–B6 分别列出调用与装配要求。v0.20.0 起，新建领域和组合项目采用下述首批范围，既有 v1 项目保留原有路径。实际用法见[受管应用开发](../APPLICATIONS.md)，当前约束强度见 [DESIGN §7](../DESIGN.md#7-约束落地对照表诚实分级)。后续试点和存量迁移仍须单独验收。
 
-## 首批可评审范围
+## 首批实施范围
 
 项目用 `.appkit.yml` v2 声明依赖和资源，用 `api/http.yaml` v1 声明普通 JSON 操作。两个版本号分别描述项目和协议。第一批覆盖 GET 查询、要求幂等键的 PostgreSQL POST 写入，以及可选的 Inbox 消费。请求字段为必填字符串，响应只投影声明的标量字段。日常修改运行 `make gen` 和 `make verify`，无需手写路由、装配或新的逐仓检查脚本。
 
@@ -130,4 +130,4 @@ Service 选择需要原子提交的业务步骤。框架在事务回调内提供
 4. **补齐宿主与跨仓验证。** 落地完整 A4、A5。按 [#37](https://github.com/forgeplex/appkit/issues/37) 以两个域和低权限登录角色验证授权域可写，未授权的 System、Worker 和其他域不能直写。分开验证 RLS 和含继承、PUBLIC、列授权的有效权限。数据库只识别连接身份，同进程还须限制模块获得的连接和事务。沿用 [#36](https://github.com/forgeplex/appkit/issues/36)、[#39](https://github.com/forgeplex/appkit/issues/39)、[#40](https://github.com/forgeplex/appkit/issues/40) 的固定版本与兼容验证，契约变化按受影响消费者扩测。
 5. **逐仓启用。** 新仓启用完整规则。旧仓先盘点并冻结具体存量，禁止新增违规，迁移一处移除一处。按 [#41](https://github.com/forgeplex/appkit/issues/41)、[#43](https://github.com/forgeplex/appkit/issues/43) 分别取得真实域、跨项目及非支付场景证据。无法保持行为时暂停该仓切换，恢复上一个已验证的工具版本、声明与生成物，保留新增违规检查。
 
-沿用 [稳定性政策](../STABILITY.md) 与 [#42](https://github.com/forgeplex/appkit/issues/42)。已有 URL、契约 v1 生成结果、配置语义及宿主 API 先保持兼容。旧调用只在迁移说明中出现，待受影响使用方有迁移证据后，单独评审清理版本、API 差异与回退方式。本提案不授权删除公开入口或更改下游保护规则。
+沿用 [稳定性政策](../STABILITY.md) 与 [#42](https://github.com/forgeplex/appkit/issues/42)。已有 URL、契约 v1 生成结果、配置语义及宿主 API 先保持兼容。旧调用只在迁移说明中出现，待受影响使用方有迁移证据后，单独评审清理版本、API 差异与回退方式。本决策不授权删除公开入口或更改下游保护规则。
