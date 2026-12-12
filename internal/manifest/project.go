@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/retention"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
 )
@@ -19,18 +20,19 @@ const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type Project struct {
-	Version       int       `yaml:"version"`
-	Kind          string    `yaml:"kind"`
-	Domain        string    `yaml:"domain"`
-	System        string    `yaml:"system"`
-	Module        string    `yaml:"module"`
-	Contracts     string    `yaml:"contracts"`
-	AllowRequires []string  `yaml:"allowRequires"`
-	Libraries     []string  `yaml:"libraries"`
-	Packages      []Package `yaml:"packages"`
-	Postgres      bool      `yaml:"postgres"`
-	Tenant        bool      `yaml:"tenant"`
-	Modules       []Module  `yaml:"modules"`
+	Version       int               `yaml:"version"`
+	Kind          string            `yaml:"kind"`
+	Domain        string            `yaml:"domain"`
+	System        string            `yaml:"system"`
+	Module        string            `yaml:"module"`
+	Contracts     string            `yaml:"contracts"`
+	AllowRequires []string          `yaml:"allowRequires"`
+	Libraries     []string          `yaml:"libraries"`
+	Packages      []Package         `yaml:"packages"`
+	Postgres      bool              `yaml:"postgres"`
+	Tenant        bool              `yaml:"tenant"`
+	Retention     *retention.Policy `yaml:"retention"`
+	Modules       []Module          `yaml:"modules"`
 }
 type Module struct {
 	Path     string `yaml:"path"`
@@ -149,6 +151,14 @@ func (p Project) validate() error {
 	}
 	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant) {
 		return fmt.Errorf("system 只能通过 modules 声明模块资源")
+	}
+	if p.Retention != nil {
+		if !p.Postgres || p.Kind != "domain" {
+			return fmt.Errorf("retention 只允许由 PostgreSQL domain 声明")
+		}
+		if err := p.Retention.Validate(p.Domain); err != nil {
+			return err
+		}
 	}
 	if c := p.Contracts; c != "" && (module.CheckPath(c) != nil || isDomain(c) || Under(c, p.Module) || Under(p.Module, c) || Under(c, Framework) || nested(c) != "") {
 		return fmt.Errorf("contracts 须为独立共享契约模块，得到 %q", c)

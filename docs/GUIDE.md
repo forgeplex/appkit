@@ -1070,7 +1070,9 @@ PoolOptions: []pgtx.PoolOption{
 以 `MIGRATION_DRIFT` 拒绝启动，错误里带修复方法。要改结构就新增一个迁移文件——
 改老文件不会让库跟着变，只会让库和代码静默分叉，通常到生产才暴露。
 
-### ② 后台任务用 `reg.Worker`，别自己起 goroutine
+### ② 后台任务与宿主生命周期
+
+v2 项目的 Relay、Inbox 和[保留任务](RETENTION.md)由生成器装配。下列 `reg.Worker` 和 `job.Every` 示例只用于维护旧版手写宿主。v2 业务代码不注册任务或另起定时器。
 
 ```go
 reg.Worker("reconcile", myLoop)   // 框架起 goroutine、关停等它退出、崩了报上来

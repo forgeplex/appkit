@@ -232,6 +232,11 @@ func testDelivery(t *testing.T, tenant bool) {
 		return strings.Replace(data, "modules: []", "modules: [{path: example.test/catalog, postgres: true}]", 1)
 	})
 	populateManaged(t, dir, false, tenant)
+	if tenant {
+		declare(t, dir, func(s string) string {
+			return s + "\nretention: {outboxDays: 14, inboxDays: 30, completedDays: 14, auditDays: 90, batch: 50}\n"
+		})
+	}
 	// Use the same version as generated Makefiles. The framework CI primes
 	// this cache before running the database suite. No candidate script runs.
 	cache := strings.TrimSpace(string(w.goOK(t, w.root, nil, "env", "GOMODCACHE")))
@@ -243,6 +248,9 @@ func testDelivery(t *testing.T, tenant bool) {
 		deps := w.goOK(t, d, nil, "list", "-mod=readonly", "-deps", "./cmd/...")
 		if !bytes.Contains(deps, []byte("github.com/jackc/pgx/v5/pgxpool")) {
 			t.Fatal("missing selected Postgres dependency")
+		}
+		if bytes.Contains(deps, []byte("github.com/forgeplex/appkit/retention\n")) != tenant {
+			t.Fatal("retention must only be linked for the opted-in domain and its selected system")
 		}
 	}
 	// Preserve the stock concrete signature and pass a real persistence value.

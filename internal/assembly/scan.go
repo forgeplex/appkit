@@ -104,6 +104,7 @@ func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
 		}
 		switch {
 		case manifest.Under(imp, manifest.Framework+"/bootstrap"), manifest.Under(imp, manifest.Framework+"/httpserver"),
+			manifest.Under(imp, manifest.Framework+"/job"), manifest.Under(imp, manifest.Framework+"/retention"),
 			manifest.Under(imp, manifest.Framework+"/outbox"), manifest.Under(imp, manifest.Framework+"/idem"),
 			manifest.Under(imp, manifest.Framework+"/pgmigrate"), imp == "net", manifest.Under(imp, "net/http"),
 			manifest.Under(imp, "database/sql"), manifest.Under(imp, "github.com/jackc/pgx/v5/pgxpool"),

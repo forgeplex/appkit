@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/retention"
 )
 
 const project = `version: 2
@@ -97,6 +98,46 @@ func TestRejectAmbiguousAPI(t *testing.T) {
 	}
 }
 
+func TestRetentionAppendsOnce(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, APIFile, []byte(empty))
+	const dir = "db/migrations/"
+	const suffix = "0008" + retention.MigrationSuffix
+	const policy = "retention: {outboxDays: 8, batch: 12}\n"
+	write(t, d, dir+"0007_existing.sql", []byte("SELECT 1;"))
+	for _, c := range []string{policy, strings.Replace(policy, "8", "9", 1), "", policy} {
+		write(t, d, declaration, []byte(project+c))
+		if err := Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := Generate(t.Context(), d, true); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(d, dir, suffix))
+		if err != nil || string(got) != retention.MigrationSQL("catalog") {
+			t.Fatal("changed migration", err)
+		}
+		entries, err := os.ReadDir(filepath.Join(d, dir))
+		if err != nil || len(entries) != 2 {
+			t.Fatal("unexpected migration count", err)
+		}
+	}
+	write(t, d, dir+suffix, []byte("SELECT 1;"))
+	if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), "拒绝覆盖") {
+		t.Fatal(err)
+	}
+	for _, decl := range []string{
+		strings.Replace(project, "postgres: true", "postgres: false", 1) + policy,
+		"version: 2\nkind: system\nsystem: shop\nmodule: example.org/shop\n" + policy,
+		project + "retention: {batch: 501}\n", project + "retention: {auditDays: -1}\n",
+		project + "retention: {deleteOnPublish: true}\n",
+	} {
+		if _, err := manifest.ParseV2([]byte(decl)); err == nil {
+			t.Fatal("invalid policy accepted", decl)
+		}
+	}
+}
+
 func TestEditCycle(t *testing.T) {
 	d := t.TempDir()
 	write(t, d, declaration, []byte(project))
@@ -177,6 +218,8 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 		{"internal/http/fake.go", header + "package http", "受管目录"},
 		{"internal/catalog/fake.go", header + "package catalog", "生成标记"},
 		{"internal/catalog/init.go", "package catalog\nfunc init(){}", "禁止手写 init"},
+		{"internal/catalog/tick.go", `package catalog;import j "github.com/forgeplex/appkit/job";var f=j.Every`, "禁止手写"},
+		{"internal/postgres/tasks.go", `package postgres;import r "github.com/forgeplex/appkit/retention";var f=r.Register`, "禁止手写"},
 		{"internal/catalog/side.go", `package catalog;import kit "github.com/forgeplex/appkit";var f=kit.Middleware`, "Middleware"},
 		{"internal/catalog/call.go", `package catalog; import . "github.com/forgeplex/appkit";var f=Middleware`, "点导入"},
 		{"internal/postgres/bad.go", `package postgres; import trx "github.com/forgeplex/appkit/pgtx";var f=trx.From`, "From"},
