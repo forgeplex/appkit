@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
@@ -201,12 +202,14 @@ func TestRetentionAppendsOnce(t *testing.T) {
 
 func TestEditCycle(t *testing.T) {
 	d := t.TempDir()
+	other := t.TempDir()
 	write(t, d, declaration, []byte(project))
+	write(t, other, declaration, []byte(project))
 	p, err := manifest.ParseV2([]byte(project))
 	if err != nil {
 		t.Fatal(err)
 	}
-	generate := func(data string) map[string][]byte {
+	render := func(d, data string) map[string][]byte {
 		t.Helper()
 		write(t, d, APIFile, []byte(data))
 		if err := Generate(t.Context(), d, false); err != nil {
@@ -220,6 +223,19 @@ func TestEditCycle(t *testing.T) {
 			t.Fatal(err, r.Problems)
 		}
 		return r.Files
+	}
+	generate := func(data string) map[string][]byte {
+		t.Helper()
+		start := time.Now()
+		a := render(d, data)
+		first := time.Since(start)
+		start = time.Now()
+		b := render(other, data)
+		t.Logf("managed files=%d, generate + check: %s / %s", len(a), first, time.Since(start))
+		if !maps.EqualFunc(a, b, bytes.Equal) {
+			t.Fatal("independent edit sequences diverged")
+		}
+		return a
 	}
 	initial := generate(empty)
 	add := generate(ops + readOp + writeOp)
@@ -257,18 +273,6 @@ func TestEditCycle(t *testing.T) {
 	if !maps.EqualFunc(initial, generate(empty), bytes.Equal) {
 		t.Fatal("removal left files or changed baseline")
 	}
-	other := t.TempDir()
-	write(t, other, declaration, []byte(project))
-	write(t, other, APIFile, []byte(ops+readOp+writeOp))
-	if err := Generate(t.Context(), other, false); err != nil {
-		t.Fatal(err)
-	}
-	for name, b := range add {
-		got, err := os.ReadFile(filepath.Join(other, name))
-		if err != nil || !bytes.Equal(got, b) {
-			t.Fatalf("clean render %s: %v", name, err)
-		}
-	}
 }
 
 func TestOwnershipAndNoClobber(t *testing.T) {
@@ -281,6 +285,9 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 		{"internal/catalog/init.go", "package catalog\nfunc init(){}", "禁止手写 init"},
 		{"internal/catalog/tick.go", `package catalog;import j "github.com/forgeplex/appkit/job";var f=j.Every`, "禁止手写"},
 		{"internal/postgres/tasks.go", `package postgres;import r "github.com/forgeplex/appkit/retention";var f=r.Register`, "禁止手写"},
+		{"internal/catalog/l1.go", `package catalog; import c "github.com/forgeplex/appkit/cache";var f=c.New[string]`, "New"},
+		{"internal/catalog/l2.go", `package catalog; import r "github.com/forgeplex/appkit/cache/redis";var f=r.New[string]`, "缓存装配"},
+		{"internal/catalog/l2.go", `package catalog; import r "github.com/redis/go-redis/v9";var f=r.NewClient`, "缓存装配"},
 		{"internal/catalog/side.go", `package catalog;import kit "github.com/forgeplex/appkit";var f=kit.Middleware`, "Middleware"},
 		{"internal/catalog/call.go", `package catalog; import . "github.com/forgeplex/appkit";var f=Middleware`, "点导入"},
 		{"internal/postgres/bad.go", `package postgres; import trx "github.com/forgeplex/appkit/pgtx";var f=trx.From`, "From"},

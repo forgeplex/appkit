@@ -14,7 +14,7 @@ mkit 保留为设计与机制参考，不再作为需要同步建设的第二套
 ## 在受管项目中开发普通操作
 
 先读[应用开发指南](APPLICATIONS.md)。v2 使用 `.appkit.yml` 声明能力与依赖，
-`api/http.yaml` 声明域的普通接口。不要直接调用下文的底层注册 API 修改生成入口。
+`api/http.yaml` 声明域的普通接口。受管文件只通过生成器更新。
 日常操作使用 `make gen` 和 `make verify`。需要预览时，在目标仓库根目录执行以下流程。
 
 ```sh
@@ -32,27 +32,7 @@ appkit gen app -dir . -check
 规则声明变更后单独运行 `appkit sync`，必要的批准由[受保护检查](BOUNDARY.md)完成。
 ## 同一契约的多个实例
 
-新增 `ProvideNamed`、`ProvideValueNamed`、`ProvideContractNamed`、`ResolveNamed`、
-`MustResolveNamed`、`RemoteNamed`。它们以 `(Go 类型, 名字)` 标识实例，
-旧 `Provide` / `Resolve` / `Remote` 的无名绑定保持原有行为。
-
-在模块的 Register 中登记，依赖构造器或 Setup 中解析。例如下面两个 string 值
-演示实例键的独立性，实际契约接口应使用 `ProvideContractNamed` 加生成 wrapper：
-
-```go
-appkit.ProvideValueNamed[string](reg, "primary", "https://primary.example")
-appkit.ProvideValueNamed[string](reg, "secondary", "https://secondary.example")
-primary, err := appkit.ResolveNamed[string](reg, "primary")
-```
-
-名字必须匹配 `[a-z][a-z0-9._-]*`，不会自动修正空白或大小写。解析只查精确名字：
-同名本地实现优先，同名 `RemoteNamed` 兜底；缺失就报错，不回退到无名或其他实例。
-具名本地依赖与无名依赖共享启动解析、缓存和循环检查，未使用的远程实现仍惰性构造。
-重复本地注册在 Register 时拒绝，重复 `RemoteNamed` 在应用注册阶段拒绝。
-
-这是实例选择 API，不是消费方 binding manifest，也不自动实例化同一 Module 多次。
-`Module.Name()`、数据库 schema、路由挂载和后台任务名字仍须由组合根正确区分。
-名字不是 tenant、merchant 或授权边界。具体安全隔离见 TENANTS.md。
+v2 只按[跨域调用与组合](APPLICATIONS.md#跨域调用与组合)在声明中写明契约包、实例名、提供或消费关系及目标。宿主选择远程绑定。名称用于区分实例，不能代替租户或授权检查。存量手写注册仅用于迁移核对，受管项目不得在生成文件之外再注册或解析实例。
 
 ## 先计划，再应用
 

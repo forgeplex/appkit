@@ -8,7 +8,7 @@ import (
 )
 
 // Loader fetches the authoritative value for key on a cache miss. It is called
-// at most once per key at a time (see [Cache.Get] singleflight behaviour). A
+// at most once at a time per key between invalidations (see [Cache.Get]). A
 // loader returning ok=false is treated as a miss and not cached.
 type Loader[V any] func(ctx context.Context, key string) (V, bool, error)
 
@@ -23,12 +23,12 @@ type Stats struct {
 	Entries int
 	// Hits is the cumulative number of L1 hits.
 	Hits int64
-	// Misses is the cumulative number of L1 misses that invoked the loader.
+	// Misses counts L1 misses, including calls that joined another load.
 	Misses int64
 	// Invalidations is the cumulative number of successful invalidations.
 	Invalidations int64
-	// OldestEntryAge is the age of the oldest live entry, i.e. an upper bound
-	// on how stale a hit can be right now. Zero when there are no entries.
+	// OldestEntryAge is the age since insertion of the oldest live entry.
+	// It excludes source lag and load time. Zero when there are no entries.
 	OldestEntryAge time.Duration
 }
 
@@ -69,7 +69,7 @@ type Cache[V any] struct {
 	onStats func(hit, miss, invalidate bool, oldestAge time.Duration)
 
 	// inflight de-duplicates concurrent loads of the same key.
-	inflight sync.Map // key -> *call[V]
+	inflight map[string]*call[V] // protected by mu, alongside entries
 
 	// counters track cumulative activity for Stats without contending on mu.
 	counters counters
@@ -124,12 +124,13 @@ func New[V any](cfg Config[V]) *Cache[V] {
 		now = time.Now
 	}
 	return &Cache[V]{
-		entries: make(map[string]entry[V]),
-		ttl:     cfg.TTL,
-		jitter:  cfg.Jitter,
-		now:     now,
-		max:     cfg.MaxEntries,
-		onStats: cfg.OnStats,
+		entries:  make(map[string]entry[V]),
+		inflight: make(map[string]*call[V]),
+		ttl:      cfg.TTL,
+		jitter:   cfg.Jitter,
+		now:      now,
+		max:      cfg.MaxEntries,
+		onStats:  cfg.OnStats,
 	}
 }
 
@@ -150,8 +151,8 @@ func (c *Cache[V]) expiry(storedAt time.Time) time.Time {
 
 // Get returns the cached value for key, loading it via loader on a miss.
 //
-// Concurrent misses of the same key share a single loader invocation
-// (singleflight): only one caller runs loader while others wait for its result.
+// Concurrent misses of the same key share a loader until invalidation.
+// A new load may start before the invalidated one has returned.
 // A loader returning ok=false is not cached. loader must be non-nil.
 func (c *Cache[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, error) {
 	var zero V
@@ -162,33 +163,29 @@ func (c *Cache[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, er
 		return zero, ErrNilLoader
 	}
 
-	// Fast path: live hit under read view.
-	if v, ok, age := c.lookup(key); ok {
-		c.recordStats(true, false, false, age)
-		return v, nil
-	}
-	c.recordStats(false, true, false, 0)
-
-	// Singleflight: join an existing in-flight load or start one.
+	first := true
 	for {
-		existing, loaded := c.inflight.LoadOrStore(key, &call[V]{done: make(chan struct{})})
-		if !loaded {
-			// We own this load.
-			cl := existing.(*call[V])
-			v, ok, err := loader(ctx, key)
-			cl.val, cl.ok, cl.err = v, ok, err
-			close(cl.done)
-			c.inflight.Delete(key)
-			if err != nil {
-				return zero, err
+		now := c.now()
+		c.mu.Lock()
+		if e, hit := c.entries[key]; hit && e.expiresAt.After(now) {
+			c.mu.Unlock()
+			if first {
+				c.recordStats(true, false, false, now.Sub(e.storedAt))
 			}
-			if ok {
-				c.store(key, v)
-			}
-			return v, nil
+			return e.val, nil
 		}
-		// Someone else is loading; wait for their result.
-		cl := existing.(*call[V])
+		cl := c.inflight[key]
+		if cl == nil {
+			cl = &call[V]{done: make(chan struct{})}
+			c.inflight[key] = cl
+			c.mu.Unlock()
+			return c.load(ctx, key, loader, cl, first)
+		}
+		c.mu.Unlock()
+		if first {
+			c.recordStats(false, true, false, 0)
+			first = false
+		}
 		select {
 		case <-ctx.Done():
 			return zero, ctx.Err()
@@ -200,10 +197,41 @@ func (c *Cache[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, er
 		if cl.ok {
 			return cl.val, nil
 		}
-		// Owner found nothing and cached nothing; retry once to avoid a busy
-		// loop, then give up returning the zero value.
-		continue
 	}
+}
+
+// Only the load that still owns the slot may publish. Invalidation detaches
+// the old slot without blocking on its loader. Existing waiters can still
+// finish, while readers arriving after invalidation start a new load.
+func (c *Cache[V]) load(ctx context.Context, key string, loader Loader[V], cl *call[V], first bool) (V, error) {
+	defer func() {
+		c.mu.Lock()
+		if c.inflight[key] == cl {
+			delete(c.inflight, key)
+		}
+		close(cl.done)
+		c.mu.Unlock()
+	}()
+	if first {
+		c.recordStats(false, true, false, 0)
+	}
+	cl.val, cl.ok, cl.err = loader(ctx, key)
+	if cl.err != nil {
+		var zero V
+		return zero, cl.err
+	}
+	if cl.ok {
+		now := c.now()
+		c.mu.Lock()
+		if c.inflight[key] == cl {
+			if c.max > 0 && len(c.entries) >= c.max {
+				c.sweepLocked(now)
+			}
+			c.entries[key] = entry[V]{val: cl.val, expiresAt: c.expiry(now), storedAt: now}
+		}
+		c.mu.Unlock()
+	}
+	return cl.val, nil
 }
 
 // Invalidate removes key from L1. It is the invalidation entry point: the
@@ -215,6 +243,7 @@ func (c *Cache[V]) Invalidate(key string) {
 	}
 	c.mu.Lock()
 	delete(c.entries, key)
+	delete(c.inflight, key)
 	c.mu.Unlock()
 	c.recordStats(false, false, true, 0)
 }
@@ -228,13 +257,18 @@ func (c *Cache[V]) Invalidate(key string) {
 // Prefix matching is byte-wise against the key produced by [KeyBuilder], so a
 // tenant-scoped prefix also scopes the sweep to that tenant.
 //
-// Cost is O(entries); call it from the invalidation path, not per request.
+// Cost is O(entries + in-flight loads); call it from the invalidation path, not per request.
 func (c *Cache[V]) InvalidatePrefix(prefix string) int {
 	if c == nil {
 		return 0
 	}
 	c.mu.Lock()
 	removed := 0
+	for k := range c.inflight {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.inflight, k)
+		}
+	}
 	for k := range c.entries {
 		if strings.HasPrefix(k, prefix) {
 			delete(c.entries, k)
@@ -269,33 +303,6 @@ func (c *Cache[V]) Stats() Stats {
 	}
 }
 
-// lookup returns a live entry value if present and not expired.
-func (c *Cache[V]) lookup(key string) (V, bool, time.Duration) {
-	var zero V
-	c.mu.Lock()
-	e, ok := c.entries[key]
-	c.mu.Unlock()
-	if !ok {
-		return zero, false, 0
-	}
-	now := c.now()
-	if !e.expiresAt.After(now) {
-		return zero, false, 0
-	}
-	return e.val, true, now.Sub(e.storedAt)
-}
-
-// store inserts a value with the configured TTL, sweeping if over capacity.
-func (c *Cache[V]) store(key string, v V) {
-	now := c.now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.max > 0 && len(c.entries) >= c.max {
-		c.sweepLocked(now)
-	}
-	c.entries[key] = entry[V]{val: v, expiresAt: c.expiry(now), storedAt: now}
-}
-
 // sweepLocked removes expired entries; if still at capacity, clears the map.
 // Caller must hold c.mu.
 func (c *Cache[V]) sweepLocked(now time.Time) {
@@ -325,7 +332,7 @@ func (c *Cache[V]) recordStats(hit, miss, invalidate bool, age time.Duration) {
 }
 
 // snapshotFull reports live entry count, cumulative counters, and the age of
-// the oldest live entry (upper bound on hit staleness).
+// the oldest live entry.
 func (c *Cache[V]) snapshotFull() (entries int, hits, misses, inv int64, oldest time.Duration) {
 	if c == nil {
 		return 0, 0, 0, 0, 0

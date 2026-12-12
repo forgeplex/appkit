@@ -111,6 +111,8 @@ func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
 			imp == "github.com/jackc/pgx/v5/stdlib", !pg && manifest.Under(imp, manifest.Framework+"/pgtx"),
 			imp == p.Module, manifest.Under(imp, p.Module+"/internal/module"), manifest.Under(imp, p.Module+"/internal/remote"):
 			report(spec, "禁止手写启动、路由、中间件或连接池旁路 "+imp+"，请使用声明和生成的依赖")
+		case manifest.Under(imp, manifest.Framework+"/cache/redis"), manifest.Under(imp, "github.com/redis/go-redis"):
+			report(spec, "禁止在受管项目中手写缓存装配 "+imp)
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -139,6 +141,8 @@ func inspectSource(p *manifest.Project, rel string, src []byte) []Problem {
 
 func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) bool {
 	switch imp {
+	case manifest.Framework + "/cache":
+		return sel == "New"
 	case manifest.Framework:
 		switch sel {
 		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "Remote", "RemoteNamed", "WithActor", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
