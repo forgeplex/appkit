@@ -2,6 +2,26 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.22.0（2026-12-13）
+
+AppKit v0.22.0 统一域与系统的生成入口、事务写入和跨仓依赖检查。所有使用方都需要迁移源码和生成物。
+
+实质变更：
+
+- 应用声明只接受 `.appkit.yml` 的 `version: 2`。普通 HTTP、权限、专有协议、服务绑定和事件入口共用已解析声明。协议处理器和必需的运行依赖缺失时拒绝装配。只导入契约类型的包无需声明服务。
+- 单一进程入口改为生成的 `entry.Main`。多个可执行程序逐一声明 `targets`，装配、协议与存储按精确目录授权，协议与存储必须分包。独立命令不引入数据库运行包。
+- 删除事务外自动回退连接池的路径。原子写校验活动事务、连接池、数据库角色和租户作用域。业务写入、审计与 Outbox 必须绑定同一写入事务。支持声明共享表、共享行、父子表和租户批处理。
+- 根据 Go 模块的所属路径检查源码、测试、根模块和嵌套契约。精确包授权不扩展到子包。多层组织可声明 `managedPrefix`。受管目录、SQL 和前缀变化进入审批摘要，强制审查需要独立的受保护作业。
+
+破坏性升级与迁移：
+
+1. 同步升级 `github.com/forgeplex/appkit` 和实际使用的 `lint`、`cache/redis` 至 v0.22.0。按 docs/APPLICATIONS.md 迁移项目声明，逐包声明契约和服务实例。API、契约与事件文件保留各自的格式版本。重新生成契约，V2 一元包装和安全客户端显式传入 `TimeoutsV2`。
+2. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions`。用 `bootstrap.Options.Security` 声明安全模式。生成的 `entry.Main` 参数由 `Program` 变为 `Invocation`，标准服务使用 `entry.Program`，单次或嵌入程序使用 `entry.Command`。显式传入的配置路径不能为空或缺失。使用离线 OIDC 验签时在 `security.oidc.realms` 配置 Ed25519 公钥。
+3. 删除 `pgtx.From`。原子命令使用 `Atomic` 提供的 `*pgtx.Writer`，持久化适配器使用 `pgtx.Bound(tc, pool)` 并传递同一个事务上下文。`outbox.Publish` 只接收受管写入器。独立查询使用 `View`，远端调用安排在事务之外。
+4. 运行 `appkit gen app`，域仓再运行 `appkit sync`。使用 `appkit gen app -check`、`appkit check` 和各模块的 `GOWORK=off` 独立构建及测试验证。在一次性数据库中复核应用角色、租户策略、提交、回滚和事件数量。已有数据的迁移与环境切换单独验收。
+
+实现见 #219、#220、#222、#223。相对 v0.21.0，主模块 apidiff 有上述 8 项预期不兼容差异，lint 与 cache/redis 均为 0 项。
+
 ## v0.21.0（2026-12-13）
 
 AppKit v0.21.0 收紧受管写入和租户校验，把查询生成、数据保留和升级验证纳入现有工具链。
