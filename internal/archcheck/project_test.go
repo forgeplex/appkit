@@ -87,3 +87,59 @@ func TestV2DeclarationParity(t *testing.T) {
 		t.Fatal(vs, err)
 	}
 }
+
+func TestV2ModuleReplacementBoundaries(t *testing.T) {
+	for _, repo := range []string{"go.mod", "contract/go.mod"} {
+		for _, tc := range []struct {
+			old, new string
+			ok       bool
+		}{
+			{"example.org/util", "github.com/forgeplex/domain-bravo v0.1.0", false},
+			{"github.com/forgeplex/sample-contracts/go", "example.org/unrelated v0.1.0", false},
+			{"github.com/forgeplex/sample-contracts/go", "github.com/forgeplex/sample-contracts/go v0.2.0", true},
+			{"github.com/forgeplex/appkit", "../appkit", true},
+		} {
+			files := map[string]string{".appkit.yml": v2base + packages, "go.mod": v2module, "contract/go.mod": "module github.com/forgeplex/domain-alpha/contract\n\ngo 1.27.4\n"}
+			files[repo] += "replace " + tc.old + " => " + tc.new + "\n"
+			dir := writeRepo(t, files)
+			cfg, err := archcheck.LoadConfig(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vs, err := archcheck.CheckRequires(dir, cfg)
+			if err != nil || (len(vs) == 0) != tc.ok || len(vs) > 0 && (vs[0].File != repo || vs[0].Line != 4 || !strings.Contains(vs[0].Msg, "replace")) {
+				t.Fatalf("%s %+v: %v %v", repo, tc, vs, err)
+			}
+		}
+	}
+}
+
+func TestV2SystemIndirectContractGrantsNoImports(t *testing.T) {
+	const project = "version: 2\nkind: system\nsystem: shop\nmodule: github.com/forgeplex/shop\nmodules: [{path: github.com/forgeplex/catalog}]\n"
+	const peer = "github.com/forgeplex/catalog/contract"
+	for _, c := range []struct {
+		path, mark string
+		allowed    bool
+	}{
+		{peer, " // indirect", true},
+		{peer, "", false},
+		{"github.com/forgeplex/domain-other", " // indirect", false},
+		{peer + "/labels", " // indirect", false},
+	} {
+		dir := writeRepo(t, map[string]string{
+			".appkit.yml":            project,
+			"go.mod":                 "module github.com/forgeplex/shop\n\ngo 1.27.4\nrequire " + c.path + " v0.1.0" + c.mark + "\n",
+			"cmd/shop/entry_test.go": "package main_test\nimport _ \"" + peer + "/labels\"\n",
+		})
+		cfg, err := archcheck.LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vs, err := archcheck.CheckRequires(dir, cfg); err != nil || (len(vs) == 0) != c.allowed {
+			t.Errorf("module %+v: %v %v", c, vs, err)
+		}
+		if vs, err := archcheck.CheckImports(dir, cfg); err != nil || len(vs) != 1 || vs[0].File != "cmd/shop/entry_test.go" || vs[0].Line != 2 {
+			t.Errorf("import %+v: %v %v", c, vs, err)
+		}
+	}
+}

@@ -96,6 +96,15 @@ func (p Project) Name() string {
 	}
 	return p.Domain
 }
+func (p Project) HasRemotes() bool {
+	for _, pkg := range p.Packages {
+		if len(pkg.Remotes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (p Project) Service() string {
 	if p.Kind == "system" {
 		return p.System
@@ -129,7 +138,7 @@ func (p Project) validate() error {
 	if p.Kind != "domain" && p.Kind != "system" {
 		return fmt.Errorf("version 2 需要 kind: domain 或 system")
 	}
-	if !ident.MatchString(p.Name()) || !token.IsIdentifier(p.Name()) || slices.Contains([]string{"appkit", "domain", "main", "internal", "http", "postgres", "module", "inbox", "contract", "cmd", "sqlc", "root", "db", "vendor"}, p.Name()) {
+	if !ident.MatchString(p.Name()) || !token.IsIdentifier(p.Name()) || slices.Contains([]string{"appkit", "domain", "main", "internal", "http", "postgres", "module", "inbox", "contract", "cmd", "sqlc", "root", "remote", "test", "db", "vendor"}, p.Name()) {
 		return fmt.Errorf("version 2 的 %s 名称 %q 非法或保留", p.Kind, p.Name())
 	}
 	if err := module.CheckPath(p.Module); err != nil || Under(p.Module, Framework) || nested(p.Module) != "" {

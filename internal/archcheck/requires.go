@@ -50,10 +50,15 @@ func CheckRequires(dir string, cfg *Config) ([]Violation, error) {
 	for _, m := range cfg.AllowRequires {
 		allowed[m] = true
 	}
-	var vs []Violation
+	var vs = checkReplacements("go.mod", f, cfg)
 	for _, r := range f.Require {
 		mp := r.Mod.Path
 		if cfg.Project != nil {
+			// A system's selected domains bring their nested contract modules
+			// into the pruned module graph. This does not grant source imports.
+			if cfg.Kind == KindSystem && r.Indirect && isNestedContractModule(mp) {
+				continue
+			}
 			if strings.HasPrefix(mp, forgeplexPrefix) && !cfg.Project.AllowsModule(mp, false) {
 				vs = append(vs, Violation{File: "go.mod", Line: r.Syntax.Start.Line, Msg: fmt.Sprintf("禁止 require %s，请使用获准的契约模块并在 .appkit.yml packages 声明具体包", mp)})
 			}
@@ -102,7 +107,7 @@ func checkNestedContractRequires(dir string, cfg *Config, allowed map[string]boo
 	if err != nil {
 		return nil, fmt.Errorf("%s: 解析失败: %v", p, err)
 	}
-	var vs []Violation
+	var vs = checkReplacements(rel, f, cfg)
 	wantMod := ""
 	if cfg.Module != "" {
 		wantMod = cfg.Module + "/contract"
@@ -163,4 +168,23 @@ func checkNestedContractRequires(dir string, cfg *Config, allowed map[string]boo
 		}
 	}
 	return vs, nil
+}
+
+// A dependency cannot keep an approved package name while replacing its
+// module with a sibling implementation. Local worktree replacements are
+// observable by the independent protected comparison, never resolved here.
+func checkReplacements(rel string, f *modfile.File, cfg *Config) []Violation {
+	if cfg.Project == nil {
+		return nil
+	}
+	var vs []Violation
+	for _, r := range f.Replace {
+		if r.New.Version == "" || r.New.Path == r.Old.Path {
+			continue
+		}
+		if strings.HasPrefix(r.New.Path, forgeplexPrefix) || strings.HasPrefix(r.Old.Path, forgeplexPrefix) || cfg.Project.ContractModule(r.New.Path) != "" || cfg.Project.ContractModule(r.Old.Path) != "" {
+			vs = append(vs, Violation{File: rel, Line: r.Syntax.Start.Line, Msg: fmt.Sprintf("禁止通过 replace 将 %s 改指向 %s，请使用已声明的同路径版本", r.Old.Path, r.New.Path)})
+		}
+	}
+	return vs
 }
