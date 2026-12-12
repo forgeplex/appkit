@@ -43,6 +43,7 @@ type model struct {
 	*manifest.Project
 	Database, Remotes, Writes, Inbox bool
 	Ping                             string
+	LoginRole                        string
 	Modules                          []manifest.Module
 	Operations                       []operation
 	Permissions                      map[string]bool

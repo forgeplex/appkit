@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/retention"
+	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 const project = `version: 2
@@ -39,6 +41,51 @@ const writeOp = `  - name: CreateItem
     inbox: catalog.item.create.v1
 `
 const ops = "version: 1\noperations:\n"
+
+func TestTenantLoginComesFromAccessContract(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project+"tenant: true\n"))
+	write(t, d, APIFile, []byte(empty))
+	plan, err := Plan(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, d, accessFile, access)
+	if _, err := workspace.Apply(t.Context(), d, plan); err == nil {
+		t.Fatal("stale plan accepted a new login contract")
+	}
+	m, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{m.Roles.Login.Name, "catalog_app", ""} {
+		if login == "" {
+			if err := os.Remove(filepath.Join(d, accessFile)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			write(t, d, accessFile, bytes.ReplaceAll(access, []byte(m.Roles.Login.Name), []byte(login)))
+		}
+		if err := Generate(t.Context(), d, true); err == nil {
+			t.Fatal("stale module accepted")
+		}
+		if err := Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(d, "internal/module/module.go"))
+		if err != nil || !bytes.Contains(got, []byte(`pgtx.TenantTarget("`+login+`")`)) {
+			t.Fatalf("missing login %q: %v", login, err)
+		}
+	}
+	write(t, d, accessFile, []byte("broken"))
+	if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), accessFile) {
+		t.Fatalf("invalid contract: %v", err)
+	}
+}
 
 func TestScopeIsDerivedFromTarget(t *testing.T) {
 	for _, tenant := range []bool{false, true} {
@@ -100,13 +147,22 @@ func TestRejectAmbiguousAPI(t *testing.T) {
 
 func TestRetentionAppendsOnce(t *testing.T) {
 	d := t.TempDir()
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, d, accessFile, access)
 	write(t, d, APIFile, []byte(empty))
 	const dir = "db/migrations/"
 	const suffix = "0008" + retention.MigrationSuffix
 	const policy = "retention: {outboxDays: 8, batch: 12}\n"
 	write(t, d, dir+"0007_existing.sql", []byte("SELECT 1;"))
 	for _, c := range []string{policy, strings.Replace(policy, "8", "9", 1), "", policy} {
-		write(t, d, declaration, []byte(project+c))
+		write(t, d, declaration, []byte(project+"tenant: true\n"+c))
 		if err := Generate(t.Context(), d, false); err != nil {
 			t.Fatal(err)
 		}
@@ -114,6 +170,11 @@ func TestRetentionAppendsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(filepath.Join(d, dir, suffix))
+		module, readErr := os.ReadFile(filepath.Join(d, "internal/module/module.go"))
+		if readErr != nil || !bytes.Contains(module, []byte(`pgtx.TenantTarget("`+login.Roles.Login.Name+`")`)) ||
+			bytes.Contains(module, []byte("retention.Register(")) != (c != "") {
+			t.Fatalf("policy %q must preserve login and select only its own worker: %v", c, readErr)
+		}
 		if err != nil || string(got) != retention.MigrationSQL("catalog") {
 			t.Fatal("changed migration", err)
 		}

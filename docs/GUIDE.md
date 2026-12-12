@@ -177,11 +177,11 @@ appkit new domain docs -tenant -dir docs
 `pgtx.VerifyTenantIsolation` 等价，两个名字是同一校验的别名）。它不再只按策略
 名点检：同名策略被改成恒真、旁边另挂一条 PERMISSIVE 策略（同类策略取并集，
 多一条就是放宽）、域里新建一张没有 `tenant_id` 的表——这三件都启动即拒。
-生成物的 module.go 调用的就是 `VerifyTenantRLS`，新域天然走严格校验；有全部
-租户共用的表时，把它们显式列进 `TenantExempt`：
+v2 [租户域](APPLICATIONS.md#租户域的数据库验收)由生成器传入 `TenantTarget`，同时核验连接身份、列和索引。
+以下示例仅供旧手写宿主维护既有的跨租户共用表。v2 不手改受管模块。
 
 ```go
-// internal/module/module.go 的 Setup（生成物即此形态）
+// 旧宿主的 Setup
 if err := pgtx.VerifyTenantRLS(ctx, m.opts.Pool, Schema,
     // 全部租户共用、故意不带 tenant_id 的表在这里显式列出。
     pgtx.TenantExempt("rates", "providers"),
@@ -1731,8 +1731,7 @@ forbidden membership 会安全跳过，以便不同环境
 收敛；存在时会撤权。`forbidden.roleAttributes` 必须完整声明 `SUPERUSER`、`BYPASSRLS`、
 `CREATEDB`、`CREATEROLE`，生成器据此创建或收紧 permission role；`NOLOGIN` 是 permission
 role 的固定边界。
-继承与 `PUBLIC` 的有效权限仍由后续
-catalog verifier 检查。RLS 条目必须使用 `exactPolicies: true` 声明该表完整的 policy
+继承与 `PUBLIC` 的有效权限由 `verify` 只读核验。RLS 条目必须使用 `exactPolicies: true` 声明该表完整的 policy
 集合，以及每个 policy 的 command、PERMISSIVE/RESTRICTIVE 模式、roles 和 catalog
 规范化后的 `USING`/`WITH CHECK` 表达式。生成 SQL 会在同一事务先对目标表取得排他锁，
 再精确比较 `pg_policy`；缺失、额外 policy 或任一定义漂移都会 fail-closed，避免多个
@@ -1747,15 +1746,21 @@ PostgreSQL 内置类型可使用短名，自定义类型必须写为 `schema.typ
 顺序。permission role 是集群级对象；生成物按 role 名获取跨 schema transaction
 advisory lock，再执行创建和全部属性/ACL 变更；重复创建竞态仍按 PostgreSQL 实际
 返回收敛 `duplicate_object` / `unique_violation`。
-`validate/render/check` 是静态与
-生成证据；`check -sql` 只比较指定生成物的字节漂移，不读取 pgmigrate 已应用清单，
-也不是数据库验收：尚未检查实际 catalog、继承链、`PUBLIC` 有效权限或
-真实 `SET ROLE` 行为。权限或 required membership 被移出正向声明时，须在新版本
-manifest 的对应 forbidden 列表中显式写出撤销对象；缩减 forbidden 列表仅表示放松
-负向约束，不会恢复权限。`forbidden.mutations` 的值静态校验为 `schema.object`，语义
-限定为 table/view relation；实际 relation 类型由 PostgreSQL apply fail-closed，并由后续
-catalog verifier 负责 managed scope 的 missing/unexpected
-精确比较。
+`validate/render/check` 都可离线运行。`check -sql` 只比较生成物字节。移除授权时，在新声明的 forbidden 列表里显式写出撤销对象，生成追加迁移。缩减 forbidden 列表不会恢复权限。
+
+### 核验实际权限
+
+迁移后，由运行环境通过 `APPKIT_DB_ACCESS_URL` 注入目标数据库的应用登录连接，避免把凭据放进命令行、仓库或日志。执行下列命令即可单独验收。
+
+```sh
+appkit db-access verify -manifest db/access.yaml > access-report.json
+```
+
+核验在 30 秒超时内使用一个只读、可重复读的事务。先核对 `session_user` 和 `current_user`，身份不符立即报告。再查询角色属性、成员关系和有效继承、声明的对象权限、被禁止的表级与列级权限及 RLS 定义。不会执行生成 SQL、模拟切换角色或运行策略表达式。
+
+JSON 的 `checks` 逐项给出对象、预期和实际值，`differences` 列差异，`publicTableAndColumnGrants` 辅助定位受管表的 PUBLIC 授权。退出码非零时检查差异或 stderr 中的连接及目录错误。报告包含对象和角色名，应按内部资料保存。未声明对象和禁止项之外的权限仍需单独评估。
+
+独立 CI 可用 `bash scripts/test-db-local.sh go test -race -count=1 ./internal/dbaccess ./pgtx` 在一次性数据库复验双域写入、跨域拒绝与租户嵌套。完整 `make ci` 已包含这些用例。共享登录账号的进程无法依靠数据库区分 Go 模块。需要隔离的目标分开配置数据库身份，并在业务侧另验对象归属。
 
 ## 独立 sqlc schema 快照
 

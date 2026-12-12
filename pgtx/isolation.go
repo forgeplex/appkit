@@ -15,6 +15,14 @@ type IsolationOption func(*isolationConfig)
 
 type isolationConfig struct {
 	exempt []string
+	target *string
+}
+
+// TenantTarget 供 v2 租户目标的装配使用。即使还没有业务表，也验证应用身份。
+// login 来自 db/access.yaml。未声明该文件时仍拒绝切换身份和 RLS 豁免角色。
+// 每张租户表（含分区）都须有非空 text 租户列和有效的租户前缀索引。
+func TenantTarget(login string) IsolationOption {
+	return func(c *isolationConfig) { c.target = &login }
 }
 
 // TenantExempt 显式声明 schema 里不按租户隔离的表——全部租户共用的字典、
@@ -208,6 +216,15 @@ func VerifyTenantIsolation(ctx context.Context, db DB, schema string, opts ...Is
 
 	if tenantTables > 0 {
 		problems = append(problems, fns.problems()...)
+	}
+	if cfg.target != nil {
+		shape, err := verifyTarget(ctx, db, schema, *cfg.target)
+		if err != nil {
+			return err
+		}
+		problems = append(problems, shape...)
+	}
+	if tenantTables > 0 || cfg.target != nil {
 		problem, err := bypassRoleProblem(ctx, db, schema)
 		if err != nil {
 			return err

@@ -89,7 +89,7 @@ func New(opts Options,migrations fs.FS)appkit.Module{
         })
         {{end}}{{end}}
         reg.Setup(func(ctx context.Context)error{
-            {{if .Tenant}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema);err!=nil{return err}{{end}}
+            {{if .Tenant}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}));err!=nil{return err}{{end}}
             svc=appkit.MustResolve[*domain.Service](reg)
             ping=api.NewPingHandler(opts.Log,svc)
             {{if .Writes}}replay:=idem.Operation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}

@@ -110,6 +110,16 @@ func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOu
 
 完整样例见[领域用例](../internal/acceptance/testdata/managed_item.go.tmpl)、[消费方接口](../internal/acceptance/testdata/managed_store.go.tmpl)、[持久化实现](../internal/acceptance/testdata/managed_postgres.go.tmpl)和[请求、丢失响应与投递测试](../internal/acceptance/testdata/managed_delivery_test.go.tmpl)。其中计数器、模拟身份和故障开关只用于验收。
 
+### 租户域的数据库验收
+
+在项目声明启用 `tenant` 后，业务表使用 `tenant_id text NOT NULL` 和以它为首列的完整 B-tree 索引。复合主键也可满足要求。分区父表和子表归同一 schema，每张表都要应用租户策略。用追加迁移修复存量表，先做回填和锁预算评估，保留原迁移及校验和。
+
+1. `appkit check` 离线检查可判定的迁移。动态建表或继承分区仍须验库。
+2. 有 `db/access.yaml` 时，生成器读取其中的登录角色。新增、移除或修改声明后运行 `appkit gen app`。目标启动时同时核验登录身份、有效角色、RLS 和租户表结构。应用连接须为普通登录角色，迁移使用独立身份。
+3. 在一次性 PostgreSQL 先应用迁移，再以真实应用身份做[只读权限核验](GUIDE.md#核验实际权限)及行为测试。共享登录身份只能验证该身份的权限并集。要求独立写入权限的目标分别配置身份及连接，System 和 Worker 通过受管接口调用。
+
+领域另有对象范围时，用同一可信身份测试缺少范围、同租户跨对象读写、嵌套切换失败后外层不变和回放前重新授权。对象字段和规则由业务方定义。
+
 ## 跨域调用与组合
 
 域仓 `.appkit.yml` 示例只授权两个完整包。第一个包只有类型，第二个包需要指定服务。
