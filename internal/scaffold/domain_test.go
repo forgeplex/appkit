@@ -142,6 +142,7 @@ func TestDomainScaffold(t *testing.T) {
 			// lint 与 CI 必须钉同一版本（ruleset 是唯一事实源），
 			// 否则「本地绿、CI 红」，而且查起来最费劲。
 			"golangci-lint@"+ruleset.GolangciLintVersion,
+			"cd contract && GOWORK=off $(GOLANGCI) run --config ../.golangci.yml --enable-only depguard ./...",
 			"go-arch-lint@"+ruleset.ArchLintVersion,
 			// appkit-lint 进 make lint：版本取法与 domain-ci.yml 一致。
 			"lint/cmd/appkit-lint@$(APPKITLINT_VERSION)", "APPKITLINT_VERSION ?=")

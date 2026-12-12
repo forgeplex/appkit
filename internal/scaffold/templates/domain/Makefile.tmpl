@@ -81,6 +81,9 @@ MONEYFLOAT_SKIP := (?:^|[-/])(?:bizmetrics|metrics|metricsprobe|telemetry|observ
 lint: check-appkit-version
 	@test '$(APPKITLINT_VERSION)' = '$(APPKIT_VERSION)' || { echo "APPKITLINT_VERSION 必须与 APPKIT_VERSION 相同" >&2; exit 1; }
 	$(GOLANGCI) run ./...
+	@if [ -f contract/go.mod ] && grep -q '^[[:space:]]*contract-isolation:$$' .golangci.yml; then \
+		cd contract && GOWORK=off $(GOLANGCI) run --config ../.golangci.yml --enable-only depguard ./...; \
+	fi
 	$(ARCHLINT) check
 	@GOWORK=off $(GO) list -mod=readonly -m -json github.com/forgeplex/appkit/lint@$(APPKITLINT_VERSION) > /dev/null
 	GOWORK=off $(GO) run github.com/forgeplex/appkit/lint/cmd/appkit-lint@$(APPKITLINT_VERSION) \

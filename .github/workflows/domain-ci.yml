@@ -236,7 +236,13 @@ jobs:
       # 版本必须与 ruleset.GolangciLintVersion / ruleset.ArchLintVersion 一致
       # （域仓库 Makefile 的 lint 目标从那里渲染），否则本地绿、CI 红。
       - name: golangci-lint（边界 / 并发安全 / 正确性 / 安全基线）
-        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+        run: |
+          set -euo pipefail
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+          # 根模块的 ./... 不进入嵌套模块。v2 使用上一步已核对的根配置。
+          if [ -f contract/go.mod ] && grep -q '^[[:space:]]*contract-isolation:$' .golangci.yml; then
+            (cd contract && GOWORK=off go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config ../.golangci.yml --enable-only depguard ./...)
+          fi
 
       - name: go-arch-lint（组件依赖矩阵）
         run: go run github.com/fe3dback/go-arch-lint@v1.18.0 check
