@@ -454,6 +454,9 @@ func runLinter(t *testing.T, dir, workFile, which string) (string, error) {
 	case "golangci":
 		args = []string{"run", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@" +
 			ruleset.GolangciLintVersion, "run", "./..."}
+	case "contract":
+		args = []string{"run", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@" +
+			ruleset.GolangciLintVersion, "run", "--config", "../.golangci.yml", "--enable-only", "depguard", "./..."}
 	case "archlint":
 		args = []string{"run", "github.com/fe3dback/go-arch-lint@" +
 			ruleset.ArchLintVersion, "check"}
