@@ -17,7 +17,9 @@ import (
  "github.com/jackc/pgx/v5"
  "github.com/jackc/pgx/v5/pgxpool"
  "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/apperr"
  "github.com/forgeplex/appkit/idem"
+ "github.com/forgeplex/appkit/pgtx"
  "github.com/forgeplex/appkit/outbox"
  "github.com/forgeplex/appkit/pgmigrate"
 
@@ -188,6 +190,11 @@ func TestDelivery(t *testing.T){
    if got!=[3]int64{auth,attempts,commands}{t.Fatalf("authorization/inbox attempts/commands=%v",got)}
    t.Logf("authorization/inbox attempts/commands %v",got)
  }
+ // DirectBus can inherit a caller's transaction. Reject it before any authorization or delivery.
+ if err:=pgtx.New(pool).Do(ctx,func(tc context.Context)error{return bus.Publish(tc,evt)});!apperr.Is(err,apperr.CodeTxBoundary){
+    t.Fatalf("inherited transaction: %v",err)
+ }
+ checkEvent(0,0,0)
  domain.Denied.Store(true)
  if err:=bus.Publish(ctx,evt);err==nil||!strings.Contains(err.Error(),"object access revoked"){t.Fatalf("unexpected event denial: %v",err)}
  checkEvent(1,0,0)

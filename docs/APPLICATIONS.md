@@ -104,7 +104,7 @@ func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOu
 2. `createItem` 在事务中通过消费方 `Writes` 接口操作。实现位于 `internal/postgres/` 的 `*Writer`，只用 `sqlc.New(w.db)` 和命令收到的 `ctx`。事件用 `w.Publish(ctx, event)`。需要审计时由同一适配器把 `w.db` 交给 `audit.Record`。不得保存写入能力、回退连接池、开独立事务或在写入期间调用远程服务。
 3. 任何失败都返回错误。执行器在写入前核对事务、连接池、角色和租户作用域。传入外层请求 Context、其他事务、失效句柄或在租户域用跨租户只读权限申请写入时拒绝。合法派生 Context 与同作用域的受管保存点仍属于同一次提交。
 4. 同一个 HTTP 键按当前用户与租户隔离，指纹包含全部解析后的业务输入。业务提交与响应记录之间可能中断。为命令选稳定的业务标识，在同一事务保存唯一效果并能恢复原结果。验收示例对相同 `id` 校验 `title`，只在首次插入时发事件。HTTP 去重无法替代这个约束。
-5. 需要事件入口时填写 `inbox`。投递数据为按用例输入名组成的 JSON，例如 `{"id":"c","title":"Event","code":"ok"}`。每次先解码并执行相同授权，再以消费者和事件 ID 去重。Inbox 占位、业务和 Outbox 一起提交或回滚。事件必须具有可信来源，不能用载荷自报用户身份。RPC 重试独立遵循契约声明。
+5. 需要事件入口时填写 `inbox`。投递数据为按用例输入名组成的 JSON，例如 `{"id":"c","title":"Event","code":"ok"}`。事件投递不能继承上游事务，生成入口会在调用授权前拒绝此类投递。每次正常投递先解码并执行相同授权，再以消费者和事件 ID 去重。Inbox 占位、业务和 Outbox 一起提交或回滚。事件必须具有可信来源，不能用载荷自报用户身份。RPC 重试独立遵循契约声明。
 
 完整样例见[领域用例](../internal/acceptance/testdata/managed_item.go.tmpl)、[消费方接口](../internal/acceptance/testdata/managed_store.go.tmpl)、[持久化实现](../internal/acceptance/testdata/managed_postgres.go.tmpl)和[请求、丢失响应与投递测试](../internal/acceptance/testdata/managed_delivery_test.go.tmpl)。其中计数器、模拟身份和故障开关只用于验收。
 

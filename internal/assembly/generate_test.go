@@ -105,6 +105,10 @@ func TestEditCycle(t *testing.T) {
 			t.Errorf("missing %s", expr)
 		}
 	}
+	prepare := bytes.Index(add[module], []byte("inbox.PrepareCreateItem(ctx, svc, evt)"))
+	if prepare < 0 || prepare >= bytes.Index(add[module], []byte("outbox.InboxWithTransactor(")) {
+		t.Fatal("Inbox authorization must precede starting the transaction")
+	}
 	if !maps.EqualFunc(add, generate(ops+writeOp+readOp), bytes.Equal) {
 		t.Fatal("declaration order changed files")
 	}
