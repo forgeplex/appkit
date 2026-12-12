@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,34 @@ import (
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
 )
+
+func TestDBAccessVerifyExplicitTarget(t *testing.T) {
+	for _, dsn := range []string{"", "postgres://nobody:private-marker@invalid:bad-port/app"} {
+		t.Setenv("APPKIT_DB_ACCESS_URL", dsn)
+		var out, diag bytes.Buffer
+		err := dbAccess([]string{"verify", "-manifest", "../dbaccess/testdata/access.yaml"}, &out, &diag)
+		if err == nil || out.Len() != 0 || strings.Contains(err.Error()+diag.String(), "private-marker") {
+			t.Fatalf("invalid connection was accepted or its details were exposed")
+		}
+		if dsn == "" && !strings.Contains(err.Error(), "APPKIT_DB_ACCESS_URL") {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDBAccessVerifyRejectsDifferentActualLogin(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("一次性 PostgreSQL 未启用")
+	}
+	t.Setenv("APPKIT_DB_ACCESS_URL", dsn)
+	var out, diag bytes.Buffer
+	err := dbAccess([]string{"verify", "-manifest", "../dbaccess/testdata/access.yaml"}, &out, &diag)
+	var report dbaccess.Report
+	if err == nil || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Differences) < 1 || report.Differences[0].Check != "session_user" || report.Login == "" || diag.Len() > 0 {
+		t.Fatalf("expected a structured login difference: %v", err)
+	}
+}
 
 func TestDBAccessValidateRenderAndCheck(t *testing.T) {
 	dir := t.TempDir()

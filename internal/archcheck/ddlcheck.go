@@ -44,10 +44,10 @@ var (
 // 确有必要时，在语句前一行或行内注释写 `-- appkit:allow-unsafe-ddl: <原因>` 豁免
 // （CONCURRENTLY 不可豁免，因 pgmigrate 事务内必然失败）。
 func CheckMigrationDDL(dir string) ([]Violation, error) {
-	return checkMigrationDDL(dir, nil)
+	return checkMigrationDDL(dir, nil, nil)
 }
 
-func checkMigrationDDL(dir string, advice *[]Violation) ([]Violation, error) {
+func checkMigrationDDL(dir string, advice *[]Violation, tenant *tenantDDL) ([]Violation, error) {
 	migDir := filepath.Join(dir, "db", "migrations")
 	entries, err := os.ReadDir(migDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -102,6 +102,9 @@ func checkMigrationDDL(dir string, advice *[]Violation) ([]Violation, error) {
 		for _, stmt := range stmts {
 			if stmt.cleaned == "" {
 				continue
+			}
+			if tenant != nil {
+				tenant.observe(rel, stmt, advice)
 			}
 			// CONCURRENTLY 在 pgmigrate 事务内必然失败，不允许豁免。
 			if indexConcurrentlyRe.MatchString(stmt.cleaned) {
@@ -159,6 +162,9 @@ func checkMigrationDDL(dir string, advice *[]Violation) ([]Violation, error) {
 				})
 			}
 		}
+	}
+	if tenant != nil {
+		vs = append(vs, tenant.check(advice)...)
 	}
 	return vs, nil
 }

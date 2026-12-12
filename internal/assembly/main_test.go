@@ -80,7 +80,7 @@ func TestGeneratedExecutableResources(t *testing.T) {
 					t.Fatalf("postgres=%v, unexpected presence of %s", db, d)
 				}
 			}
-			for _, d := range []string{"/appkit/internal/cli", "/appkit/internal/scaffold", "/appkit/internal/gen", "golang.org/x/tools/", "/appkit/lint/", "github.com/redis/"} {
+			for _, d := range []string{"/appkit/internal/cli", "/appkit/internal/scaffold", "/appkit/internal/gen", "golang.org/x/tools/", "/appkit/lint/", "/appkit/cache/redis", "github.com/redis/"} {
 				if strings.Contains(deps, d) {
 					t.Fatal("development or unselected package", d)
 				}

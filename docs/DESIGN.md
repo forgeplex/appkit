@@ -566,15 +566,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
    计划里逐行调 plpgsql。输出可重复应用（策略先 DROP IF EXISTS）：升级后
    在新迁移里再调一次即刷新。
 
-   启动期校验分两档。`pgtx.VerifyTenantRLS` 按名点检：有 tenant_id 列的表
-   必须四件齐，且连接角色不得 superuser/BYPASSRLS（否则 RLS 静默不生效），
-   缺一样拒绝启动、点名表并附修复 SQL。`pgtx.VerifyTenantIsolation` 是严格
-   形态，另外校验按名点检看不见的三件事：策略与上下文函数的**定义**必须是
-   库函数的输出（同名策略或函数被改成恒真，点名拒绝）；租户表上不得另挂
-   PERMISSIVE 策略（同类策略取并集，多一条就是放宽）；没有 tenant_id 列的
-   表必须经 `pgtx.TenantExempt` 显式豁免——「故意不隔离」与「忘了加列」
-   不再长得一样，与 `MountPublic` 是同一个道理。两种策略写法（裸调用 /
-   子查询包裹）严格校验都认，存量域切过去不需要补迁移。
+   `pgtx.VerifyTenantRLS` 和 `pgtx.VerifyTenantIsolation` 执行同一套严格检查，包括策略、上下文函数定义、覆盖范围和角色。存量手写宿主可为共用表显式声明 `TenantExempt`。v2 租户目标由生成器加入 `TenantTarget`，即使尚无业务表也拒绝特权身份，同时核验登录角色、列和前缀索引。新增租户表仍须应用完整策略。
 4. **读全部模式**（`tx.WithReadAllTenants`）：跨租户的管理面读路径——运营看
    全部商户的订单、全局搜索、总览看板——在用例里过了跨租户权限码之后打
    标记再 `Do`，事务落第二个 GUC `app.tenant_scope=all`，策略
@@ -629,6 +621,8 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 写入重放与事件重投 | 授权先于 HTTP 回放与 Inbox 占位。写事务和身份范围由运行时验证 | ▲ 框架测试覆盖错误上下文、回滚、重试和响应丢失。业务唯一标识、对象授权、事件是否齐全与 RPC 重试语义由领域验证 |
 | v2 查询生成物 | `appkit check` 在临时目录用固定 sqlc 重建完整文件集合。未启用查询的初始骨架跳过 | ▲ CLI 与 CI 验证。独立审批流程不执行生成器，仍需常规检查通过 |
 | 域间写权限 | 受管入口不向业务层或 System 注入连接池。独立低权限登录验证对象、列、继承和 PUBLIC 有效授权 | ▲ 数据库只能按连接角色分隔。共享登录同进程仍需源代码边界，不能证明生产环境实际授权 |
+| 受管项目禁止手写缓存装配 | 扫描业务包直接构造 L1、导入共享适配器或 go-redis。无缓存目标检查实际生成程序依赖 | ▲ 静态检查与编译测试。不能识别任意第三方包装或自建缓存，数据属主决定陈旧容忍度 |
+| 缓存失效与回填 | 租户键拒绝缺失身份或保留分隔符。提交后按键失效阻止旧读取回填。共享端精确比较版本 | ▲ 运行时与竞态测试。原始键、失效时机和标记保留由调用方负责。前缀扫描不覆盖首次无索引加载。控制项直读及性能须另验，见 [支持政策](STABILITY.md) |
 | 生成入口按编译目标裁剪驱动 | 同一 `entry.Main` 使用公共启动流程，只有数据库目标引入 PostgreSQL 适配器。无库程序拒绝 `-migrate` | ▲ 编译与进程实测。`internal/assembly` 编译两个独立程序并发请求，覆盖驱动依赖和关停。含数据库模块的组合程序仍编译所选能力的并集 |
 | 受管原子写 | `(*pgtx.Transactor).Atomic` 提供限回调使用的 `*pgtx.Writer`，每次发出 SQL 前检查事务、池、登录和执行角色、租户及保存点。在 `Atomic` 内，`audit.Record` 与 `outbox.Publish` 只接受同一受管执行器，已有 `Recorder` 和 `Publisher` 也通过 `From` 使用它。`View` 独立使用只读事务 | ▲ 类型、运行时与真实 PostgreSQL。角色取池配置的登录用户，每次检查有额外往返。旧 `Do` 和 `From` 保留原接口，无法替未迁移的代码证明原子性。写入能力与 pgx 事务一样仅限顺序使用 |
 | v2 包授权 | `internal/manifest` 解析同一声明，`appkit check` 按完整 import 路径检查生产、测试、嵌套模块，`sync` 给域生成 depguard 精确允许项。新域的 `make lint` 与共享 CI 进入 `contract` 子模块，使用根配置单独检查依赖方向 | ▲ 静态检查与真实 lint。模块许可不授予包，包许可不装配服务。v1 继续按旧语义解析，声明变更需独立审查 |
@@ -672,7 +666,8 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 没人跑迁移不可能 | 登记了迁移却既无 `Migrator` 又无 `SkipMigrations()` → 启动报错；`-migrate` 无 `database.url` 亦报错 | ★ 装配级 fail-fast |
 | 独立 sqlc 快照不与迁移脱节 | 脚手架分发独立 schema 工具，在随机临时库回放迁移并读取 catalog，生成 `db/schema.sql` 与来源锁；采用后普通测试检查摘要，带测试 DSN 时重放逐字比对 | ▲ 生成/CI 级：默认仍读取 migrations；仅离线哈希不证明数据库一致。快照仅支持一个 PostgreSQL SQL 项，不支持的结构失败；不是 SQL 沙箱或部署备份 |
 | schema 文档不与迁移脱节 | `appkit schema` 把 `db/migrations` 应用到一次性临时库（复用生产的迁移 runner）再读回 `pg_catalog`；在固定数据库环境、可复现迁移下生成确定性文档，不承诺跨 PostgreSQL/扩展/模板库或随机 SQL 的绝对纯函数。CI 一步 `-check` 比对，缺文件/被手改/删表后的残留都算漂移。渲染不了的特性（原生分区表、生成列、继承…）点名报错；RLS 如实渲染（策略被删/FORCE 被摘即漂移） | ▲ CI 级，**有个洞**：`db/SCHEMA.md` 与 `db/schema/` 都不存在时打条 `::notice` 后放行；从不启用的仓库永远不被检查，跑过一次 `make schema` 就永久转严。新增检查随 appkit release + sync 显式进入下游，不会由 main 突然扩散。 |
-| service-role 权限声明不靠手抄 SQL | `db/access.yaml` 经 `appkit db-access validate\|render\|check` 严格解析；登录角色及秘密只能外部管理，permission role 固定 NOLOGIN/NOSUPERUSER/NOBYPASSRLS/NOCREATEDB/NOCREATEROLE；标识符白名单、确定性 SQL 与拒绝覆盖已有文件把声明转成可审查的追加 migration；RLS policy 集合和 catalog 定义在 apply 时精确匹配 | ▲ 生成/静态检查 + RLS catalog apply 守卫：当前能证明 manifest 合法、生成物同源及声明时 policy 无缺失/额外/定义漂移，**尚不能证明数据库完整实际 ACL、继承/PUBLIC 有效权限或 RLS 谓词业务行为**；删掉旧 grant 不会自动推导 REVOKE，须在新 manifest 显式列入 forbidden/reconciliation，后续仍需 catalog verifier 与真实低权限行为测试 |
+| v2 租户表结构 | 生成的 `TenantTarget` 核对实际登录身份、非空 text 租户列、完整 B-tree 前缀索引和同 schema 分区。迁移检查覆盖常规列、主键和索引 | ★ 启动期拒绝。▲ 离线检查无法执行动态 SQL 或判断实际分区继承，提示验库 |
+| service-role 权限声明与实库核验 | `db/access.yaml` 只写一次。[db-access](GUIDE.md#核验实际权限) 离线校验、生成、对比追加迁移，显式 verify 用真实登录只读比对角色、继承、PUBLIC、列权限和 RLS 策略 | ▲ 独立验收只覆盖声明范围。实际读写由一次性数据库另验。共享账号只能约束权限并集，业务对象归属由领域判断 |
 | 表有说明（`COMMENT ON TABLE`） | 缺的表在 `db/SCHEMA.md` 表清单里标 ⚠ 缺说明并给出该补的那一句；`appkit schema -check` 在 CI 里逐表打 `::warning` 注解 | ▲ 软约束：不阻断 CI（刻意的，存量仓库不会突然红），且 `db/SCHEMA.md` 带 `linguist-generated` 在 PR diff 里默认折叠——⚠ 没人主动打开就看不见，::warning 注解是让它浮出水面的那一半 |
 | 长驻任务死了必被发现 | `Registry.Worker` 托管：异常退出上报主循环并触发关停；需要资源生命周期的组件用 `ManagedService`（Critical/Optional、Ready、反序 Drain/Close） | ★ API 设计级 |
 | ctx 只能传白名单元数据 | `callctx.Meta` 是具名字段的 struct 而非 map，防火墙剥值后只放回它 | ★ 编译器级：塞不进去 |

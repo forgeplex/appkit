@@ -1,14 +1,11 @@
-// Package redis 提供 appkit/cache 的 Redis 后端适配器（ADR-0049 §一致性与
-// L2 启动）。独立嵌套 module：go-redis 依赖只落在消费方依赖图里，主模块
-// 与 cache 机制件保持零驱动（stdlib_only 守卫同规）。
+// Package redis 提供实验性的多进程共享缓存，依赖留在独立模块。
+// [Store.Get] 回源前捕获版本。无法读取版本时只回源，不写回。
+// 业务提交后对准确的键调用 [Store.Invalidate]，它与
+// [Store.BumpAndInvalidate] 使用相同的单键原子操作。
+// 失效失败返回包装 [ErrUnavailable] 的错误，调用方应记录并恢复失效，
+// 不得因此重复提交业务。版本标记不可在读请求完成前被逐出或清理。
+// 前缀扫描只处理已建索引的键，不覆盖首次回源中的键。
 //
-// 定位：数据属主层的共享缓存锚点（ADR-0049 二次修订）。写路径在事务提交后
-// 同步失效（Del/InvalidatePrefix），TTL 是陈旧上限的保底；本包不绑定任何
-// 事件传输——失效由调用方在写路径上驱动。
-//
-// 降级纪律（fail-open）：Redis 故障不得影响正确性。读路径上 Redis 错误按
-// miss 处理（回源 loader），写路径上失效失败只记录不阻断业务——缓存是优化，
-// 不是依赖。
-//
-// 后端能力契约见 backend.go；实现见 shared.go。
+// 本模块不注册传输层，不为普通 v2 项目提供独立装配路径。
+// 兼容范围和运营前提见主模块 docs/STABILITY.md。
 package redis

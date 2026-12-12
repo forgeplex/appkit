@@ -275,7 +275,7 @@ func TestDomainTenantScaffold(t *testing.T) {
 		mustContain(t, "module.go", mod,
 			"pgtx.NewTenant(opts.Pool)",
 			// Setup 期守卫必须在：迁移先于 Setup 应用，这里看到的是终态。
-			"pgtx.VerifyTenantRLS(ctx, opts.Pool, Schema)",
+			`pgtx.VerifyTenantRLS(ctx, opts.Pool, Schema, pgtx.TenantTarget(""))`,
 			// 权限码声明与其他形态一致（目录是应用级的）。
 			"reg.Permissions(domain.PermissionCatalog()...)", "reg.MountPublic(",
 		)

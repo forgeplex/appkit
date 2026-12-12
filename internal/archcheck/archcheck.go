@@ -179,7 +179,11 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		return nil, nil, err
 	}
 	all = append(all, vs...)
-	vs, err = checkMigrationDDL(dir, &advice)
+	var tenant *tenantDDL
+	if cfg.Project != nil && cfg.Project.Tenant {
+		tenant = &tenantDDL{schema: cfg.Project.Domain, tables: make(map[string]*tenantTable)}
+	}
+	vs, err = checkMigrationDDL(dir, &advice, tenant)
 	if err != nil {
 		return nil, nil, err
 	}
