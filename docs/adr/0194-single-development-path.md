@@ -6,11 +6,17 @@
 
 这份提案定义目标行为和验收边界。A1–A5 沿用 #194 的范围。B1–B6 记录配套的开发路径，单独验收。下文的新输入和限制尚未生效，当前用法见 [GUIDE](../GUIDE.md)。合并后，实现任务应引用已合并的 ADR，分批更新 [DESIGN §7](../DESIGN.md#7-约束落地对照表诚实分级) 的实际约束强度。
 
+## 首批可评审范围
+
+项目用 `.appkit.yml` v2 声明依赖和资源，用 `api/http.yaml` v1 声明普通 JSON 操作。两个版本号分别描述项目和协议。第一批覆盖 GET 查询、要求幂等键的 PostgreSQL POST 写入，以及可选的 Inbox 消费。请求字段为必填字符串，响应只投影声明的标量字段。日常修改运行 `make gen` 和 `make verify`，无需手写路由、装配或新的逐仓检查脚本。
+
+这批实现保留旧项目、宿主和特殊协议的兼容窗口。域负责当前对象授权和业务去重，框架负责执行顺序、受管事务和入口一致性。独立批准在消费仓启用后才有合并约束力。跨版本组合、外部副作用恢复和存量迁移各自验收。
+
 ## 为什么需要框架接管装配
 
-在 v0.18.5 的合成 catalog 域里，[示例 Handler](../../internal/scaffold/templates/domain/handler.go.tmpl) 接收具体的 `*catalog.Service`。将形参换成同包的 `catalog.Store`，再把[模块装配](../../internal/scaffold/templates/domain/module.go.tmpl)中的实参换成 Store，测试也注入对应替身，仍能编译并通过 `make verify`。直接调用 Handler 的两次测试请求都是 204，Store 都被调用一次，模拟的 `tx.Do` 却从一次降到零。两个类型都有 `Ping` 方法，import 没有越层。只改实参时，编译器能拒绝类型错误。
+在 v0.18.5 的合成 catalog 域里，[示例 Handler](https://github.com/forgeplex/appkit/blob/853819669f5188dce35548f25e635337fc9ca86b/internal/scaffold/templates/domain/handler.go.tmpl) 接收具体的 `*catalog.Service`。将形参换成同包的 `catalog.Store`，再把[模块装配](https://github.com/forgeplex/appkit/blob/853819669f5188dce35548f25e635337fc9ca86b/internal/scaffold/templates/domain/module.go.tmpl)中的实参换成 Store，测试也注入对应替身，仍能编译并通过 `make verify`。直接调用 Handler 的两次测试请求都是 204，Store 都被调用一次，模拟的 `tx.Do` 却从一次降到零。两个类型都有 `Ping` 方法，import 没有越层。只改实参时，编译器能拒绝类型错误。
 
-组合仓加第二个手写 `main` 也能通过现有构建与 [appkit check](../../internal/cli/check.go)。这些是工具覆盖范围的反例，未据此推断真实业务库发生过事务丢失。只给 Agent 一份示例，或者只检查包的依赖方向，都无法保证相同的执行路径。
+同一版本的组合仓加第二个手写 `main` 也能通过当时的构建与 [appkit check](https://github.com/forgeplex/appkit/blob/853819669f5188dce35548f25e635337fc9ca86b/internal/cli/check.go)。这些是工具覆盖范围的反例，未据此推断真实业务库发生过事务丢失。只给 Agent 一份示例，或者只检查包的依赖方向，都无法保证相同的执行路径。
 
 ## 一次改动由谁完成
 
@@ -39,7 +45,7 @@
 2. **B3　固定顺序。** 受保护请求依次经过身份边界清洗、RequestID、Recover、AccessLog、OTel、身份验证、路由授权、受限的输入解析与映射、当次所需授权、适用的幂等处理、用例、输出映射。解析结果复用于授权、指纹和用例。对象授权规则由领域提供，回放也须验证当前权限，无法安全复核时禁止直接回放。框架统一限制请求体、处理解析失败并输出 RFC 9457 错误。公开访问必须显式声明并独立审查。域不能插入、调序或替换中间件。
 3. **B4　固定分派和依赖方向。** 对操作 `GetItem`，生成的适配器只向具体的 `*catalog.Service` 分派，调用 `GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, error)`。领域用例负责业务校验、对象级权限与事务范围。领域定义所需的接口。生成的装配代码为 Service 注入查询实现和受管写入入口。HTTP 不接触 Store、Registry、连接池或跨域客户端。后台任务和事件消费者复用同一用例边界。
 
-拟议输入以 `name` 唯一确定同名用例。下面的字段展示所需信息，正式格式由首个实现任务连同兼容测试确定。
+`name` 唯一确定同名用例。以下读取声明使用首批实现草案的输入格式。
 
 ```yaml
 version: 1
@@ -65,7 +71,7 @@ GET /catalog/v1/items/{id}
 
 ### 原子写入只绑定一个提交边界
 
-Service 选择需要原子提交的业务步骤。框架在事务回调内提供绑定本次事务的写入能力，供该步骤的 Store、Outbox、审计和业务去重记录共用。持久化适配器从受管执行器取得写入句柄。业务代码不能另选连接池、裸事务、独立的 `(ctx, db)` 或跨域客户端。读写共用的 [pgtx.From](../../pgtx/pgtx.go) 在没有事务时可回退连接池，受管原子写路径不得依赖这一回退。
+Service 选择需要原子提交的业务步骤。框架在事务回调内提供绑定本次事务的写入能力，供该步骤的 Store、Outbox、审计和业务去重记录共用。持久化适配器从受管执行器取得写入句柄。业务代码不能另选连接池、裸事务、独立的 `(ctx, db)` 或跨域客户端。[pgtx.From](../../pgtx/pgtx.go) 在没有事务时可回退连接池，受管原子写路径不得依赖这一回退。生成的写入适配器直接接收绑定的 Writer。已有 Publisher 和 Recorder 在 Atomic 中也必须复用它，传入其他连接池时拒绝写入。
 
 进入写入阶段前核验事务身份、数据源、执行角色和租户范围。绑定缺失、错误或失效时在第一条写 SQL 前拒绝。执行途中失效时拒绝后续写入并使整组回滚。回调退出后写入能力失效。合法同作用域 Savepoint 仍属于外层提交边界，允许派生带取消和追踪信息的 Context。编译器限制可传入的类型，运行时负责身份和有效期，生成物比对及类型检查补充约束手写旁路。
 
