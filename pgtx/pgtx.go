@@ -175,6 +175,7 @@ type transactionScope struct {
 }
 
 type transactionMarker struct {
+	frame  *transactionFrame
 	scope  transactionScope
 	handle pgx.Tx
 }
@@ -253,10 +254,24 @@ type beginner interface {
 // 收尾靠无条件 defer 而非 recover：recover 兜不住 runtime.Goexit（testing
 // 的 t.Fatal/FailNow 即是），Goexit 下事务既不提交也不回滚 = 连接泄漏到
 // 进程退出。defer 在返回、panic、Goexit 三种退出路径下都执行，连接必归还。
-func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error) (err error) {
+func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error) error {
+	return t.do(ctx, fn, false)
+}
+
+// View runs one storage query group in an independent, read-only PostgreSQL
+// transaction. It never turns a read adapter into a writer inside Atomic.
+func (t *Transactor) View(ctx context.Context, fn func(context.Context, DB) error) error {
+	if t == nil || t.pool == nil || ctx == nil || fn == nil || tx.HasTx(ctx) || ctx.Value(scopeKey{}) != nil {
+		return ErrWriterScope
+	}
+	return t.do(ctx, func(tc context.Context) error { return fn(tc, tc.Value(scopeKey{}).(transactionMarker).handle) }, true)
+}
+
+func (t *Transactor) do(ctx context.Context, fn func(ctx context.Context) error, readOnly bool) (err error) {
 	var b beginner = t.pool
 	nested := false
 	var nestedHandle pgx.Tx
+	var parent *transactionFrame
 	if h := tx.Value(ctx); h != nil {
 		cur, ok := h.(pgx.Tx)
 		if !ok {
@@ -279,12 +294,30 @@ func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error)
 		if !sameTx(outer.handle, nestedHandle) {
 			return errors.New("pgtx: ctx 的事务句柄与已建立的嵌套事务作用域不匹配")
 		}
+		parent = outer.frame
+		if parent == nil || !parent.live.Load() || parent.busy.Load() {
+			return errors.New("pgtx: 嵌套事务已失效")
+		}
+		if parent.pool != t.pool && ctx.Value(writerKey{}) != nil {
+			return ErrWriterScope
+		}
 		if outer.scope != scope {
 			return errors.New("pgtx: 嵌套事务内切换作用域——tenant 与读全部模式必须在最外层 Do 之前确定" +
 				"（SET LOCAL 延续到外层事务结束，savepoint 内切换会改变外层事务）")
 		}
 	}
-	ptx, err := b.Begin(ctx)
+	frame := &transactionFrame{parent: parent, pool: t.pool}
+	if parent != nil {
+		frame.pool = parent.pool
+		parent.busy.Store(true)
+		defer parent.busy.Store(false)
+	}
+	var ptx pgx.Tx
+	if readOnly {
+		ptx, err = t.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	} else {
+		ptx, err = b.Begin(ctx)
+	}
 	if err != nil {
 		return fmt.Errorf("pgtx: 开启事务: %w", err)
 	}
@@ -305,7 +338,9 @@ func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error)
 	if err := applyScope(ctx, ptx, scope); err != nil {
 		return err
 	}
-	fnCtx := context.WithValue(tx.With(ctx, ptx), scopeKey{}, transactionMarker{scope: scope, handle: ptx})
+	frame.live.Store(true)
+	defer frame.live.Store(false)
+	fnCtx := context.WithValue(tx.With(ctx, ptx), scopeKey{}, transactionMarker{scope: scope, handle: ptx, frame: frame})
 	if err := fn(fnCtx); err != nil {
 		return err
 	}

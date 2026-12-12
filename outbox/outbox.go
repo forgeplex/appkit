@@ -107,6 +107,9 @@ var errNoTx = apperr.New(apperr.CodeTxBoundary, http.StatusInternalServerError,
 // 的结果（Do 之内它就是当前事务）。evt.ID 为空时生成新 uuid，非空时必须是 uuid。
 // Payload 须为 JSON（jsonb 列），为空时落 JSON null。
 func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) error {
+	if err := pgtx.CheckWriter(ctx, db); err != nil {
+		return err
+	}
 	if !tx.HasTx(ctx) {
 		return errNoTx.WithDetail("topic", evt.Topic)
 	}
