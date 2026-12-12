@@ -93,15 +93,8 @@ func main() { fmt.Printf("tool=%s mode=%%s dependency=%%s GOWORK=%%s GOFLAGS=%%s
 				modes = append(modes, "dev")
 			}
 			for _, mode := range modes {
-				if mode == "lint" {
-					// Cache the nested module's declared identity explicitly: this
-					// test exercises recipe isolation, not proxy prefix discovery.
-					// Its tool zip and extra dependency still come from the proxy.
-					out, err := runToolMake(t, goBinary, dir, append(env, "GOWORK=off"), "list", "-m", "-json", "github.com/forgeplex/appkit/lint@v0.0.1")
-					if err != nil || !strings.Contains(out, `"Path": "github.com/forgeplex/appkit/lint"`) {
-						t.Fatalf("prepare nested tool module metadata: %v\n%s", err, out)
-					}
-				}
+				// Leave the nested lint module uncached. The real recipe must
+				// resolve it even when the parent tool is already installed.
 				args := []string{"-s", "-f", "Makefile"}
 				if kind == "domain" {
 					args = append(args, "-f", "no-docker.mk")
