@@ -614,6 +614,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 
 | 规则 | 落点 | 强度 |
 |---|---|---|
+| 消费仓升级对照使用固定提交 | [框架验收](FRAMEWORK_ACCEPTANCE.md)在独立副本按发布版本测试根模块和契约，候选替换另列，`-verify` 复验输入 | ▲ 维护者实测，受检源码和测试范围有限，实际环境及业务效果需另验 |
 | SSE 不暴露双向能力 | `contract.ServerStream[T]` 仅含 `Recv/Close`，生成式 SSE dial 返回该接口；`ClientStream` 保留双向方法 | ★ 类型/代码生成级；Local/SSE/WSS 的共同接收语义由 `streamtest.VerifyServer` 验证，双向另由 `Verify` 验证 |
 | 出站自动观测不削弱服务认证与传输策略 | 生成 Unary 与 `NewSecureHTTPClient` 共用 `outbound.InstrumentTransport`；SSE/WSS 复用 secure client，101 body 保留升级接口；HTTPConfig 只提供连接预算 | ▲ 生成装配 + 运行时守卫 + TLS/collector 测试；手写 transport 仍可绕过观测，配置不能证明下游运行时启用 |
 | Stream 不继承 Unary 调用期限与值边界 | `contract.OpenLocal` 显式校验事务、应用 `Firewall`、根最大时长/idle policy 与有界双向队列；`contract/streamtest` 锁定 Local 行为；SSE 与 WSS adapter 分别锁定 framing、per-frame deadline、背压、取消、终态、凭证过期及 Host drain | ▲ 运行时 + 本地/HTTP 集成测试；含 Local、SSE 与 WSS 传输测试，不代表 required CI、下游运行、发布或业务验收 |

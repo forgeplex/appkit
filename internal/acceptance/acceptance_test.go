@@ -51,6 +51,20 @@ func TestCrossProjectReuseAndUpgrade(t *testing.T) {
 	}) {
 		t.Fatal("baseline must pass before upgrade acceptance")
 	}
+	t.Run("business_only", func(t *testing.T) {
+		// Only the changed consumer participates. Contract changes below must
+		// still exercise both independent consumers.
+		dir := w.consumers[0]
+		file := filepath.Join(dir, "consumer_test.go")
+		original := sources[file]
+		change := bytes.ReplaceAll(original, []byte("hello"), []byte("hello-local"))
+		if bytes.Equal(change, original) {
+			t.Fatal("expected a change to the consumer request and its assertion")
+		}
+		write(t, file, change)
+		t.Cleanup(func() { write(t, file, original) })
+		w.goOK(t, dir, []string{"FIXTURE_REVISION=1"}, "test", "-mod=readonly", "-count=1", ".")
+	})
 	if !t.Run("compatible_implementation_upgrade", func(t *testing.T) {
 		w.implementation(t, 2)
 		w.configureConsumers(t, "v0.1.1", "v0.1.0")
