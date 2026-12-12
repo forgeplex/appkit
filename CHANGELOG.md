@@ -2,6 +2,31 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.21.0（2026-12-13）
+
+AppKit v0.21.0 收紧受管写入和租户校验，把查询生成、数据保留和升级验证纳入现有工具链。
+
+实质变更：
+
+- v2 普通写入先验证幂等键、当前身份与对象权限，再占键、回放或执行。每个受管 POST 请求只允许一个非空的 `Idempotency-Key` 头，最长 256 字节，禁止首尾空白和控制字符。同一操作重试沿用原键，仍须核对当前权限和输入。必需的租户信息缺失或身份冲突时提前拒绝。Inbox 先核对可信元数据和当次授权。外部操作结果不明时按原业务标识查询，禁止盲目重做。业务、审计与 Outbox 应使用同一受管写事务。参见 [docs/RECOVERY.md](https://github.com/forgeplex/appkit/blob/v0.21.0/docs/RECOVERY.md)。
+- v2 租户域进一步核验真实应用角色、租户列、首列索引和分区。启用前确认业务表使用 `tenant_id text NOT NULL` 和以该列开头的完整 B-tree 索引。存在 `db/access.yaml` 时登录身份来自该声明。`appkit db-access verify` 使用 `APPKIT_DB_ACCESS_URL` 做独立只读核验。静态检查不替代真实权限检查。迁移资源必须有效，即使启动时跳过迁移也需提供已声明的文件集。
+- v2 PostgreSQL 域统一由 `make gen` 生成装配和 SQL 查询代码。新脚手架使用固定版本 sqlc 和生成记录。改名或删除查询时只回收来源和内容匹配的旧输出，移除最后一份查询同时清理已核对的 sqlc 公共文件，冲突时保留原文件。`appkit check` 仍在干净目录独立重建。
+- 缓存仍为实验能力。键分段拒绝 NUL，失效后新请求不再加入旧加载。Redis 单键失效会递增并保留版本标记，前缀按字面值匹配。读取版本失败时回源且跳过回填。前缀扫描无法保护尚未建立索引的首次加载。需要立即生效的控制项直接读取权威来源。
+
+新增能力与边界
+
+- PostgreSQL 域可在 `.appkit.yml` 声明 `retention`。默认全部保留。首次启用追加迁移，按表配置保留窗口，预览并明确批准后才执行分批清理。未解决的死信、进行中或状态未知的记录不按完成结果清除。审计先归档，后续批次验证可恢复性再删除。只追加记录与业务库同库，仍需独立备份。详见 [docs/RETENTION.md](https://github.com/forgeplex/appkit/blob/v0.21.0/docs/RETENTION.md)。
+- 框架维护者可对固定提交做隔离升级对照，区分正式依赖、候选替换、原有失败和新增回归。契约矩阵覆盖新旧调用方与服务方在本地及 HTTPS 的组合。普通业务不增加跨仓步骤。详见 [docs/FRAMEWORK_ACCEPTANCE.md](https://github.com/forgeplex/appkit/blob/v0.21.0/docs/FRAMEWORK_ACCEPTANCE.md)。
+- 主模块、`lint`、`cache/redis` 同版同提交。相对 v0.20.0 三模块的 apidiff 均无不兼容项。候选支持政策和缓存使用前提见 [docs/STABILITY.md](https://github.com/forgeplex/appkit/blob/v0.21.0/docs/STABILITY.md)。v1.0 仍需真实采纳、运行观察与独立平台验收。
+
+升级与回退
+
+1. 固定原始提交和生成物，在隔离副本升级依赖、CLI 和 lint，按需运行 `appkit sync`。存量 v1 不自动改为 v2。新项目和已迁移目标只走 [docs/APPLICATIONS.md](https://github.com/forgeplex/appkit/blob/v0.21.0/docs/APPLICATIONS.md) 中的声明及生成流程。复核历史 URL、权限、幂等键作用域与未完成请求，先在临时数据库验证追加迁移及低权限登录。
+2. 存量 v2 PostgreSQL 域先保持 SQL 输入不变。将 Makefile 的 `gen` 目标中 `$(SQLC) generate --no-remote` 换为 `$(APPKIT) gen sqlc`，移除旧 `SQLC` 变量，保留 `$(APPKIT) gen app`。按构建文件变更审查。运行 `make gen` 建立 `internal/postgres/sqlc.gen.sha256`，再改查询。内容不符时先核对并恢复对应版本的输入和输出。提交生成物并运行 `make verify`。
+3. 缓存使用者核对键命名空间、前缀语义和永久版本标记容量。默认数据键不得使用保留前缀 `ver:`，自定义数据、索引和版本键不得重叠。先排空旧读写，隔离不同版本的键。回退时同样处理。未使用缓存的项目无需接入。
+4. 租户域首次启用保留策略前，先把同库实例全部升级到能识别保留表、尚未声明 `retention` 的版本（v0.21.0 起），在隔离库验证这份应用可在迁移后启动并留作回退基线。再声明策略并追加迁移。新表会触发 v0.20.0 的租户隔离检查，暂停清理后仍不能直接降回该版本。
+5. 回退前暂停清理并核对生效状态，恢复已验证的依赖、构建文件和生成物。保留已应用迁移与归档，使用追加迁移修复差异。应用回退无法找回已清理的去重记录，须依据备份和真实业务结果核对。
+
 ## v0.20.0（2026-12-12）
 
 AppKit v0.20.0 将新建领域和组合项目的启动、HTTP 与事件入口收敛到一条可生成、可验证的路径。
