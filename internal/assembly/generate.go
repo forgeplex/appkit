@@ -194,7 +194,12 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 	if err := retentionMigration(dir, p, out); err != nil {
 		return workspace.Plan{}, err
 	}
-	// Only former per-operation paths can disappear when editing the API.
+	if p.Kind == "system" {
+		if err := retireTargets(dir, out); err != nil {
+			return workspace.Plan{}, err
+		}
+	}
+	// Only former per-operation paths can disappear when editing the domain API.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" {

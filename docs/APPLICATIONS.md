@@ -199,6 +199,37 @@ modules:
 
 每个 `modules[].postgres` 必须与域的构建能力一致。只选择无库域的专用程序不编译 pgx 或 Outbox。选择带库域的程序包含所选模块的依赖并集，运行时 `-target` 只改变启用范围。默认进程内总线适用于单进程。需要进程间投递的拆分部署要先接入经过验证的总线适配能力，不能通过手改生成入口解除启动限制。
 
+### 多程序宿主
+
+普通组合仓只写 `modules`，由生成器装配。需要发布多个可执行程序、嵌入运行时或提供独立命令时，在同一份 `.appkit.yml` 声明 `targets`。每个目标只有一个生成的 `cmd/<name>/main.go`，手写绑定只放在相邻的 `program.go`。所有进程都经过 `entry.Main`。目标列表必须包含主程序，不能同时使用自动 `remotes`。
+
+```yaml
+version: 2
+kind: system
+system: shop
+module: example.org/shop
+targets:
+  - {name: shop, mode: postgres}
+  - {name: export, mode: command}
+adapters:
+  composition: [internal/assembly]
+  transport: [internal/web]
+  storage: [internal/store]
+  sql: [db/ddl]
+```
+
+| 用途 | 唯一手写绑定 | 框架负责 |
+| --- | --- | --- |
+| 运行标准服务 `postgres` | `options(entry.Flags) (bootstrap.Options, error)` | 解析通用参数，构造服务，预检并按所选操作运行 |
+| 单次命令 `command` | `execute(context.Context, []string) error` | 传入去掉程序名的参数并统一处理退出错误，不引入驱动 |
+| 嵌入现有进程 `embedded` | `execute(context.Context, []string) error` | 保留宿主的参数协议，允许在装配包构造受管运行时 |
+
+服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
+
+`adapters` 只授权精确目录，子包不继承。装配负责模块和安全客户端绑定，协议适配器调用服务，独立存储包承担宿主自有数据的读写。`transport` 和 `storage` 必须分包，SQL 文件按目录单独声明。普通域无权使用这些声明。独立发布的 `docs/`、`sdk/` 子模块不得引用宿主、框架或域实现，也不得使用 `replace`。
+
+增加目标、变更授权、修改装配或授权包的生产代码及 SQL，均需由受保护的边界作业验证差异和批准摘要。检查器能识别直接导入和常见调用，无法判断所有间接调用和表的实际归属。宿主的存储授权不包含任何域表权限。仍需为实际进程配置最小权限数据库角色，在一次性数据库上验证可访问及拒绝访问的行为。
+
 ## 验收与迁移
 
 - `appkit plan app` 预览受管应用的变更，`appkit apply` 校验并应用，见 [Agent 流程](AGENT_WORKFLOW.md)。计划不执行 sqlc。数据库域的 `make gen` 还会单独生成查询代码。

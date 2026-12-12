@@ -22,9 +22,11 @@ const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type Project struct {
-	Settings          bool `yaml:"settings"`
-	TenantBatch       bool `yaml:"tenantBatch"`
-	Embedded          bool `yaml:"embedded"`
+	Targets           []Target `yaml:"targets"`
+	Adapters          Adapters `yaml:"adapters"`
+	Settings          bool     `yaml:"settings"`
+	TenantBatch       bool     `yaml:"tenantBatch"`
+	Embedded          bool     `yaml:"embedded"`
 	tenantplan.Layout `yaml:",inline"`
 	BuiltinPackages   bool              `yaml:"builtinPackages"`
 	Version           int               `yaml:"version"`
@@ -42,8 +44,9 @@ type Project struct {
 	Modules           []Module          `yaml:"modules"`
 }
 type Module struct {
-	Path     string `yaml:"path"`
-	Postgres bool   `yaml:"postgres"`
+	Builtins []string `yaml:"builtins"`
+	Path     string   `yaml:"path"`
+	Postgres bool     `yaml:"postgres"`
 }
 type Package struct {
 	Path     string     `yaml:"path"`
@@ -163,6 +166,9 @@ func (p Project) validate() error {
 	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant || p.BuiltinPackages) {
 		return fmt.Errorf("system 只能通过 modules 声明模块资源")
 	}
+	if err := p.validateTargets(); err != nil {
+		return err
+	}
 	if p.TenantBatch && (!p.Tenant || !p.Postgres || p.Embedded || p.Kind != "domain") {
 		return fmt.Errorf("tenantBatch 仅允许在独立租户域声明")
 	}
@@ -200,6 +206,13 @@ func (p Project) validate() error {
 			return fmt.Errorf("modules 中模块无效或重复 %q", m.Path)
 		}
 		seen[m.Path] = true
+		names := map[string]bool{}
+		for _, name := range m.Builtins {
+			if !commandName.MatchString(name) || names[name] || len(p.Targets) == 0 || module.CheckImportPath(m.Path+"/builtin/"+name) != nil {
+				return fmt.Errorf("modules.builtins 需要独立且不重复的包名 %q", name)
+			}
+			names[name] = true
+		}
 	}
 	for _, list := range [][]string{p.AllowRequires, p.Libraries} {
 		seen = map[string]bool{}
@@ -304,7 +317,7 @@ func (p Project) AllowsImport(path string) bool {
 		return false
 	}
 	for _, m := range p.Modules {
-		if m.Path == path {
+		if m.Path == path || slices.Contains(m.Builtins, strings.TrimPrefix(path, m.Path+"/builtin/")) && strings.HasPrefix(path, m.Path+"/builtin/") {
 			return true
 		}
 	}
@@ -316,6 +329,12 @@ func (p Project) LintAllow() []string {
 	list := []string{Framework + "$", Framework + "/", p.Module + "$", p.Module + "/"}
 	for _, pkg := range p.Packages {
 		list = append(list, pkg.Path+"$")
+	}
+	for _, m := range p.Modules {
+		list = append(list, m.Path+"$")
+		for _, name := range m.Builtins {
+			list = append(list, m.Path+"/builtin/"+name+"$")
+		}
 	}
 	for _, lib := range p.Libraries {
 		list = append(list, lib+"$")

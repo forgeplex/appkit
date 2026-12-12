@@ -181,7 +181,7 @@ func start(ctx context.Context, o Options, r entry.Flags) error {
 	copts := config.Options{
 		Files:     []string{r.ConfigFile},
 		EnvPrefix: envPrefix,
-		Optional:  true,
+		Optional:  !r.ConfigExplicit,
 	}
 	base, err := config.Load[Base](copts)
 	if err != nil {

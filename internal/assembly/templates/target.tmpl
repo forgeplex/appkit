@@ -1,0 +1,24 @@
+package main
+
+import (
+    "github.com/forgeplex/appkit/bootstrap/entry"
+    {{if eq .Target.Mode "postgres"}}
+    "context"
+    {{if .Target.Tasks}}"flag"{{end}}
+    "github.com/forgeplex/appkit/bootstrap"
+    {{end}}
+)
+
+func main() {
+    {{if eq .Target.Mode "postgres"}}
+    {{if .Target.Tasks}}operation := task(flag.CommandLine){{end}}
+    entry.Main(entry.Program(func(ctx context.Context, f entry.Flags) error {
+        {{if .Target.Tasks}}if done, err := operation(ctx, f); done || err != nil { return err }{{end}}
+        opts, err := options(f)
+        if err != nil { return err }
+        return bootstrap.Postgres(opts)(ctx, f)
+    }))
+    {{else}}
+    entry.Main(entry.Command(execute))
+    {{end}}
+}
