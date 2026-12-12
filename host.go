@@ -114,11 +114,23 @@ func (a *App) start(ctx context.Context, entrypoint string) (*RunningApp, error)
 		state: hostNew,
 	}
 	go host.run()
+	return host.awaitStart()
+}
+
+func (h *RunningApp) awaitStart() (*RunningApp, error) {
 	select {
-	case <-host.ready:
-		return host, nil
-	case <-host.done:
-		return nil, host.Wait()
+	case <-h.ready:
+		return h, nil
+	case <-h.done:
+		// Ready may have been followed by shutdown before the caller was
+		// scheduled. In that case both channels are closed and select can
+		// choose either. Wait owns the terminal result after readiness.
+		select {
+		case <-h.ready:
+			return h, nil
+		default:
+			return nil, h.Wait()
+		}
 	}
 }
 

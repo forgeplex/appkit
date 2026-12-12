@@ -79,8 +79,7 @@ func NewRecorder(pool *pgxpool.Pool, schema string) *Recorder {
 	return &Recorder{pool: pool, schema: schema}
 }
 
-// Record 在当前事务内写入一条审计。必须在事务内调用——审计脱离业务事务
-// 就失去了"与事实同生共死"的意义。
+// Record 在当前事务内写入一条审计。可在 Do 或同一连接池的 Atomic 内调用。
 func (r *Recorder) Record(ctx context.Context, e Entry) error {
 	return recordToSchema(ctx, func() pgtx.DB { return pgtx.From(ctx, r.pool) }, r.schema, e)
 }

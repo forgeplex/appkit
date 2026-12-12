@@ -88,7 +88,7 @@ func CheckWriter(ctx context.Context, db DB) error {
 		return provided.reject()
 	}
 	bound, _ := ctx.Value(writerKey{}).(*Writer)
-	if bound != provided || managed && provided == nil {
+	if bound != provided || managed && (provided == nil || provided.invalid.Load()) {
 		if bound != nil {
 			bound.invalid.Store(true)
 		}
