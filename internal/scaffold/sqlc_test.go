@@ -169,6 +169,34 @@ func TestManagedSQLCChangesOnlyUnmodifiedOutputs(t *testing.T) {
 		t.Fatal("unexpected drift after query removal")
 	}
 
+	// Deleting the last query must also work after a clean checkout, where
+	// Git no longer materializes db/queries. Never remove an edited helper.
+	example := filepath.Join(dir, "db/queries/example.sql")
+	original := readFile(t, dir, "db/queries/example.sql")
+	must(os.Remove(example))
+	if err := CheckSQLC(t.Context(), dir, p); err == nil || !strings.Contains(err.Error(), "多余文件") {
+		t.Fatalf("expected stale output without queries, got %v", err)
+	}
+	db := readFile(t, dir, sqlcOutput+"/db.go")
+	write(path("db.go"), db+"// local\n")
+	reject("拒绝覆盖")
+	if readFile(t, dir, sqlcOutput+"/db.go") != db+"// local\n" || readFile(t, dir, sqlcReceipt) != baseline {
+		t.Fatal("modified helper or receipt changed")
+	}
+	write(path("db.go"), db)
+	must(os.Remove(filepath.Dir(example)))
+	generate()
+	if entries, err := os.ReadDir(filepath.Join(dir, sqlcOutput)); err != nil || len(entries) != 0 {
+		t.Fatalf("last query left output behind: %v, %v", entries, err)
+	}
+	must(os.Mkdir(filepath.Dir(example), 0755))
+	generate()
+	write(example, original)
+	generate()
+	if readFile(t, dir, sqlcReceipt) != baseline {
+		t.Fatal("restoring first query did not restore baseline")
+	}
+
 	// A legacy project can be adopted without hand-editing any output.
 	must(os.Remove(filepath.Join(dir, sqlcReceipt)))
 	write(path("unknown.sql.go"), old)

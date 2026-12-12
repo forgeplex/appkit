@@ -72,6 +72,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		before[update.Path] = *update
 	}
 	var guards []workspace.DirectorySnapshot
+	var queries []workspace.DirectoryEntry
 	for _, path := range []string{sqlcOutput, "db/queries", schema} {
 		if path == "db/schema.sql" {
 			continue
@@ -81,6 +82,9 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 			return err
 		}
 		guards = append(guards, snap)
+		if path == "db/queries" {
+			queries = snap.Entries
+		}
 	}
 	receipt, receiptState, err := workspace.ReadFile(dir, sqlcReceipt, 1<<20)
 	if err != nil {
@@ -92,11 +96,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		return err
 	}
 	// A pristine new domain intentionally has no sqlc package or dependencies.
-	queries, err := os.ReadDir(filepath.Join(dir, "db/queries"))
-	if err != nil {
-		return err
-	}
-	if update == nil && !receiptState.Exists && len(actual) == 0 && len(queries) == 1 && queries[0].Name() == "example.sql" && schema == "db/migrations" {
+	if update == nil && !receiptState.Exists && len(actual) == 0 && len(queries) == 1 && queries[0].Path == "example.sql" && schema == "db/migrations" {
 		src, _, e := workspace.ReadFile(dir, "db/queries/example.sql", 8<<20)
 		if e != nil {
 			return e
@@ -117,47 +117,17 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		}
 		current[path], before[path] = data, state
 	}
-	tmp, err := os.MkdirTemp("", "appkit-sqlc-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
-	if err := os.WriteFile(filepath.Join(tmp, "sqlc.yaml"), cfg, 0600); err != nil {
-		return err
-	}
-	for _, input := range []string{schema, "db/queries"} {
-		if err := copySQL(dir, tmp, input, before); err != nil {
+	// sqlc rejects an empty query set. Its managed output is empty in
+	// this case, including after Git omits the last empty input directory.
+	expected := make(map[string][]byte)
+	if len(queries) > 0 {
+		expected, err = rebuildSQLC(ctx, dir, cfg, schema, before)
+		if err != nil {
 			return err
 		}
 	}
-	cmd := exec.CommandContext(ctx, "go", "run", sqlcCommand, "generate", "--no-remote")
-	cmd.Dir = tmp
-	cmd.Env = append(cmd.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, e := cmd.CombinedOutput(); e != nil {
-		return fmt.Errorf("sqlc 重建失败 (%s): %w\n%s", sqlcCommand, e, out)
-	}
-	want, err := os.ReadDir(filepath.Join(tmp, sqlcOutput))
-	if err != nil {
-		return err
-	}
-	expected := make(map[string][]byte, len(want))
-	for _, entry := range want {
-		path := sqlcOutput + "/" + entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasSuffix(path, ".go") {
-			return fmt.Errorf("%s: sqlc 输出类型无效", path)
-		}
-		generated, e := os.ReadFile(filepath.Join(tmp, path))
-		if e != nil {
-			return e
-		}
-		expected[path] = generated
-		if _, ok := before[path]; !ok {
-			before[path] = workspace.File{Path: path}
-		}
-	}
 	if update == nil {
-		for _, f := range want {
-			k := sqlcOutput + "/" + f.Name()
+		for _, k := range slices.Sorted(maps.Keys(expected)) {
 			if !bytes.Equal(expected[k], current[k]) {
 				return fmt.Errorf("%s: sqlc 生成物缺失或内容已变化，请运行 make gen", k)
 			}
@@ -174,6 +144,48 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		return nil
 	}
 	return applySQLC(ctx, dir, before, guards, receipt, current, expected)
+}
+
+func rebuildSQLC(ctx context.Context, dir string, cfg []byte, schema string, before map[string]workspace.File) (map[string][]byte, error) {
+	tmp, err := os.MkdirTemp("", "appkit-sqlc-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.WriteFile(filepath.Join(tmp, "sqlc.yaml"), cfg, 0600); err != nil {
+		return nil, err
+	}
+	for _, input := range []string{schema, "db/queries"} {
+		if err := copySQL(dir, tmp, input, before); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.CommandContext(ctx, "go", "run", sqlcCommand, "generate", "--no-remote")
+	cmd.Dir = tmp
+	cmd.Env = append(cmd.Environ(), "GOWORK=off", "GOFLAGS=")
+	if out, e := cmd.CombinedOutput(); e != nil {
+		return nil, fmt.Errorf("sqlc 重建失败 (%s): %w\n%s", sqlcCommand, e, out)
+	}
+	want, err := os.ReadDir(filepath.Join(tmp, sqlcOutput))
+	if err != nil {
+		return nil, err
+	}
+	expected := make(map[string][]byte, len(want))
+	for _, entry := range want {
+		path := sqlcOutput + "/" + entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasSuffix(path, ".go") {
+			return nil, fmt.Errorf("%s: sqlc 输出类型无效", path)
+		}
+		generated, e := os.ReadFile(filepath.Join(tmp, path))
+		if e != nil {
+			return nil, e
+		}
+		expected[path] = generated
+		if _, ok := before[path]; !ok {
+			before[path] = workspace.File{Path: path}
+		}
+	}
+	return expected, nil
 }
 
 // This receipt is local conflict detection, never an authorization mechanism.
@@ -199,6 +211,7 @@ func applySQLC(ctx context.Context, dir string, before map[string]workspace.File
 			}
 		}
 	}
+	empty := len(expected) == 0
 	expected[sqlcReceipt] = sqlcHashes(expected)
 	current[sqlcReceipt] = receipt
 	changes := make([]workspace.Change, 0, len(before))
@@ -216,9 +229,9 @@ func applySQLC(ctx context.Context, dir string, before map[string]workspace.File
 			}
 		} else if data, ok := current[name]; ok {
 			src := strings.TrimSuffix(filepath.Base(name), ".go")
-			if !strings.HasSuffix(name, ".sql.go") ||
-				!bytes.HasPrefix(data, []byte("// Code generated by sqlc. DO NOT EDIT.\n")) ||
-				!bytes.Contains(data, []byte("\n// source: "+src+"\n")) {
+			isQuery := strings.HasSuffix(name, ".sql.go") && bytes.Contains(data, []byte("\n// source: "+src+"\n"))
+			isHelper := empty && (name == sqlcOutput+"/db.go" || name == sqlcOutput+"/models.go" || name == sqlcOutput+"/querier.go")
+			if !(isQuery || isHelper) || !bytes.HasPrefix(data, []byte("// Code generated by sqlc. DO NOT EDIT.\n")) {
 				return fmt.Errorf("%s: 无法确认旧查询归属，拒绝删除", name)
 			}
 			c.Operation = workspace.OperationDelete
