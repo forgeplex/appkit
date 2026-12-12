@@ -1,4 +1,4 @@
-package bootstrap
+package launch
 
 import (
 	"context"
@@ -8,9 +8,9 @@ import (
 	"github.com/forgeplex/appkit/telemetry"
 )
 
-// runtimeTelemetryConfig deliberately stays private: adding fields to exported
+// RuntimeTelemetryConfig deliberately stays private: adding fields to exported
 // bootstrap or telemetry config structs could break downstream unkeyed literals.
-type runtimeTelemetryConfig struct {
+type RuntimeTelemetryConfig struct {
 	Telemetry *telemetryRuntimeSettings `koanf:"telemetry"`
 }
 
@@ -24,8 +24,8 @@ type telemetrySignalSettings struct {
 	Endpoint string `koanf:"endpoint"`
 }
 
-func initTelemetry(ctx context.Context, options config.Options, service string, env, level, format string) (*telemetry.Telemetry, error) {
-	runtimeConfig, err := config.Load[runtimeTelemetryConfig](options)
+func InitTelemetry(ctx context.Context, options config.Options, service string, env, level, format string) (*telemetry.Telemetry, error) {
+	runtimeConfig, err := config.Load[RuntimeTelemetryConfig](options)
 	if err != nil {
 		return nil, fmt.Errorf("加载遥测配置: %w", err)
 	}

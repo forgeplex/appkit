@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/bootstrap/internal/launch"
 	"github.com/forgeplex/appkit/config"
 	"github.com/forgeplex/appkit/health"
 	"github.com/forgeplex/appkit/httpserver"
@@ -193,7 +194,7 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 		if security.UserVerifier != nil {
 			return nil, fmt.Errorf("%s: security.oidc 与 SecurityOptions.UserVerifier 不能同时配置", options.Service)
 		}
-		security.UserVerifier, err = securityConfig.Security.OIDC.verifier(base.Env)
+		security.UserVerifier, err = securityConfig.Security.OIDC.Verifier(base.Env)
 		if err != nil {
 			return nil, fmt.Errorf("%s: security.oidc 配置无效: %w", options.Service, err)
 		}
@@ -217,7 +218,7 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 		return nil, fmt.Errorf("%s: PostgreSQL capability 需要 database.url", options.Service)
 	}
 
-	tel, err := initTelemetry(ctx, copts, options.Service, base.Env, base.Log.Level, base.Log.Format)
+	tel, err := launch.InitTelemetry(ctx, copts, options.Service, base.Env, base.Log.Level, base.Log.Format)
 	if err != nil {
 		return nil, fmt.Errorf("%s: 初始化遥测: %w", options.Service, err)
 	}

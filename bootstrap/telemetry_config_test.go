@@ -13,6 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 
+	"github.com/forgeplex/appkit/bootstrap/internal/launch"
 	"github.com/forgeplex/appkit/config"
 )
 
@@ -32,7 +33,7 @@ func TestRuntimeTelemetryConfigPresenceAndValues(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tt.yaml), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := config.Load[runtimeTelemetryConfig](config.Options{Files: []string{path}})
+			got, err := config.Load[launch.RuntimeTelemetryConfig](config.Options{Files: []string{path}})
 			if err != nil {
 				t.Fatalf("load telemetry config: %v", err)
 			}
@@ -56,7 +57,7 @@ func TestRuntimeTelemetryConfigServiceEnvOverridesYAML(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := config.Load[runtimeTelemetryConfig](config.Options{
+	got, err := config.Load[launch.RuntimeTelemetryConfig](config.Options{
 		Files:     []string{path},
 		EnvPrefix: "APPKITTEST",
 	})
@@ -109,9 +110,9 @@ func TestInitTelemetryAutomaticallyExportsFromServiceYAML(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := config.Options{Files: []string{path}, EnvPrefix: "APPKITTEST"}
-	tel, err := initTelemetry(context.Background(), options, "svc", "test", "info", "json")
+	tel, err := launch.InitTelemetry(context.Background(), options, "svc", "test", "info", "json")
 	if err != nil {
-		t.Fatalf("initTelemetry: %v", err)
+		t.Fatalf("launch.InitTelemetry: %v", err)
 	}
 	_, span := otel.GetTracerProvider().Tracer("bootstrap_test").Start(context.Background(), "yaml-configured")
 	span.End()
@@ -151,9 +152,9 @@ func TestInitTelemetryMissingBlockStaysNoopWithOTLPEndpointEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := config.Options{Files: []string{path}, EnvPrefix: "APPKITTEST"}
-	tel, err := initTelemetry(context.Background(), options, "svc", "test", "info", "json")
+	tel, err := launch.InitTelemetry(context.Background(), options, "svc", "test", "info", "json")
 	if err != nil {
-		t.Fatalf("initTelemetry: %v", err)
+		t.Fatalf("launch.InitTelemetry: %v", err)
 	}
 	if otel.GetTracerProvider() != prevTP {
 		t.Fatal("missing telemetry block should keep global TracerProvider noop")

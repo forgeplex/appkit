@@ -12,10 +12,8 @@ package bootstrap
 import (
 	"cmp"
 	"context"
-	"flag"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 
@@ -23,8 +21,9 @@ import (
 
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/authn"
+	"github.com/forgeplex/appkit/bootstrap/entry"
+	"github.com/forgeplex/appkit/bootstrap/internal/launch"
 	"github.com/forgeplex/appkit/config"
-	"github.com/forgeplex/appkit/httpserver"
 	"github.com/forgeplex/appkit/outbox"
 	"github.com/forgeplex/appkit/pgmigrate"
 	"github.com/forgeplex/appkit/pgtx"
@@ -73,18 +72,7 @@ type Debug struct {
 	Pprof bool `koanf:"pprof"`
 }
 
-// httpSecurityConfig 是 HTTP 身份边界配置。它故意不放进公开的 Base：给
-// 已导出结构体增加字段会破坏使用无键字面量的调用方。mode 无默认值，同一
-// 镜像以不同 target 部署时必须由运行环境显式选择。
-type httpSecurityConfig struct {
-	Mode    appkit.SecurityMode    `koanf:"mode"`
-	OIDC    *oidcVerifierConfig    `koanf:"oidc"`
-	Service *serviceVerifierConfig `koanf:"service"`
-}
-
-type runtimeSecurityConfig struct {
-	Security httpSecurityConfig `koanf:"security"`
-}
+type runtimeSecurityConfig = launch.RuntimeSecurityConfig
 
 // Base 是每个域服务共有的配置项。需要额外配置项时，用 Deps.Config
 // 再 config.Load 一次自己的结构——同一份文件与环境变量，不必重复声明这些。
@@ -163,31 +151,25 @@ type RunOptions struct {
 	Minimal bool
 }
 
+// Postgres supplies the database-backed program for the generated entry point.
+func Postgres(o Options) entry.Program {
+	return func(ctx context.Context, f entry.Flags) error { return Run(ctx, o, RunOptions(f)) }
+}
+
 // Main 是域服务 main() 的全部内容：解析 flag、装配、运行；
 // 失败时打印到 stderr 并以退出码 1 结束。
 //
 // 需要自定义 flag 或注入 ctx 时改用 Run。
 func Main(o Options) {
-	MainWithSecurity(o, SecurityOptions{})
+	entry.Main(Postgres(o))
 }
 
 // MainWithSecurity 与 Main 使用相同的运行参数，额外接收由组合根构造的
 // 服务验签器或多用户签发方配置。私钥不属于接收端配置；security.mode 仍须显式声明。
 func MainWithSecurity(o Options, security SecurityOptions) {
-	var r RunOptions
-	flag.StringVar(&r.Target, "target", "all",
-		"本地实例化的模块集：all 或逗号分隔的模块名")
-	flag.StringVar(&r.ConfigFile, "config", "config/dev.yaml", "配置文件路径（可缺省）")
-	flag.BoolVar(&r.MigrateOnly, "migrate", false,
-		"只应用数据库迁移然后退出（K8s initContainer / Job 用）")
-	flag.BoolVar(&r.Minimal, "minimal", false,
-		"显式启用无数据库最小模式（仅 env=dev，只有探针与占位路由）")
-	flag.Parse()
-
-	if err := RunWithSecurity(context.Background(), o, r, security); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	launch.Main(func(ctx context.Context, r launch.Flags) error {
+		return RunWithSecurity(ctx, o, RunOptions(r), security)
+	})
 }
 
 // Run 执行装配与运行，直到收到关停信号或运行期错误；
@@ -236,141 +218,69 @@ func RunWithSecurity(ctx context.Context, o Options, r RunOptions, security Secu
 	if err != nil {
 		return fmt.Errorf("%s: 加载配置: %w", o.Service, err)
 	}
-	var securityConfig runtimeSecurityConfig
-	if !r.MigrateOnly {
-		securityConfig, err = config.Load[runtimeSecurityConfig](copts)
-		if err != nil {
-			return fmt.Errorf("%s: 加载 HTTP 安全配置: %w", o.Service, err)
-		}
-	}
-	securityMode := securityConfig.Security.Mode
 	base.Addr = cmp.Or(base.Addr, o.DefaultAddr, ":8080")
 	base.Env = cmp.Or(base.Env, "dev")
-	if r.Minimal && r.MigrateOnly {
-		return fmt.Errorf("%s: -minimal 与 -migrate 不能同时使用", o.Service)
-	}
-	if r.Minimal && base.Env != "dev" {
-		return fmt.Errorf("%s: -minimal 仅允许 env=dev，当前 env=%s", o.Service, base.Env)
-	}
-	if !r.MigrateOnly && securityConfig.Security.OIDC != nil {
-		if security.UserVerifier != nil {
-			return fmt.Errorf("%s: security.oidc 与 SecurityOptions.UserVerifier 不能同时配置", o.Service)
-		}
-		security.UserVerifier, err = securityConfig.Security.OIDC.verifier(base.Env)
-		if err != nil {
-			return fmt.Errorf("%s: security.oidc 配置无效: %w", o.Service, err)
-		}
-	}
-	if !r.MigrateOnly {
-		if err := applyDeclarativeServiceSecurity(o.Service, securityConfig.Security.Service, &security); err != nil {
-			return err
-		}
-	}
-	if err := validateHTTPSecurityWithOptions(o, base.Env, securityMode, copts.EnvPrefix, r.MigrateOnly, security); err != nil {
-		return err
-	}
-
-	tel, err := initTelemetry(ctx, copts, o.Service, base.Env, base.Log.Level, base.Log.Format)
-	if err != nil {
-		return fmt.Errorf("%s: 初始化遥测: %w", o.Service, err)
-	}
-	// 遥测最后关：关停钩子产生的 span/metric 也要被 flush。
-	// 用 WithoutCancel 派生——收到信号时 ctx 已取消，flush 仍须发出。
-	defer func() {
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telShutdownTimeout)
-		defer cancel()
-		if err := tel.Shutdown(sctx); err != nil {
-			tel.Logger.Error(o.Service+": 遥测关停失败", "err", err)
-		}
-	}()
-
-	d := Deps{Log: tel.Logger, Base: base, Config: copts}
-	opts := []appkit.Option{
-		appkit.Target(r.Target),
-		appkit.HTTPAddr(base.Addr),
-		appkit.Logger(d.Log),
-		appkit.Middleware(httpserver.Base(d.Log)...),
-	}
-	if !r.MigrateOnly && (securityMode == appkit.SecurityUserFacing || securityMode == appkit.SecurityMixed) {
-		// 验签挂在 Base 之后（内一层）：RequestID/AccessLog 在外层，
-		// 401 响应也进访问日志。
-		opts = append(opts, appkit.Middleware(security.UserVerifier.Middleware))
-	}
-	if securityMode == appkit.SecurityInternalService || securityMode == appkit.SecurityMixed {
-		// 用户验签先执行，服务验签器可检查 mixed 模式下两份已验证委托范围。
-		// 迁移专用路径不挂 HTTP 中间件，允许没有服务验证器。
-		if !r.MigrateOnly {
-			opts = append(opts, appkit.Middleware(security.ServiceVerifier.Middleware))
-		}
-	}
-	if base.Debug.Pprof {
-		opts = append(opts, appkit.Pprof())
-	}
-
-	var modules []appkit.Module
-	if r.Minimal {
-		if o.Minimal == nil {
-			return fmt.Errorf("%s: 指定了 -minimal，但 Options.Minimal 未声明最小模式模块", o.Service)
-		}
-		d.Log.Warn(o.Service + ": 显式最小模式启动：" +
-			"仅探针与 Minimal 声明的路由，数据面（迁移/outbox/幂等/审计）未启用")
-		if modules, err = o.Minimal(d); err != nil {
-			return fmt.Errorf("%s: 装配最小模式模块: %w", o.Service, err)
-		}
-	} else if base.Database.URL == "" {
-		// 迁移模式没有数据库可迁，明确报错而不是"最小模式跑完什么也没做"地成功退出——
-		// 那会让 initContainer 绿着、服务对着空库起来。
-		hint := "（请在配置文件的 database.url 配置）"
-		if copts.EnvPrefix != "" {
-			hint = fmt.Sprintf("（配置文件的 database.url 或环境变量 %s_DATABASE__URL）", copts.EnvPrefix)
-		}
-		if r.MigrateOnly {
-			return fmt.Errorf("%s: -migrate 需要 database.url%s", o.Service, hint)
-		}
-		return fmt.Errorf("%s: 未配置 database.url%s；"+
-			"本地零依赖试跑请显式传 -minimal",
-			o.Service, hint)
-	} else {
-		poolOpts, optErr := poolOptionsFromDatabase(base.Database, o.PoolOptions)
-		if optErr != nil {
-			return fmt.Errorf("%s: database 配置无效: %w", o.Service, optErr)
-		}
-		pool, perr := pgtx.NewPool(ctx, base.Database.URL, poolOpts...)
-		if perr != nil {
-			return fmt.Errorf("%s: 连接数据库（本地开发可先 make dev-db）: %w", o.Service, perr)
-		}
-		defer pool.Close()
-		lockPool := pool
-		if directDSN := strings.TrimSpace(base.Database.DirectURL); directDSN != "" {
-			dp, derr := pgtx.NewPool(ctx, directDSN, pgtx.WithMaxConns(4))
-			if derr != nil {
-				return fmt.Errorf("%s: 连接直连数据库（database.direct_url）: %w", o.Service, derr)
+	return launch.Run(ctx, launch.Settings{Service: o.Service, Addr: base.Addr, Env: base.Env, Level: base.Log.Level, Format: base.Log.Format, Pprof: base.Debug.Pprof}, launch.Flags(r), copts, launch.SecurityOptions(security), func(log *slog.Logger, serve func([]appkit.Module, ...appkit.Option) error) error {
+		d := Deps{Log: log, Base: base, Config: copts}
+		var opts []appkit.Option
+		var modules []appkit.Module
+		if r.Minimal {
+			if o.Minimal == nil {
+				return fmt.Errorf("%s: 指定了 -minimal，但 Options.Minimal 未声明最小模式模块", o.Service)
 			}
-			defer dp.Close()
-			lockPool = dp
-		}
-		d.Pool = pool
-		d.LockPool = lockPool
-		d.Bus = newBus(o)
+			d.Log.Warn(o.Service + ": 显式最小模式启动：" +
+				"仅探针与 Minimal 声明的路由，数据面（迁移/outbox/幂等/审计）未启用")
+			if modules, err = o.Minimal(d); err != nil {
+				return fmt.Errorf("%s: 装配最小模式模块: %w", o.Service, err)
+			}
+		} else if base.Database.URL == "" {
+			// 迁移模式没有数据库可迁，明确报错而不是"最小模式跑完什么也没做"地成功退出——
+			// 那会让 initContainer 绿着、服务对着空库起来。
+			hint := "（请在配置文件的 database.url 配置）"
+			if copts.EnvPrefix != "" {
+				hint = fmt.Sprintf("（配置文件的 database.url 或环境变量 %s_DATABASE__URL）", copts.EnvPrefix)
+			}
+			if r.MigrateOnly {
+				return fmt.Errorf("%s: -migrate 需要 database.url%s", o.Service, hint)
+			}
+			return fmt.Errorf("%s: 未配置 database.url%s；"+
+				"本地零依赖试跑请显式传 -minimal",
+				o.Service, hint)
+		} else {
+			poolOpts, optErr := poolOptionsFromDatabase(base.Database, o.PoolOptions)
+			if optErr != nil {
+				return fmt.Errorf("%s: database 配置无效: %w", o.Service, optErr)
+			}
+			pool, perr := pgtx.NewPool(ctx, base.Database.URL, poolOpts...)
+			if perr != nil {
+				return fmt.Errorf("%s: 连接数据库（本地开发可先 make dev-db）: %w", o.Service, perr)
+			}
+			defer pool.Close()
+			lockPool := pool
+			if directDSN := strings.TrimSpace(base.Database.DirectURL); directDSN != "" {
+				dp, derr := pgtx.NewPool(ctx, directDSN, pgtx.WithMaxConns(4))
+				if derr != nil {
+					return fmt.Errorf("%s: 连接直连数据库（database.direct_url）: %w", o.Service, derr)
+				}
+				defer dp.Close()
+				lockPool = dp
+			}
+			d.Pool = pool
+			d.LockPool = lockPool
+			d.Bus = newBus(o)
 
-		if modules, err = o.Modules(d); err != nil {
-			return fmt.Errorf("%s: 装配模块: %w", o.Service, err)
+			if modules, err = o.Modules(d); err != nil {
+				return fmt.Errorf("%s: 装配模块: %w", o.Service, err)
+			}
+			opts = append(opts,
+				appkit.Migrator(pgmigrate.Runner(lockPool)),
+				appkit.Bus(d.Bus))
 		}
-		opts = append(opts,
-			appkit.Migrator(pgmigrate.Runner(lockPool)),
-			appkit.Bus(d.Bus))
-	}
-	if o.AppOptions != nil {
-		opts = append(opts, o.AppOptions(d)...)
-	}
-	// 安全模式来自已经校验过的部署配置，必须最后写入；否则 AppOptions 可用
-	// 另一个 Security Option 覆盖生产模式，绕过身份边界与路由分类校验。
-	opts = append(opts, appkit.Security(securityMode))
-	app := appkit.New(modules, opts...)
-	if r.MigrateOnly {
-		return app.Migrate(ctx)
-	}
-	return app.Run(ctx)
+		if o.AppOptions != nil {
+			opts = append(opts, o.AppOptions(d)...)
+		}
+		return serve(modules, opts...)
+	})
 }
 
 func validateHTTPSecurity(o Options, env string, mode appkit.SecurityMode, envPrefix string, migrateOnly bool) error {
@@ -378,52 +288,7 @@ func validateHTTPSecurity(o Options, env string, mode appkit.SecurityMode, envPr
 }
 
 func validateHTTPSecurityWithOptions(o Options, env string, mode appkit.SecurityMode, envPrefix string, migrateOnly bool, security SecurityOptions) error {
-	// 迁移专用进程不监听 HTTP，安全模式与凭证配置均不参与。
-	if migrateOnly {
-		return nil
-	}
-	switch mode {
-	case appkit.SecurityUnspecified:
-		if envPrefix == "" {
-			return fmt.Errorf("%s: 未配置 security.mode（请在配置文件的 security.mode 配置）；"+
-				"必须显式选择 user_facing/internal_service/mixed，只有 env=dev 可选 disabled", o.Service)
-		}
-		return fmt.Errorf("%s: 未配置 security.mode（配置文件的 security.mode 或环境变量 %s_SECURITY__MODE）；"+
-			"必须显式选择 user_facing/internal_service/mixed，只有 env=dev 可选 disabled", o.Service, envPrefix)
-	case appkit.SecurityDisabled:
-		if env != "dev" {
-			return fmt.Errorf("%s: security.mode=disabled 仅允许 env=dev，当前 env=%s", o.Service, env)
-		}
-		if security.ServiceVerifier != nil || security.UserVerifier != nil {
-			return fmt.Errorf("%s: security.mode=disabled 与 ServiceVerifier/UserVerifier 冲突", o.Service)
-		}
-		return nil
-	case appkit.SecurityUserFacing:
-		if security.ServiceVerifier != nil {
-			return fmt.Errorf("%s: security.mode=user_facing 与 ServiceVerifier 冲突；双身份入口须选择 mixed", o.Service)
-		}
-		return validateUserSecurity(o, mode, security)
-	case appkit.SecurityInternalService, appkit.SecurityMixed:
-		if err := security.ServiceVerifier.Validate(); err != nil {
-			return fmt.Errorf("%s: security.mode=%s 需要有效的服务身份配置（ServiceVerifier）: %w", o.Service, mode, err)
-		}
-		if mode == appkit.SecurityMixed {
-			return validateUserSecurity(o, mode, security)
-		}
-		if security.UserVerifier != nil {
-			return fmt.Errorf("%s: security.mode=internal_service 与用户验签配置冲突；双身份入口须选择 mixed", o.Service)
-		}
-		return nil
-	default:
-		return fmt.Errorf("%s: 未知 security.mode %q（允许 user_facing/internal_service/mixed/disabled）", o.Service, mode)
-	}
-}
-
-func validateUserSecurity(o Options, mode appkit.SecurityMode, security SecurityOptions) error {
-	if err := security.UserVerifier.Validate(); err != nil {
-		return fmt.Errorf("%s: security.mode=%s 需要有效的 OIDC 用户验签配置（UserVerifier / security.oidc）: %w", o.Service, mode, err)
-	}
-	return nil
+	return launch.ValidateSecurity(o.Service, env, mode, envPrefix, migrateOnly, launch.SecurityOptions(security))
 }
 
 func isSplitTarget(target string) bool {
@@ -456,30 +321,6 @@ func poolOptionsFromDatabase(db Database, extra []pgtx.PoolOption) ([]pgtx.PoolO
 	return opts, nil
 }
 
-func applyDeclarativeServiceSecurity(serviceName string, cfg *serviceVerifierConfig, security *SecurityOptions) error {
-	if security.ServiceDelegationAuthorizer != nil {
-		if security.ServiceVerifier != nil {
-			return fmt.Errorf("%s: SecurityOptions.ServiceDelegationAuthorizer 与 SecurityOptions.ServiceVerifier 不能同时配置", serviceName)
-		}
-		if cfg == nil {
-			return fmt.Errorf("%s: SecurityOptions.ServiceDelegationAuthorizer 需要配合 security.service 配置使用", serviceName)
-		}
-		sv, err := cfg.verifierWithPolicy(security.ServiceDelegationAuthorizer.AuthorizeDelegation)
-		if err != nil {
-			return fmt.Errorf("%s: security.service 配置无效: %w", serviceName, err)
-		}
-		security.ServiceVerifier = sv
-		return nil
-	}
-	if cfg != nil {
-		if security.ServiceVerifier != nil {
-			return fmt.Errorf("%s: security.service 与 SecurityOptions.ServiceVerifier 不能同时配置", serviceName)
-		}
-		sv, err := cfg.verifier()
-		if err != nil {
-			return fmt.Errorf("%s: security.service 配置无效: %w", serviceName, err)
-		}
-		security.ServiceVerifier = sv
-	}
-	return nil
+func applyDeclarativeServiceSecurity(name string, cfg *launch.ServiceVerifierConfig, security *SecurityOptions) error {
+	return launch.ApplyDeclarativeServiceSecurity(name, cfg, (*launch.SecurityOptions)(security))
 }
