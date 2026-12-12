@@ -1,0 +1,89 @@
+package archcheck_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/ruleset"
+)
+
+const v2base = "version: 2\nkind: domain\ndomain: alpha\nmodule: github.com/forgeplex/domain-alpha\ncontracts: github.com/forgeplex/sample-contracts/go\n"
+const v2module = "module github.com/forgeplex/domain-alpha\n\ngo 1.27.4\n"
+const packages = "packages:\n  - path: github.com/forgeplex/sample-contracts/go/catalogv1\n  - path: github.com/forgeplex/domain-bravo/contract/catalogv1\n"
+
+func TestExactContractBoundaries(t *testing.T) {
+	for _, base := range []string{"github.com/forgeplex/sample-contracts/go", "github.com/forgeplex/domain-bravo/contract"} {
+		for _, file := range []string{"internal/alpha/use.go", "internal/alpha/use_test.go", "contract/messages/use.go", "contract/messages/use_test.go"} {
+			name := "alpha"
+			if strings.HasSuffix(file, "_test.go") {
+				name += "_test"
+			}
+			for _, x := range []struct {
+				path, alias string
+				ok          bool
+			}{
+				{base + "/catalogv1", "example", true}, {base + "/stockv1", ".", false},
+				{base + "/catalogv1/sub", "_", false}, {base + "/catalogv10", "alias", false},
+				{"github.com/forgeplex/domain-bravo", "", false},
+				{"github.com/forgeplex/tools/testkit", "fake", true}, {"github.com/forgeplex/tools/private", "_", false},
+				{"github.com/forgeplex/domain-alpha/internal/alpha/fake", "local", !strings.HasPrefix(file, "contract/")},
+			} {
+				files := map[string]string{
+					".appkit.yml":     v2base + packages + "allowRequires: [github.com/forgeplex/tools]\nlibraries: [github.com/forgeplex/tools/testkit]\n",
+					"go.mod":          v2module + "require " + base + " v0.1.0\n",
+					"contract/go.mod": "module github.com/forgeplex/domain-alpha/contract\ngo 1.27.4\nrequire " + base + " v0.1.0\n",
+					file:              fmt.Sprintf("package %s\nimport %s %q\n", name, x.alias, x.path),
+				}
+				dir := writeRepo(t, files)
+				cfg, err := archcheck.LoadConfig(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				vs, err := archcheck.CheckImports(dir, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (len(vs) == 0) != x.ok || len(vs) > 1 || !x.ok && (vs[0].Line != 2 || vs[0].File != file || !strings.Contains(vs[0].Msg, x.path)) {
+					t.Fatalf("%s %s / expected ok=%v, got %v", file, x.path, x.ok, vs)
+				}
+				if v, err := archcheck.CheckRequires(dir, cfg); err != nil || len(v) != 0 {
+					t.Fatal(v, err)
+				}
+			}
+		}
+	}
+}
+func TestV2DeclarationParity(t *testing.T) {
+	for _, extra := range []string{
+		"unknown: true", "tenant: true", "---\nversion: 1", "domain: alpha",
+		"allowRequires: [github.com/forgeplex/domain-bravo]", "allowRequires: [github.com/forgeplex/domain-bravo/contract]",
+		"libraries: [github.com/forgeplex/sample-contracts/go/stockv1]",
+		packages + "  - path: github.com/forgeplex/domain-bravo/contract/catalogv1",
+		packages + "    consumes: [{type: Service, field: Catalog, optional: true}, {type: Service, field: Other}]",
+		packages + "    consumes: [{type: Service, field: Catalog}]\n    provides: [{type: Service}]",
+		packages + "    provides: [{type: Service, optional: true}]",
+		packages + "    consumes: [{type: Service, name: Bad, field: Catalog}]",
+	} {
+		data := v2base + extra + "\n"
+		dir := writeRepo(t, map[string]string{".appkit.yml": data, "go.mod": v2module})
+		_, e1 := archcheck.LoadConfig(dir)
+		_, e2 := ruleset.LoadAppConfig(dir)
+		if e1 == nil || e2 == nil {
+			t.Fatalf("accepted invalid declaration %q: %v %v", extra, e1, e2)
+		}
+	}
+	data := v2base + packages + "    consumes: [{type: Service, field: Catalog, name: blue, optional: true}]\n"
+	dir := writeRepo(t, map[string]string{".appkit.yml": data, "go.mod": v2module + "require github.com/forgeplex/domain-bravo v1.0.0\n"})
+	cfg, err := archcheck.LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Project.Packages[0].Consumes) != 0 || !cfg.Project.Packages[1].Consumes[0].Optional {
+		t.Fatal("type-only or optional misinterpreted")
+	}
+	if vs, err := archcheck.CheckRequires(dir, cfg); err != nil || len(vs) != 1 || !strings.Contains(vs[0].Msg, "domain-bravo") {
+		t.Fatal(vs, err)
+	}
+}

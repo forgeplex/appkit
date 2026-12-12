@@ -28,6 +28,25 @@ linters:
   settings:
     depguard:
       rules:
+{{- if .PackageAllow }}
+        contract-packages:
+          list-mode: lax
+          files:
+            - "$all"
+          allow:
+{{- range .PackageAllow }}
+            - {{ printf "%q" . }}
+{{- end }}
+          deny:
+            - pkg: "github.com/forgeplex/"
+              desc: 只能引用 .appkit.yml 授权的完整包路径
+{{- if .Contracts }}
+{{- if not (inOrg .Contracts) }}
+            - pkg: {{ printf "%q" .Contracts }}
+              desc: 只能引用 .appkit.yml 授权的完整契约包路径
+{{- end }}
+{{- end }}
+{{- end }}
         # internal/{{ .Domain }} 是纯业务包，零 infra import（docs/DESIGN.md §4）。
         domain:
           list-mode: lax

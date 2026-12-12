@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/forgeplex/appkit/internal/manifest"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/modfile"
 )
@@ -28,12 +29,13 @@ const forgeplexPrefix = "github.com/forgeplex/"
 
 // Config 对应仓库根目录的 .appkit.yml。
 type Config struct {
-	Version       int      `yaml:"version"`
-	Kind          string   `yaml:"kind"`
-	Domain        string   `yaml:"domain"`
-	Module        string   `yaml:"module"`
-	Contracts     string   `yaml:"contracts"`
-	AllowRequires []string `yaml:"allowRequires"`
+	Project       *manifest.Project `yaml:"-"`
+	Version       int               `yaml:"version"`
+	Kind          string            `yaml:"kind"`
+	Domain        string            `yaml:"domain"`
+	Module        string            `yaml:"module"`
+	Contracts     string            `yaml:"contracts"`
+	AllowRequires []string          `yaml:"allowRequires"`
 }
 
 // Violation 是一条违规。File 为相对仓库根目录的斜杠路径；
@@ -66,12 +68,22 @@ func LoadConfig(dir string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: 读取失败: %v", p, err)
 	}
+	model, err := manifest.ParseV2(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if model != nil {
+		if mod := modulePathFromGoMod(dir); mod != model.Module {
+			return nil, fmt.Errorf("%s: module %q 与 go.mod %q 不一致", p, model.Module, mod)
+		}
+		return &Config{Version: 2, Kind: model.Kind, Module: model.Module, Domain: model.Domain, Contracts: model.Contracts, AllowRequires: model.AllowRequires, Project: model}, nil
+	}
 	cfg := &Config{}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("%s: 解析失败: %v", p, err)
 	}
 	if cfg.Version != 1 {
-		return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", p, cfg.Version)
+		return nil, fmt.Errorf("%s: 不支持的 version %d（当前支持 1、2）", p, cfg.Version)
 	}
 	switch cfg.Kind {
 	case "":
@@ -117,7 +129,7 @@ func Run(dir string) ([]Violation, error) {
 // RunWithAdvice reports blocking rules and non-blocking recommendations separately.
 func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err error) {
 	var all []Violation
-	if cfg.Kind == KindDomain {
+	if cfg.Kind == KindDomain || cfg.Project != nil {
 		vs, err := CheckRequires(dir, cfg)
 		if err != nil {
 			return nil, nil, err

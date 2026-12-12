@@ -38,7 +38,7 @@ func TestLoadAppConfig(t *testing.T) {
 		{"kind system 拒绝", "version: 1\nkind: system\ndomain: \"\"\nmodule: github.com/forgeplex/paysys\n", "仅适用于域仓库"},
 		{"kind 非法", "version: 1\nkind: infra\ndomain: auth\nmodule: m\n", "非法"},
 		{"文件缺失", "", ".appkit.yml"},
-		{"version 不为 1", "version: 2\ndomain: ledger\nmodule: m\n", "version 须为 1"},
+		{"version 不受支持", "version: 3\ndomain: ledger\nmodule: m\n", "version 须为 1"},
 		{"domain 不合法", "version: 1\ndomain: Ledger\nmodule: m\n", "不合法"},
 		{"domain 保留名", "version: 1\ndomain: postgres\nmodule: m\n", "保留名"},
 		{"module 为空", "version: 1\ndomain: ledger\n", "module 不能为空"},

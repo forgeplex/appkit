@@ -53,6 +53,12 @@ func CheckRequires(dir string, cfg *Config) ([]Violation, error) {
 	var vs []Violation
 	for _, r := range f.Require {
 		mp := r.Mod.Path
+		if cfg.Project != nil {
+			if strings.HasPrefix(mp, forgeplexPrefix) && !cfg.Project.AllowsModule(mp, false) {
+				vs = append(vs, Violation{File: "go.mod", Line: r.Syntax.Start.Line, Msg: fmt.Sprintf("禁止 require %s，请使用获准的契约模块并在 .appkit.yml packages 声明具体包", mp)})
+			}
+			continue
+		}
 		if !strings.HasPrefix(mp, forgeplexPrefix) || allowed[mp] || isNestedContractModule(mp) {
 			continue
 		}
@@ -138,6 +144,12 @@ func checkNestedContractRequires(dir string, cfg *Config, allowed map[string]boo
 				Msg:  fmt.Sprintf("contract 子模块禁止反向 require 根域模块 %s（避免循环依赖）", mp),
 			})
 		case strings.HasPrefix(mp, forgeplexPrefix):
+			if cfg.Project != nil {
+				if !cfg.Project.AllowsModule(mp, true) {
+					vs = append(vs, Violation{File: rel, Line: line, Msg: fmt.Sprintf("contract 子模块禁止 require %s，请检查 .appkit.yml packages 中的契约来源", mp)})
+				}
+				continue
+			}
 			okSelfAllowed := allowed[mp] && mp != cfg.Module && mp != wantMod
 			okPeerContract := isNestedContractModule(mp) && mp != wantMod
 			if mp == "github.com/forgeplex/appkit" || okSelfAllowed || okPeerContract {
