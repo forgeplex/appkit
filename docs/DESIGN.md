@@ -566,15 +566,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
    计划里逐行调 plpgsql。输出可重复应用（策略先 DROP IF EXISTS）：升级后
    在新迁移里再调一次即刷新。
 
-   启动期校验分两档。`pgtx.VerifyTenantRLS` 按名点检：有 tenant_id 列的表
-   必须四件齐，且连接角色不得 superuser/BYPASSRLS（否则 RLS 静默不生效），
-   缺一样拒绝启动、点名表并附修复 SQL。`pgtx.VerifyTenantIsolation` 是严格
-   形态，另外校验按名点检看不见的三件事：策略与上下文函数的**定义**必须是
-   库函数的输出（同名策略或函数被改成恒真，点名拒绝）；租户表上不得另挂
-   PERMISSIVE 策略（同类策略取并集，多一条就是放宽）；没有 tenant_id 列的
-   表必须经 `pgtx.TenantExempt` 显式豁免——「故意不隔离」与「忘了加列」
-   不再长得一样，与 `MountPublic` 是同一个道理。两种策略写法（裸调用 /
-   子查询包裹）严格校验都认，存量域切过去不需要补迁移。
+   `pgtx.VerifyTenantRLS` 和 `pgtx.VerifyTenantIsolation` 执行同一套严格检查，包括策略、上下文函数定义、覆盖范围和角色。存量手写宿主可为共用表显式声明 `TenantExempt`。v2 租户目标由生成器加入 `TenantTarget`，即使尚无业务表也拒绝特权身份，同时核验登录角色、列和前缀索引。新增租户表仍须应用完整策略。
 4. **读全部模式**（`tx.WithReadAllTenants`）：跨租户的管理面读路径——运营看
    全部商户的订单、全局搜索、总览看板——在用例里过了跨租户权限码之后打
    标记再 `Do`，事务落第二个 GUC `app.tenant_scope=all`，策略
@@ -672,7 +664,8 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 没人跑迁移不可能 | 登记了迁移却既无 `Migrator` 又无 `SkipMigrations()` → 启动报错；`-migrate` 无 `database.url` 亦报错 | ★ 装配级 fail-fast |
 | 独立 sqlc 快照不与迁移脱节 | 脚手架分发独立 schema 工具，在随机临时库回放迁移并读取 catalog，生成 `db/schema.sql` 与来源锁；采用后普通测试检查摘要，带测试 DSN 时重放逐字比对 | ▲ 生成/CI 级：默认仍读取 migrations；仅离线哈希不证明数据库一致。快照仅支持一个 PostgreSQL SQL 项，不支持的结构失败；不是 SQL 沙箱或部署备份 |
 | schema 文档不与迁移脱节 | `appkit schema` 把 `db/migrations` 应用到一次性临时库（复用生产的迁移 runner）再读回 `pg_catalog`；在固定数据库环境、可复现迁移下生成确定性文档，不承诺跨 PostgreSQL/扩展/模板库或随机 SQL 的绝对纯函数。CI 一步 `-check` 比对，缺文件/被手改/删表后的残留都算漂移。渲染不了的特性（原生分区表、生成列、继承…）点名报错；RLS 如实渲染（策略被删/FORCE 被摘即漂移） | ▲ CI 级，**有个洞**：`db/SCHEMA.md` 与 `db/schema/` 都不存在时打条 `::notice` 后放行；从不启用的仓库永远不被检查，跑过一次 `make schema` 就永久转严。新增检查随 appkit release + sync 显式进入下游，不会由 main 突然扩散。 |
-| service-role 权限声明不靠手抄 SQL | `db/access.yaml` 经 `appkit db-access validate\|render\|check` 严格解析；登录角色及秘密只能外部管理，permission role 固定 NOLOGIN/NOSUPERUSER/NOBYPASSRLS/NOCREATEDB/NOCREATEROLE；标识符白名单、确定性 SQL 与拒绝覆盖已有文件把声明转成可审查的追加 migration；RLS policy 集合和 catalog 定义在 apply 时精确匹配 | ▲ 生成/静态检查 + RLS catalog apply 守卫：当前能证明 manifest 合法、生成物同源及声明时 policy 无缺失/额外/定义漂移，**尚不能证明数据库完整实际 ACL、继承/PUBLIC 有效权限或 RLS 谓词业务行为**；删掉旧 grant 不会自动推导 REVOKE，须在新 manifest 显式列入 forbidden/reconciliation，后续仍需 catalog verifier 与真实低权限行为测试 |
+| v2 租户表结构 | 生成的 `TenantTarget` 核对实际登录身份、非空 text 租户列、完整 B-tree 前缀索引和同 schema 分区。迁移检查覆盖常规列、主键和索引 | ★ 启动期拒绝。▲ 离线检查无法执行动态 SQL 或判断实际分区继承，提示验库 |
+| service-role 权限声明与实库核验 | `db/access.yaml` 只写一次。[db-access](GUIDE.md#核验实际权限) 离线校验、生成、对比追加迁移，显式 verify 用真实登录只读比对角色、继承、PUBLIC、列权限和 RLS 策略 | ▲ 独立验收只覆盖声明范围。实际读写由一次性数据库另验。共享账号只能约束权限并集，业务对象归属由领域判断 |
 | 表有说明（`COMMENT ON TABLE`） | 缺的表在 `db/SCHEMA.md` 表清单里标 ⚠ 缺说明并给出该补的那一句；`appkit schema -check` 在 CI 里逐表打 `::warning` 注解 | ▲ 软约束：不阻断 CI（刻意的，存量仓库不会突然红），且 `db/SCHEMA.md` 带 `linguist-generated` 在 PR diff 里默认折叠——⚠ 没人主动打开就看不见，::warning 注解是让它浮出水面的那一半 |
 | 长驻任务死了必被发现 | `Registry.Worker` 托管：异常退出上报主循环并触发关停；需要资源生命周期的组件用 `ManagedService`（Critical/Optional、Ready、反序 Drain/Close） | ★ API 设计级 |
 | ctx 只能传白名单元数据 | `callctx.Meta` 是具名字段的 struct 而非 map，防火墙剥值后只放回它 | ★ 编译器级：塞不进去 |

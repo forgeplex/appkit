@@ -123,8 +123,17 @@ func (a *App) validateMigrations(only bool) error {
 	}
 	seen := map[string]bool{}
 	for _, set := range sets {
-		if strings.TrimSpace(set.Schema) == "" || nilValue(set.FS) || seen[set.Schema] {
-			return fmt.Errorf("appkit: target=%q 模块 %q 的迁移声明无效或重复，schema %q", a.cfg.target, set.Module, set.Schema)
+		var problem string
+		switch {
+		case strings.TrimSpace(set.Schema) == "":
+			problem = "schema 为空"
+		case nilValue(set.FS):
+			problem = "迁移文件系统 fs.FS 为空，即使使用 SkipMigrations 也需提供有效迁移集或移除声明"
+		case seen[set.Schema]:
+			problem = "重复声明 schema"
+		}
+		if problem != "" {
+			return fmt.Errorf("appkit: target=%q 模块 %q 的迁移声明无效，schema %q：%s", a.cfg.target, set.Module, set.Schema, problem)
 		}
 		seen[set.Schema] = true
 	}

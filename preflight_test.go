@@ -31,6 +31,17 @@ func (p *phases) consumer(optional bool) ak.Module {
 		return nil
 	})
 }
+func TestSkipMigrationsStillRequiresMigrationFiles(t *testing.T) {
+	m := ak.ModuleFunc("orders", func(r *ak.Registry) error {
+		r.Migrations("orders", nil)
+		return nil
+	})
+	err := ak.New([]ak.Module{m}, ak.Headless(), ak.SkipMigrations()).BuildHandlers(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "fs.FS") || !strings.Contains(err.Error(), "orders") {
+		t.Fatal(err)
+	}
+}
+
 func TestPreflightSelectsTypedEdgesBeforeSideEffects(t *testing.T) {
 	for _, tc := range []struct {
 		target, remote string

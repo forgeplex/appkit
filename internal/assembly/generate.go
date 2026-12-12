@@ -11,12 +11,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 const maxFile = 8 << 20
 const declaration = ".appkit.yml"
+const accessFile = "db/access.yaml"
 
 var operationFile = regexp.MustCompile(`^op_[a-z][a-z0-9]*\.gen\.go$`)
 
@@ -39,6 +41,25 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 	return b, f, err
 }
 
+// Resolve the login once from the same optional permission contract used by
+// db-access. The plan also binds absence so a concurrent addition is detected.
+func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
+	m, err := resolve(p, api)
+	if err != nil || !p.Tenant {
+		return m, workspace.File{}, err
+	}
+	raw, f, err := workspace.ReadFile(dir, accessFile, maxFile)
+	if err != nil || !f.Exists {
+		return m, f, err
+	}
+	access, err := dbaccess.Parse(bytes.NewReader(raw))
+	if err != nil {
+		return model{}, f, fmt.Errorf("%s: %w", accessFile, err)
+	}
+	m.LoginRole = access.Roles.Login.Name
+	return m, f, nil
+}
+
 // Inspect is deliberately source-only. In particular, it never loads a
 // candidate Go package or runs generators from the candidate checkout.
 func Inspect(dir string, p *manifest.Project) (Report, error) {
@@ -50,7 +71,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			return Report{}, err
 		}
 	}
-	m, err := resolve(p, api)
+	m, _, err := resolveWorkspace(dir, p, api)
 	if err != nil {
 		return Report{}, err
 	}
@@ -147,7 +168,15 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 		}
 		changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert})
 	}
-	out, err := Render(p, api)
+	m, access, err := resolveWorkspace(dir, p, api)
+	if err != nil {
+		return workspace.Plan{}, err
+	}
+	if p.Tenant {
+		before[accessFile] = access
+		changes = append(changes, workspace.Change{Path: accessFile, Operation: workspace.OperationAssert})
+	}
+	out, err := m.renderFiles()
 	if err != nil {
 		return workspace.Plan{}, err
 	}
