@@ -320,6 +320,9 @@ func TestDomainTenantScaffold(t *testing.T) {
 			`ALTER TABLE "crm"."notes" FORCE ROW LEVEL SECURITY`,
 			`CREATE POLICY tenant_isolation ON "crm"."notes"`,
 			`CREATE POLICY tenant_isolation_read_all ON "crm"."notes" FOR SELECT`,
+			// 函数包在子查询里：整条语句只求值一次，不逐行调 plpgsql。
+			`USING (tenant_id = (SELECT "crm".appkit_current_tenant()))`,
+			`USING ((SELECT "crm".appkit_read_all_tenants()))`,
 			// 教学注释必须点到 verify——建真表照抄的读者得知道漏挂的后果。
 			"VerifyTenantRLS",
 		)

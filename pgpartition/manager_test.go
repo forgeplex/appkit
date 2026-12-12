@@ -142,7 +142,16 @@ func TestEnsurePartitionsAndPropagateRLSIntegration(t *testing.T) {
 		if _, err := c.Exec(ctx, "SET ROLE "+role); err != nil {
 			return err
 		}
-		return pgtx.VerifyTenantRLS(ctx, c, schema)
+		// v0.19.0 起 VerifyTenantRLS 走严格校验：schema 里无 tenant_id 的表
+		// （scratch/plain_tbl 及 EnsurePartitions 为它们建的日期分区）必须显式
+		// 豁免。分区名随时钟变化，用 CandidateExemptTables 动态构建清单而非
+		// 硬编码。豁免无租户表不稀释检查价值——orders 的分区带 tenant_id、
+		// 不在豁免之列，PropagateTenantRLS 若漏挂策略仍会被严格校验点出。
+		exempt, err := pgtx.CandidateExemptTables(ctx, c, schema)
+		if err != nil {
+			return err
+		}
+		return pgtx.VerifyTenantRLS(ctx, c, schema, pgtx.TenantExempt(exempt...))
 	})
 	if err != nil {
 		t.Fatalf("VerifyTenantRLS after EnsurePartitions failed: %v", err)
