@@ -2,6 +2,32 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.19.0（2026-12-12）
+
+v0.19.0: 租户隔离严格校验——VerifyTenantRLS 本身即严格校验 + tenant-exempts 迁移生成器
+
+实质变更：VerifyTenantRLS 从「按名点检」收紧为「严格逐项校验」。旧版只查
+策略名与 tenant_id 列的存在——同名策略被改成恒真、旁边另挂一条 PERMISSIVE
+策略、新建一张没有 tenant_id 的表，三种状态都放行（跨租户泄漏面）；现在
+三种都启动即拒。严格校验逐项检查、一次报全：每张表要么带 tenant_id 挂全
+两条策略、要么是基础设施表、要么经 TenantExempt 显式豁免；策略与上下文
+函数的定义必须是 TenantPolicySQL / TenantScopeSQL 的输出；租户表上不得
+再有额外的 PERMISSIVE 策略。
+
+升级影响与迁移指引：下游 45 个租户域调用点源码兼容（签名加变参，调用处
+不改），但升级后若有未豁免的无租户业务表会启动即红并逐张点名。迁移路径：
+跑 `appkit tenant-exempts -dsn <连接串>` 生成豁免清单初稿（判据与校验
+一致：带租户列的不进、结构相符的基础设施表不进），人工确认后粘贴进
+module.go 的 VerifyTenantRLS opts。v0.9.x 的裸调用写法（tenant_id = f()）
+与当前的子查询写法（tenant_id = (SELECT f())）都认，不需要补迁移。
+
+其余：脚手架生成物调用 VerifyTenantRLS，新域天然走严格校验（模板零改动）；
+新增 pgtx.CandidateExemptTables / pgtx.TenantExempt / pgtx.IsolationOption /
+pgtx.VerifyTenantIsolation（等价别名）与 appkit tenant-exempts 子命令。
+
+验证：make check / make test-lint 绿；全仓 49 包 DB 测试绿；apidiff 相对
+v0.18.5 为一处源码兼容签名变更（变参）+ 四处纯新增。
+
 ## v0.18.5（2026-12-12）
 
 v0.18.5: archcheck 放行 appkit/cache/redis 嵌套 module require
