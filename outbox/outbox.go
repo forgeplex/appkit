@@ -104,10 +104,13 @@ var errNoTx = apperr.New(apperr.CodeTxBoundary, http.StatusInternalServerError,
 // Publish 是发布的低层入口，供 Publisher 与自带 pgtx.DB 的装配代码复用；
 // 业务包应经 Publisher（依赖自定义单方法接口）发事件，避免 import infra。
 // 在当前事务内把事件写入 {schema}.outbox。db 传 pgtx.From(ctx, pool)
-// 的结果（Do 之内它就是当前事务）。evt.ID 为空时生成新 uuid，非空时必须是 uuid。
+// 的结果或 Atomic 提供的 Writer。evt.ID 为空时生成新 uuid，非空时必须是 uuid。
 // Payload 须为 JSON（jsonb 列），为空时落 JSON null。
 func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) error {
-	if !tx.HasTx(ctx) {
+	// Invalidate a mismatched Writer immediately, while preserving the
+	// existing transaction and event diagnostics for callers without a DB.
+	scopeErr := pgtx.CheckWriter(ctx, db)
+	if ctx == nil || !tx.HasTx(ctx) {
 		return errNoTx.WithDetail("topic", evt.Topic)
 	}
 	if !schemaRe.MatchString(schema) {
@@ -123,6 +126,9 @@ func Publish(ctx context.Context, db pgtx.DB, schema string, evt appkit.Event) e
 		return apperr.InvalidArgument("outbox: 事件 ID %q 不是合法 uuid", id).WithCause(err)
 	}
 
+	if scopeErr != nil {
+		return scopeErr
+	}
 	payload := evt.Payload
 	if len(payload) == 0 {
 		payload = []byte("null")
@@ -163,7 +169,7 @@ func NewPublisher(pool *pgxpool.Pool, schema string) *Publisher {
 	return &Publisher{pool: pool, schema: schema}
 }
 
-// Publish 在当前事务内把事件写入 {schema}.outbox。必须在 tx.Do 之内调用，
+// Publish 在当前事务内把事件写入 {schema}.outbox。必须在 Do 或同一连接池的 Atomic 内调用，
 // 否则返回 TX_BOUNDARY 错误——语义与包级 Publish 完全一致。
 func (p *Publisher) Publish(ctx context.Context, evt appkit.Event) error {
 	return Publish(ctx, pgtx.From(ctx, p.pool), p.schema, evt)

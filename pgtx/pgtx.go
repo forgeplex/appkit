@@ -175,6 +175,7 @@ type transactionScope struct {
 }
 
 type transactionMarker struct {
+	frame  *transactionFrame
 	scope  transactionScope
 	handle pgx.Tx
 }
@@ -253,10 +254,24 @@ type beginner interface {
 // 收尾靠无条件 defer 而非 recover：recover 兜不住 runtime.Goexit（testing
 // 的 t.Fatal/FailNow 即是），Goexit 下事务既不提交也不回滚 = 连接泄漏到
 // 进程退出。defer 在返回、panic、Goexit 三种退出路径下都执行，连接必归还。
-func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error) (err error) {
+func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error) error {
+	return t.do(ctx, fn, false)
+}
+
+// View runs one storage query group in an independent, read-only PostgreSQL
+// transaction. It never turns a read adapter into a writer inside Atomic.
+func (t *Transactor) View(ctx context.Context, fn func(context.Context, DB) error) error {
+	if t == nil || t.pool == nil || ctx == nil || fn == nil || tx.HasTx(ctx) || ctx.Value(scopeKey{}) != nil {
+		return ErrWriterScope
+	}
+	return t.do(ctx, func(tc context.Context) error { return fn(tc, tc.Value(scopeKey{}).(transactionMarker).handle) }, true)
+}
+
+func (t *Transactor) do(ctx context.Context, fn func(ctx context.Context) error, readOnly bool) (err error) {
 	var b beginner = t.pool
 	nested := false
 	var nestedHandle pgx.Tx
+	var parent *transactionFrame
 	if h := tx.Value(ctx); h != nil {
 		cur, ok := h.(pgx.Tx)
 		if !ok {
@@ -279,12 +294,30 @@ func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error)
 		if !sameTx(outer.handle, nestedHandle) {
 			return errors.New("pgtx: ctx 的事务句柄与已建立的嵌套事务作用域不匹配")
 		}
+		parent = outer.frame
+		if parent == nil || !parent.live.Load() || parent.busy.Load() {
+			return errors.New("pgtx: 嵌套事务已失效")
+		}
+		if parent.pool != t.pool && ctx.Value(writerKey{}) != nil {
+			return ErrWriterScope
+		}
 		if outer.scope != scope {
 			return errors.New("pgtx: 嵌套事务内切换作用域——tenant 与读全部模式必须在最外层 Do 之前确定" +
 				"（SET LOCAL 延续到外层事务结束，savepoint 内切换会改变外层事务）")
 		}
 	}
-	ptx, err := b.Begin(ctx)
+	frame := &transactionFrame{parent: parent, pool: t.pool}
+	if parent != nil {
+		frame.pool = parent.pool
+		parent.busy.Store(true)
+		defer parent.busy.Store(false)
+	}
+	var ptx pgx.Tx
+	if readOnly {
+		ptx, err = t.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	} else {
+		ptx, err = b.Begin(ctx)
+	}
 	if err != nil {
 		return fmt.Errorf("pgtx: 开启事务: %w", err)
 	}
@@ -305,7 +338,9 @@ func (t *Transactor) Do(ctx context.Context, fn func(ctx context.Context) error)
 	if err := applyScope(ctx, ptx, scope); err != nil {
 		return err
 	}
-	fnCtx := context.WithValue(tx.With(ctx, ptx), scopeKey{}, transactionMarker{scope: scope, handle: ptx})
+	frame.live.Store(true)
+	defer frame.live.Store(false)
+	fnCtx := context.WithValue(tx.With(ctx, ptx), scopeKey{}, transactionMarker{scope: scope, handle: ptx, frame: frame})
 	if err := fn(fnCtx); err != nil {
 		return err
 	}
@@ -340,10 +375,16 @@ var (
 	_ DB = (pgx.Tx)(nil)
 )
 
-// From 返回当前应使用的 DBTX：ctx 携带事务句柄（Do 之内）返回该 pgx.Tx，
-// 否则返回 pool。句柄不是 pgx.Tx 时 panic 而非静默落回 pool——静默落回会把
-// 本应在事务内的写悄悄漏出事务边界。
+// From 在 Atomic 及其保存点内保留受管 Writer，供已有 Publisher 和 Recorder
+// 共用当前事务。传错连接池会使该 Writer 失效，后续写入与提交均被拒绝。
+// 普通 Do 返回 pgx.Tx，事务外返回 pool。未知事务句柄仍会 panic。
 func From(ctx context.Context, pool *pgxpool.Pool) DB {
+	if w, _ := ctx.Value(writerKey{}).(*Writer); w != nil {
+		if w.frame == nil || w.frame.pool != pool {
+			w.invalid.Store(true)
+		}
+		return w
+	}
 	if h := tx.Value(ctx); h != nil {
 		ptx, ok := h.(pgx.Tx)
 		if !ok {

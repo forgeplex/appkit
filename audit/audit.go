@@ -79,14 +79,29 @@ func NewRecorder(pool *pgxpool.Pool, schema string) *Recorder {
 	return &Recorder{pool: pool, schema: schema}
 }
 
-// Record 在当前事务内写入一条审计。必须在事务内调用——审计脱离业务事务
-// 就失去了"与事实同生共死"的意义。
+// Record 在当前事务内写入一条审计。可在 Do 或同一连接池的 Atomic 内调用。
 func (r *Recorder) Record(ctx context.Context, e Entry) error {
-	return recordToSchema(ctx, r.pool, r.schema, e)
+	return recordToSchema(ctx, func() pgtx.DB { return pgtx.From(ctx, r.pool) }, r.schema, e)
 }
 
-func recordToSchema(ctx context.Context, pool *pgxpool.Pool, schema string, e Entry) error {
+// Record writes an entry through the same scoped writer used by the business operation.
+func Record(ctx context.Context, w *pgtx.Writer, schema string, e Entry) error {
+	if !validSchema.MatchString(schema) {
+		return apperr.InvalidArgument("audit: 非法 schema 名 %q", schema)
+	}
+	return recordToSchema(ctx, func() pgtx.DB { return w }, schema, e)
+}
+
+func recordToSchema(ctx context.Context, executor func() pgtx.DB, schema string, e Entry) error {
+	if ctx == nil {
+		return pgtx.ErrWriterScope
+	}
 	if !tx.HasTx(ctx) {
+		// Losing the transaction must invalidate the managed writer even
+		// when the caller discards the error. Keep the ordinary Do diagnostic.
+		if w, managed := executor().(*pgtx.Writer); managed {
+			return pgtx.CheckWriter(ctx, w)
+		}
 		return apperr.New(apperr.CodeTxBoundary, 500,
 			"审计必须与业务写在同一事务内（在 tx.Do 中调用 Record）")
 	}
@@ -106,7 +121,10 @@ func recordToSchema(ctx context.Context, pool *pgxpool.Pool, schema string, e En
 		return fmt.Errorf("audit: 序列化 meta: %w", err)
 	}
 
-	db := pgtx.From(ctx, pool)
+	db := executor()
+	if err := pgtx.CheckWriter(ctx, db); err != nil {
+		return err
+	}
 	_, err = db.Exec(ctx,
 		`INSERT INTO "`+schema+`".audit_log (actor, action, entity, entity_id, before, after, meta)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
