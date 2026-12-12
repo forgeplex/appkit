@@ -145,7 +145,7 @@ func TestCatalogFixedSchemaAndExplicitUnsupported(t *testing.T) {
 		{"domain", "CREATE DOMAIN public.positive AS integer CHECK(VALUE>0);", "custom types"},
 		{"sequence", "CREATE SEQUENCE public.counter;", "non-identity sequences"},
 		{"serial", "CREATE TABLE public.items(id serial);", "non-identity sequences"},
-		{"partition", "CREATE TABLE public.items(id integer) PARTITION BY RANGE(id);", "partitioned"},
+		{"mixed_partitions", "CREATE SCHEMA extra; CREATE TABLE public.items(id integer) PARTITION BY RANGE(id); CREATE TABLE extra.p PARTITION OF public.items DEFAULT;", "mixed-schema"},
 		{"inherit", "CREATE TABLE public.parent(id integer); CREATE TABLE public.child() INHERITS(public.parent);", "inherited"},
 		{"generated", "CREATE TABLE public.items(id integer, doubled integer GENERATED ALWAYS AS (id*2) STORED);", "generated columns"},
 		{"collation", `CREATE TABLE public.items(value text COLLATE "C");`, "collation"},
@@ -184,5 +184,26 @@ func TestCatalogDependencyOrderAndQuoting(t *testing.T) {
 	}
 	if qualified(`a"b`, `c.d`) != `"a""b"."c.d"` || quoteLiteral("a'\\b") != `E'a''\\b'` {
 		t.Fatal("catalog identifiers or literals escaped incorrectly")
+	}
+}
+
+func TestLogicalPartitionCatalog(t *testing.T) {
+	const ddl = `
+ CREATE TABLE public.archive(tenant_id text NOT NULL, seq bigint NOT NULL,PRIMARY KEY(tenant_id,seq)) PARTITION BY RANGE(seq);
+ CREATE TABLE public.leaf PARTITION OF public.archive FOR VALUES FROM(1) TO(100);
+ CREATE TABLE public.labels(bucket integer, name text) PARTITION BY LIST(bucket);
+ CREATE TABLE public.leaf_two PARTITION OF public.labels FOR VALUES IN (1,2);
+ CREATE INDEX by_name ON public.labels(name);
+ `
+	snapshot, err := catalogFromDDL(t, "public", ddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(snapshot, "leaf") || strings.Count(snapshot, "PARTITION BY ") != 2 || !strings.Contains(snapshot, "by_name") {
+		t.Fatal(snapshot)
+	}
+	replay, err := catalogFromDDL(t, "public", snapshot)
+	if err != nil || snapshot != replay {
+		t.Fatalf("unstable logical partition catalog: %v\n%s\n%s", err, snapshot, replay)
 	}
 }

@@ -1,0 +1,17 @@
+package {{.Domain}}
+
+import "github.com/forgeplex/appkit"
+
+func PermissionCatalog()[]appkit.PermissionDecl{
+ list:=append([]appkit.PermissionDecl(nil),protocolPermissions()...)
+ {{if .Permissions}}
+ present:=map[string]bool{}
+ for _,p:=range list {present[p.Code]=p.Challenge}
+ {{range $key,$value:=.Permissions}}
+ if _,ok:=present[{{printf "%q" $key}}];!ok {
+  list=append(list,appkit.PermissionDecl{Code:"{{$key}}",Name:"{{$key}}",Category:"{{$.Domain}}",Challenge:{{$value}}})
+ }
+ {{end}}
+ {{end}}
+ return list
+}

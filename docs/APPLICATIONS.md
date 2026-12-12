@@ -130,6 +130,32 @@ func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOu
 
 领域另有对象范围时，用同一可信身份测试缺少范围、同租户跨对象读写、嵌套切换失败后外层不变和回放前重新授权。对象字段和规则由业务方定义。
 
+## 需要专有协议的接口
+
+普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `api/http.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载。
+
+```yaml
+version: 1
+operations: []
+protocols:
+  - name: Export
+    routes:
+      - pattern: GET /catalog/v1/items/{id}/export
+        permission: catalog:export
+```
+
+生成器用 Go HTTP 路由规则检查冲突。每条路由必须明确选择公开、权限、内部服务或一对已声明的签名方案与策略。内部服务前缀可以省略方法。只有签名回调能用 `when` 显式开启，`unless` 用于关闭某组入口。关闭的路由也参与静态冲突检查。
+
+- `internal/http` 解码报文、调用本域 Service、编码结果。`internal/module/ports.go` 的 `compose` 装配业务依赖，填充生成的 `Endpoints`。处理器缺失或有类型的空值会在 Setup 被拒绝。权限元数据由本域 `protocolPermissions` 声明。路由、访问策略和普通操作由生成器统一挂载。
+- `packages[].provides` 生成类型明确的服务工厂槽，工厂仅返回实现。框架注册并包装一元契约。消费方按 `consumes[].field` 使用生成的解析函数。`optional` 仅允许未提供，构造失败或返回空值都会中止。`nameFrom` 从模块选项取实例名，指定了名字就必须精确找到它。仅使用值类型的包只填 `path`。
+- 重新生成 V2 契约及所有消费者。`WrapServiceV2` 的第二个参数与 `NewSecureClientV2` 的第三个参数均为 `TimeoutsV2`。未覆盖的策略用零值，长操作用 `<方法名>Timeout`，本地和远端传入相同策略。流式能力独立声明，走生成的本地流或安全传输客户端。不要把流声明为普通远端 RPC。
+- `settings: true` 只开放 `internal/module/settings/options.go` 的 `Load` 配置读取。连接池、事件总线和日志由框架注入。配置离线 OIDC 验签时，`security.oidc.realms` 下的 `public_key_file` 只接受单个 Ed25519 PKIX 公钥，不能同时配置 JWKS。旧 `authn` 配置会被拒绝。
+- 本域业务实现拥有 `state`，生成器拥有 `Service`。持久化代码在 `internal/postgres`，命令使用 `executor(tc, pool)`。独立只读操作使用 `readView` 的回调参数。分析读取适配器只能在 `internal/postgres/analytics` 使用分析驱动。外部网络和文件传输在数据库事务外完成。
+- 共享表在 `sharedTables` 逐一列出。`sharedRows` 标记允许读取全局行的租户表。`tenantChildren` 每条指定 `table`、`column`、`parent`，通过唯一父键定位所有者。按日分区时加 `dailyPartitions: true`。普通写不得切换租户。经审查的跨租户批处理需声明 `tenantBatch` 并实现 `authorizeTenantWrite`，用已验证业务归属逐个授权。失败使外层事务回滚。
+- `embedded: true` 表示声明了嵌入式存储能力。运行时 `Embedded` 与 PostgreSQL 连接池互斥。无库可执行文件仍要独立验证编译依赖。启动与构建处理器在构造前检查运行前提，单独迁移无需运行期业务依赖。
+
+源码检查能拦住直接绕过生成入口、手写导出契约包装、裸连接池和常见别名。它不替代真实权限检查。协议适配器需用请求回放、拒绝用例和实际数据库事务证明业务行为，尤其要覆盖开关关闭和事务回滚。
+
 ## 跨域调用与组合
 
 域仓 `.appkit.yml` 示例只授权两个完整包。第一个包只有类型，第二个包需要指定服务。

@@ -1,0 +1,153 @@
+package module
+
+import (
+ "io/fs"
+ "fmt"
+ "log/slog"
+ "github.com/forgeplex/appkit"
+ domain "{{.Module}}/internal/{{.Domain}}"
+ api "{{.Module}}/internal/http"
+ "context"
+ "net/http"
+ "reflect"
+ {{if .Writes}}
+ "github.com/forgeplex/appkit/idem"
+ {{end}}
+ {{if or .Writes .Tenant .Layout.Declared}}"github.com/forgeplex/appkit/pgtx"{{end}}
+ {{if or .Writes .Layout.Declared}}"{{.Module}}/internal/postgres"{{end}}
+ {{if .Inbox}}
+ "github.com/forgeplex/appkit/outbox"
+ "{{.Module}}/internal/inbox"
+ {{end}}
+ {{if .Retention}}"github.com/forgeplex/appkit/retention"{{end}}
+ {{range $i,$pkg:=.Packages}}{{if or $pkg.Provides $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
+ {{end}}{{end}}
+)
+
+const Schema="{{.Domain}}"
+{{if .Providers}}
+// providers accepts implementations only. AppKit owns registration and
+// wraps every unary service at the contract boundary. Streaming methods
+// are opened by generated stream clients using contract.OpenLocal.
+type providers struct{
+ {{range .Providers}}
+ {{.Field}} func(*appkit.Registry)(c{{.Package}}.{{.Type}},error)
+ {{if eq .Type "ServiceV2"}}{{.Field}}Timeouts c{{.Package}}.TimeoutsV2{{end}}
+ {{end}}
+}
+{{end}}
+
+{{range $i,$pkg:=.Packages}}{{range .Consumes}}
+func {{if .NameFrom}}(m *mod){{end}}resolve{{.Field}}(r *appkit.Registry)(c{{$i}}.{{.Type}},{{if .Optional}}bool,{{end}}error){
+ {{if .NameFrom}}
+ if name:=m.opts.{{.NameFrom}};name!=""{
+  {{if .Optional}}v,err:=appkit.ResolveNamed[c{{$i}}.{{.Type}}](r,name)
+  return v,err==nil,err{{else}}return appkit.ResolveNamed[c{{$i}}.{{.Type}}](r,name){{end}}
+ }
+ {{end}}
+ return appkit.Resolve{{if .Optional}}Optional{{end}}{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](r{{if .Name}},{{printf "%q" .Name}}{{end}})
+}
+{{end}}{{end}}
+func New(opts Options,migrations fs.FS)appkit.Module{
+ if opts.Log==nil{opts.Log=slog.Default()}
+ return &mod{opts:opts,migrations:migrations}
+}
+
+func(m *mod)Name()string{return Schema}
+
+func(m *mod)Register(reg *appkit.Registry)error{
+ {{if .Embedded}}
+ if m.opts.Embedded && m.opts.Pool!=nil{return fmt.Errorf("{{.Domain}}: embedded storage and PostgreSQL cannot be combined")}
+ if !m.opts.Embedded {
+ {{end}}
+ if m.migrations!=nil {reg.Migrations(Schema,m.migrations)}
+ if m.opts.Pool==nil{reg.RequireRuntime(fmt.Errorf("{{.Domain}}: PostgreSQL pool required"))}
+ {{if .Embedded}}}{{end}}
+ {{with .Retention}}
+ if err:=retention.Register(reg,m.opts.Pool,Schema,retention.Policy{
+  OutboxDays:{{.OutboxDays}},InboxDays:{{.InboxDays}},CompletedDays:{{.CompletedDays}},AuditDays:{{.AuditDays}},Batch:{{.Batch}},
+ },m.opts.Log);err!=nil{return err}
+ {{end}}
+ {{range $i,$pkg:=.Packages}}{{range .Consumes}}
+ appkit.DeclareDependency[c{{$i}}.{{.Type}}](reg,appkit.Dependency{Name:{{if .NameFrom}}m.opts.{{.NameFrom}}{{else}}"{{.Name}}"{{end}},Optional:{{.Optional}}{{if and .NameFrom .Optional}} && m.opts.{{.NameFrom}}==""{{end}}})
+ {{end}}{{end}}
+ permissions:=domain.PermissionCatalog()
+ {{range $key,$value:=.Permissions}}
+ for _,decl:=range permissions{if decl.Code=={{printf "%q" $key}} && decl.Challenge!={{$value}}{return fmt.Errorf("{{$.Domain}}: conflicting challenge for {{$key}}")}}
+ {{end}}
+ reg.Permissions(permissions...)
+ {{if or .Tenant .Layout.Declared}}
+ if m.opts.Pool!=nil {
+   reg.Setup(func(ctx context.Context)error {
+     return pgtx.VerifyTenantRLS(ctx,m.opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}})
+   })
+ }
+ {{end}}
+ var handlers, bindings api.Endpoints
+ {{if .Providers}}var services providers{{end}}
+ if err:=m.compose(reg,&bindings{{if .Providers}},&services{{end}});err!=nil{return err}
+ {{range .Providers}}
+ if services.{{.Field}}==nil{return fmt.Errorf("{{$.Domain}}: missing contract factory {{.Field}}")}
+ {{if eq .Type "StreamingServiceV2"}}
+ appkit.Provide{{if .Name}}Named{{end}}[c{{.Package}}.{{.Type}}](reg,{{if .Name}}{{printf "%q" .Name}},{{end}}services.{{.Field}})
+ {{else}}
+ appkit.ProvideContract{{if .Name}}Named{{end}}[c{{.Package}}.{{.Type}}](reg,{{if .Name}}{{printf "%q" .Name}},{{end}}services.{{.Field}},
+ func(s c{{.Package}}.{{.Type}})c{{.Package}}.{{.Type}}{
+ return c{{.Package}}.Wrap{{.Type}}(s,{{if eq .Type "ServiceV2"}}services.{{.Field}}Timeouts{{else}}0{{end}})
+ })
+ {{end}}
+ {{end}}
+ {{range $g:=.Protocols}}
+ {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
+
+ {{range $b:=$g.Routes}}
+ // @route {{$g.Name}}
+ reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}protocolHandler(&handlers.{{$g.Name}}))
+ {{end}}
+ {{if or $g.When $g.Unless}} } {{end}}
+ {{end}}
+ // Register all policies before resolving services. Setup hooks run in
+ // declaration order, so service-bound codecs must be ready by this point.
+ reg.Setup(func(context.Context)error{
+ {{range $g:=.Protocols}}
+ {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
+ if !boundProtocol(bindings.{{$g.Name}}) {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
+ {{if or $g.When $g.Unless}} } {{end}}
+ {{end}}
+ handlers=bindings
+ return nil
+ })
+ {{if .Operations}}
+ opts:=m.opts
+ {{if .Writes}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
+ var svc *domain.Service
+ {{template "mountOperations" .}}
+ reg.Setup(func(ctx context.Context)error{
+  svc=appkit.MustResolve[*domain.Service](reg)
+  {{if .Writes}}postgres.BindWrites(svc,txr){{end}}
+  {{template "setupOperations" .}}
+  return nil
+ })
+ {{end}}
+ return nil
+}
+
+// No request is accepted before the host completes Setup. The guard also
+// keeps isolated, pre-start handler probes fail-closed.
+func protocolHandler(slot *http.Handler)http.Handler{
+ return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if *slot==nil{http.Error(w,"service unavailable",http.StatusServiceUnavailable);return}
+  (*slot).ServeHTTP(w,r)
+ })
+}
+
+// A typed nil (including http.HandlerFunc(nil)) must not pass Setup.
+func boundProtocol(h http.Handler)bool{
+ if h==nil{return false}
+ v:=reflect.ValueOf(h)
+ switch v.Kind(){
+ case reflect.Chan,reflect.Func,reflect.Map,reflect.Pointer,reflect.Interface,reflect.Slice:
+  return !v.IsNil()
+ }
+ return true
+}

@@ -68,7 +68,7 @@ func TestNamedBindingLazyMemoizedAndNil(t *testing.T) {
 		t.Fatalf("instance not memoized: %p, %p; calls %d", a, b, calls)
 	}
 	ProvideValueNamed[greeter](reg, "optional", nil)
-	if got, err := ResolveNamed[greeter](reg, "optional"); got != nil || err != nil {
+	if got, err := ResolveNamed[greeter](reg, "optional"); got != nil || err == nil || !strings.Contains(err.Error(), "为空") {
 		t.Fatalf("nil interface value = %v, %v", got, err)
 	}
 }
@@ -313,4 +313,24 @@ func namedMustPanic(t *testing.T, fn func()) {
 		}
 	}()
 	fn()
+}
+
+func TestContractRejectsNilBeforeWrapping(t *testing.T) {
+	for _, name := range []string{"", "primary"} {
+		reg := newRegistry()
+		wrapped := false
+		makeService := func(*Registry) (greeter, error) { var svc *localGreeter; return svc, nil }
+		wrap := func(v greeter) greeter { wrapped = true; return v }
+		var err error
+		if name == "" {
+			ProvideContract(reg, makeService, wrap)
+			_, _, err = ResolveOptional[greeter](reg)
+		} else {
+			ProvideContractNamed(reg, name, makeService, wrap)
+			_, _, err = ResolveOptionalNamed[greeter](reg, name)
+		}
+		if err == nil || wrapped || !strings.Contains(err.Error(), "为空") {
+			t.Fatalf("binding %q nil implementation: wrapped=%v err=%v", name, wrapped, err)
+		}
+	}
 }

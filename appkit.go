@@ -37,10 +37,13 @@ const (
 // Event 是跨模块事件的传输形态（经 outbox 发布、经 inbox 去重消费）。
 // Payload 是合约仓库定义的事件 schema 的 JSON 序列化。
 type Event struct {
-	ID      string
-	Topic   string
-	Payload []byte
-	Meta    map[string]string
+	// OmitTenant prevents forwarding the transaction tenant as event routing
+	// metadata for a platform-wide event. It never changes SQL authority.
+	OmitTenant bool `json:"-"`
+	ID         string
+	Topic      string
+	Payload    []byte
+	Meta       map[string]string
 }
 
 // EventHandler 处理一条事件。返回错误则投递会被重试，实现必须幂等

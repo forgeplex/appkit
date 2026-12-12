@@ -65,7 +65,7 @@ func TestGeneratedUnarySharedOutboundRoundTrip(t *testing.T) {
 					return result.Message, err
 				}
 			} else {
-				client, err := fixturev2.NewSecureClientV2(server.URL, secure)
+				client, err := fixturev2.NewSecureClientV2(server.URL, secure, fixturev2.TimeoutsV2{})
 				if err != nil {
 					t.Fatal(err)
 				}

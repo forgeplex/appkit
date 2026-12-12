@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go/format"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"text/template"
@@ -39,13 +40,22 @@ func intact(name string, data []byte) bool {
 	return ok && bytes.Equal(mark(name, body), data)
 }
 
+// providerSlot names one contract factory. Registration, wrapping and the
+// exact binding key are generated together and cannot be chosen by the port.
+type providerSlot struct {
+	manifest.Instance
+	Package int
+	Field   string
+}
 type model struct {
+	Providers []providerSlot
 	*manifest.Project
 	Database, Remotes, Writes, Inbox bool
 	Ping                             string
 	LoginRole                        string
 	Modules                          []manifest.Module
 	Operations                       []operation
+	Protocols                        []protocol
 	Permissions                      map[string]bool
 	Op                               operation
 }
@@ -56,6 +66,12 @@ var tmpl = template.Must(template.New("app").Funcs(template.FuncMap{"field": exp
 
 func render(which string, m model) ([]byte, error) {
 	var source bytes.Buffer
+	if len(m.Protocols) > 0 {
+		switch which {
+		case "module", "ping", "postgres", "permission", "service":
+			which = "typed_" + which
+		}
+	}
 	if err := tmpl.ExecuteTemplate(&source, which+".tmpl", m); err != nil {
 		return nil, err
 	}
@@ -79,18 +95,64 @@ func Render(p *manifest.Project, api []byte) (map[string][]byte, error) {
 func resolve(p *manifest.Project, api []byte) (model, error) {
 	m := model{Project: p, Modules: p.Modules}
 	if p.Kind == "domain" {
-		ops, err := parseAPI(p, api)
+		surface, err := parseAPI(p, api)
 		if err != nil {
 			return model{}, fmt.Errorf("%s: %w", APIFile, err)
 		}
 		m.Ping = p.Domain
 		m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
-		m.Operations = ops
+		m.Operations = surface.Operations
+		m.Protocols = surface.Protocols
+		slots := map[string]bool{}
+		for i, pkg := range p.Packages {
+			for _, use := range pkg.Consumes {
+				if use.Type == "StreamingServiceV2" && len(m.Protocols) == 0 {
+					return model{}, fmt.Errorf("streaming consumption requires protocol adapters")
+				}
+			}
+			for _, v := range pkg.Provides {
+				if len(m.Protocols) == 0 {
+					if v.Type == "StreamingServiceV2" {
+						return model{}, fmt.Errorf("streaming provision requires protocol adapters")
+					}
+					continue
+				}
+				base := path.Base(pkg.Path)
+				words := strings.FieldsFunc(base+"_"+v.Name, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') })
+				if len(words) == 0 {
+					return model{}, fmt.Errorf("invalid contract slot: %s", pkg.Path)
+				}
+				field := "Provide" + exported(strings.Join(words, "_")) + v.Type
+				if slots[field] {
+					return model{}, fmt.Errorf("duplicate contract slot: %s", field)
+				}
+				slots[field] = true
+				m.Providers = append(m.Providers, providerSlot{v, i, field})
+			}
+		}
+		if len(m.Protocols) == 0 {
+			if p.TenantBatch {
+				return model{}, fmt.Errorf("tenantBatch 需要受管持久化适配器")
+			}
+			if p.Embedded {
+				return model{}, fmt.Errorf("embedded 需要声明协议适配器")
+			}
+			for _, pkg := range p.Packages {
+				for _, use := range pkg.Consumes {
+					if use.NameFrom != "" {
+						return model{}, fmt.Errorf("nameFrom 需要协议适配器的运行选项")
+					}
+				}
+			}
+		}
 		m.Permissions = map[string]bool{p.Domain + ":read": false}
 		if p.Tenant {
 			m.Permissions[p.Domain+":read_all"] = false
 		}
-		for _, o := range ops {
+		if len(m.Protocols) > 0 {
+			m.Permissions = map[string]bool{}
+		}
+		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
 			m.Inbox = m.Inbox || o.Inbox != ""
 			if !o.Public {
@@ -140,6 +202,11 @@ func (m model) renderFiles() (map[string][]byte, error) {
 			return nil, err
 		}
 		maps.Copy(out, tools)
+		if m.Layout.Declared() {
+			if err := add("isolation", "internal/postgres/isolation.gen.go"); err != nil {
+				return nil, err
+			}
+		}
 		if err := add("postgres", "internal/postgres/store.go"); err != nil {
 			return nil, err
 		}
@@ -161,6 +228,19 @@ func (m model) renderFiles() (map[string][]byte, error) {
 			}
 		}
 		writeOperation(&docs, o)
+	}
+	for _, group := range m.Protocols {
+		fmt.Fprintf(&docs, "## %s\n\n", group.Name)
+		if group.Unless != "" {
+			fmt.Fprintf(&docs, "Disabled by `%s`\n\n", group.Unless)
+		}
+		if group.When != "" {
+			fmt.Fprintf(&docs, "Enabled by `%s`\n\n", group.When)
+		}
+		for _, b := range group.Routes {
+			fmt.Fprintf(&docs, "- `%s` — %s\n", b.Pattern, b.Access())
+		}
+		docs.WriteByte('\n')
 	}
 	const doc = "api/http.gen.md"
 	out[doc] = mark(doc, []byte(docs.String()))

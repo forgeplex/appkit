@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+
+	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/pgtx"
 
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/gen"
@@ -12,15 +16,36 @@ import (
 )
 
 func init() {
-	register(Command{Name: "gen", Summary: "代码生成：gen app|sqlc|contract|events|errors|wrap", Run: runGen})
+	register(Command{Name: "gen", Summary: "代码生成：gen app|tenant|sqlc|contract|events|errors|wrap", Run: runGen})
 }
 
 func runGen(args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: appkit gen <app|sqlc|contract|events|errors|wrap> [flags]")
+		return errors.New("用法: appkit gen <app|tenant|sqlc|contract|events|errors|wrap> [flags]")
 	}
 	fs := flag.NewFlagSet("gen "+args[0], flag.ContinueOnError)
 	switch args[0] {
+	case "tenant":
+		dir := fs.String("dir", ".", "v2 租户域根目录")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("gen tenant 不接受位置参数")
+		}
+		cfg, err := archcheck.LoadConfig(*dir)
+		if err != nil {
+			return err
+		}
+		if cfg.Project == nil || !cfg.Project.Tenant {
+			return errors.New("gen tenant 只能用于 tenant: true 的 v2 域")
+		}
+		sql, err := pgtx.TenantLayout(cfg.Project.Layout).PolicySQL(cfg.Domain)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Print(pgtx.TenantScopeSQL(cfg.Domain) + sql)
+		return err
 	case "sqlc":
 		dir := fs.String("dir", ".", "v2 数据库域根目录")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -74,6 +99,6 @@ func runGen(args []string) error {
 		}
 		return gen.Wrap(*src, *iface, *system, *out)
 	default:
-		return errors.New("未知 gen 子命令 " + args[0] + "（可用: app|sqlc|contract|events|errors|wrap）")
+		return errors.New("未知 gen 子命令 " + args[0] + "（可用: app|tenant|sqlc|contract|events|errors|wrap）")
 	}
 }

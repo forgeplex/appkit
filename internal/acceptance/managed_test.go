@@ -43,8 +43,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 3 {
-		t.Fatalf("expected API, domain and system YAML examples, got %d", len(snippets))
+	if len(snippets) != 4 {
+		t.Fatalf("expected API, protocol, domain and system YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -57,13 +57,16 @@ func TestApplicationGuide(t *testing.T) {
 		t.Fatal("GUIDE API and executable acceptance use different inputs")
 	}
 	for i, kind := range []string{"domain", "system"} {
-		p, err := manifest.ParseV2([]byte(snippets[i+1]))
+		p, err := manifest.ParseV2([]byte(snippets[i+2]))
 		if err != nil || p == nil || p.Kind != kind {
 			t.Fatalf("%s declaration: %v", kind, err)
 		}
 		var api []byte
 		if kind == "domain" {
 			api = []byte(snippets[0])
+			if _, err := assembly.Render(p, []byte(snippets[1])); err != nil {
+				t.Fatalf("protocol: %v", err)
+			}
 		}
 		if _, err := assembly.Render(p, api); err != nil {
 			t.Fatalf("%s: %v", kind, err)

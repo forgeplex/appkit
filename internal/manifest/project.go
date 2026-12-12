@@ -11,29 +11,35 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/forgeplex/appkit/internal/retention"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
+
+	"github.com/forgeplex/appkit/internal/retention"
+	"github.com/forgeplex/appkit/internal/tenantplan"
 )
 
 const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type Project struct {
-	BuiltinPackages bool              `yaml:"builtinPackages"`
-	Version         int               `yaml:"version"`
-	Kind            string            `yaml:"kind"`
-	Domain          string            `yaml:"domain"`
-	System          string            `yaml:"system"`
-	Module          string            `yaml:"module"`
-	Contracts       string            `yaml:"contracts"`
-	AllowRequires   []string          `yaml:"allowRequires"`
-	Libraries       []string          `yaml:"libraries"`
-	Packages        []Package         `yaml:"packages"`
-	Postgres        bool              `yaml:"postgres"`
-	Tenant          bool              `yaml:"tenant"`
-	Retention       *retention.Policy `yaml:"retention"`
-	Modules         []Module          `yaml:"modules"`
+	Settings          bool `yaml:"settings"`
+	TenantBatch       bool `yaml:"tenantBatch"`
+	Embedded          bool `yaml:"embedded"`
+	tenantplan.Layout `yaml:",inline"`
+	BuiltinPackages   bool              `yaml:"builtinPackages"`
+	Version           int               `yaml:"version"`
+	Kind              string            `yaml:"kind"`
+	Domain            string            `yaml:"domain"`
+	System            string            `yaml:"system"`
+	Module            string            `yaml:"module"`
+	Contracts         string            `yaml:"contracts"`
+	AllowRequires     []string          `yaml:"allowRequires"`
+	Libraries         []string          `yaml:"libraries"`
+	Packages          []Package         `yaml:"packages"`
+	Postgres          bool              `yaml:"postgres"`
+	Tenant            bool              `yaml:"tenant"`
+	Retention         *retention.Policy `yaml:"retention"`
+	Modules           []Module          `yaml:"modules"`
 }
 type Module struct {
 	Path     string `yaml:"path"`
@@ -50,6 +56,7 @@ type Instance struct {
 	Name string `yaml:"name"`
 }
 type Use struct {
+	NameFrom string `yaml:"nameFrom"`
 	Instance `yaml:",inline"`
 	Field    string `yaml:"field"`
 	Optional bool   `yaml:"optional"`
@@ -156,6 +163,26 @@ func (p Project) validate() error {
 	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant || p.BuiltinPackages) {
 		return fmt.Errorf("system 只能通过 modules 声明模块资源")
 	}
+	if p.TenantBatch && (!p.Tenant || !p.Postgres || p.Embedded || p.Kind != "domain") {
+		return fmt.Errorf("tenantBatch 仅允许在独立租户域声明")
+	}
+	if p.Embedded && (!p.Postgres || p.Kind != "domain" || p.Retention != nil) {
+		return fmt.Errorf("embedded 需要可嵌入的 PostgreSQL domain，不能为本地执行设置数据库清理任务")
+	}
+	if p.Settings && (p.Kind != "domain" || !p.Postgres) {
+		return fmt.Errorf("settings 要求 PostgreSQL domain")
+	}
+	if p.Layout.Declared() {
+		if !p.Postgres || p.Kind != "domain" {
+			return fmt.Errorf("sharedTables、sharedRows 和 tenantChildren 仅允许 PostgreSQL domain 声明")
+		}
+		if !p.Tenant && (len(p.SharedRows) > 0 || len(p.TenantChildren) > 0) {
+			return fmt.Errorf("sharedRows 和 tenantChildren 需要 tenant: true")
+		}
+		if _, err := p.Layout.Owners(); err != nil {
+			return err
+		}
+	}
 	if p.Retention != nil {
 		if !p.Postgres || p.Kind != "domain" {
 			return fmt.Errorf("retention 只允许由 PostgreSQL domain 声明")
@@ -204,6 +231,9 @@ func (p Project) validate() error {
 			provided[v] = true
 		}
 		for _, v := range pkg.Consumes {
+			if v.NameFrom != "" && (v.Name != "" || !token.IsIdentifier(v.NameFrom) || !token.IsExported(v.NameFrom)) {
+				return fmt.Errorf("%s: nameFrom 必须是唯一的导出选项名", pkg.Path)
+			}
 			if !v.valid() || consumed[v.Instance] || provided[v.Instance] || !token.IsIdentifier(v.Field) || !token.IsExported(v.Field) || fields[v.Field] {
 				return fmt.Errorf("%s consumes 需要唯一的服务实例及导出字段，得到 %v", pkg.Path, v)
 			}
@@ -211,6 +241,9 @@ func (p Project) validate() error {
 			consumed[v.Instance] = true
 		}
 		for _, v := range pkg.Remotes {
+			if v.Type == "StreamingServiceV2" {
+				return fmt.Errorf("流式传输必须使用契约生成的流客户端，不可装作普通 RPC")
+			}
 			if !v.valid() || !ident.MatchString(v.Config) || remote[v.Instance] || provided[v.Instance] || p.Kind == "domain" && !consumed[v.Instance] {
 				return fmt.Errorf("%s remotes 实例无效、未消费或重复 %v", pkg.Path, v)
 			}
@@ -221,7 +254,7 @@ func (p Project) validate() error {
 }
 
 func (i Instance) valid() bool {
-	return (i.Type == "Service" || i.Type == "ServiceV2") && (i.Name == "" || binding.MatchString(i.Name))
+	return (i.Type == "Service" || i.Type == "ServiceV2" || i.Type == "StreamingServiceV2") && (i.Name == "" || binding.MatchString(i.Name))
 }
 
 func (p Project) AllowsModule(path string, contract bool) bool {

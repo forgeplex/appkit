@@ -51,11 +51,14 @@ func (o operation) Write() bool     { return o.Method == "POST" }
 func (o operation) Pattern() string { return o.Method + " " + o.Path }
 func (o operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Name[1:] }
 
-func parseAPI(p *manifest.Project, data []byte) ([]operation, error) {
-	var api struct {
-		Version    int         `yaml:"version"`
-		Operations []operation `yaml:"operations"`
-	}
+type apiDescription struct {
+	Version    int         `yaml:"version"`
+	Operations []operation `yaml:"operations"`
+	Protocols  []protocol  `yaml:"protocols"`
+}
+
+func parseAPI(p *manifest.Project, data []byte) (*apiDescription, error) {
+	var api apiDescription
 	if err := manifest.Strict(data, &api); err != nil {
 		return nil, err
 	}
@@ -91,7 +94,10 @@ func parseAPI(p *manifest.Project, data []byte) ([]operation, error) {
 		}
 	}
 	slices.SortFunc(api.Operations, func(a, b operation) int { return cmp.Compare(a.Name, b.Name) })
-	return api.Operations, nil
+	if err := checkProtocols(p, api.Protocols, api.Operations); err != nil {
+		return nil, err
+	}
+	return &api, nil
 }
 
 func (o operation) validate(p *manifest.Project) error {

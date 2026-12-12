@@ -90,8 +90,15 @@ func hasV2IdempotentUnary(doc *contractDocV2) bool {
 }
 
 func renderV2UnaryWrapper(b *bytes.Buffer, doc *contractDocV2) {
-	b.WriteString("// wrappedServiceV2 applies contract.Call to V2 Unary implementations.\ntype wrappedServiceV2 struct { inner ServiceV2; timeout time.Duration }\n\n")
-	b.WriteString("// WrapServiceV2 applies the standard contract boundary; timeout <= 0 uses the framework default.\nfunc WrapServiceV2(inner ServiceV2, timeout time.Duration) ServiceV2 {\n\tif timeout <= 0 { timeout = contract.DefaultTimeout }\n\treturn wrappedServiceV2{inner: inner, timeout: timeout}\n}\n\n")
+	b.WriteString("// TimeoutsV2 sets the same per-method limits for local and remote unary calls.\n// A nonpositive field uses Default, then contract.DefaultTimeout.\ntype TimeoutsV2 struct {\nDefault time.Duration\n")
+	for _, m := range doc.Methods {
+		if m.Kind == "unary" {
+			fmt.Fprintf(b, "%sTimeout time.Duration\n", m.Name)
+		}
+	}
+	b.WriteString("}\nfunc(t TimeoutsV2)limit(d time.Duration)time.Duration{if d>0{return d};return t.Default}\n\n")
+	b.WriteString("// wrappedServiceV2 applies contract.Call to V2 unary implementations.\ntype wrappedServiceV2 struct { inner ServiceV2; limits TimeoutsV2 }\n\n")
+	b.WriteString("// WrapServiceV2 applies the standard contract boundary.\nfunc WrapServiceV2(inner ServiceV2, limits TimeoutsV2) ServiceV2 {\nreturn wrappedServiceV2{inner: inner, limits: limits}\n}\n\n")
 	for _, m := range doc.Methods {
 		if m.Kind != "unary" {
 			continue
@@ -105,17 +112,17 @@ func renderV2UnaryWrapper(b *bytes.Buffer, doc *contractDocV2) {
 		if len(m.Response) > 0 {
 			resp := v2ResponseType(m)
 			fmt.Fprintf(b, "func (w wrappedServiceV2) %s(ctx context.Context%s) (%s, error) {\n", m.Name, request, resp)
-			fmt.Fprintf(b, "\treturn contract.Call(ctx, %q, %q, w.timeout, func(ctx context.Context) (%s, error) { return w.inner.%s(ctx%s) })\n}\n\n", doc.System, m.Name, resp, m.Name, callArg)
+			fmt.Fprintf(b, "\treturn contract.Call(ctx, %q, %q, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (%s, error) { return w.inner.%s(ctx%s) })\n}\n\n", doc.System, m.Name, m.Name, resp, m.Name, callArg)
 		} else {
 			fmt.Fprintf(b, "func (w wrappedServiceV2) %s(ctx context.Context%s) error {\n", m.Name, request)
-			fmt.Fprintf(b, "\t_, err := contract.Call(ctx, %q, %q, w.timeout, func(ctx context.Context) (struct{}, error) { return struct{}{}, w.inner.%s(ctx%s) })\n\treturn err\n}\n\n", doc.System, m.Name, m.Name, callArg)
+			fmt.Fprintf(b, "\t_, err := contract.Call(ctx, %q, %q, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (struct{}, error) { return struct{}{}, w.inner.%s(ctx%s) })\n\treturn err\n}\n\n", doc.System, m.Name, m.Name, m.Name, callArg)
 		}
 	}
 }
 
 func renderV2HTTPClient(b *bytes.Buffer, doc *contractDocV2) {
-	b.WriteString("// ClientV2 is the generated remote binding for V2 Unary methods.\ntype ClientV2 struct { base string; hc *http.Client }\n\n")
-	b.WriteString("// NewSecureClientV2 creates the authenticated HTTPS client for V2 Unary methods.\nfunc NewSecureClientV2(base string, opts contract.SecureClientOptions) (*ClientV2, error) {\n\thc, err := contract.NewSecureHTTPClient(base, opts)\n\tif err != nil { return nil, err }\n\treturn &ClientV2{base: strings.TrimSuffix(base, \"/\"), hc: hc}, nil\n}\n\n")
+	b.WriteString("// ClientV2 is the generated remote binding for V2 Unary methods.\ntype ClientV2 struct { base string; hc *http.Client; limits TimeoutsV2 }\n\n")
+	b.WriteString("// NewSecureClientV2 creates the authenticated HTTPS client for V2 Unary methods.\nfunc NewSecureClientV2(base string, opts contract.SecureClientOptions, limits TimeoutsV2) (*ClientV2, error) {\n\thc, err := contract.NewSecureHTTPClient(base, opts)\n\tif err != nil { return nil, err }\n\treturn &ClientV2{base: strings.TrimSuffix(base, \"/\"), hc: hc, limits:limits}, nil\n}\n\n")
 	b.WriteString("var _ ServiceV2 = (*ClientV2)(nil)\n\n")
 	for _, m := range doc.Methods {
 		if m.Kind == "unary" {
@@ -133,7 +140,7 @@ func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV
 	if len(m.Response) == 0 {
 		resultType = "struct{}"
 	}
-	call := fmt.Sprintf("contract.Call(ctx, %q, %q, 0, func(ctx context.Context) (%s, error) {\n", doc.System, m.Name, resultType)
+	call := fmt.Sprintf("contract.Call(ctx, %q, %q, c.limits.limit(c.limits.%sTimeout), func(ctx context.Context) (%s, error) {\n", doc.System, m.Name, m.Name, resultType)
 	if len(m.Request) > 0 {
 		fmt.Fprintf(b, "func (c *ClientV2) %s(ctx context.Context%s) %s {\n", m.Name, request, v2UnaryResult(m))
 		fmt.Fprintf(b, "\tcall := func() (%s, error) {\n\t\treturn %s", resultType, call)

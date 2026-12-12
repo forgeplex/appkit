@@ -8,12 +8,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // IsolationOption 配置 VerifyTenantIsolation。
 type IsolationOption func(*isolationConfig)
 
 type isolationConfig struct {
+	layout *TenantLayout
 	exempt []string
 	target *string
 }
@@ -38,8 +41,7 @@ func TenantTarget(login string) IsolationOption {
 // schema_migrations）不必列——按表名加核心列的结构识别，同名但结构不同
 // 的业务表不算，照常要列。带 tenant_id 列的表不能豁免，清单里出现不
 // 存在的表名同样报错——清单必须与 schema 一致，否则它迟早变成没人敢删的
-// 历史遗留。经父表策略间接隔离的子表（没有自己的 tenant_id 列）也列在
-// 这里，隔离由它自己的策略负责，本校验不替它背书。
+// 历史遗留。按父表归属的子表必须使用 TenantLayout，不能当作共享字典。
 func TenantExempt(tables ...string) IsolationOption {
 	return func(c *isolationConfig) { c.exempt = append(c.exempt, tables...) }
 }
@@ -154,6 +156,17 @@ func VerifyTenantIsolation(ctx context.Context, db DB, schema string, opts ...Is
 	for _, o := range opts {
 		o(&cfg)
 	}
+	if pool, ok := db.(*pgxpool.Pool); ok && (cfg.target != nil || cfg.layout != nil) {
+		return verifyPool(ctx, pool, schema, cfg)
+	}
+	if cfg.layout != nil && len(cfg.layout.TenantChildren) > 0 {
+		if err := requireSnapshot(ctx, db); err != nil {
+			return err
+		}
+	}
+	return verifyIsolation(ctx, db, schema, cfg)
+}
+func verifyIsolation(ctx context.Context, db DB, schema string, cfg isolationConfig) error {
 	exempt := make(map[string]bool, len(cfg.exempt))
 	for _, name := range cfg.exempt {
 		if !schemaRe.MatchString(name) {
@@ -175,6 +188,10 @@ func VerifyTenantIsolation(ctx context.Context, db DB, schema string, opts ...Is
 		return err
 	}
 
+	owners, shared, err := checkLayout(ctx, db, schema, cfg.layout, rels, policies, exempt)
+	if err != nil {
+		return err
+	}
 	var problems []string
 	tenantTables := 0
 	seen := make(map[string]isolationRelation, len(rels))
@@ -185,9 +202,9 @@ func VerifyTenantIsolation(ctx context.Context, db DB, schema string, opts ...Is
 			problems = append(problems, fmt.Sprintf(
 				"%s：物化视图不支持行级安全，带 tenant_id 的物化视图对任何查询都是全租户可见——改成普通表并挂策略，或移出本 schema",
 				rel.name))
-		case rel.hasTenant:
+		case rel.hasTenant || owners[rel.name].Table != "":
 			tenantTables++
-			problems = append(problems, tenantTableProblems(rel, policies[rel.name], fns)...)
+			problems = append(problems, tenantTableProblems(rel, policies[rel.name], fns, schema, owners, shared[rel.name])...)
 		case exempt[rel.name]:
 		case infraTables[rel.name] == nil:
 			problems = append(problems, fmt.Sprintf(
@@ -375,18 +392,20 @@ ORDER BY c.relname, p.polname`
 
 // tenantTableProblems 校验一张带 tenant_id 的表：ENABLE + FORCE、两条策略
 // 的定义、没有额外的 PERMISSIVE 策略。缺件的报错与 VerifyTenantRLS 相同。
-func tenantTableProblems(rel isolationRelation, pols []isolationPolicy, fns scopeFunctions) []string {
+func tenantTableProblems(rel isolationRelation, pols []isolationPolicy, fns scopeFunctions, schema string, owners map[string]ChildTable, shared bool) []string {
 	switch {
 	case !rel.enabled:
 		return []string{fmt.Sprintf("%s：未 ENABLE ROW LEVEL SECURITY（建表迁移里用 pgtx.TenantPolicySQL 生成策略）", rel.name)}
 	case !rel.forced:
 		return []string{fmt.Sprintf("%s：未 FORCE ROW LEVEL SECURITY——应用角色通常是表主，不 FORCE 则 RLS 对它是装饰", rel.name)}
 	}
-	var isolation, readAll *isolationPolicy
+	var isolation, readAll, publicRead *isolationPolicy
 	var problems []string
 	for i := range pols {
 		p := &pols[i]
 		switch {
+		case p.name == sharedPolicy && shared:
+			publicRead = p
 		case p.name == policyIsolation:
 			isolation = p
 		case p.name == policyReadAll:
@@ -397,14 +416,29 @@ func tenantTableProblems(rel isolationRelation, pols []isolationPolicy, fns scop
 				rel.name, p.name))
 		}
 	}
+	matches := isolationExprRe.MatchString
+	if _, child := owners[rel.name]; child {
+		expr := ownerPredicate(schema, rel.name, owners, false)
+		matches = func(raw string) bool { return strings.Join(strings.Fields(raw), " ") == expr }
+	}
+	if shared {
+		if publicRead == nil {
+			return append(problems, rel.name+"：缺少平台行只读策略")
+		}
+		wrong := policyShapeProblems(publicRead, polCmdSelect, "FOR SELECT")
+		if publicRead.check != "" || len(publicRead.funcs) != 0 || strings.Join(strings.Fields(publicRead.using), " ") != ownerPredicate(schema, rel.name, owners, true) {
+			wrong = append(wrong, "只允许读取归属为空的平台行")
+		}
+		problems = append(problems, policyDefinitionProblem(rel.name, sharedPolicy, wrong)...)
+	}
 	if isolation == nil {
 		problems = append(problems, fmt.Sprintf("%s：开了 RLS 但没有 %s 策略——用 pgtx.TenantPolicySQL 重建", rel.name, policyIsolation))
 	} else {
 		wrong := policyShapeProblems(isolation, polCmdAll, "FOR ALL")
-		if !isolationExprRe.MatchString(isolation.using) {
+		if !matches(isolation.using) {
 			wrong = append(wrong, "USING 是 "+showExpr(isolation.using))
 		}
-		if !isolationExprRe.MatchString(isolation.check) {
+		if !matches(isolation.check) {
 			wrong = append(wrong, "WITH CHECK 是 "+showExpr(isolation.check))
 		}
 		if fn := fns.current; fn != nil && !slices.Equal(isolation.funcs, []int64{fn.oid}) {

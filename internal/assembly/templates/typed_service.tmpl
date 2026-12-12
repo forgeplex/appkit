@@ -1,0 +1,15 @@
+package {{.Domain}}
+{{if .Writes}}import "context"{{end}}
+
+// Service is the sole application boundary, including typed wire adapters.
+// state contains the domain-specific collaborators and never embeds a transport.
+type Service struct{
+ state
+ {{if .Writes}}write func(context.Context,func(context.Context,Writes)error)error{{end}}
+}
+{{if .Writes}}
+func(s *Service)BindWrites(fn func(context.Context,func(context.Context,Writes)error)error){
+ if fn==nil || s.write!=nil{panic("invalid command binding")}
+ s.write=fn
+}
+{{end}}

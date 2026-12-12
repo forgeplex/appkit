@@ -4,6 +4,7 @@ import (
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if .Database}}"github.com/forgeplex/appkit/bootstrap"
+    {{if .Settings}}"{{.Module}}/internal/module/settings"{{end}}
     {{if .Ping}}"net/http"{{end}}{{end}}
     {{range $i,$m:=.Modules}}domain{{$i}} "{{$m.Path}}"
     {{end}}
@@ -27,7 +28,7 @@ func remotes()[]appkit.Option{
             func(*appkit.Registry)(c{{$i}}.{{.Type}},error){
                 origin,audience,provider,err:=remote.Lookup("{{.Config}}")
                 if err!=nil{return nil,err}
-                return c{{$i}}.NewSecureClient{{if eq .Type "ServiceV2"}}V2{{end}}(origin,contract.SecureClientOptions{Audience:audience,Credentials:provider})
+                return c{{$i}}.NewSecureClient{{if eq .Type "ServiceV2"}}V2{{end}}(origin,contract.SecureClientOptions{Audience:audience,Credentials:provider}{{if eq .Type "ServiceV2"}},c{{$i}}.TimeoutsV2{}{{end}})
             }),
         {{end}}{{end}}
     }
@@ -36,10 +37,24 @@ func remotes()[]appkit.Option{
 
 func main(){
     {{if .Database}}
-    entry.Main(bootstrap.Postgres(bootstrap.Options{
+    entry.Main(bootstrap.Postgres(options()))
+    {{else}}
+    entry.Main(entry.HTTP("{{.Service}}",func(d entry.Deps)([]appkit.Module,[]appkit.Option,error){
+        return {{template "modules" .}},{{if .Remotes}}remotes(){{else}}nil{{end}},nil
+    }))
+    {{end}}
+}
+{{if .Database}}
+func options() bootstrap.Options {
+    return bootstrap.Options{
         Service:"{{.Service}}",
         Modules:func(d bootstrap.Deps)([]appkit.Module,error){
-            return {{template "modules" .}},nil
+            {{if .Settings}}
+            opts,err:=settings.Load(d)
+            if err!=nil{return nil,err}
+            opts.Log,opts.Pool,opts.Bus=d.Log,d.Pool,d.Bus
+            return []appkit.Module{domain0.Module(opts)},nil
+            {{else}}return {{template "modules" .}},nil{{end}}
         },
         {{if .Remotes}}AppOptions:func(bootstrap.Deps)[]appkit.Option{return remotes()},{{end}}
         Minimal:func(bootstrap.Deps)([]appkit.Module,error){
@@ -50,10 +65,6 @@ func main(){
             })},nil
             {{else}}return nil,nil{{end}}
         },
-    }))
-    {{else}}
-    entry.Main(entry.HTTP("{{.Service}}",func(d entry.Deps)([]appkit.Module,[]appkit.Option,error){
-        return {{template "modules" .}},{{if .Remotes}}remotes(){{else}}nil{{end}},nil
-    }))
-    {{end}}
+    }
 }
+{{end}}

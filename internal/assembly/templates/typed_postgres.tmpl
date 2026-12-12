@@ -1,0 +1,45 @@
+package postgres
+
+import (
+ "context"
+ "github.com/forgeplex/appkit/pgtx"
+ "github.com/jackc/pgx/v5/pgxpool"
+ {{if .Writes}}
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/outbox"
+ domain "{{.Module}}/internal/{{.Domain}}"
+ {{end}}
+)
+
+{{if .TenantBatch}}
+// withinTenant is only emitted for an explicitly reviewed tenant batch.
+// authorizeTenantWrite must check business ownership for every target.
+func withinTenant(ctx context.Context,pool *pgxpool.Pool,target string,fn func(context.Context)error)error{
+ return pgtx.WithinTenantBatch(ctx,pool,target,authorizeTenantWrite,fn)
+}
+{{end}}
+// executor never falls back to pool and cannot outlive the caller's transaction.
+func executor(ctx context.Context,pool *pgxpool.Pool)*pgtx.Writer{
+ return pgtx.Bound(ctx,pool)
+}
+
+{{if .Writes}}
+type Writer struct{db *pgtx.Writer}
+
+func BindWrites(svc *domain.Service,t *pgtx.Transactor){
+ svc.BindWrites(func(ctx context.Context,fn func(context.Context,domain.Writes)error)error{
+    return t.Atomic(ctx,func(tc context.Context,w *pgtx.Writer)error{
+      return fn(tc,&Writer{db:w})
+    })
+ })
+}
+func(w *Writer)Publish(ctx context.Context,event appkit.Event)error{
+ return outbox.Publish(ctx,w.db,"{{.Domain}}",event)
+}
+{{end}}
+
+// readView is an independent, read-only PostgreSQL operation. It rejects an
+// existing transaction. Command reads must use their command's executor.
+func readView(ctx context.Context,pool *pgxpool.Pool,fn func(context.Context,pgtx.DB)error)error{
+ return pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(pool).View(ctx,fn)
+}

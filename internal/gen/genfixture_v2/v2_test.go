@@ -94,7 +94,7 @@ func fixtureConfig() contract.StreamConfig {
 }
 
 func TestV2UnaryHTTPClientServer(t *testing.T) {
-	service := WrapServiceV2(fixtureService{}, 0)
+	service := WrapServiceV2(fixtureService{}, TimeoutsV2{})
 	server := httptest.NewTLSServer(NewHTTPHandlerV2(service))
 	defer server.Close()
 	client, err := NewSecureClientV2(server.URL, contract.SecureClientOptions{
@@ -103,7 +103,7 @@ func TestV2UnaryHTTPClientServer(t *testing.T) {
 		Credentials: contract.ServiceCredentialProviderFunc(func(context.Context, contract.ServiceScope) (contract.ServiceCredential, error) {
 			return contract.ServiceCredential{Token: "v2-test-token", ExpiresAt: time.Now().Add(time.Minute)}, nil
 		}),
-	})
+	}, TimeoutsV2{})
 	if err != nil {
 		t.Fatal(err)
 	}

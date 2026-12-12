@@ -60,3 +60,9 @@ func ReadsAllTenants(ctx context.Context) bool {
 	v, _ := ctx.Value(readAllKey{}).(bool)
 	return v
 }
+
+// WithoutReadAllTenants narrows a managed child context to one tenant.
+// It cannot alter the active SQL scope by itself.
+func WithoutReadAllTenants(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readAllKey{}, false)
+}
