@@ -13,18 +13,32 @@ import (
 	"github.com/forgeplex/appkit/callctx"
 )
 
+// CheckOperationKey validates the generated POST protocol before domain
+// authorization. It neither reserves a key nor reads an earlier response.
+// Operation repeats validation at the claim boundary for older generated code.
+func CheckOperationKey(r *http.Request) error {
+	key := r.Header.Get(HeaderKey)
+	if key == "" {
+		return errKeyRequired
+	}
+	if len(r.Header.Values(HeaderKey)) != 1 || len(key) > 256 || strings.TrimSpace(key) != key || !validKeyPart(key) {
+		return errKeyPartInvalid
+	}
+	return nil
+}
+
 // Operation binds replay to the current identity and all decoded input fields.
 // Generated code invokes it after bounded field decoding and route and object
 // authorization. The handler uses those fields and receives no second body.
 // Domain uniqueness constraints still protect effects across a post-commit crash.
 func Operation(store *Store, log *slog.Logger) func(http.ResponseWriter, *http.Request, map[string]string, http.Handler) {
-	scope := WithKeyScope(func(r *http.Request, key string) (string, error) {
+	scope := WithKeyScope(func(r *http.Request, _ string) (string, error) {
 		actor, ok := appkit.ActorFrom(r.Context())
 		if !ok || actor.UserID == "" {
 			return "", apperr.Unauthenticated("authentication required")
 		}
-		if len(r.Header.Values(HeaderKey)) != 1 || len(key) > 256 || strings.TrimSpace(key) != key {
-			return "", errKeyPartInvalid
+		if err := CheckOperationKey(r); err != nil {
+			return "", err
 		}
 		data, err := json.Marshal([3]string{actor.UserID, actor.TenantID, callctx.From(r.Context()).TenantID})
 		if err != nil {

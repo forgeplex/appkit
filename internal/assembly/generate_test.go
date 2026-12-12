@@ -39,6 +39,33 @@ const writeOp = `  - name: CreateItem
 `
 const ops = "version: 1\noperations:\n"
 
+func TestScopeIsDerivedFromTarget(t *testing.T) {
+	for _, tenant := range []bool{false, true} {
+		p, err := manifest.ParseV2([]byte(project))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Tenant = tenant
+		for _, op := range []string{readOp, writeOp, strings.Replace(readOp, "permission: catalog:read", "public: true", 1)} {
+			files, err := Render(p, []byte(ops+op))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var scope, key, inbox bool
+			for file, b := range files {
+				if strings.HasPrefix(file, "internal/http/") {
+					scope = scope || bytes.Contains(b, []byte("verified tenant required"))
+					key = key || bytes.Contains(b, []byte("idem.CheckOperationKey"))
+				}
+				inbox = inbox || bytes.Contains(b, []byte("verified delivery tenant required"))
+			}
+			if scope != (tenant && !strings.Contains(op, "public: true")) || key != (op == writeOp) || inbox != (tenant && op == writeOp) {
+				t.Errorf("tenant=%v op=%s scope=%v key=%v inbox=%v", tenant, op, scope, key, inbox)
+			}
+		}
+	}
+}
+
 func TestRejectAmbiguousAPI(t *testing.T) {
 	p, err := manifest.ParseV2([]byte(project))
 	if err != nil {

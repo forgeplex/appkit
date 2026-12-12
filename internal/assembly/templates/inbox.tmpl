@@ -2,6 +2,10 @@ package inbox
 
 import (
     "context"
+    {{if .Tenant}}
+    "strings"
+    "github.com/forgeplex/appkit/callctx"
+    {{end}}
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/httpserver"
@@ -15,6 +19,14 @@ func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(
     if tx.HasTx(ctx){
         return nil,apperr.New(apperr.CodeTxBoundary,500,"Inbox 不能继承上游事务，请在事务提交后投递事件")
     }
+    {{if $.Tenant}}
+    tenant:=callctx.From(ctx).TenantID
+    recorded:=callctx.FromMap(evt.Meta).TenantID
+    actor,hasActor:=appkit.ActorFrom(ctx)
+    if strings.TrimSpace(tenant)=="" || recorded!="" && recorded!=tenant || hasActor && actor.TenantID!=tenant {
+        return nil,apperr.PermissionDenied("verified delivery tenant required")
+    }
+    {{end}}
     {{if .Input}}fields{{else}}_{{end}},err:=httpserver.DecodeFields(evt.Payload,[]string{ {{range $key,$src:=.Input}}"{{$key}}",{{end}} })
     if err!=nil{return nil,err}
     in:=domain.{{.Name}}Input{
