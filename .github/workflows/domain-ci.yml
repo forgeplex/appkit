@@ -224,11 +224,8 @@ jobs:
       - name: appkit sync 漂移检查
         run: go run github.com/forgeplex/appkit/cmd/appkit@"$APPKIT_TOOL" sync --check
 
-      # schema 文档漂移：改了迁移却没跑 make schema 就会红。
-      # 不加 if: 守卫也不加 continue-on-error——跳不跳由命令自己按启用门决定：
-      # db/SCHEMA.md 与 db/schema/ 都不存在的仓库打一条 ::notice 后退出 0，
-      # 任一存在就严格检查。reusable workflow 随域仓库声明的 appkit
-      # release commit 固定，新增检查只在显式升级并 sync 后生效。
+      # PostgreSQL 域始终在一次性数据库回放迁移，存在表结构文档时一并核对。
+      # 无数据库域由同版 CLI 根据项目声明跳过。
       - name: appkit schema 漂移检查
         run: go run github.com/forgeplex/appkit/cmd/appkit@"$APPKIT_TOOL" schema -check
 

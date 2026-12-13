@@ -30,7 +30,18 @@ import (
 // 为什么不用 pg_dump：它要求客户端版本 ≥ 服务端（CI runner 上的 client 可能低于
 // postgres:18），要额外装二进制，而关系图需要的外键结构无论如何都得查 catalog。
 // CLI 本来就已经链接了 pgx，这条路零新依赖。
-func Introspect(ctx context.Context, o Options) (result Schema, resultErr error) {
+func Introspect(ctx context.Context, o Options) (Schema, error) {
+	return replay(ctx, o, true)
+}
+
+// Replay verifies migrations even when a domain publishes no schema docs.
+// It uses the same runner, disposable database and cleanup as Introspect.
+func Replay(ctx context.Context, o Options) error {
+	_, err := replay(ctx, o, false)
+	return err
+}
+
+func replay(ctx context.Context, o Options, inspect bool) (result Schema, resultErr error) {
 	if o.DSN == "" {
 		return Schema{}, fmt.Errorf("需要一个 Postgres 连接串：设 TEST_DATABASE_URL 或传 -dsn" +
 			"（迁移会应用到由它派生的一次性临时库，不会动这个库本身）")
@@ -105,6 +116,9 @@ func Introspect(ctx context.Context, o Options) (result Schema, resultErr error)
 	set := appkit.MigrationSet{Schema: o.Schema, FS: source, Module: o.Schema}
 	if err := pgmigrate.Runner(pool)(ctx, []appkit.MigrationSet{set}); err != nil {
 		return Schema{}, fmt.Errorf("应用 %s: %w", migrationsDir, redactConnectionFailure("连接临时库 "+tmp, err))
+	}
+	if !inspect {
+		return Schema{}, nil
 	}
 	result, resultErr = readCatalog(ctx, pool, o.Schema)
 	resultErr = redactConnectionFailure("读取临时库 "+tmp+" 的结构", resultErr)

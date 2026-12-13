@@ -7,7 +7,7 @@
 v0.22.0 是一次破坏性升级。只改 `go.mod` 或只把 `version` 改成 2 都无法完成迁移。
 
 1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `api/http.yaml`、契约或事件文件的版本。
-2. 按下文迁移接口、服务和持久化代码，先对照现有测试保留业务约束。移走已完成迁移的同名手写入口，再运行 `appkit gen app`。生成器不会替你覆盖手写文件。域仓运行 `appkit sync`，有历史快照工具的数据库域先运行 `appkit schema-tool` 刷新工具源码。
+2. 按下文迁移接口、服务和持久化代码，先对照现有测试保留业务约束。移走已完成迁移的同名手写入口，再运行 `appkit gen app`。生成器不会替你覆盖手写文件。域仓运行 `appkit sync`。数据库域按[迁移说明](GUIDE.md#数据库域升级)清理旧工具后，再生成代码。
 3. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions` 的调用。服务入口统一由 `entry.Main` 接管。PostgreSQL 宿主的安全配置来自 `bootstrap.Options.Security`。宿主集成测试使用 `bootstrap.Postgres(options)(ctx, entry.Flags{})`。
 4. 删除 `pgtx.From` 调用。生成的命令通过 `Atomic` 获得 `*pgtx.Writer`，交给 sqlc、`outbox.Publish` 和 `audit.Record`。在持久化适配器需要从事务回调取执行器时，使用 `pgtx.Bound(tc, pool)` 并将同一个 `tc` 传给 SQL。失效或错误的事务返回 `ErrWriterScope`。独立查询经 `View` 在只读事务中完成。不要给远程请求包一层数据库事务。
 5. 运行 `make gen`、`GOWORK=off go mod tidy`、`make verify`，在一次性 PostgreSQL 上核对写入、回滚和事件数量。每个嵌套模块独立测试。用已发布版本从干净目录再跑一次，检查生成物无漂移。
@@ -240,7 +240,7 @@ adapters:
 ## 验收与迁移
 
 - `appkit plan app` 预览受管应用的变更，`appkit apply` 校验并应用，见 [Agent 流程](AGENT_WORKFLOW.md)。计划不执行 sqlc。数据库域的 `make gen` 还会单独生成查询代码。
-- `appkit gen app -check` 核对应用生成物。`appkit check` 同时核对源码、模块、SQL 与规则。已有查询的数据库域由固定版本 sqlc 在独立目录重建，比较文件集合及每一份内容。支持迁移或 `db/schema.sql` 快照。
+- `appkit gen app -check` 核对应用生成物。`appkit check` 同时核对源码、模块、SQL 与规则。已有查询的数据库域由固定版本 sqlc 在独立目录重建，比较文件集合及每一份内容。结构只读 `db/migrations`。CI 用 `appkit schema -check` 在临时 PostgreSQL 库回放这些迁移，已启用表结构文档时一并比对文档。
 
 ### 数据库域的查询变更
 

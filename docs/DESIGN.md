@@ -238,7 +238,6 @@ ledger/
   internal/ledger/              手写用例、输出与领域接口，生成 Service 定义与输入
   internal/postgres/            手写 Store 和 Writer 的方法，框架生成执行器接线
     sqlc/                       从查询和迁移或快照生成
-    schematool/                 AppKit 维护的快照工具
   internal/remote/provider.go   仅在远程绑定时解析配置及凭据
   db/migrations/                仅追加
   db/queries/                   业务 SQL
@@ -674,8 +673,9 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 租户身份只能来自已验证凭证 | 严格 HTTP 边界先清除 ctx tenant 与 unsigned 头；OIDCVerifier 从已验令牌重建 Actor/Tenant，ServiceVerifier 从授权后的签名委托重建范围 | ▲ 中间件级：标准 bootstrap 可执行；自写受信 Middleware 仍可错误地授予权限 |
 | 嵌套事务不改变外层隔离范围 | `pgtx.Do` 绑定 tenant 模式、tenant ID、read-all、实际 schema 与具体事务句柄，内层重绑或无法验证的 raw pgx.Tx 在 savepoint 前拒绝 | ★ 运行时守卫：同范围嵌套保留，错误可由外层处理；不是阻止受信代码直接执行 SET LOCAL 的 SQL 沙箱 |
 | 没人跑迁移不可能 | 登记了迁移却既无 `Migrator` 又无 `SkipMigrations()` → 启动报错；`-migrate` 无 `database.url` 亦报错 | ★ 装配级 fail-fast |
-| 独立 sqlc 快照不与迁移脱节 | 脚手架分发独立 schema 工具，在随机临时库回放迁移并读取 catalog，生成 `db/schema.sql` 与来源锁；采用后普通测试检查摘要，带测试 DSN 时重放逐字比对 | ▲ 生成/CI 级：默认仍读取 migrations；仅离线哈希不证明数据库一致。快照仅支持一个 PostgreSQL SQL 项，不支持的结构失败；不是 SQL 沙箱或部署备份 |
-| schema 文档不与迁移脱节 | `appkit schema` 把 `db/migrations` 应用到一次性临时库（复用生产的迁移 runner）再读回 `pg_catalog`；在固定数据库环境、可复现迁移下生成确定性文档，不承诺跨 PostgreSQL/扩展/模板库或随机 SQL 的绝对纯函数。CI 一步 `-check` 比对，缺文件/被手改/删表后的残留都算漂移。渲染不了的特性（原生分区表、生成列、继承…）点名报错；RLS 如实渲染（策略被删/FORCE 被摘即漂移） | ▲ CI 级，**有个洞**：`db/SCHEMA.md` 与 `db/schema/` 都不存在时打条 `::notice` 后放行；从不启用的仓库永远不被检查，跑过一次 `make schema` 就永久转严。新增检查随 appkit release + sync 显式进入下游，不会由 main 突然扩散。 |
+| sqlc 只使用迁移目录 | `appkit gen sqlc` 和 `appkit check` 共用受管配置，拒绝其他结构输入及残留快照。生成入口拒绝残留的独立快照工具。 | ▲ 生成与 CI 级。检查会重建并核对 sqlc 输出，不能证明 SQL 在实际数据库中的业务含义。 |
+| PostgreSQL 迁移可回放 | `appkit schema -check` 在随机临时库执行生产迁移流程。无库域跳过。 | ▲ CI 级。数据库域要求可信测试服务器与建库权限。空库回放不涵盖存量数据、运行角色授权或在线变更。 |
+| 表结构文档与迁移一致 | 同一次回放从 `pg_catalog` 读取 schema，检查已提交文档、RLS 及过期文件。文档渲染不支持的对象会报错。 | ▲ CI 级。只有 `db/SCHEMA.md` 和 `db/schema/` 均不存在时略过文档比对。迁移回放仍执行。 |
 | 独立维护连接的租户校验 | 带协议适配器的租户域由生成器将 Setup 与 `opts.verifyTenant(ctx)` 绑定到同一检查，复用登录角色与表范围。 | ★ 调用时缺少连接或实库不符合声明会报错。▲ 离线入口须在首次访问前调用并检查结果，受管 Store 使用同一池由集成测试验证。 |
 | v2 租户表结构 | 生成的 `TenantTarget` 核对实际登录身份、非空 text 租户列、完整 B-tree 前缀索引和同 schema 分区。迁移检查覆盖常规列、主键和索引 | ★ 启动期拒绝。▲ 离线检查无法执行动态 SQL 或判断实际分区继承，提示验库 |
 | service-role 权限声明与实库核验 | `db/access.yaml` 只写一次。[db-access](GUIDE.md#核验实际权限) 离线校验、生成、对比追加迁移，显式 verify 用真实登录只读比对角色、继承、PUBLIC、列权限和 RLS 策略 | ▲ 独立验收只覆盖声明范围。实际读写由一次性数据库另验。共享账号只能约束权限并集，业务对象归属由领域判断 |

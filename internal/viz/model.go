@@ -51,40 +51,39 @@ type WorkspaceSummary struct {
 }
 
 type RepoInfo struct {
-	Name              string           `json:"name"`
-	RelPath           string           `json:"relPath"`
-	AbsPath           string           `json:"absPath"`
-	Kind              string           `json:"kind"`     // "system" | "domain"
-	Category          string           `json:"category"` // structural role in the workspace
-	Domain            string           `json:"domain"`
-	Module            string           `json:"module"`
-	ContractsRef      string           `json:"contractsRef"`
-	AllowRequires     []string         `json:"allowRequires"`
-	GoVersion         string           `json:"goVersion"`
-	AppKitVersion     string           `json:"appkitVersion"`
-	ForgeplexDeps     []ModuleDep      `json:"forgeplexDeps"`
-	Provides          []BindingInfo    `json:"provides"`
-	Consumes          []BindingInfo    `json:"consumes"`
-	Routes            []RouteInfo      `json:"routes"`
-	RouteGroups       []RouteGroup     `json:"routeGroups"`
-	Surfaces          []SurfaceInfo    `json:"surfaces,omitempty"`
-	Permissions       []PermissionInfo `json:"permissions"`
-	AuthSchemes       []AuthSchemeInfo `json:"authSchemes,omitempty"`
-	AuthPolicies      []AuthPolicyInfo `json:"authPolicies,omitempty"`
-	ErrorCodes        []string         `json:"errorCodes,omitempty"`
-	Workers           []string         `json:"workers,omitempty"`
-	SubscribedTopics  []string         `json:"subscribedTopics"`
-	PublishedTopics   []string         `json:"publishedTopics"`
-	HealthChecks      []string         `json:"healthChecks"`
-	Features          RepoFeatures     `json:"features"`
-	Layers            []LayerInfo      `json:"layers"`
-	QueryFiles        []string         `json:"queryFiles,omitempty"`
-	Migrations        []MigrationFile  `json:"migrations"`
-	Tables            []TableInfo      `json:"tables"`
-	HasSchemaSnapshot bool             `json:"hasSchemaSnapshot"`
-	CmdBinaries       []string         `json:"cmdBinaries,omitempty"`
-	TotalGoFiles      int              `json:"totalGoFiles"`
-	TotalGoLines      int              `json:"totalGoLines"`
+	Name             string           `json:"name"`
+	RelPath          string           `json:"relPath"`
+	AbsPath          string           `json:"absPath"`
+	Kind             string           `json:"kind"`     // "system" | "domain"
+	Category         string           `json:"category"` // structural role in the workspace
+	Domain           string           `json:"domain"`
+	Module           string           `json:"module"`
+	ContractsRef     string           `json:"contractsRef"`
+	AllowRequires    []string         `json:"allowRequires"`
+	GoVersion        string           `json:"goVersion"`
+	AppKitVersion    string           `json:"appkitVersion"`
+	ForgeplexDeps    []ModuleDep      `json:"forgeplexDeps"`
+	Provides         []BindingInfo    `json:"provides"`
+	Consumes         []BindingInfo    `json:"consumes"`
+	Routes           []RouteInfo      `json:"routes"`
+	RouteGroups      []RouteGroup     `json:"routeGroups"`
+	Surfaces         []SurfaceInfo    `json:"surfaces,omitempty"`
+	Permissions      []PermissionInfo `json:"permissions"`
+	AuthSchemes      []AuthSchemeInfo `json:"authSchemes,omitempty"`
+	AuthPolicies     []AuthPolicyInfo `json:"authPolicies,omitempty"`
+	ErrorCodes       []string         `json:"errorCodes,omitempty"`
+	Workers          []string         `json:"workers,omitempty"`
+	SubscribedTopics []string         `json:"subscribedTopics"`
+	PublishedTopics  []string         `json:"publishedTopics"`
+	HealthChecks     []string         `json:"healthChecks"`
+	Features         RepoFeatures     `json:"features"`
+	Layers           []LayerInfo      `json:"layers"`
+	QueryFiles       []string         `json:"queryFiles,omitempty"`
+	Migrations       []MigrationFile  `json:"migrations"`
+	Tables           []TableInfo      `json:"tables"`
+	CmdBinaries      []string         `json:"cmdBinaries,omitempty"`
+	TotalGoFiles     int              `json:"totalGoFiles"`
+	TotalGoLines     int              `json:"totalGoLines"`
 }
 
 // SubsystemInfo breaks open a composition root into its fine-grained internal modules.
@@ -329,17 +328,16 @@ type UnifiedLintReport struct {
 }
 
 type ExternalDomain struct {
-	Name              string           `json:"name"`
-	Category          string           `json:"category"`
-	Module            string           `json:"module"`
-	Version           string           `json:"version"`
-	HasContract       bool             `json:"hasContract"`
-	HasSchemaSnapshot bool             `json:"hasSchemaSnapshot"`
-	SchemaSource      string           `json:"schemaSource,omitempty"`
-	Migrations        []MigrationFile  `json:"migrations,omitempty"`
-	QueryFiles        []string         `json:"queryFiles,omitempty"`
-	Tables            []TableInfo      `json:"tables,omitempty"`
-	Permissions       []PermissionInfo `json:"permissions,omitempty"`
+	Name         string           `json:"name"`
+	Category     string           `json:"category"`
+	Module       string           `json:"module"`
+	Version      string           `json:"version"`
+	HasContract  bool             `json:"hasContract"`
+	SchemaSource string           `json:"schemaSource,omitempty"`
+	Migrations   []MigrationFile  `json:"migrations,omitempty"`
+	QueryFiles   []string         `json:"queryFiles,omitempty"`
+	Tables       []TableInfo      `json:"tables,omitempty"`
+	Permissions  []PermissionInfo `json:"permissions,omitempty"`
 }
 
 type ContractSpec struct {

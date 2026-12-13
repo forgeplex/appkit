@@ -22,12 +22,11 @@ func TestProjectCommandsRejectUnmanagedInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, cmd := range map[string]func() error{
-			"check":       func() error { return runCheck([]string{"-dir", dir}) },
-			"sync":        func() error { return runSync([]string{"-dir", dir, "-workflow-ref", agentWorkflowRef}) },
-			"generate":    func() error { return runGen([]string{"app", "-dir", dir}) },
-			"sqlc":        func() error { return runGen([]string{"sqlc", "-dir", dir}) },
-			"schema-tool": func() error { return runSchemaTool([]string{"-dir", dir}) },
-			"plan":        func() error { return executeAgent("plan", []string{"app", "-dir", dir}, io.Discard, io.Discard) },
+			"check":    func() error { return runCheck([]string{"-dir", dir}) },
+			"sync":     func() error { return runSync([]string{"-dir", dir, "-workflow-ref", agentWorkflowRef}) },
+			"generate": func() error { return runGen([]string{"app", "-dir", dir}) },
+			"sqlc":     func() error { return runGen([]string{"sqlc", "-dir", dir}) },
+			"plan":     func() error { return executeAgent("plan", []string{"app", "-dir", dir}, io.Discard, io.Discard) },
 		} {
 			err := cmd()
 			if err == nil || !strings.Contains(err.Error(), "version: 2") {

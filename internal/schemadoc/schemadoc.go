@@ -54,13 +54,7 @@ var frameworkTables = map[string]bool{
 
 // ErrNotAdopted 表示仓库尚未启用 schema 文档：db/SCHEMA.md 与 db/schema/ 都不存在。
 //
-// 这是一个「启用门」，不是疏漏。domain-ci.yml 经 @main 被全部存量域仓库共享，
-// 新增一个硬检查会让它们在合并那一刻集体变红；而 appkit new 必须离线可跑，
-// 生成不出需要数据库的产物，新仓库首推的 CI 也不该是红的。
-//
-// 代价是诚实的：从不启用的仓库永远不被检查（docs/DESIGN.md §7 记 ▲ 不记 ★）。
-// 自愈性在于——跑过一次 make schema 之后就永久转严，而删目录逃检查是 diff
-// 里看得见的删除。
+// 文档可选。命令行检查对每个 PostgreSQL 域都在临时库中回放迁移。
 var ErrNotAdopted = errors.New("本仓库尚未启用 schema 文档")
 
 // Options 是一次生成/检查的输入。
@@ -265,9 +259,6 @@ func MissingComments(s Schema) []string {
 
 // Adopted 报告仓库是否已启用：任一产出存在即算启用，两者都不在才是未启用。
 // 只删其中一半不能让检查静音——那样「删掉就不检查了」会变成一条真实的逃生路。
-//
-// 它是纯文件系统判断、不连库，所以调用方可以在要求 DSN **之前**先问一次：
-// 未启用的仓库不该为了被告知「未启用」而先去准备一个数据库。
 func Adopted(dir string) (bool, error) {
 	for _, p := range []string{docFile, schemaDir} {
 		_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(p)))

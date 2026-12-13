@@ -103,7 +103,7 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 		report(f.Name, "禁止第二个 main，服务入口由 appkit gen app 唯一生成")
 	}
 	domain := p.Kind == "domain" && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
-	pg := p.Postgres && strings.HasPrefix(rel, "internal/postgres/") && !strings.HasPrefix(rel, "internal/postgres/schematool/")
+	pg := p.Postgres && strings.HasPrefix(rel, "internal/postgres/")
 	sqlc := pg && strings.HasPrefix(rel, "internal/postgres/sqlc/")
 	contract := p.Kind == "domain" && strings.HasPrefix(rel, "contract/")
 	roles := sourceRoles(m, rel)

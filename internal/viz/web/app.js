@@ -2570,8 +2570,7 @@ function buildSchemaEntities(s) {
         tables: r.tables || [],
         migrations: r.migrations || [],
         queryFiles: r.queryFiles || [],
-        hasSchemaSnapshot: r.hasSchemaSnapshot,
-        sourceLabel: r.hasSchemaSnapshot ? t('schema.fromSnapshot') : t('schema.fromMigrations'),
+        sourceLabel: t('schema.fromMigrations'),
       });
     }
   }
@@ -2586,8 +2585,7 @@ function buildSchemaEntities(s) {
         tables: ext.tables || [],
         migrations: ext.migrations || [],
         queryFiles: ext.queryFiles || [],
-        hasSchemaSnapshot: ext.hasSchemaSnapshot,
-        sourceLabel: `${ext.schemaSource || ext.version} · ${ext.hasSchemaSnapshot ? t('schema.fromSnapshot') : t('schema.fromMigrations')}`,
+        sourceLabel: `${ext.schemaSource || ext.version} · ${t('schema.fromMigrations')}`,
       });
     }
   }

@@ -25,7 +25,7 @@ forgeplex 自研 `go/analysis` 检查器集合（独立嵌套 module，避免把
 全部检查器默认**只查生产代码**（`_test.go` 不查），`-<name>.tests=true` 连测试一起查——
 测试夹具低一档，且 `domain-ci.yml` 随版本推送到各域仓库，规则升级不该让测试文件一夜变红。
 其中 `apperronly`、`sqlstatic`、`nogoroutine`、`authheader`、`errcmp`、`pgtxbypass`、`jsonany`、`canonicalmoney`、`txparam`、`callctxwrite`、`timenow`
-同时自动跳过带标准 Go 生成头（`// Code generated ... DO NOT EDIT.`）的文件（如 `sqlc` / `schematool`）。
+同时自动跳过带标准 Go 生成头（`// Code generated ... DO NOT EDIT.`）的文件（如 `sqlc`）。
 
 三个按域默认圈定的规则在无域配置的模块不默认运行；`-<name>.scope=<正则>` 可覆盖默认范围。
 若驱动未提供 Go 模块元数据（部分编辑器或 `-vettool` 驱动），同样请显式传 `-scope`。

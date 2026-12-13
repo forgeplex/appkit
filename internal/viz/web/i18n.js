@@ -275,7 +275,6 @@ const DICT = {
     'schema.fkTitle': '外键关联关系 (ER)',
     'schema.tablesTitle': '数据表详情',
     'schema.migrationsTitle': '迁移序列 ({n})',
-    'schema.fromSnapshot': 'db/schema.sql 快照 + 迁移补全',
     'schema.fromMigrations': '解析自 db/migrations/*.sql',
     'schema.systemShared': '框架 / 共享表',
 
@@ -646,7 +645,6 @@ const DICT = {
     'schema.fkTitle': 'Foreign Key Relations',
     'schema.tablesTitle': 'Tables',
     'schema.migrationsTitle': 'Migration Sequence ({n})',
-    'schema.fromSnapshot': 'db/schema.sql + migrations',
     'schema.fromMigrations': 'parsed from db/migrations/*.sql',
     'schema.systemShared': 'system/shared',
 

@@ -63,20 +63,26 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 	if !config.Exists {
 		return fmt.Errorf("缺少 sqlc.yaml，请恢复脚手架配置")
 	}
-	cfg, schema, err := sqlcConfig(raw, files["sqlc.yaml"])
-	if err != nil {
+	if err := validateSQLC(raw, files["sqlc.yaml"]); err != nil {
 		return err
 	}
 	before := map[string]workspace.File{config.Path: config}
+	for _, name := range []string{"db/schema.sql", "db/schema.lock.json"} {
+		_, state, err := workspace.ReadFile(dir, name, 1<<20)
+		if err != nil {
+			return err
+		}
+		if state.Exists {
+			return fmt.Errorf("%s: 旧快照已停用，请核对后移除，sqlc 只从 db/migrations 生成", name)
+		}
+		before[name] = state
+	}
 	if update != nil {
 		before[update.Path] = *update
 	}
 	var guards []workspace.DirectorySnapshot
 	var queries []string
-	for _, path := range []string{sqlcOutput, "db/queries", schema} {
-		if path == "db/schema.sql" {
-			continue
-		}
+	for _, path := range []string{sqlcOutput, "db/queries", "db/migrations"} {
 		snap, err := workspace.CaptureDirectory(dir, path)
 		if err != nil {
 			return err
@@ -102,7 +108,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		return err
 	}
 	// A pristine new domain intentionally has no sqlc package or dependencies.
-	if update == nil && !receiptState.Exists && len(actual) == 0 && len(queries) == 1 && queries[0] == "example.sql" && schema == "db/migrations" {
+	if update == nil && !receiptState.Exists && len(actual) == 0 && len(queries) == 1 && queries[0] == "example.sql" {
 		src, _, e := workspace.ReadFile(dir, "db/queries/example.sql", 8<<20)
 		if e != nil {
 			return e
@@ -127,7 +133,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 	// this case, including after Git omits the last empty input directory.
 	expected := make(map[string][]byte)
 	if len(queries) > 0 {
-		expected, err = rebuildSQLC(ctx, dir, cfg, schema, before)
+		expected, err = rebuildSQLC(ctx, dir, files["sqlc.yaml"], before)
 		if err != nil {
 			return err
 		}
@@ -152,7 +158,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 	return applySQLC(ctx, dir, before, guards, receipt, current, expected)
 }
 
-func rebuildSQLC(ctx context.Context, dir string, cfg []byte, schema string, before map[string]workspace.File) (map[string][]byte, error) {
+func rebuildSQLC(ctx context.Context, dir string, cfg []byte, before map[string]workspace.File) (map[string][]byte, error) {
 	tmp, err := os.MkdirTemp("", "appkit-sqlc-*")
 	if err != nil {
 		return nil, err
@@ -161,7 +167,7 @@ func rebuildSQLC(ctx context.Context, dir string, cfg []byte, schema string, bef
 	if err := os.WriteFile(filepath.Join(tmp, "sqlc.yaml"), cfg, 0600); err != nil {
 		return nil, err
 	}
-	for _, input := range []string{schema, "db/queries"} {
+	for _, input := range []string{"db/migrations", "db/queries"} {
 		if err := copySQL(dir, tmp, input, before); err != nil {
 			return nil, err
 		}
@@ -259,24 +265,19 @@ func applySQLC(ctx context.Context, dir string, before map[string]workspace.File
 	return err
 }
 
-// Only run the built-in configuration. Both migration and snapshot inputs
-// are supported. Never load generator plugins or output paths from a checkout.
-func sqlcConfig(raw, standard []byte) ([]byte, string, error) {
-	var got map[string]any
+// Never load generator plugins, inputs or output paths from the checkout.
+func validateSQLC(raw, standard []byte) error {
+	var got, want map[string]any
 	if err := manifest.Strict(raw, &got); err != nil {
-		return nil, "", fmt.Errorf("sqlc.yaml: %w", err)
+		return fmt.Errorf("sqlc.yaml: %w", err)
 	}
-	for _, schema := range []string{"db/migrations", "db/schema.sql"} {
-		trusted := bytes.Replace(standard, []byte(`schema: "db/migrations"`), []byte(`schema: "`+schema+`"`), 1)
-		var want map[string]any
-		if err := manifest.Strict(trusted, &want); err != nil {
-			return nil, "", err
-		}
-		if reflect.DeepEqual(got, want) {
-			return trusted, schema, nil
-		}
+	if err := manifest.Strict(standard, &want); err != nil {
+		return err
 	}
-	return nil, "", fmt.Errorf("sqlc.yaml: 请使用受管配置，仅支持 db/migrations 或 db/schema.sql")
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Errorf("sqlc.yaml: 请使用受管配置，schema 只允许 db/migrations")
+	}
+	return nil
 }
 
 func copySQL(dir, tmp, root string, before map[string]workspace.File) error {

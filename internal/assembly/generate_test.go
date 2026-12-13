@@ -297,7 +297,7 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 		{"internal/postgres/bad.go", `package postgres; import pg "github.com/jackc/pgx/v5/pgxpool";var f=pg.New`, "连接池"},
 		{"internal/http/op_getitem.gen.go", header + "package http", "内容不一致"},
 		{"internal/module/module.go", "", "缺失"},
-		{"internal/postgres/schematool/main.go", header + "package main", "内容不一致"},
+		{"internal/postgres/schematool/main.go", header + "package main", "已移除独立快照工具"},
 		{"internal/catalog/op_obsolete.gen.go", header + "package catalog", "过期"},
 		{"internal/postgres/old/go.mod", "module old", "根模块"},
 	} {

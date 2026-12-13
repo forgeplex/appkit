@@ -484,7 +484,7 @@ func hasLineWith(out, a, b string) bool {
 
 // TestAppkitLintOnGeneratedDomain 用本地构建的 appkit-lint 真跑生成的域骨架
 // （含标准/分区域/租户三种形态与子包），验证：
-//  1. 干净骨架（含生成的 schematool）通过全部 appkit-lint 规则，零误报；
+//  1. 干净骨架通过全部 appkit-lint 规则，零误报；
 //  2. 植入源码违规后，每条都能在正确文件中定位。
 func TestAppkitLintOnGeneratedDomain(t *testing.T) {
 	if testing.Short() {

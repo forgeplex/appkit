@@ -517,7 +517,7 @@ func scanExternalDomainSchema(workspaceRoot, goModCache string, ext *ExternalDom
 		return
 	}
 	if info, err := os.Stat(filepath.Join(dir, "db")); err == nil && info.IsDir() {
-		ext.Migrations, ext.Tables, ext.HasSchemaSnapshot, ext.QueryFiles = scanSchemaDir(dir, ext.Name)
+		ext.Migrations, ext.Tables, ext.QueryFiles = scanSchemaDir(dir, ext.Name)
 	}
 	ext.Permissions = scanExternalDomainPermissions(dir, ext.Name)
 }
@@ -715,7 +715,7 @@ func scanDomainLayers(repoDir, domain string) []LayerInfo {
 				return nil
 			}
 			if d.IsDir() {
-				if d.Name() == "sqlc" || d.Name() == "testdata" || d.Name() == "schematool" {
+				if d.Name() == "sqlc" || d.Name() == "testdata" {
 					return filepath.SkipDir
 				}
 				return nil
@@ -1043,7 +1043,7 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == "sqlc" || d.Name() == "testdata" || d.Name() == "schematool" {
+			if d.Name() == "sqlc" || d.Name() == "testdata" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -2404,16 +2404,15 @@ func parseInlineField(line string) (ContractField, bool) {
 }
 
 func scanRepoSchema(repoDir string, repo *RepoInfo) {
-	migs, tables, hasSnap, qfiles := scanSchemaDir(repoDir, repo.Domain)
+	migs, tables, qfiles := scanSchemaDir(repoDir, repo.Domain)
 	repo.Migrations = migs
 	repo.Tables = tables
-	repo.HasSchemaSnapshot = hasSnap
 	if len(repo.QueryFiles) == 0 {
 		repo.QueryFiles = qfiles
 	}
 }
 
-func scanSchemaDir(repoDir, defaultSchema string) ([]MigrationFile, []TableInfo, bool, []string) {
+func scanSchemaDir(repoDir, defaultSchema string) ([]MigrationFile, []TableInfo, []string) {
 	var migrations []MigrationFile
 	var queryFiles []string
 
@@ -2456,73 +2455,7 @@ func scanSchemaDir(repoDir, defaultSchema string) ([]MigrationFile, []TableInfo,
 		}
 	}
 
-	schemaPath := filepath.Join(repoDir, "db", "schema.sql")
-	if data, err := os.ReadFile(schemaPath); err == nil {
-		snapTables := parseSQLTables(string(data), defaultSchema, "db/schema.sql")
-		if migSQL.Len() > 0 {
-			migTables := parseSQLTables(migSQL.String(), defaultSchema, "db/migrations")
-			return migrations, mergeTableLists(snapTables, migTables), true, queryFiles
-		}
-		return migrations, snapTables, true, queryFiles
-	}
-
-	if migSQL.Len() > 0 {
-		return migrations, parseSQLTables(migSQL.String(), defaultSchema, "db/migrations"), false, queryFiles
-	}
-	return migrations, nil, false, queryFiles
-}
-
-// mergeTableLists prefers schema.sql definitions while filling in any newer migration tables or partition counts.
-func mergeTableLists(primary, secondary []TableInfo) []TableInfo {
-	byName := map[string]*TableInfo{}
-	var order []string
-	for _, t := range primary {
-		cp := t
-		byName[t.Name] = &cp
-		order = append(order, t.Name)
-	}
-	for _, t := range secondary {
-		if existing, ok := byName[t.Name]; ok {
-			if existing.PartitionBy == "" && t.PartitionBy != "" {
-				existing.PartitionBy = t.PartitionBy
-			}
-			if t.PartitionCount > existing.PartitionCount {
-				existing.PartitionCount = t.PartitionCount
-			}
-			if t.IndexCount > existing.IndexCount {
-				existing.IndexCount = t.IndexCount
-			}
-			if t.EnableRLS {
-				existing.EnableRLS = true
-			}
-			if t.ForceRLS {
-				existing.ForceRLS = true
-			}
-			// Merge any columns added in migrations after schema snapshot
-			colSet := map[string]bool{}
-			for _, c := range existing.Columns {
-				colSet[c.Name] = true
-			}
-			for _, c := range t.Columns {
-				if !colSet[c.Name] {
-					existing.Columns = append(existing.Columns, c)
-					if c.Name == "tenant_id" {
-						existing.HasTenantID = true
-					}
-				}
-			}
-		} else {
-			cp := t
-			byName[t.Name] = &cp
-			order = append(order, t.Name)
-		}
-	}
-	sort.Strings(order)
-	out := make([]TableInfo, 0, len(order))
-	for _, name := range order {
-		out = append(out, *byName[name])
-	}
-	return out
+	return migrations, parseSQLTables(migSQL.String(), defaultSchema, "db/migrations"), queryFiles
 }
 
 var (
