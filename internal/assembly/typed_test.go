@@ -94,7 +94,7 @@ func typedFixture(t *testing.T) map[string]string {
  func TestBindings(t *testing.T){
   pool:=new(pgxpool.Pool)
   build:=func(o Options)(*appkit.App,error){
-   a:=appkit.New([]appkit.Module{Module(o)},appkit.SkipMigrations(),appkit.Security(appkit.SecurityMixed))
+   a:=appkit.New([]appkit.Module{Module(o)},appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"public"}),appkit.SkipMigrations(),appkit.Security(appkit.SecurityMixed))
    return a,a.BuildHandlers(t.Context())
   }
   for _,tc:=range []struct{o Options;want string}{
@@ -358,7 +358,9 @@ func TestEmbeddedOperations(t *testing.T) {
     if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
    }
    for _,o:=range []Options{{Embedded:true},{Pool:new(pgxpool.Pool)}}{
-    a:=appkit.New([]appkit.Module{Module(o)},appkit.Security(appkit.SecurityMixed),appkit.SkipMigrations())
+    bindings:=[]appkit.OperationBinding{{Operation:"catalog.GetItem",Audience:"public"}}
+    if !o.Embedded{bindings=append(bindings,appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"})}
+    a:=appkit.New([]appkit.Module{Module(o)},appkit.ExposeOperations(bindings...),appkit.Security(appkit.SecurityMixed),appkit.SkipMigrations())
     if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
     patterns:=map[string]bool{}
     for _,r:= range a.Routes(){patterns[r.Pattern]=true}

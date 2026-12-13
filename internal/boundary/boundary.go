@@ -189,6 +189,14 @@ func snapshot(root string) (*state, error) {
 		v := managedApp.Problems[0]
 		return nil, fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
 	}
+	for _, target := range p.Targets {
+		for key, exposure := range target.Exposure {
+			s["访问 HTTP "+target.Name+"/"+key] = fmt.Sprintf("%q %q %q", exposure.Audience, exposure.Scheme, exposure.Policy)
+		}
+	}
+	for key, exposure := range p.Exposure {
+		s["访问 HTTP "+key] = fmt.Sprintf("%q %q %q", exposure.Audience, exposure.Scheme, exposure.Policy)
+	}
 	for pattern, access := range managedApp.Access {
 		key := "访问 " + pattern
 		s[key] = access.Policy

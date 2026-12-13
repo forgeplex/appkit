@@ -24,22 +24,18 @@ postgres: true
 `
 const empty = "version: 1\noperations: []\n"
 const readOp = `  - name: GetItem
-    kind: query
-    method: GET
-    path: /catalog/v1/items/{id}
+    resource: catalog/v1/items
+    action: read
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
-    success: 200
 `
 const writeOp = `  - name: CreateItem
-    kind: command
-    method: POST
-    path: /catalog/v1/items
+    resource: catalog/v1/items
+    action: create
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
-    success: 201
     inbox: catalog.item.create.v1
 `
 const ops = "version: 1\noperations:\n"
@@ -122,14 +118,14 @@ func TestRejectAmbiguousAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range [][2]string{
-		{"method: GET", "method: PUT"}, {"catalog:read", "other:read"}, {"permission: catalog:read", "public: false"},
+		{"action: read", "method: GET"}, {"catalog:read", "other:read"}, {"permission: catalog:read", "public: false"},
 		{"permission: catalog:read", "public: true\n    challenge: true"}, {"name: GetItem", "name: Ping"},
 		{"version: 1", "version: 2"}, {"id: path.id", "id: query.id"}, {"path.id", "body.id"},
 		{"id: path.id", "id: path.id, ref: path.id"}, {"id: path.id", "id: path.id, id: query.other"},
 		{"[id, title]", "[id,id]"}, {"[id, title]", "[item_id, item_i_d]"}, {"[id, title]", "[]"},
-		{"v1/items", "items"}, {"kind: query", "kind: command"}, {"kind: command", "kind: query"}, {"kind: query", "idempotency: none"}, {"kind: query", ""}, {"query.code", "bad.foo"},
-		{"success: 201", "success: 204"}, {"permission: catalog:create", "public: true"}, {"inbox:", "other:"},
-		{"GET", "get"}, {"id: path.id", "bad-name: path.id"}, {"id: path.id", "id: path.id, title: query.#"},
+		{"v1/items", "items"}, {"action: read", "action: create"}, {"action: create", "action: read"}, {"action: read", "idempotency: none"}, {"action: read", ""}, {"query.code", "bad.foo"},
+		{"action: create", "success: 204"}, {"permission: catalog:create", "public: true"}, {"inbox:", "other:"},
+		{"action: read", "action: Read"}, {"id: path.id", "bad-name: path.id"}, {"id: path.id", "id: path.id, title: query.#"},
 	} {
 		input := strings.Replace(ops+readOp+writeOp, tc[0], tc[1], 1)
 		if _, err := Render(p, []byte(input)); err == nil {
@@ -249,7 +245,7 @@ func TestEditCycle(t *testing.T) {
 			t.Errorf("unexpected churn: %s", k)
 		}
 	}
-	for _, expr := range []string{"reg.MountPermission(", "outbox.InboxWithTransactor(opts.Pool, txr, Schema,", "idem.Operation("} {
+	for _, expr := range []string{"reg.MountOperation(", "outbox.InboxWithTransactor(opts.Pool, txr, Schema,", "idem.Operation("} {
 		if !bytes.Contains(add[module], []byte(expr)) {
 			t.Errorf("missing %s", expr)
 		}

@@ -21,13 +21,20 @@ import (
 const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
+type HTTPExposure struct {
+	Audience string `yaml:"audience"`
+	Scheme   string `yaml:"scheme"`
+	Policy   string `yaml:"policy"`
+}
+
 type Project struct {
-	ManagedPrefix     string   `yaml:"managedPrefix"`
-	Targets           []Target `yaml:"targets"`
-	Adapters          Adapters `yaml:"adapters"`
-	Settings          bool     `yaml:"settings"`
-	TenantBatch       bool     `yaml:"tenantBatch"`
-	Embedded          bool     `yaml:"embedded"`
+	Exposure          map[string]HTTPExposure `yaml:"exposure"`
+	ManagedPrefix     string                  `yaml:"managedPrefix"`
+	Targets           []Target                `yaml:"targets"`
+	Adapters          Adapters                `yaml:"adapters"`
+	Settings          bool                    `yaml:"settings"`
+	TenantBatch       bool                    `yaml:"tenantBatch"`
+	Embedded          bool                    `yaml:"embedded"`
 	tenantplan.Layout `yaml:",inline"`
 	BuiltinPackages   bool              `yaml:"builtinPackages"`
 	Version           int               `yaml:"version"`
@@ -207,6 +214,20 @@ func (p Project) ContractModule(path string) string {
 }
 
 func (p Project) validate() error {
+	if len(p.Targets) > 0 && len(p.Exposure) > 0 {
+		return fmt.Errorf("多程序宿主不能共享 HTTP 暴露清单")
+	}
+	if err := validateExposure(p.Exposure); err != nil {
+		return err
+	}
+	for _, target := range p.Targets {
+		if len(target.Exposure) > 0 && target.Mode != "postgres" {
+			return fmt.Errorf("只有 HTTP 程序可以声明 exposure")
+		}
+		if err := validateExposure(target.Exposure); err != nil {
+			return err
+		}
+	}
 	if p.Kind != "domain" && p.Kind != "system" {
 		return fmt.Errorf("version 2 需要 kind: domain 或 system")
 	}
@@ -429,4 +450,25 @@ func (p Project) LintAllow() []string {
 	}
 	slices.Sort(list)
 	return list
+}
+
+func validateExposure(exposures map[string]HTTPExposure) error {
+	for name, b := range exposures {
+		if !regexp.MustCompile(`^[a-z][a-z0-9]*[.][A-Z][a-zA-Z0-9]*$`).MatchString(name) {
+			return fmt.Errorf("exposure 需要 module.Operation")
+		}
+		switch b.Audience {
+		case "user", "service", "public":
+			if b.Scheme != "" || b.Policy != "" {
+				return fmt.Errorf("exposure %s 仅 api 可绑定认证策略", name)
+			}
+		case "api":
+			if strings.TrimSpace(b.Scheme) == "" || strings.TrimSpace(b.Policy) == "" {
+				return fmt.Errorf("exposure %s 需要 scheme 和 policy", name)
+			}
+		default:
+			return fmt.Errorf("exposure %s 缺少有效 audience", name)
+		}
+	}
+	return nil
 }

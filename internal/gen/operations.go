@@ -15,25 +15,27 @@ import (
 )
 
 type Operation struct {
+	Resource   string `yaml:"resource"`
+	Action     string `yaml:"action"`
 	Validate   string `yaml:"validate,omitempty"`
 	checked    string
 	Rules      map[string]wire.Rule `yaml:"rules,omitempty"`
 	Name       string               `yaml:"name"`
-	Method     string               `yaml:"method"`
-	Path       string               `yaml:"path"`
+	Method     string               `yaml:"-"`
+	Path       string               `yaml:"-"`
 	Input      map[string]string    `yaml:"input"`
 	Output     []string             `yaml:"output"`
 	Permission string               `yaml:"permission"`
 	Public     bool                 `yaml:"public"`
 	Challenge  bool                 `yaml:"challenge"`
-	Success    int                  `yaml:"success"`
-	Kind       string               `yaml:"kind"`
+	Success    int                  `yaml:"-"`
+	Kind       string               `yaml:"-"`
 	Inbox      string               `yaml:"inbox"`
 }
 
 var (
 	opName    = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
-	resource  = regexp.MustCompile(`^v[1-9][0-9]*/[a-z][a-z0-9_-]*(/\{id\})?$`)
+	resource  = regexp.MustCompile(`^v[1-9][0-9]*/[a-z][a-z0-9_-]*$`)
 	fieldName = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$`)
 	topicName = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+\.v[1-9][0-9]*$`)
 )
@@ -100,12 +102,16 @@ func prepareOperations(api *contractDoc) error {
 		api.Package = "api"
 	}
 	if len(api.Operations) > 0 && api.System == "" {
-		owner, _, _ := strings.Cut(strings.TrimPrefix(api.Operations[0].Path, "/"), "/")
+		owner, _, _ := strings.Cut(api.Operations[0].Resource, "/")
 		api.System = owner
 	}
 
 	names, routes, topics, permissions := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, o := range api.Operations {
+		if err := o.route(api.System); err != nil {
+			return fmt.Errorf("%s: %w", o.Name, err)
+		}
+		api.Operations[i] = o
 		name := strings.ToLower(o.Name)
 		if !opName.MatchString(o.Name) || !token.IsIdentifier(o.Command()) || name == "ping" || names[name] || routes[o.Pattern()] {
 			return fmt.Errorf("无效或重复的操作/路由 %q %q", o.Name, o.Pattern())
@@ -119,7 +125,13 @@ func prepareOperations(api *contractDoc) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", o.Name, err)
 		}
-		api.Operations[i].checked = checked
+		if o.Paginated() {
+			if err := o.paginate(); err != nil {
+				return fmt.Errorf("%s: %w", o.Name, err)
+			}
+		}
+		o.checked = checked
+		api.Operations[i] = o
 		if o.Inbox != "" {
 			if topics[o.Inbox] {
 				return fmt.Errorf("重复的 inbox topic %q", o.Inbox)
@@ -163,6 +175,42 @@ func (o Operation) SensitiveInput() bool {
 	return false
 }
 
+func (o *Operation) route(owner string) error {
+	group, rest, ok := strings.Cut(o.Resource, "/")
+	if !ok || group != owner || !resource.MatchString(rest) {
+		return fmt.Errorf("resource 必须为 %s/v<主版本>/<资源>", owner)
+	}
+	o.Path = "/" + o.Resource
+	o.Success = 200
+	o.Kind = "command"
+	switch o.Action {
+	case "list", "report":
+		o.Method = "GET"
+		o.Kind = "query"
+		if o.Action == "report" {
+			o.Path += "/reports/summary"
+		}
+	case "read":
+		o.Method = "GET"
+		o.Path += "/{id}"
+		o.Kind = "query"
+	case "create":
+		o.Method = "POST"
+		o.Success = 201
+	case "replace", "patch", "delete":
+		o.Method = map[string]string{"replace": "PUT", "patch": "PATCH", "delete": "DELETE"}[o.Action]
+		o.Path += "/{id}"
+	default:
+		verb, ok := strings.CutPrefix(o.Action, "action.")
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "create", "replace", "patch", "delete"}, verb) {
+			return fmt.Errorf("无效的资源动作 %q", o.Action)
+		}
+		o.Method = "POST"
+		o.Path += "/{id}/actions/" + verb
+	}
+	return nil
+}
+
 func (o Operation) validate(owner string) error {
 	for _, field := range slices.Sorted(maps.Keys(o.Rules)) {
 		if _, ok := o.Input[field]; !ok && !slices.Contains(o.Output, field) {
@@ -191,28 +239,15 @@ func (o Operation) validate(owner string) error {
 			}
 		}
 	}
-	path, ok := strings.CutPrefix(o.Path, "/"+owner+"/")
-	if !ok || !resource.MatchString(path) {
-		return fmt.Errorf("path 需要 /%s/v<major>/<resource>，可追加 /{id}", owner)
-	}
 	action, own := strings.CutPrefix(o.Permission, owner+":")
 	if o.Public && (o.Permission != "" || o.Challenge) || !o.Public && (!own || !fieldName.MatchString(action)) {
 		return fmt.Errorf("显式选择本域 permission 或 public，并仅在权限码上使用 challenge")
 	}
-	switch o.Method {
-	case "GET":
-		if o.Success != 200 || o.Kind != "query" || o.Inbox != "" {
-			return fmt.Errorf("GET 需要 kind query 和 success 200，不能声明 inbox")
-		}
-	case "POST":
-		if o.Public || o.Success != 200 && o.Success != 201 || o.Kind != "command" {
-			return fmt.Errorf("POST 需要 kind command、permission 和 success 200/201")
-		}
-		if o.Inbox != "" && !topicName.MatchString(o.Inbox) {
-			return fmt.Errorf("inbox 需要有版本的 topic")
-		}
-	default:
-		return fmt.Errorf("仅支持 GET 和 POST")
+	if o.Write() && o.Public {
+		return fmt.Errorf("写入动作需要 permission")
+	}
+	if o.Inbox != "" && (!o.Write() || !topicName.MatchString(o.Inbox)) {
+		return fmt.Errorf("inbox 仅限写入且需要有版本的 topic")
 	}
 	if o.Input == nil || len(o.Output) == 0 {
 		return fmt.Errorf("必须声明 input 和非空 output")
@@ -227,12 +262,12 @@ func (o Operation) validate(owner string) error {
 		if !fieldName.MatchString(field) || keys[OperationField(field)] || !fieldName.MatchString(key) || sources[src] {
 			return fmt.Errorf("无效或重复的输入映射 %q → %q", field, src)
 		}
-		if !(loc == "query" || src == "path.id" || o.Write() && loc == "body") {
+		if !(loc == "query" || src == "path.id" || o.Write() && o.Method != "DELETE" && loc == "body") {
 			return fmt.Errorf("输入来源 %q 不可用", src)
 		}
 		keys[OperationField(field)], sources[src] = true, true
 	}
-	if strings.HasSuffix(path, "/{id}") != sources["path.id"] {
+	if strings.Contains(o.Path, "/{id}") != sources["path.id"] {
 		return fmt.Errorf("路径参数 {id} 必须与 path.id 一一对应")
 	}
 	keys = map[string]bool{}

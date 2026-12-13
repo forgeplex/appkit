@@ -172,6 +172,12 @@ func matchRouteMountCall(fset *token.FileSet, call *ast.CallExpr) (routeLabel, h
 		return "", "", false
 	}
 	switch sel.Sel.Name {
+	case "MountOperation":
+		if len(call.Args) != 4 {
+			return "", "", false
+		}
+		pat, ok := unquoteStringLit(call.Args[1])
+		return pat, astExprString(fset, call.Args[3]), ok
 	case "MountPublic", "MountPermission", "MountAuth", "MountAuthenticated", "MountAuthScheme", "Mount":
 		if len(call.Args) < 2 {
 			return "", "", false

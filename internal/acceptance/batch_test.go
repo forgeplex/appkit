@@ -12,9 +12,8 @@ func TestGeneratedBatch(t *testing.T) {
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(`version: 1
 operations:
   - name: CreateBatch
-    kind: command
-    method: POST
-    path: /t/v1/batches
+    resource: t/v1/batches
+    action: create
     input: {batch: body.order}
     output: [batch]
     rules:
@@ -27,7 +26,6 @@ operations:
               fields:
                 cost: {format: decimal, precision: 8, scale: 2}
     permission: t:create
-    success: 201
     inbox: t.batch.create.v1
 `))
 	for _, suffix := range []string{"", "_test"} {

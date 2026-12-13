@@ -25,11 +25,14 @@ var ErrNotProvided = errors.New("appkit: 依赖未注册")
 // 的惰性解析返回错误，而不是静默构造。冻结后的读取（Resolve 已实例化的绑定）
 // 安全，可在运行期并发调用。
 type Registry struct {
-	runtimeErr error
-	needs      []requirement
-	settingUp  bool
-	bindings   map[bindingKey]*binding
-	remotes    map[bindingKey]*binding
+	operations      map[string]OperationBinding
+	boundOperations map[string]bool
+	operationErr    error
+	runtimeErr      error
+	needs           []requirement
+	settingUp       bool
+	bindings        map[bindingKey]*binding
+	remotes         map[bindingKey]*binding
 	// contributions 使用独立于 binding 的 (type, name) 集合命名空间。
 	contributions         map[bindingKey]*binding
 	contributionsResolved bool
@@ -90,6 +93,7 @@ type binding struct {
 }
 
 type mountReg struct {
+	operation  bool
 	surface    string
 	pattern    string
 	handler    http.Handler

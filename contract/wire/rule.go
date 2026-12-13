@@ -14,6 +14,8 @@ import (
 
 // Rule describes a required string. Numeric bounds are exact decimal strings.
 type Rule struct {
+	Default      string          `yaml:"-"`
+	Cursor       bool            `yaml:"-"`
 	Fields       map[string]Rule `yaml:"fields"`
 	Items        *Rule           `yaml:"items"`
 	MinItems     int             `yaml:"min_items"`
@@ -118,6 +120,9 @@ func (r Rule) check(depth int) error {
 }
 
 func (r Rule) valid(v string) bool {
+	if r.Cursor && v == "" {
+		return true
+	}
 	if !ValidInput(v) {
 		return false
 	}

@@ -301,9 +301,22 @@ func writeOperation(b *strings.Builder, o operation) {
 	}
 	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency())
 	for _, field := range slices.Sorted(maps.Keys(o.Input)) {
-		fmt.Fprintf(b, "- %s ← %s (required string)\n", field, o.Input[field])
+		hint := "required string"
+		if o.Complex(field) {
+			hint = "required JSON"
+		}
+		if rule := o.Rules[field]; rule.Default != "" {
+			hint = "default " + rule.Default
+		} else if rule.Cursor {
+			hint = "optional cursor"
+		}
+		fmt.Fprintf(b, "- %s ← %s (%s)\n", field, o.Input[field], hint)
 	}
-	fmt.Fprintf(b, "- Output %s\n", strings.Join(o.Output, ", "))
+	if o.Paginated() {
+		fmt.Fprintf(b, "- Output data[], pagination (%s)\n", o.Action)
+	} else {
+		fmt.Fprintf(b, "- Output data: %s\n", strings.Join(o.Output, ", "))
+	}
 	if o.Inbox != "" {
 		fmt.Fprintf(b, "- Inbox %s\n", o.Inbox)
 	}

@@ -184,6 +184,8 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		switch {
 		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open" && !safeSQLite[x]):
 			report(x.Sel, "本地存储只能使用固定的 SQLite 驱动")
+		case sel == "MountOperation" || imp == manifest.Framework && (sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
+			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
 			report(x.Sel, "entry 入口由生成器独占")
 		case imp == manifest.Framework+"/bootstrap" && (sel == "Postgres" || strings.HasPrefix(sel, "Run") || strings.HasPrefix(sel, "Main")):

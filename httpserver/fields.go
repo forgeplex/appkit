@@ -35,6 +35,10 @@ func JSONFields(r *http.Request, binding map[string]string, rules map[string]wir
 		case "path":
 			result[field] = r.PathValue(name)
 		case "query":
+			if len(q[name]) == 0 && (rules[field].Default != "" || rules[field].Cursor) {
+				result[field] = rules[field].Default
+				continue
+			}
 			if len(q[name]) != 1 {
 				return nil, apperr.InvalidArgument("query 字段必须恰好出现一次").WithDetail("field", field)
 			}
@@ -88,7 +92,7 @@ func JSONFields(r *http.Request, binding map[string]string, rules map[string]wir
 		}
 	}
 	for _, field := range slices.Sorted(maps.Keys(result)) {
-		if !wire.ValidInput(result[field]) {
+		if !wire.ValidInput(result[field]) && !(rules[field].Cursor && result[field] == "") {
 			return nil, apperr.InvalidArgument("输入值为空或无效").WithDetail("field", field)
 		}
 	}
@@ -105,7 +109,19 @@ func PublicScalar[T interface {
 
 // WriteFields serializes only explicitly projected scalar fields.
 func WriteFields(w http.ResponseWriter, status int, values map[string]any) {
-	data, err := json.Marshal(values)
+	writeEnvelope(w, status, values, nil)
+}
+
+// WritePage is used only by generated list and report handlers.
+func WritePage(w http.ResponseWriter, items any, metadata map[string]string) {
+	writeEnvelope(w, http.StatusOK, items, metadata)
+}
+
+func writeEnvelope(w http.ResponseWriter, status int, values any, metadata map[string]string) {
+	data, err := json.Marshal(struct {
+		Data       any               `json:"data"`
+		Pagination map[string]string `json:"pagination,omitempty"`
+	}{values, metadata})
 	if err != nil {
 		apperr.WriteProblem(w, apperr.From(err))
 		return

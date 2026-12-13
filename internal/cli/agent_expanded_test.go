@@ -227,7 +227,7 @@ func TestAgentApplicationPlanAndGenerationAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	decl := filepath.Join(dir, "contract/contract.yaml")
-	data := []byte("version: 1\noperations:\n  - name: GetItem\n    kind: query\n    method: GET\n    path: /catalog/v1/items/{id}\n    input: {id: path.id}\n    output: [id]\n    success: 200\n    permission: catalog:read\n")
+	data := []byte("version: 1\noperations:\n  - name: GetItem\n    resource: catalog/v1/items\n    action: read\n    input: {id: path.id}\n    output: [id]\n    permission: catalog:read\n")
 	if err := os.WriteFile(decl, data, 0644); err != nil {
 		t.Fatal(err)
 	}

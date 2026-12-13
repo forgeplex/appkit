@@ -26,11 +26,11 @@ func malformed(path string) *apperr.Error {
 
 func (r Rule) read(d *json.Decoder, path string) (any, error) {
 	if !r.Composite() {
-		var s string
-		if err := d.Decode(&s); err != nil || !ValidInput(s) {
+		var s *string
+		if err := d.Decode(&s); err != nil || s == nil || !ValidInput(*s) && !(r.Cursor && *s == "") {
 			return nil, malformed(path)
 		}
-		return s, nil
+		return *s, nil
 	}
 	tok, err := d.Token()
 	if err != nil {
