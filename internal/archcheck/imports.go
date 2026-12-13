@@ -64,6 +64,9 @@ func classify(rel string, cfg *Config) fileLoc {
 	if cfg.Kind == KindDomain && cfg.Domain != "" {
 		l.inDomain = underDir(rel, "internal/"+cfg.Domain)
 	}
+	if cfg.Kind == KindSystem && cfg.Project != nil {
+		l.inDomain = underDir(rel, "internal/"+cfg.Project.System)
+	}
 	l.pgxExempt = underDir(rel, "internal/postgres") || underDir(rel, "cmd") || underDir(rel, "internal/module")
 	if cfg.Project != nil && len(cfg.Project.Targets) > 0 {
 		d := path.Dir(rel)
@@ -136,6 +139,13 @@ func importViolation(imp string, loc fileLoc, cfg *Config) string {
 	}
 	// 规则 1：业务包零 infra，且不得反向依赖 transport / 直连 postgres。
 	if loc.inDomain {
+		name := cfg.Domain
+		if cfg.Kind == KindSystem && cfg.Project != nil {
+			name = cfg.Project.System
+			if underPkg(imp, mod) && !underPkg(imp, mod+"/internal/"+name) && !underPkg(imp, mod+"/contract") {
+				return fmt.Sprintf("组合业务禁止反向引用系统实现 %s", imp)
+			}
+		}
 		switch {
 		case strings.HasPrefix(imp, "github.com/jackc/pgx"),
 			strings.HasPrefix(imp, "github.com/gin-gonic/"),
@@ -143,7 +153,7 @@ func importViolation(imp string, loc fileLoc, cfg *Config) string {
 			underPkg(imp, mod+"/internal/postgres"),
 			underPkg(imp, mod+"/internal/http"),
 			underPkg(imp, mod+"/internal/inbox"):
-			return fmt.Sprintf("internal/%s 禁止 import %s（业务包零 infra，且不得反向依赖 transport）", cfg.Domain, imp)
+			return fmt.Sprintf("internal/%s 禁止 import %s（业务包零 infra，且不得反向依赖 transport）", name, imp)
 		}
 	}
 	// 规则 2/3：pgx 与 sqlc 生成物只允许出现在 internal/postgres（cmd/、internal/module 放行 wiring）。
