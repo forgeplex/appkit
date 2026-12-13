@@ -7,6 +7,7 @@ package appkit
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -54,6 +55,31 @@ type EventHandler func(ctx context.Context, evt Event) error
 // （探针旁路、静态路由、无数据库的最小模式等）。业务域仍应实现完整 Module。
 func ModuleFunc(name string, register func(reg *Registry) error) Module {
 	return funcModule{name: name, register: register}
+}
+
+// WithoutHTTP 供组合根嵌入只通过契约或事件访问的模块。保留原模块名、
+// 契约边界、权限目录、迁移、订阅和生命周期，不接入该模块的默认或具名
+// HTTP 路由、Surface 中间件及 HTTP 认证方案。不会改变其他模块或监听配置。
+// 无默认 HTTP 监听时仍须显式使用 Headless。
+func WithoutHTTP(m Module) Module {
+	if nilValue(m) {
+		return nil
+	}
+	name := m.Name()
+	return ModuleFunc(name, func(r *Registry) error {
+		if !r.registeringModule || r.current != name {
+			return fmt.Errorf("appkit: WithoutHTTP(%q) 只能作为独立模块注册", name)
+		}
+		// Remote 和总线生命周期使用内部归属名，不能被单个宿主模块屏蔽。
+		if name == "remote" || name == "appkit-bus" {
+			return fmt.Errorf("appkit: WithoutHTTP 不接受保留模块名 %q", name)
+		}
+		if r.withoutHTTP == nil {
+			r.withoutHTTP = make(map[string]bool)
+		}
+		r.withoutHTTP[name] = true
+		return m.Register(r)
+	})
 }
 
 type funcModule struct {

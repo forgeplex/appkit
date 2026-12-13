@@ -34,6 +34,8 @@ type Registry struct {
 	contributions         map[bindingKey]*binding
 	contributionsResolved bool
 
+	// 按当前模块归属筛选，覆盖 Register、构造函数和 Setup 三个声明时机。
+	withoutHTTP        map[string]bool
 	mounts             []mountReg
 	surfaceMiddlewares map[string][]surfaceMiddlewareReg
 	setups             []namedHook
@@ -178,6 +180,9 @@ func (r *Registry) mountOn(surface, pattern string, h http.Handler, security rou
 	r.guardWritable(fmt.Sprintf("挂载路由 %q", pattern))
 	if h == nil {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
+	}
+	if r.withoutHTTP[r.current] {
+		return
 	}
 	r.mounts = append(r.mounts, mountReg{
 		surface: surface, pattern: pattern, handler: h, module: r.current,
@@ -402,6 +407,21 @@ func (r *Registry) resolveOptional(key bindingKey) (any, bool, error) {
 	return v, true, nil
 }
 
+// 构造函数声明的贡献归提供者所有。嵌套 Resolve 返回后恢复调用方，避免
+// 被依赖模块的路由丢失归属，或继承调用方的 HTTP 装配选择。
+func (r *Registry) construct(key bindingKey, b *binding) (any, error) {
+	previous := r.current
+	r.current = b.module
+	b.inflight = true
+	r.resolving = append(r.resolving, key)
+	defer func() {
+		r.resolving = r.resolving[:len(r.resolving)-1]
+		b.inflight = false
+		r.current = previous
+	}()
+	return b.ctor(r)
+}
+
 func (r *Registry) resolve(key bindingKey) (any, error) {
 	b, ok := r.lookup(key)
 	if !ok {
@@ -420,11 +440,7 @@ func (r *Registry) resolve(key bindingKey) (any, error) {
 	if b.inflight {
 		return nil, fmt.Errorf("appkit: 依赖循环：%s", r.cyclePath(key))
 	}
-	b.inflight = true
-	r.resolving = append(r.resolving, key)
-	v, err := b.ctor(r)
-	r.resolving = r.resolving[:len(r.resolving)-1]
-	b.inflight = false
+	v, err := r.construct(key, b)
 	if err != nil {
 		return nil, fmt.Errorf("appkit: 构造 %s（模块 %q）失败: %w", key, b.module, err)
 	}
@@ -498,14 +514,7 @@ func (r *Registry) resolveContribution(key bindingKey) error {
 	if b.inflight {
 		return fmt.Errorf("appkit: Contribution 依赖循环：%s", r.cyclePath(key))
 	}
-	b.inflight = true
-	r.resolving = append(r.resolving, key)
-	previousModule := r.current
-	r.current = b.module
-	v, err := b.ctor(r)
-	r.current = previousModule
-	r.resolving = r.resolving[:len(r.resolving)-1]
-	b.inflight = false
+	v, err := r.construct(key, b)
 	if err != nil {
 		return fmt.Errorf("appkit: 构造 Contribution %s（模块 %q）失败: %w", key, b.module, err)
 	}
