@@ -77,9 +77,15 @@ func TestGetItem(t *testing.T){
 		t.Fatal(err)
 	}
 	system := project("shop", remote)
+	write(t, filepath.Join(system, assembly.APIFile), []byte(strings.ReplaceAll(readItem, "catalog", "shop")))
+	for _, file := range []string{"usecase_getitem.go", "usecase_getitem_test.go"} {
+		src := read(t, filepath.Join(catalog, "internal/catalog", file))
+		write(t, filepath.Join(system, "internal/shop", file), []byte(strings.Replace(string(src), "package catalog", "package shop", 1)))
+	}
 	w.link(t, system, "bravo", bravo)
 	w.link(t, system, "catalog", catalog)
 	declare(t, system, func(data string) string {
+		data = strings.Replace(data, remote, consumer+remote, 1)
 		return strings.Replace(data, "modules: []", "modules: [{path: example.test/catalog}, {path: example.test/bravo}]", 1)
 	})
 	write(t, filepath.Join(system, "cmd/shop/assembly_test.go"), render(t, "managed_bindings_test.go.tmpl", nil))

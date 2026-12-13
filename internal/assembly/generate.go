@@ -47,6 +47,17 @@ type RouteAccess struct {
 	AuthenticatedOperation bool
 }
 
+func applicationInput(dir string, p *manifest.Project) ([]byte, workspace.File, error) {
+	if p.Kind == "domain" {
+		return required(dir, APIFile)
+	}
+	data, state, err := workspace.ReadFile(dir, APIFile, maxFile)
+	if err == nil && state.Exists && len(data) == 0 {
+		return nil, state, fmt.Errorf("%s 不能为空", APIFile)
+	}
+	return data, state, err
+}
+
 func required(dir, path string) ([]byte, workspace.File, error) {
 	b, f, err := workspace.ReadFile(dir, path, maxFile)
 	if err == nil && !f.Exists {
@@ -58,7 +69,7 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // Resolve the login once from the same optional permission contract used by
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
-	if p.Kind == "domain" {
+	if p.Kind == "domain" || api != nil {
 		if _, state, err := workspace.ReadFile(dir, retiredAPIFile, maxFile); err != nil {
 			return model{}, workspace.File{}, err
 		} else if state.Exists {
@@ -93,13 +104,9 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 // Inspect is deliberately source-only. In particular, it never loads a
 // candidate Go package or runs generators from the candidate checkout.
 func Inspect(dir string, p *manifest.Project) (Report, error) {
-	var api []byte
-	var err error
-	if p.Kind == "domain" {
-		api, _, err = required(dir, APIFile)
-		if err != nil {
-			return Report{}, err
-		}
+	api, _, err := applicationInput(dir, p)
+	if err != nil {
+		return Report{}, err
 	}
 	m, _, err := resolveWorkspace(dir, p, api)
 	if err != nil {
@@ -159,7 +166,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		}
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
 	}
-	if p.Kind == "domain" {
+	if p.Kind == "domain" || m.Composition {
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			path := "contract/api/" + name
 			_, f, e := workspace.ReadFile(dir, path, maxFile)
@@ -223,15 +230,15 @@ func inspectPlan(ctx context.Context, dir string, check bool, add string) (works
 func prepare(dir string, p *manifest.Project, config workspace.File, add string) (workspace.Plan, error) {
 	before := map[string]workspace.File{declaration: config}
 	changes := []workspace.Change{{Path: declaration, Operation: workspace.OperationAssert}}
-	var api []byte
-	var err error
-	if p.Kind == "domain" {
-		api, before[APIFile], err = required(dir, APIFile)
-		if err != nil {
-			return workspace.Plan{}, err
-		}
+	api, state, err := applicationInput(dir, p)
+	if err != nil {
+		return workspace.Plan{}, err
+	}
+	before[APIFile] = state
+	changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert})
+	if p.Kind == "domain" || state.Exists {
 		before[retiredAPIFile] = workspace.File{Path: retiredAPIFile}
-		changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert}, workspace.Change{Path: retiredAPIFile, Operation: workspace.OperationAssert})
+		changes = append(changes, workspace.Change{Path: retiredAPIFile, Operation: workspace.OperationAssert})
 	}
 	m, access, err := resolveWorkspace(dir, p, api)
 	if err != nil {
@@ -256,7 +263,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 	// Only former per-operation paths can disappear when editing the domain API.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
-	if p.Kind == "domain" {
+	if p.Kind == "domain" || m.Composition {
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			out["contract/api/"+name] = nil
 		}
@@ -268,7 +275,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 				out[iso] = nil
 			}
 		}
-		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Domain} {
+		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Name()} {
 			entries, e := os.ReadDir(filepath.Join(dir, base))
 			if e != nil && !os.IsNotExist(e) {
 				return workspace.Plan{}, e
@@ -325,7 +332,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 			if op.Name != add {
 				continue
 			}
-			pair, e := starter(op, p.Domain)
+			pair, e := starter(op, p.Name())
 			if e != nil {
 				return workspace.Plan{}, e
 			}
