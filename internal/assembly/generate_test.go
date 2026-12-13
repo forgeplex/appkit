@@ -263,6 +263,14 @@ func TestEditCycle(t *testing.T) {
 	updated := strings.Replace(readOp, "title", "label", 1)
 	mod := generate(ops + updated + writeOp)
 	for k, v := range add {
+		if k == "internal/catalog/op_getitem.gen.go" {
+			_, before, _ := bytes.Cut(v, []byte("package catalog"))
+			_, after, _ := bytes.Cut(mod[k], []byte("package catalog"))
+			if !bytes.Contains(before, []byte("Title string")) || !bytes.Equal(bytes.Replace(before, []byte("Title"), []byte("Label"), 1), after) {
+				t.Errorf("unexpected DTO change in %s", k)
+			}
+			continue
+		}
 		if k != "api/http.gen.md" && k != "internal/http/op_getitem.gen.go" && !bytes.Equal(v, mod[k]) {
 			t.Errorf("mapping change touched %s", k)
 		}

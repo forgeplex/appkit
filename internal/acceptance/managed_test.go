@@ -168,14 +168,23 @@ func TestManagedDomainAndSystem(t *testing.T) {
 	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
 import ("context";"sync/atomic")
 var Reads atomic.Int64
-type GetItemOutput struct{ID,Title,Secret string}
 func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
  Reads.Add(1)
- return GetItemOutput{ID:in.ID,Title:"example",Secret:"private"},nil
+ return GetItemOutput{ID:in.ID,Title:"example"},nil
 }
 `))
 	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem_test.go"), render(t, "managed_read_test.go.tmpl", nil))
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(dir, "internal/catalog/invalid_output.go")
+	write(t, private, []byte(`package catalog
+var _ = GetItemOutput{Secret:"private"}
+`))
+	if log, err := w.goCommand(t, dir, nil, "build", "-mod=readonly", "./internal/catalog"); err == nil || !bytes.Contains(log, []byte("unknown field Secret")) {
+		t.Fatalf("undeclared field: %v %s", err, log)
+	}
+	if err := os.Remove(private); err != nil {
 		t.Fatal(err)
 	}
 	w.validate(t, dir)

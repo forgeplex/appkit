@@ -60,9 +60,7 @@ func typedFixture(t *testing.T) map[string]string {
  type state struct{}
  type Writes interface{Publish(context.Context,appkit.Event)error}
  func protocolPermissions()[]appkit.PermissionDecl{return nil}
- type GetItemOutput struct{ID,Title string}
  func(*Service)GetItem(_ context.Context,in GetItemInput)(GetItemOutput,error){return GetItemOutput{in.ID,"read"},nil}
- type CreateItemOutput struct{ID,Title string}
  func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}
  func createItem(_ context.Context,_ Writes,in CreateItemInput)(CreateItemOutput,error){return CreateItemOutput{in.ID,in.Title},nil}
  `,
