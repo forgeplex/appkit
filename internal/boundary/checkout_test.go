@@ -68,6 +68,35 @@ func TestBoundaryRejectsAmbiguousProject(t *testing.T) {
 	}
 }
 
+func TestRetiredToolRequiresNewBaseline(t *testing.T) {
+	const path = "internal/postgres/schematool/catalog.go"
+	old, upgraded := checkout(t), checkout(t)
+	write(t, old, path, "package main\n")
+
+	// Both manifests are v2. Approval applies only to comparable trees.
+	for _, tc := range []struct {
+		base, candidate, side string
+	}{
+		{old, upgraded, "基线"},
+		{upgraded, old, "候选"},
+	} {
+		r, err := Compare(ctx, tc.base, tc.candidate)
+		if err == nil || !strings.Contains(err.Error(), tc.side+": "+path) || r.Digest != "" {
+			t.Fatalf("%s retained retired tool: digest %q, error %v", tc.side, r.Digest, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(old, path)); err != nil || string(b) != "package main\n" {
+		t.Fatalf("changed the original checkout: %v", err)
+	}
+
+	next := checkout(t)
+	write(t, next, ".github/workflows/ci.yml", "name: changed\n")
+	r, err := Compare(ctx, upgraded, next)
+	if err != nil || r.Digest == "" || r.Require("") == nil {
+		t.Fatalf("workflow change on upgraded base: digest %q, error %v", r.Digest, err)
+	}
+}
+
 func TestNestedProjectRejectsLinkOutsideModule(t *testing.T) {
 	a, b := nestedCheckout(t, "server"), nestedCheckout(t, "server")
 	if err := os.Symlink("server", filepath.Join(b, "alias")); err != nil {
