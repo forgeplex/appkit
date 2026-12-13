@@ -69,10 +69,10 @@ func CheckLayout(dir string, cfg *Config) ([]Violation, error) {
 			if err != nil {
 				return err
 			}
-			if cfg.Project.HasRemotes() && filepath.ToSlash(rel) == "internal/remote/provider.go" {
+			pkg := filepath.ToSlash(filepath.Dir(rel))
+			if pkg == "internal/remote" && cfg.Project.HasRemotes() && (d.Name() == "provider.go" || strings.HasSuffix(d.Name(), "_test.go")) {
 				return nil
 			}
-			pkg := filepath.ToSlash(filepath.Dir(rel))
 			business := underPkg(pkg, "internal/"+cfg.Project.System)
 			if business != cfg.Project.GoAdapter(pkg) {
 				valid := true

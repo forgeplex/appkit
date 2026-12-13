@@ -138,3 +138,27 @@ import (
 	}
 	assertViolations(t, vs, []wantV{{File: "internal/shop/order/create.go", Msg: "业务包零 infra"}, {File: "internal/shop/order/create.go", Msg: "组合业务禁止"}})
 }
+
+func TestSystemRemoteProviderTests(t *testing.T) {
+	cfg := &archcheck.Config{Kind: archcheck.KindSystem, Project: &manifest.Project{
+		System: "shop", Packages: []manifest.Package{{Remotes: []manifest.Remote{{}}}},
+	}}
+	dir := writeRepo(t, map[string]string{
+		"internal/remote/provider.go":            "package remote",
+		"internal/remote/provider_test.go":       "package remote_test",
+		"internal/remote/other.go":               "package remote",
+		"internal/remote/child/provider_test.go": "package child",
+	})
+	got, err := archcheck.CheckLayout(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertViolations(t, got, []wantV{
+		{File: "internal/remote/child/provider_test.go", Msg: "精确匹配"},
+		{File: "internal/remote/other.go", Msg: "精确匹配"},
+	})
+	cfg.Project.Packages = nil
+	if got, err := archcheck.CheckLayout(dir, cfg); err != nil || len(got) != 4 {
+		t.Fatalf("undeclared remote: %v %v", got, err)
+	}
+}
