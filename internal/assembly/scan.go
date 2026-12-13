@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,14 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 		rel = filepath.ToSlash(rel)
 		if _, owned := out[rel]; owned {
 			return nil
+		}
+		if p.Kind == "system" && manifest.InNodeModules(rel) {
+			if strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql") || d.Name() == "go.mod" || d.Name() == "go.work" || d.Name() == "sqlc.yaml" {
+				return fmt.Errorf("%s: 前端依赖目录不能包含应用源码、Go 模块或 SQL", rel)
+			}
+			if d.Type()&fs.ModeSymlink != 0 && installedPackage(dir, rel) {
+				return nil
+			}
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%s: 受管项目不支持符号链接", rel)
@@ -82,6 +91,34 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 		return nil
 	})
 	return issues, err
+}
+
+// installedPackage accepts only node_modules/pkg or node_modules/@scope/pkg.
+// os.Root confines both metadata lookups to the checkout. WalkDir never
+// descends through links. The independent boundary check still rejects links.
+func installedPackage(dir, rel string) bool {
+	parent, name := path.Split(rel)
+	if strings.HasPrefix(name, "@") || name == "node_modules" {
+		return false
+	}
+	parent = path.Clean(parent)
+	if strings.HasPrefix(path.Base(parent), "@") {
+		parent = path.Dir(parent)
+	}
+	if path.Base(parent) != "node_modules" {
+		return false
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	info, err := root.Lstat(filepath.Join(rel, "package.json"))
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	_, err = root.Lstat(filepath.Join(rel, "go.mod"))
+	return os.IsNotExist(err)
 }
 
 func inspectSource(m model, rel string, src []byte) []Problem {

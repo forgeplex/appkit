@@ -77,3 +77,17 @@ func TestNestedProjectRejectsLinkOutsideModule(t *testing.T) {
 		t.Fatal("accepted a link in the repository")
 	}
 }
+
+func TestIndependentCheckoutRejectsInstalledPackages(t *testing.T) {
+	a, b := checkout(t), checkout(t)
+	write(t, b, "packages/ui/package.json", "{}")
+	if err := os.Mkdir(filepath.Join(b, "node_modules"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../packages/ui", filepath.Join(b, "node_modules", "ui")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := Compare(ctx, a, b); err == nil || !strings.Contains(err.Error(), "node_modules/ui") {
+		t.Fatalf("expected link rejection, got %v", err)
+	}
+}

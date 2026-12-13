@@ -367,10 +367,24 @@ func (p Project) AllowsModule(path string, contract bool) bool {
 	return slices.Contains(p.AllowRequires, path) || slices.Contains(p.Libraries, path)
 }
 
+// InNodeModules recognizes a dependency directory as a complete path component.
+// A case-only change must not let Go resolve a package through a frontend link.
+func InNodeModules(name string) bool {
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.EqualFold(part, "node_modules") {
+			return true
+		}
+	}
+	return false
+}
+
 // AllowsImport checks project-level imports only. Source-layer restrictions
 // (including contract isolation) are applied separately by archcheck.
 // A go.mod exception never grants permission to import a package.
 func (p Project) AllowsImport(path string) bool {
+	if p.Kind == "system" && Under(path, p.Module) && InNodeModules(strings.TrimPrefix(path, p.Module+"/")) {
+		return false
+	}
 	if Under(path, Framework) || Under(path, p.Module) {
 		return true
 	}
