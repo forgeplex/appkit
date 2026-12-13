@@ -3,7 +3,7 @@ module github.com/forgeplex/appkit/cache/redis
 go 1.27.4
 
 require (
-	github.com/forgeplex/appkit v0.18.3
+	github.com/forgeplex/appkit v0.23.2
 	github.com/redis/go-redis/v9 v9.17.2
 )
 

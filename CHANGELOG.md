@@ -2,6 +2,28 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.24.0（2026-12-13）
+
+AppKit v0.24.0 统一生成客户端的 JSON 响应读取，修复独立 Redis 模块使用旧缓存键规则的问题。
+
+实质变更：
+v1 和 v2 生成的跨进程单次 JSON 调用都通过 contract.DecodeUnaryResponse 读取响应。成功响应和错误响应最多各 4 MiB，HTTP 透明解压时按解压后字节计。超过上限返回 CONTRACT_RESPONSE_TOO_LARGE（HTTP 502），不会触发框架自动重试。正文读取和关闭失败都保留原因。进程内调用和流式消息的行为不变。
+
+迁移指引
+1. 同步升级运行库、CLI、lint 及使用的 cache/redis 至 v0.24.0。在契约模块用新版 appkit gen contract 重新生成并提交客户端，删除二次改写生成物的脚本。运行 appkit gen contract -check，再发布契约模块并更新消费方。只更新运行库无法改变旧生成文件的读取行为。
+2. 逐个核对大响应。列表拆页，文件或连续消息使用对应的传输协议。写请求返回超限时服务端可能已经提交，按业务唯一标识查证结果，避免重复写入。
+3. 独立引入 cache/redis 时也会使用至少 v0.23.2 的缓存键校验。包含 NUL 的键片段会被拒绝，调用方应传入分开的合法片段。
+
+## v0.23.3（2026-12-13）
+
+AppKit v0.23.3 修复工作区静态检查对权限码与租户表的误判。
+
+appkit viz -lint 从 AppKit 声明中读取可解析的非空权限码，不再假定权限码包含冒号。迁移扫描按 schema 和表名跟踪 ENABLE、FORCE、DISABLE 和 NO FORCE。固定字面量表名数组上的无条件 FOREACH 可以使用 format 和 %I 设置行级安全。其他包的同名声明、被注释的语句、未执行的函数体和其他 schema 下的同名表不提供有效证据。
+
+升级工作区使用的 CLI 后，重新执行 appkit viz -lint -fail-on error。静态结果无法证明权限已注册、策略正确或服务角色实际受限。遇到条件分支、动态名称或复杂 SQL 时，请在一次性 PostgreSQL 中回放迁移并核验实际角色和策略。确认有缺口时追加迁移，保留已应用的文件。
+
+本版只调整工作区检查和显示。运行时、代码生成、清单格式和公开 API 均未改变。
+
 ## v0.23.2（2026-12-13）
 
 AppKit v0.23.2 修复嵌入式域增加普通接口时的挂载条件，并让启动预检同时报告已知的总线与运行依赖错误。

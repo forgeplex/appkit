@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -127,19 +126,7 @@ func do[T any](hc *http.Client, hreq *http.Request) (T, error) {
 		}
 		return zero, apperr.Unavailable(err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return zero, apperr.Unavailable(err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return zero, apperr.FromProblem(resp.StatusCode, raw)
-	}
-	var v T
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return zero, apperr.Internal(err)
-	}
-	return v, nil
+	return contract.DecodeUnaryResponse[T](resp)
 }
 
 // 重试策略是合约的一部分，不由调用点自由发挥：次数封顶、间隔固定。

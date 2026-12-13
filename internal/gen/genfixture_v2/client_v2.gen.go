@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -90,19 +89,7 @@ func doV2[T any](hc *http.Client, hreq *http.Request) (T, error) {
 		}
 		return zero, apperr.Unavailable(err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return zero, apperr.Unavailable(err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return zero, apperr.FromProblem(resp.StatusCode, raw)
-	}
-	var value T
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return zero, apperr.Internal(err)
-	}
-	return value, nil
+	return contract.DecodeUnaryResponse[T](resp)
 }
 
 func retryUnavailableV2[T any](ctx context.Context, fn func() (T, error)) (T, error) {
