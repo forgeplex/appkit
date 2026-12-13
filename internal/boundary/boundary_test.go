@@ -169,7 +169,7 @@ func TestExactPackageExpansionAfterSync(t *testing.T) {
 func TestVerifyGeneratedOperationsBeforeComparingAccess(t *testing.T) {
 	a, b := checkout(t), checkout(t)
 	v2 := decl + "postgres: true\n"
-	const api = "version: 1\noperations:\n  - name: ReadEntry\n    method: GET\n    path: /alpha/v1/entries/{id}\n    input: {id: path.id}\n    output: [id]\n    permission: alpha:read\n    success: 200\n    idempotency: none\n"
+	const api = "version: 1\noperations:\n  - name: ReadEntry\n    kind: query\n    method: GET\n    path: /alpha/v1/entries/{id}\n    input: {id: path.id}\n    output: [id]\n    permission: alpha:read\n    success: 200\n"
 	update := func(dir, source string) {
 		t.Helper()
 		write(t, dir, ".appkit.yml", v2)

@@ -226,8 +226,8 @@ func TestAgentApplicationPlanAndGenerationAgree(t *testing.T) {
 	if err := scaffold.Domain(opts, nil); err != nil {
 		t.Fatal(err)
 	}
-	decl := filepath.Join(dir, "api/http.yaml")
-	data := []byte("version: 1\noperations:\n  - name: GetItem\n    method: GET\n    path: /catalog/v1/items/{id}\n    input: {id: path.id}\n    output: [id]\n    success: 200\n    permission: catalog:read\n    idempotency: none\n")
+	decl := filepath.Join(dir, "contract/contract.yaml")
+	data := []byte("version: 1\noperations:\n  - name: GetItem\n    kind: query\n    method: GET\n    path: /catalog/v1/items/{id}\n    input: {id: path.id}\n    output: [id]\n    success: 200\n    permission: catalog:read\n")
 	if err := os.WriteFile(decl, data, 0644); err != nil {
 		t.Fatal(err)
 	}

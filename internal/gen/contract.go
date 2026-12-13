@@ -28,6 +28,9 @@ const (
 // Mode 为 "full"（默认）时生成含 HTTP client/server/openapi 的全套契约文件；
 // 为 "inprocess" 时仅生成 service.gen.go 与 wrap.gen.go，供纯进程内集成。
 type contractDoc struct {
+	Operations []Operation `yaml:"operations,omitempty"`
+	Protocols  []Protocol  `yaml:"protocols,omitempty"`
+
 	Version int         `yaml:"version"`
 	Mode    string      `yaml:"mode"`
 	Package string      `yaml:"package"`
@@ -173,6 +176,10 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 	if err != nil {
 		return nil, err
 	}
+	return renderResolvedContract(sourceName, doc)
+}
+
+func renderResolvedContract(sourceName string, doc *contractDoc) (map[string][]byte, error) {
 	files, err := renderContractAPI(doc)
 	if err != nil {
 		return nil, err
@@ -305,6 +312,13 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 	if doc.Version != 1 {
 		return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", inPath, doc.Version)
 	}
+	if doc.Operations != nil {
+		if err := prepareOperations(&doc); err != nil {
+			return nil, err
+		}
+	} else if doc.Protocols != nil {
+		return nil, fmt.Errorf("protocols 需要 operations")
+	}
 	switch doc.Mode {
 	case "", contractModeFull, contractModeInProcess:
 	default:
@@ -319,7 +333,7 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 	if len(doc.Methods) == 0 && doc.Mode != "" {
 		return nil, fmt.Errorf("%s: 纯类型包不允许指定服务 mode", inPath)
 	}
-	if len(doc.Methods)+len(doc.Types)+len(doc.Errors)+len(doc.Events) == 0 {
+	if doc.Operations == nil && len(doc.Methods)+len(doc.Types)+len(doc.Errors)+len(doc.Events) == 0 {
 		return nil, fmt.Errorf("%s: methods 为空，没有可生成的内容", inPath)
 	}
 

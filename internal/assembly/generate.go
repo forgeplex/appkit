@@ -58,6 +58,11 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
 	if p.Kind == "domain" {
+		if _, state, err := workspace.ReadFile(dir, retiredAPIFile, maxFile); err != nil {
+			return model{}, workspace.File{}, err
+		} else if state.Exists {
+			return model{}, workspace.File{}, fmt.Errorf("%s 已退役，只允许使用 %s", retiredAPIFile, APIFile)
+		}
 		// Never delete a retired tool on the strength of its generated header.
 		const retired = "internal/postgres/schematool"
 		snap, err := workspace.CaptureDirectory(dir, retired)
@@ -212,7 +217,8 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 		if err != nil {
 			return workspace.Plan{}, err
 		}
-		changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert})
+		before[retiredAPIFile] = workspace.File{Path: retiredAPIFile}
+		changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert}, workspace.Change{Path: retiredAPIFile, Operation: workspace.OperationAssert})
 	}
 	m, access, err := resolveWorkspace(dir, p, api)
 	if err != nil {
@@ -295,7 +301,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 			if op.Name != add {
 				continue
 			}
-			pair, e := op.starter(p.Domain)
+			pair, e := starter(op, p.Domain)
 			if e != nil {
 				return workspace.Plan{}, e
 			}

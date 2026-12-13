@@ -223,12 +223,12 @@ psp-contracts/
 > 参照：Go 官方 modules/layout、Ben Johnson Standard Package Layout。
 
 v2 项目由两份职责分离的输入生成。`.appkit.yml` 决定模块、能力、契约路径和实例。
-`api/http.yaml` 决定普通 HTTP 操作和可选的事件入口。格式和可运行示例见[受管应用开发](APPLICATIONS.md)。
+`contract/contract.yaml` 决定普通 HTTP 操作和可选的事件入口。格式和可运行示例见[受管应用开发](APPLICATIONS.md)。
 
 ```text
 ledger/
   .appkit.yml                    项目和跨域边界
-  api/http.yaml                 普通操作协议
+  contract/contract.yaml                 普通操作协议
   api/http.gen.md               生成的接口文档
   ledger.go                     生成的模块入口
   cmd/ledgerd/main.go           生成的可执行入口

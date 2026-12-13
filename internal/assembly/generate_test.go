@@ -23,22 +23,22 @@ postgres: true
 `
 const empty = "version: 1\noperations: []\n"
 const readOp = `  - name: GetItem
+    kind: query
     method: GET
     path: /catalog/v1/items/{id}
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
     success: 200
-    idempotency: none
 `
 const writeOp = `  - name: CreateItem
+    kind: command
     method: POST
     path: /catalog/v1/items
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
     success: 201
-    idempotency: required
     inbox: catalog.item.create.v1
 `
 const ops = "version: 1\noperations:\n"
@@ -126,7 +126,7 @@ func TestRejectAmbiguousAPI(t *testing.T) {
 		{"version: 1", "version: 2"}, {"id: path.id", "id: query.id"}, {"path.id", "body.id"},
 		{"id: path.id", "id: path.id, ref: path.id"}, {"id: path.id", "id: path.id, id: query.other"},
 		{"[id, title]", "[id,id]"}, {"[id, title]", "[item_id, item_i_d]"}, {"[id, title]", "[]"},
-		{"v1/items", "items"}, {"none", "required"}, {"    idempotency: none", ""}, {"query.code", "bad.foo"},
+		{"v1/items", "items"}, {"kind: query", "kind: command"}, {"kind: command", "kind: query"}, {"kind: query", "idempotency: none"}, {"kind: query", ""}, {"query.code", "bad.foo"},
 		{"success: 201", "success: 204"}, {"permission: catalog:create", "public: true"}, {"inbox:", "other:"},
 		{"GET", "get"}, {"id: path.id", "bad-name: path.id"}, {"id: path.id", "id: path.id, title: query.#"},
 	} {
@@ -391,5 +391,22 @@ func TestSystemAndRemoteSelection(t *testing.T) {
 		if e := os.Remove(filepath.Join(d, f)); e != nil {
 			t.Fatal(e)
 		}
+	}
+}
+
+func TestRejectParallelOperationSource(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project))
+	write(t, d, APIFile, []byte(empty))
+	plan, err := Plan(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, d, retiredAPIFile, []byte(empty))
+	if _, err := workspace.Apply(t.Context(), d, plan); err == nil {
+		t.Fatal("applied after legacy source appeared")
+	}
+	if _, err := Plan(t.Context(), d); err == nil || !strings.Contains(err.Error(), retiredAPIFile) {
+		t.Fatal(err)
 	}
 }

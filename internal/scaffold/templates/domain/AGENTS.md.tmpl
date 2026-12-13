@@ -2,9 +2,9 @@
 
 ## 新增或修改普通接口
 
-1. 修改 `api/http.yaml`。新接口使用 `/{{.Name}}/v1/<resource>` 或后接 `/{id}`。
-   声明 `name`、`method`、`path`、`input`、`output`、访问策略、`success` 和 `idempotency`。
-   读取使用 GET、200、none。必填字符串来自 `path.id` 或 `query.<name>`。用 `permission` 指定本域权限。
+1. 修改 `contract/contract.yaml`。新接口使用 `/{{.Name}}/v1/<resource>` 或后接 `/{id}`。
+   声明 `name`、`kind`、`method`、`path`、`input`、`output`、访问策略和 `success`。GET 声明 `kind: query`，幂等策略由框架决定。
+   读取使用 GET，成功状态为 200。必填字符串来自 `path.id` 或 `query.<name>`。用 `permission` 指定本域权限。
    只有经过独立评审的公开读取可以使用 `public: true`。
 2. 新增时运行 `make add OPERATION=GetItem`，将 GetItem 换成声明的操作名。框架生成入口、装配、权限目录、路由、请求类型、响应映射和 `api/http.gen.md`。
    修改、改名或删除时同步处理实现和测试，再运行 `make gen`。不要手写或改 `main`、`init`、中间件、路由、生成的 Service 或模块装配。
@@ -21,7 +21,7 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 - 将查询写进 `db/queries/`，在 `internal/{{.Name}}/store.go` 增加消费方接口。在 `internal/postgres/` 新建同功能文件。
   查询用 `Store` 的 `s.read` 回调调用 `sqlc.New(db)`。不要在用例里自行起连接或选事务。
   SQL 查询和应用声明统一运行 `make gen`。提交生成的代码及 `internal/postgres/sqlc.gen.sha256`。生成记录或文件有冲突时先核对原始输入，禁止手改生成物或删掉记录重试。
-- 持久写入固定使用 POST、200 或 201、`idempotency: required`、本域 `permission`，字符串还可来自 `body.<name>`。
+- 持久写入固定使用 POST、200 或 201、`kind: command`、本域 `permission`，字符串还可来自 `body.<name>`。
   例如 CreateItem 实现 `(*Service).AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error`
   和包内函数 `createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOutput, error)`。
   生成的 `(*Service).CreateItem` 包住一次原子写。用 `Writer` 实现 Writes，经 `sqlc.New(w.db)` 和 `w.Publish(ctx, event)` 传递同一个 ctx。

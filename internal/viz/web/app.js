@@ -1696,17 +1696,17 @@ function renderRouteDocLintBanner(s) {
   el.hidden = false;
   el.className = allOk ? 'audit-banner audit-ok' : 'audit-banner';
 
-  const specExample = `# api/http.yaml
+  const specExample = `# contract/contract.yaml
 version: 1
 operations:
   - name: GetItem
+    kind: query
     method: GET
     path: /catalog/v1/items/{id}
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
     success: 200
-    idempotency: none
 
 # AI Agent
 make gen

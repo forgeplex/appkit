@@ -6,7 +6,7 @@
 
 v0.22.0 统一了启动和事务写入，v0.23.0 移除了独立数据库快照工具。两次升级都需要改造使用方。已有独立边界检查的仓库，先由维护者核对[首次接入与破坏性升级](BOUNDARY.md#首次接入与破坏性升级)。应用清单已经是 v2 的仓库也可能需要重新建立基线。
 
-1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `api/http.yaml`、契约或事件文件的版本。
+1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `contract/contract.yaml`、契约或事件文件的版本。
 2. 按下文迁移接口、服务和持久化代码，先对照现有测试保留业务约束。移走已完成迁移的同名手写入口，再运行 `appkit gen app`。生成器不会替你覆盖手写文件。域仓运行 `appkit sync`。数据库域按[迁移说明](GUIDE.md#数据库域升级)清理旧工具后，再生成代码。
 3. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions` 的调用。服务入口统一由 `entry.Main` 接管。PostgreSQL 宿主的安全配置来自 `bootstrap.Options.Security`。宿主集成测试使用 `bootstrap.Postgres(options)(ctx, entry.Flags{})`。
 4. 删除 `pgtx.From` 调用。生成的命令通过 `Atomic` 获得 `*pgtx.Writer`，交给 sqlc、`outbox.Publish` 和 `audit.Record`。在持久化适配器需要从事务回调取执行器时，使用 `pgtx.Bound(tc, pool)` 并将同一个 `tc` 传给 SQL。失效或错误的事务返回 `ErrWriterScope`。独立查询经 `View` 在只读事务中完成。不要给远程请求包一层数据库事务。
@@ -14,7 +14,7 @@ v0.22.0 统一了启动和事务写入，v0.23.0 移除了独立数据库快照�
 
 ## 一个 Agent 接手一个仓库
 
-先读 `.appkit.yml`、`api/http.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
+先读 `.appkit.yml`、`contract/contract.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
 
 ```sh
 make gen
@@ -22,14 +22,14 @@ make verify
 ```
 
 ```text
-api/http.yaml → 生成 HTTP 适配器 → 具体 Service → 本域接口 → PostgreSQL 适配器 → sqlc
+contract/contract.yaml → 生成 HTTP 适配器 → 具体 Service → 本域接口 → PostgreSQL 适配器 → sqlc
                          Inbox ──→ 同一个写用例
 .appkit.yml   → 依赖许可、实例绑定、模块和宿主 → 每个服务二进制唯一的 main
 ```
 
 | 需求 | 手写位置 |
 |---|---|
-| 增、改、重命名、删除普通 JSON 操作 | `api/http.yaml`、相应的用例与测试 |
+| 增、改、重命名、删除普通 JSON 操作 | `contract/contract.yaml`、相应的用例与测试 |
 | 查询或写入数据库 | 本域接口、`internal/postgres/` 的实现、`db/queries/`，需要改表时追加迁移 |
 | 改变跨域依赖 | `.appkit.yml` 和版本依赖，运行 `appkit sync` 刷新域仓规则，独立审查权限差异 |
 | 组合已发布域 | System 的 `modules`、依赖版本和运行配置 |
@@ -53,27 +53,31 @@ make verify
 
 ## 一个读取和一个创建操作
 
-在 `catalog` 域中，`api/http.yaml` 采用独立的协议格式版本。下面的输入与[可执行验收](../internal/acceptance/managed_test.go)一致。
+从旧版本迁移时，将 api/http.yaml 移至 contract/contract.yaml，为每个操作声明 kind 并删除 idempotency。两个文件同时存在时，生成和检查都会失败。去掉手写的同名响应类型并重新生成。受管契约不允许另写 methods 或 mode。
+
+普通操作的 HTTP 路径与权限取自 operations。生成独立契约包时，同一声明派生 Service、进程内包装、RPC 客户端、服务端与 RPC OpenAPI。RPC 固定使用 POST /rpc/<domain>/<operation>。契约包本身不会启动服务或注册路由。示例域可在仓库根目录执行 `appkit gen contract -in contract/contract.yaml -dir contract/api`，生成后用同一命令加 `-check` 核对。权限、认证及事务仍须在提供方执行。
+
+在 `catalog` 域中，`contract/contract.yaml` 声明普通操作和特殊协议。下面的输入与[可执行验收](../internal/acceptance/managed_test.go)一致。
 
 ```yaml
 version: 1
 operations:
   - name: GetItem
+    kind: query
     method: GET
     path: /catalog/v1/items/{id}
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
     success: 200
-    idempotency: none
   - name: CreateItem
+    kind: command
     method: POST
     path: /catalog/v1/items
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
     success: 201
-    idempotency: required
     inbox: catalog.item.create.v1
 ```
 
@@ -82,7 +86,7 @@ operations:
 - 路径为 `/<domain>/v<非零主版本>/<资源>`，可追加 `/{id}`。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
 - 当前输入均为必填字符串，来源为 `path.id`、`query.<字段>` 或 POST 的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失字段均拒绝。
 - 输出只允许声明的 Go 原生标量 `string`、`bool`、`int`、`int32`、`int64`、`uint`、`uint32`、`uint64`。私有数据不会因结构体增加字段而自动公开。
-- GET 固定 200 和 `none`。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。POST 要求数据库、200 或 201、`required` 和 `Idempotency-Key`。
+- 查询声明 `kind: query`，GET 固定 200。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。写入声明 `kind: command`，POST 要求数据库、200 或 201 和 `Idempotency-Key`。框架按操作种类确定幂等策略。
 - 受保护请求经身份清洗、请求 ID、恢复、日志、追踪、身份验证及路由授权后进入生成的输入解析。业务错误用 `apperr` 返回，框架统一输出 RFC 9457。缺身份、缺权限或解析失败不会进入用例。
 - `tenant: true` 的受保护操作还要求已验证用户的租户与 `callctx` 中的租户一致且非空。标准身份验证器从已经验证的声明填充二者。缺少范围或冲突返回 403。匿名请求仍为 401。公开读取和探针保持原语义。租户 Inbox 使用受信任的投递上下文，事件记录中的租户不能与之冲突，消息体没有授予身份的作用。
 - 受管 POST 在进入对象授权前校验唯一的 `Idempotency-Key`，空值、首尾空白、控制字节、重复或超过 256 字节均拒绝。随后执行当前对象授权，最后才能占键或回放结果。不同业务主体的授权规则由领域实现。受管代码不追加另一层幂等中间件。
@@ -130,7 +134,7 @@ func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOu
 
 ## 需要专有协议的接口
 
-普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `api/http.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载。
+普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载。
 
 ```yaml
 version: 1

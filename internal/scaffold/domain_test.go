@@ -28,7 +28,7 @@ var domainWantFiles = []string{
 	"internal/ledger/permission.go",
 	"internal/postgres/store.go",
 	"internal/http/handler.go",
-	"api/http.yaml",
+	"contract/contract.yaml",
 	"api/http.gen.md",
 	"internal/module/module.go",
 	"db/migrations/0001_appkit_base.sql",
@@ -183,7 +183,7 @@ func TestDomainScaffold(t *testing.T) {
 		}
 		// 规程只指导修改声明、领域用例和存储，把授权和事务写成可验收的行为。
 		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
-			"api/http.yaml", "make gen", "make verify", "internal/postgres/sqlc.gen.sha256", "callctx.From(ctx)", "security.mode",
+			"contract/contract.yaml", "make gen", "make verify", "internal/postgres/sqlc.gen.sha256", "callctx.From(ctx)", "security.mode",
 			"security.oidc", "internal_service/mixed", "fail closed", "SeenMeta",
 			"db/schema/", "make schema", "COMMENT ON TABLE", "::warning", "MIGRATION_DRIFT", "make migrate",
 			"`apptest.Conform`", "`apptest.ConformWithMeta`", "Idempotency-Key", "AuthorizeCreateItem", "每次投递都先解析和授权",
