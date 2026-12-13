@@ -163,6 +163,7 @@ func TestManagedDomainAndSystem(t *testing.T) {
 	})
 	main := filepath.Join(system, "cmd/shop/main.go")
 	baseline := read(t, main)
+	initialAPI := read(t, filepath.Join(dir, assembly.APIFile))
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem))
 	write(t, filepath.Join(dir, "internal/catalog/item_service.go"), []byte(`package catalog
 import ("context";"sync/atomic")
@@ -218,6 +219,51 @@ func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,erro
 	}
 	write(t, name, original)
 	w.validate(t, dir)
+	// Change only the declaration and business sources. The consumer must
+	// keep building without editing its generated entrypoint.
+	api := filepath.Join(dir, assembly.APIFile)
+	impl := filepath.Join(dir, "internal/catalog/item_service.go")
+	test := filepath.Join(dir, "item_test.go")
+	regenerate := func() {
+		t.Helper()
+		if err := assembly.Generate(t.Context(), dir, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := assembly.Generate(t.Context(), dir, true); err != nil {
+			t.Fatal(err)
+		}
+		w.validate(t, dir)
+		w.goOK(t, system, nil, "build", "-mod=readonly", "./...")
+		if !bytes.Equal(baseline, read(t, main)) {
+			t.Fatal("system entrypoint changed")
+		}
+	}
+	for _, change := range [][2]string{{"/v1/items", "/v1/products"}, {"GetItem", "FindItem"}} {
+		for _, file := range []string{api, impl, test} {
+			data := read(t, file)
+			if bytes.Contains(data, []byte(change[0])) {
+				write(t, file, bytes.ReplaceAll(data, []byte(change[0]), []byte(change[1])))
+			}
+		}
+		regenerate()
+	}
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatalf("stale GetItem handler: %v", err)
+	}
+	renamed := filepath.Join(dir, "internal/http/op_finditem.gen.go")
+	if _, err := os.Stat(renamed); err != nil {
+		t.Fatal(err)
+	}
+	write(t, api, initialAPI)
+	for _, file := range []string{impl, test} {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	regenerate()
+	if _, err := os.Stat(renamed); !os.IsNotExist(err) {
+		t.Fatalf("stale FindItem handler: %v", err)
+	}
 }
 
 func TestManagedSQLCAndDelivery(t *testing.T) {
