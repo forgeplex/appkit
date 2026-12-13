@@ -88,7 +88,8 @@ func (b *KeyBuilder) Key(ctx context.Context, segments ...string) (string, error
 
 // ScopedKeyBuilder constructs tenant-independent cache keys scoped to explicit
 // object identifiers. Unlike [KeyBuilder], it never reads callctx.TenantID and
-// requires at least one non-empty scope segment plus non-empty sub-segments.
+// requires a non-empty scope plus at least one non-empty sub-segment so every
+// key under a scope shares the separator-terminated [ScopedKeyBuilder.Prefix].
 //
 // A ScopedKeyBuilder is safe for concurrent use.
 type ScopedKeyBuilder struct {
@@ -102,20 +103,30 @@ func NewScopedKeyBuilder(prefix string) *ScopedKeyBuilder {
 	return &ScopedKeyBuilder{prefix: prefix}
 }
 
-// Key builds a cache key from an explicit non-empty scope segment and optional
-// non-empty sub-segments. It never inspects context or callctx.TenantID.
+// Key builds a cache key from an explicit non-empty scope segment, a required
+// non-empty sub-segment key, and optional additional non-empty sub-segments.
+// Requiring at least one sub-segment guarantees that every key built under
+// scope sits beneath [ScopedKeyBuilder.Prefix](scope) and is invalidated
+// together by [Cache.InvalidatePrefix] without dangling root keys. It never
+// inspects context or callctx.TenantID.
 //
-// Empty, whitespace-only, or NUL-containing segments return an error matching
-// [ErrInvalidKey].
-func (b *ScopedKeyBuilder) Key(scope string, segments ...string) (string, error) {
-	return b.build(scope, segments, false)
+// Empty, whitespace-only, or NUL-containing components return an error
+// matching [ErrInvalidKey].
+func (b *ScopedKeyBuilder) Key(scope, key string, segments ...string) (string, error) {
+	allSegments := make([]string, 0, 1+len(segments))
+	allSegments = append(allSegments, key)
+	allSegments = append(allSegments, segments...)
+	return b.build(scope, allSegments, false)
 }
 
 // Prefix builds a key prefix ending with the internal segment separator for
-// [Cache.InvalidatePrefix]. Ending with the separator prevents boundary
-// collisions between adjacent scopes (for example "item-1" and "item-10").
+// [Cache.InvalidatePrefix]. Ending with the separator guarantees it matches
+// every key built with [ScopedKeyBuilder.Key](scope, ...) while preventing
+// boundary collisions between adjacent scopes (for example "scope" vs "scope2"
+// or "item-1" vs "item-10").
 //
-// Validation rules match [ScopedKeyBuilder.Key].
+// Validation rules match [ScopedKeyBuilder.Key] for the prefix, scope, and any
+// provided sub-segments.
 func (b *ScopedKeyBuilder) Prefix(scope string, segments ...string) (string, error) {
 	return b.build(scope, segments, true)
 }
@@ -125,20 +136,20 @@ func (b *ScopedKeyBuilder) build(scope string, segments []string, trailingSep bo
 		return "", fmt.Errorf("%w: nil key builder", ErrInvalidKey)
 	}
 	if strings.Contains(b.prefix, keySep) {
-		return "", ErrInvalidKey
+		return "", fmt.Errorf("%w: NUL byte in prefix", ErrInvalidKey)
 	}
 	if b.prefix != "" && strings.TrimSpace(b.prefix) == "" {
 		return "", fmt.Errorf("%w: blank prefix", ErrInvalidKey)
 	}
 	if strings.Contains(scope, keySep) {
-		return "", ErrInvalidKey
+		return "", fmt.Errorf("%w: NUL byte in scope segment", ErrInvalidKey)
 	}
 	if strings.TrimSpace(scope) == "" {
 		return "", fmt.Errorf("%w: empty scope segment", ErrInvalidKey)
 	}
 	for _, seg := range segments {
 		if strings.Contains(seg, keySep) {
-			return "", ErrInvalidKey
+			return "", fmt.Errorf("%w: NUL byte in key segment", ErrInvalidKey)
 		}
 		if strings.TrimSpace(seg) == "" {
 			return "", fmt.Errorf("%w: empty key segment", ErrInvalidKey)

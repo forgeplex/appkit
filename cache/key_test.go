@@ -72,19 +72,19 @@ func TestScopedKeyBuilderIsolatesObjectsAndIgnoresTenantContext(t *testing.T) {
 func TestScopedKeyBuilderWithoutPrefix(t *testing.T) {
 	t.Parallel()
 	kb := cache.NewScopedKeyBuilder("")
-	k, err := kb.Key("obj-1")
+	k1, err := kb.Key("obj-1", "summary")
 	if err != nil {
 		t.Fatalf("Key: %v", err)
 	}
-	if k != "obj-1" {
-		t.Fatalf("key=%q want=%q", k, "obj-1")
+	if k1 != "obj-1\x00summary" {
+		t.Fatalf("key=%q want=%q", k1, "obj-1\x00summary")
 	}
-	k2, err := kb.Key("obj-1", "detail")
+	k2, err := kb.Key("obj-1", "detail", "v1")
 	if err != nil {
-		t.Fatalf("Key with sub-segment: %v", err)
+		t.Fatalf("Key with extra sub-segment: %v", err)
 	}
-	if k2 != "obj-1\x00detail" {
-		t.Fatalf("key=%q want=%q", k2, "obj-1\x00detail")
+	if k2 != "obj-1\x00detail\x00v1" {
+		t.Fatalf("key=%q want=%q", k2, "obj-1\x00detail\x00v1")
 	}
 	pfx, err := kb.Prefix("obj-1")
 	if err != nil {
@@ -99,33 +99,85 @@ func TestScopedKeyBuilderPrefixInvalidationBoundary(t *testing.T) {
 	t.Parallel()
 	kb := cache.NewScopedKeyBuilder("records")
 	c := cache.New(cache.Config[string]{TTL: time.Hour})
-	loader := func(_ context.Context, key string) (string, bool, error) { return key, true, nil }
+	var loads atomic.Int64
+	loader := func(_ context.Context, key string) (string, bool, error) {
+		loads.Add(1)
+		return "v:" + key, true, nil
+	}
 
-	for _, entry := range [][2]string{
-		{"item-1", "summary"},
-		{"item-1", "detail"},
-		{"item-10", "summary"},
-		{"item-2", "summary"},
-	} {
-		k, err := kb.Key(entry[0], entry[1])
+	// Populate multiple keys under "scope" (including single-subsegment and
+	// multi-subsegment keys) alongside adjacent scopes "scope2" and "scope-10".
+	entries := [][]string{
+		{"scope", "root"},
+		{"scope", "detail"},
+		{"scope", "nested", "a"},
+		{"scope", "nested", "b"},
+		{"scope", "nested2", "a"},
+		{"scope2", "root"},
+		{"scope-10", "detail"},
+	}
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		k, err := kb.Key(entry[0], entry[1], entry[2:]...)
 		if err != nil {
 			t.Fatal(err)
 		}
+		keys = append(keys, k)
 		if _, err := c.Get(context.Background(), k, loader); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if c.Len() != len(entries) || loads.Load() != int64(len(entries)) {
+		t.Fatalf("initial Len=%d loads=%d want=%d", c.Len(), loads.Load(), len(entries))
+	}
 
-	// Prefix for "item-1" ends with separator so "item-10" is never evicted.
-	pfx, err := kb.Prefix("item-1")
+	// Sub-prefix invalidates only keys under ("scope", "nested", ...), leaving
+	// ("scope", "nested2", "a") and sibling keys under "scope" intact.
+	subPfx, err := kb.Prefix("scope", "nested")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := c.InvalidatePrefix(pfx); n != 2 {
-		t.Fatalf("InvalidatePrefix(%q) removed %d, want 2", pfx, n)
+	if n := c.InvalidatePrefix(subPfx); n != 2 {
+		t.Fatalf("InvalidatePrefix(%q) removed %d, want 2", subPfx, n)
+	}
+	if c.Len() != 5 {
+		t.Fatalf("Len after sub-prefix=%d, want 5", c.Len())
+	}
+
+	// Scope-level Prefix("scope") invalidates every remaining key in "scope"
+	// while leaving adjacent scopes ("scope2", "scope-10") untouched.
+	pfx, err := kb.Prefix("scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := c.InvalidatePrefix(pfx); n != 3 {
+		t.Fatalf("InvalidatePrefix(%q) removed %d, want 3", pfx, n)
 	}
 	if c.Len() != 2 {
-		t.Fatalf("Len=%d, want 2 (item-10 and item-2 remain)", c.Len())
+		t.Fatalf("Len=%d, want 2 (scope2 and scope-10 remain)", c.Len())
+	}
+
+	// Adjacent scopes remain cached without triggering loader.
+	beforeLoads := loads.Load()
+	for _, adjKey := range keys[5:] {
+		got, err := c.Get(context.Background(), adjKey, loader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "v:"+adjKey {
+			t.Fatalf("adjacent key %q got %q want %q", adjKey, got, "v:"+adjKey)
+		}
+	}
+	if loads.Load() != beforeLoads {
+		t.Fatalf("adjacent scopes were unexpectedly evicted: loads=%d want=%d", loads.Load(), beforeLoads)
+	}
+
+	// Evicted keys under "scope" reload on next Get.
+	if _, err := c.Get(context.Background(), keys[0], loader); err != nil {
+		t.Fatal(err)
+	}
+	if loads.Load() != beforeLoads+1 {
+		t.Fatalf("evicted key did not reload: loads=%d want=%d", loads.Load(), beforeLoads+1)
 	}
 }
 
@@ -133,14 +185,44 @@ func TestScopedKeyBuilderRejectsInvalidComponents(t *testing.T) {
 	t.Parallel()
 
 	var nilBuilder *cache.ScopedKeyBuilder
-	if _, err := nilBuilder.Key("obj-1"); !errors.Is(err, cache.ErrInvalidKey) {
+	if _, err := nilBuilder.Key("obj-1", "detail"); !errors.Is(err, cache.ErrInvalidKey) {
 		t.Fatalf("nil builder Key err=%v, want ErrInvalidKey", err)
 	}
 	if _, err := nilBuilder.Prefix("obj-1"); !errors.Is(err, cache.ErrInvalidKey) {
 		t.Fatalf("nil builder Prefix err=%v, want ErrInvalidKey", err)
 	}
 
-	cases := []struct {
+	keyCases := []struct {
+		name     string
+		prefix   string
+		scope    string
+		key      string
+		segments []string
+	}{
+		{name: "empty scope", prefix: "catalog", scope: "", key: "detail"},
+		{name: "whitespace scope", prefix: "catalog", scope: "   \t\n", key: "detail"},
+		{name: "empty required key segment", prefix: "catalog", scope: "obj-1", key: ""},
+		{name: "whitespace required key segment", prefix: "catalog", scope: "obj-1", key: "  \t\n"},
+		{name: "nul in required key segment", prefix: "catalog", scope: "obj-1", key: "a\x00b"},
+		{name: "empty trailing segment", prefix: "catalog", scope: "obj-1", key: "detail", segments: []string{""}},
+		{name: "whitespace segment", prefix: "catalog", scope: "obj-1", key: "detail", segments: []string{"a", "  "}},
+		{name: "empty middle segment", prefix: "catalog", scope: "obj-1", key: "detail", segments: []string{"a", "", "b"}},
+		{name: "nul in prefix", prefix: "bad\x00ns", scope: "obj-1", key: "detail"},
+		{name: "blank non-empty prefix", prefix: "   ", scope: "obj-1", key: "detail"},
+		{name: "nul in scope", prefix: "catalog", scope: "obj\x001", key: "detail"},
+		{name: "nul in trailing segment", prefix: "catalog", scope: "obj-1", key: "detail", segments: []string{"a\x00b"}},
+	}
+
+	for _, tc := range keyCases {
+		t.Run("Key/"+tc.name, func(t *testing.T) {
+			kb := cache.NewScopedKeyBuilder(tc.prefix)
+			if _, err := kb.Key(tc.scope, tc.key, tc.segments...); !errors.Is(err, cache.ErrInvalidKey) {
+				t.Fatalf("Key err=%v, want ErrInvalidKey", err)
+			}
+		})
+	}
+
+	prefixCases := []struct {
 		name     string
 		prefix   string
 		scope    string
@@ -157,12 +239,9 @@ func TestScopedKeyBuilderRejectsInvalidComponents(t *testing.T) {
 		{name: "nul in segment", prefix: "catalog", scope: "obj-1", segments: []string{"a\x00b"}},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range prefixCases {
+		t.Run("Prefix/"+tc.name, func(t *testing.T) {
 			kb := cache.NewScopedKeyBuilder(tc.prefix)
-			if _, err := kb.Key(tc.scope, tc.segments...); !errors.Is(err, cache.ErrInvalidKey) {
-				t.Fatalf("Key err=%v, want ErrInvalidKey", err)
-			}
 			if _, err := kb.Prefix(tc.scope, tc.segments...); !errors.Is(err, cache.ErrInvalidKey) {
 				t.Fatalf("Prefix err=%v, want ErrInvalidKey", err)
 			}
