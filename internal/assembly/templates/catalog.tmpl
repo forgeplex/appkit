@@ -1,0 +1,12 @@
+// Package catalog describes the declared public operations of this domain.
+package catalog
+
+import "github.com/forgeplex/appkit"
+
+const Domain = "{{.Domain}}"
+
+// Permissions returns fresh values so consumers cannot mutate the source catalog.
+// Protocol-specific permissions are owned by their adapters.
+func Permissions() []appkit.PermissionDecl {
+ {{template "permissionValues" .}}
+}

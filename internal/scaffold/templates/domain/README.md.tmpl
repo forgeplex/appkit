@@ -29,8 +29,7 @@ make schema    # 从迁移重新生成 db/SCHEMA.md 与 db/schema/（表结构�
 make verify    # 固定 AppKit 发布版本后，独立执行架构检查、lint 和单仓测试
 ```
 
-日常改动只检出本仓。`make verify` 忽略开发工作区，分别测试根模块和存在的
-`contract/go.mod`。仅需联调未发布代码时使用 `appkit dev` 和 `make test`，不要提交 `go.work`。
+日常改动只检出本仓。`make verify` 忽略开发工作区，分别测试根模块和独立的契约模块。首次解析正式依赖时，在根目录和 contract 目录各执行一次 `GOWORK=off go mod tidy`。契约包通过 `{{.Module}}/contract/api` 引用，权限目录位于 `{{.Module}}/contract/catalog`。仅需联调未发布代码时使用 `appkit dev` 和 `make test`，不要提交 `go.work`。
 
 lint / CI 配置（.golangci.yml、.go-arch-lint.yml、.github/workflows/ci.yml）
 已在 `appkit new` 时物化；升级 appkit 后跑 `appkit sync` 刷新，`make check` 与

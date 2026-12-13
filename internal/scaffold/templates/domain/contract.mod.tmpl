@@ -1,0 +1,6 @@
+module {{.Module}}/contract
+
+go 1.27
+{{if not .Devel}}
+require github.com/forgeplex/appkit {{.AppkitVersion}}
+{{end}}

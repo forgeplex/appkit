@@ -197,6 +197,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	if p.Kind == "system" {
 		return out, nil
 	}
+	if err := add("catalog", "contract/catalog/catalog.gen.go"); err != nil {
+		return nil, err
+	}
 	for name, content := range m.SDK {
 		out["contract/api/"+name] = content
 	}
