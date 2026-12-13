@@ -55,7 +55,6 @@ func(s *Service) Echo(ctx context.Context, req sample.EchoRequest)(sample.EchoRe
 	write(t, filepath.Join(catalog, assembly.APIFile), []byte(readItem))
 	write(t, filepath.Join(catalog, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
 import ("context";"example.test/contracts/sample";"github.com/forgeplex/appkit/apperr")
-type GetItemOutput struct {ID,Title string}
 func(s *Service)GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
  v,err:=s.deps.Echo.Echo(ctx,sample.EchoRequest{Payload:in.ID})
  if err!=nil{return GetItemOutput{},err}

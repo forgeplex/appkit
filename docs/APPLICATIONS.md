@@ -77,7 +77,7 @@ operations:
     inbox: catalog.item.create.v1
 ```
 
-`name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
+`name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入和输出类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
 
 - 路径为 `/<domain>/v<非零主版本>/<资源>`，可追加 `/{id}`。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
 - 当前输入均为必填字符串，来源为 `path.id`、`query.<字段>` 或 POST 的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失字段均拒绝。
@@ -89,13 +89,9 @@ operations:
 
 ### 查询
 
-运行 `make add OPERATION=GetItem`，在 `internal/catalog/usecase_getitem.go` 写出输出和业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
+运行 `make add OPERATION=GetItem`，在 `internal/catalog/usecase_getitem.go` 实现业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
 
 ```go
-type GetItemOutput struct {
-    ID, Title, Private string
-}
-
 func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, error) {
     return s.store.Item(ctx, in.ID)
 }
@@ -105,7 +101,7 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 ### 创建与重试
 
-运行 `make add OPERATION=CreateItem` 后，补齐 usecase_createitem.go 和独立测试。生成器负责 `(*Service).CreateItem` 的事务入口。领域提供 `CreateItemOutput` 和以下两个签名对应的实现。
+运行 `make add OPERATION=CreateItem` 后，补齐 usecase_createitem.go 和独立测试。生成器负责 `(*Service).CreateItem` 的事务入口。框架生成 `CreateItemOutput`，领域实现以下两个函数。
 
 ```go
 func (s *Service) AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error

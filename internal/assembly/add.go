@@ -25,11 +25,7 @@ func (u UseCase) Base(domain string) string {
 func (o operation) starter(domain string) ([]workspace.Change, error) {
 	base := UseCase{Name: o.Name, Write: o.Write()}.Base(domain)
 	var src strings.Builder
-	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n type %sOutput struct{\n", domain, o.Name)
-	for _, field := range o.Output {
-		fmt.Fprintf(&src, "%s string\n", exported(field))
-	}
-	src.WriteString("}\n")
+	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n", domain)
 	if o.Write() {
 		fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
 		fmt.Fprintf(&src, "func %s(ctx context.Context,w Writes,in %sInput)", o.Command(), o.Name)

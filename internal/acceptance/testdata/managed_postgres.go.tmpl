@@ -12,7 +12,7 @@ func(s *Store) Item(ctx context.Context,id string)(catalog.GetItemOutput,error){
  err:=s.read(ctx,func(tc context.Context,db pgtx.DB)error{
   row,err:=sqlc.New(db).GetItem(tc,id)
   if err!=nil{return apperr.Internal(err)}
-  out=catalog.GetItemOutput{ID:row.ID,Title:row.Title,Private:"private"}
+  out=catalog.GetItemOutput{ID:row.ID,Title:row.Title}
   return nil
  })
  return out,err

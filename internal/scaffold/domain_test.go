@@ -45,6 +45,7 @@ func TestDomainScaffold(t *testing.T) {
 		t.Fatalf("Domain: %v", err)
 	}
 
+	mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "输入和输出类型由框架生成")
 	assertFileSet(t, dir, domainWantFiles)
 	assertRendered(t, dir)
 	assertGoParses(t, dir)

@@ -13,7 +13,6 @@ import(
 type OuterContext struct{}{{end}}
 var Reads,Commands,Authorized,Published atomic.Int64
 var Denied,FailOnce atomic.Bool
-type CreateItemOutput struct{ ID,Title,Private string }
 
 func(s *Service) AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
  Authorized.Add(1)
@@ -36,5 +35,5 @@ func createItem(ctx context.Context,w Writes,in CreateItemInput)(CreateItemOutpu
     Published.Add(1)
  }
  if in.Code=="rollback" || FailOnce.Swap(false){return result,apperr.New("ROLLBACK",500,"rollback")}
- return CreateItemOutput{ID:in.ID,Title:in.Title,Private:"hidden"},nil
+ return CreateItemOutput{ID:in.ID,Title:in.Title},nil
 }

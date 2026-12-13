@@ -5,6 +5,10 @@ type {{.Name}}Input struct {
     {{range $key,$source:=.Input}}{{field $key}} string
     {{end}}
 }
+type {{.Name}}Output struct {
+    {{range .Output}}{{field .}} string
+    {{end}}
+}
 {{if .Write}}
 var _ func(context.Context,Writes,{{.Name}}Input)({{.Name}}Output,error)={{.Command}}
 
