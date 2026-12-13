@@ -213,6 +213,14 @@ func TestManagedPrefixParity(t *testing.T) {
 				if c.okImport {
 					count = 0
 				}
+				if c.path == org+"-tools/domain-orders" {
+					// A neighboring namespace is not a managed project. Production
+					// imports still require the SDK boundary. Both test imports stay legal.
+					if cfg.Project.Managed(c.path) {
+						t.Fatalf("incorrect managed prefix: %s", c.path)
+					}
+					count = 2
+				}
 				if vs, err := archcheck.CheckImports(dir, cfg); err != nil || len(vs) != count {
 					t.Fatalf("%+v imports: %v %v", c, vs, err)
 				}
@@ -240,5 +248,51 @@ func TestManagedPrefixParity(t *testing.T) {
 				t.Fatalf("module replacement: %v %v", vs, err)
 			}
 		})
+	}
+}
+
+func TestTechnicalDependencyOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		file, imp string
+		allowed   bool
+	}{
+		{"internal/alpha/process.go", "example.net/payment/sdk", false},
+		{"internal/alpha/process.go", "database/sql", false},
+		{"internal/alpha/process.go", "net/url", true},
+		{"internal/alpha/process.go", "github.com/forgeplex/appkit/pgtx", false},
+		{"internal/alpha/process.go", "github.com/forgeplex/appkit/apperr", true},
+		{"internal/alpha/process.go", "github.com/forgeplex/domain-bravo/contract/catalogv1", true},
+		{"internal/postgres/store.go", "github.com/jackc/pgx/v5", true},
+		{"internal/postgres/store.go", "example.net/payment/sdk", true},
+		{"internal/postgres/store.go", "example.net/payment/sdk/extra", false},
+		{"internal/postgres/store.go", "example.net/other", false},
+	} {
+		dir := writeRepo(t, map[string]string{".appkit.yml": v2base + "libraries: [example.net/payment/sdk]\n" + packages, "go.mod": v2module, tc.file: fmt.Sprintf("package alpha\nimport impl %q\n", tc.imp)})
+		cfg, err := archcheck.LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vs, err := archcheck.CheckImports(dir, cfg)
+		if err != nil || (len(vs) == 0) != tc.allowed {
+			t.Errorf("%s %s: %v %v", tc.file, tc.imp, vs, err)
+		}
+	}
+}
+
+func TestSystemExternalPackageNeedsExactDeclaration(t *testing.T) {
+	for _, suffix := range []string{"", "/extra"} {
+		repo := writeRepo(t, map[string]string{
+			".appkit.yml":                 "version: 2\nkind: system\nsystem: shop\nmodule: example.org/shop\nlibraries: [example.net/delivery]\n",
+			"go.mod":                      "module example.org/shop\ngo 1.27.4\n",
+			"internal/module/provider.go": "package module\nimport _ \"example.net/delivery" + suffix + "\"\n",
+		})
+		cfg, err := archcheck.LoadConfig(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vs, err := archcheck.CheckImports(repo, cfg)
+		if err != nil || (len(vs) == 0) != (suffix == "") {
+			t.Fatalf("suffix %q: %v %v", suffix, vs, err)
+		}
 	}
 }

@@ -13,6 +13,10 @@ import (
 // 域代码须按功能成簇（internal/<domain>/<功能>/），不按 model/service/repo
 // 水平分层（见 AGENTS.md「文件怎么分」与 docs/DESIGN.md §4/§7）。
 var forbiddenLayerDirs = map[string]bool{
+	"utils":        true,
+	"util":         true,
+	"helpers":      true,
+	"common":       true,
 	"model":        true,
 	"models":       true,
 	"entity":       true,
