@@ -450,6 +450,8 @@ appkit gen contract -in identityv1/contract.yaml -dir identityv1
 （DESIGN §5.3）。`idempotent: true` 的方法，生成 client 会对可用性故障做
 有界重试；`doc` 必填——契约是给别的团队读的。
 
+纯类型契约只需在 contract.yaml 中声明 version 1、package 和非空 types。省略 methods、mode 与 system，生成器只输出 types.gen.go。消费者直接引用该包，无需绑定 Service。生成和检查仍使用同一套 gen contract 命令。
+
 ### Streaming Contract v2
 
 V1 永远表示 Unary。需要描述流时使用 `version: 2`，每个方法必须显式声明

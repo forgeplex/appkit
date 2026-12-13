@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/manifest"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -121,6 +122,9 @@ var contractV2Filenames = []string{
 }
 
 func contractOutputFilenames(files map[string][]byte) []string {
+	if _, ok := files["types.gen.go"]; ok {
+		return []string{"types.gen.go"}
+	}
 	if _, ok := files["service_v2.gen.go"]; ok {
 		return contractV2Filenames
 	}
@@ -178,6 +182,25 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 	doc, err := parseContractSource(sourceName, data)
 	if err != nil {
 		return nil, err
+	}
+	if len(doc.Methods) == 0 {
+		var b bytes.Buffer
+		b.WriteString(header)
+		fmt.Fprintf(&b, "package %s\n\n", doc.Package)
+		if doc.usesTime() {
+			b.WriteString("import \"time\"\n")
+		}
+		if doc.usesRefs() {
+			b.WriteString("import \"github.com/forgeplex/appkit/refs\"\n")
+		}
+		for _, t := range doc.Types {
+			renderStruct(&b, t.Name, t.Doc, t.Fields, nil)
+		}
+		formatted, err := format.Source(b.Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("types.gen.go: %w", err)
+		}
+		return map[string][]byte{"types.gen.go": formatted}, nil
 	}
 	service := renderService(doc)
 	fset := token.NewFileSet()
@@ -237,7 +260,7 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 		return nil, err
 	}
 	var doc contractDoc
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := manifest.Strict(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", inPath, err)
 	}
 	if doc.Version != 1 {
@@ -251,10 +274,13 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 	if !rePackage.MatchString(doc.Package) {
 		return nil, fmt.Errorf("%s: package %q 非法（须匹配 ^[a-z][a-z0-9]*$）", inPath, doc.Package)
 	}
-	if !rePackage.MatchString(doc.System) {
+	if (len(doc.Methods) > 0 || doc.System != "") && !rePackage.MatchString(doc.System) {
 		return nil, fmt.Errorf("%s: system %q 非法（须匹配 ^[a-z][a-z0-9]*$，span 命名与错误归属用它）", inPath, doc.System)
 	}
-	if len(doc.Methods) == 0 {
+	if len(doc.Methods) == 0 && doc.Mode != "" {
+		return nil, fmt.Errorf("%s: 纯类型包不允许指定服务 mode", inPath)
+	}
+	if len(doc.Methods) == 0 && len(doc.Types) == 0 {
 		return nil, fmt.Errorf("%s: methods 为空，没有可生成的内容", inPath)
 	}
 
