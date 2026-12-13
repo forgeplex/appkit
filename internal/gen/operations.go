@@ -145,10 +145,30 @@ func prepareOperations(api *contractDoc) error {
 	return nil
 }
 
+func (o Operation) SensitiveInput() bool {
+	for _, rule := range o.Rules {
+		if rule.Sensitive {
+			return true
+		}
+	}
+	return false
+}
+
 func (o Operation) validate(owner string) error {
 	for _, field := range slices.Sorted(maps.Keys(o.Rules)) {
 		if _, ok := o.Input[field]; !ok && !slices.Contains(o.Output, field) {
 			return fmt.Errorf("未声明的规则字段 %q", field)
+		}
+		rule := o.Rules[field]
+		if rule.Sensitive {
+			if !strings.HasPrefix(o.Input[field], "body.") || slices.Contains(o.Output, field) || rule.Enum != nil {
+				return fmt.Errorf("%s: 敏感字段只可来自正文，不可枚举或投影", field)
+			}
+		}
+		if other := rule.DistinctFrom; other != "" {
+			if other == field || o.Input[field] == "" || o.Input[other] == "" || slices.Contains(o.Output, field) {
+				return fmt.Errorf("%s: distinct_from 需要另一个输入字段且不可用于输出", field)
+			}
 		}
 		if err := o.Rules[field].Check(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
@@ -181,7 +201,11 @@ func (o Operation) validate(owner string) error {
 		return fmt.Errorf("必须声明 input 和非空 output")
 	}
 	keys, sources := map[string]bool{}, map[string]bool{}
+	sensitive := o.SensitiveInput()
 	for field, src := range o.Input {
+		if sensitive && (OperationField(field) == "String" || OperationField(field) == "GoString" || OperationField(field) == "LogValue") {
+			return fmt.Errorf("字段 %q 与脱敏方法冲突", field)
+		}
 		loc, key, _ := strings.Cut(src, ".")
 		if !fieldName.MatchString(field) || keys[OperationField(field)] || !fieldName.MatchString(key) || sources[src] {
 			return fmt.Errorf("无效或重复的输入映射 %q → %q", field, src)

@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"context"
+ "fmt"
+ "log/slog"
  "encoding/json"
 	"crypto/ed25519"
 	"net/http/httptest"
@@ -90,7 +92,13 @@ func TestOperationBindings(t *testing.T) {
 			if err == nil || apperr.From(err).Code() != api.CodeItemMissing || apperr.From(err).Status() != 404 {
 				t.Fatalf("error mapping %v", err)
 			}
-			out, err := svc.CreateItem(ctx, api.CreateItemRequest{ID: "x", Title: "new", Code: "ok"})
+			req:=api.CreateItemRequest{ID:"x",Title:"new",Code:"ok",Pin:"x"}
+ if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+2{t.Fatalf("distinct: %v",err)}
+ req.Pin="secret-value"
+ var logs strings.Builder
+ slog.New(slog.NewJSONHandler(&logs,nil)).Info("request","input",req)
+ if strings.Contains(logs.String()+fmt.Sprintf("%+v %#v",req,req),req.Pin){t.Fatal("sensitive field leaked")}
+ out,err:=svc.CreateItem(ctx,req)
 			if err != nil || out.ID != "x" || out.Title != "new" || provider.calls.Load() != before+3 {
 				t.Fatalf("command %+v %v", out, err)
 			}

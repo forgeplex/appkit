@@ -19,7 +19,13 @@ func TestOperationContract(t *testing.T) {
 			t.Fatalf("bad rule accepted: %s", bad)
 		}
 	}
-	source := query + createItem + `errors:
+	command := strings.Replace(createItem, "input: {id:", "rules: {pin: {sensitive: true, distinct_from: id}}\n    input: {pin: body.pin, id:", 1)
+	for _, bad := range []string{"pin: {distinct_from: unknown}", "pin: {distinct_from: pin}", "id: {sensitive: true}", "code: {sensitive: true}", "pin: {sensitive: true, enum: [bad]}"} {
+		if _, err := assembly.Render(p, []byte(query+strings.Replace(command, "pin: {sensitive: true, distinct_from: id}", bad, 1))); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	source := query + command + `errors:
   - {code: ITEM_MISSING, status: 404, message: missing}
 events:
   - name: ItemAdded
@@ -48,7 +54,7 @@ events:
 			t.Errorf("%s missing %s", file, want)
 		}
 	}
-	for _, want := range []string{"x-appkit-validation: server-authoritative", "maxLength: 8", "additionalProperties: false", "enum:"} {
+	for _, want := range []string{"x-appkit-validation: server-authoritative", "maxLength: 8", "writeOnly: true", "x-appkit-distinct-from:", "additionalProperties: false", "enum:"} {
 		if !bytes.Contains(read(t, filepath.Join(out, "openapi.yaml")), []byte(want)) {
 			t.Fatal(want)
 		}

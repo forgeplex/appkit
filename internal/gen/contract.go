@@ -594,6 +594,9 @@ func renderService(doc *contractDoc) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
 	fmt.Fprintf(&b, "package %s\n\n", doc.Package)
+	if slices.ContainsFunc(doc.Operations, Operation.SensitiveInput) {
+		b.WriteString("import \"log/slog\"\n")
+	}
 	if len(doc.Operations) > 0 {
 		b.WriteString("import \"github.com/forgeplex/appkit/apperr\"\n")
 		b.WriteString("import \"github.com/forgeplex/appkit/contract/wire\"\n")
@@ -665,9 +668,20 @@ func renderService(doc *contractDoc) []byte {
 			if len(m.Request) == 0 {
 				continue
 			}
+			if slices.ContainsFunc(m.Request, func(f fieldDef) bool { return f.rule != nil && f.rule.Sensitive }) {
+				fmt.Fprintf(&b, `func(%[1]sRequest)String()string{return "[REDACTED]"}
+func(%[1]sRequest)GoString()string{return "[REDACTED]"}
+func(%[1]sRequest)LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
+`, m.Name)
+			}
 			fmt.Fprintf(&b, "\nfunc (r %sRequest) validateInput()error{\n", m.Name)
 			for _, f := range m.Request {
 				fmt.Fprintf(&b, "if err:=(%s).Validate(%q,r.%s);err!=nil{return err}\n", f.literal(), f.Name, camel(f.Name))
+			}
+			for _, f := range m.Request {
+				if other := f.rule.DistinctFrom; other != "" {
+					fmt.Fprintf(&b, "if err:=wire.Distinct(%q,r.%s,r.%s);err!=nil{return err}\n", f.Name, camel(f.Name), camel(other))
+				}
 			}
 			b.WriteString("return nil\n}\n")
 		}
