@@ -29,7 +29,12 @@ type Problem struct {
 	Line    int
 	Message string
 }
+type UseCase struct {
+	Name  string
+	Write bool
+}
 type Report struct {
+	UseCases []UseCase
 	Files    map[string][]byte
 	Problems []Problem
 	Access   map[string]RouteAccess
@@ -103,6 +108,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
 	for _, o := range m.Operations {
+		report.UseCases = append(report.UseCases, UseCase{Name: o.Name, Write: o.Write()})
 		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
 		if o.Public {
 			access = "public"
@@ -155,7 +161,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 // Generate checks or atomically updates a single v2 application. The inputs
 // and unchanged outputs participate as assertions in the same workspace plan.
 func Generate(ctx context.Context, dir string, check bool) error {
-	plan, err := inspectPlan(ctx, dir, check)
+	plan, err := inspectPlan(ctx, dir, check, "")
 	if err != nil || check || plan.SnapshotDigest() == plan.FinalDigest() {
 		return err
 	}
@@ -165,10 +171,10 @@ func Generate(ctx context.Context, dir string, check bool) error {
 
 // Plan is the exact same generation as gen app, detached for Agent review.
 func Plan(ctx context.Context, dir string) (workspace.Plan, error) {
-	return inspectPlan(ctx, dir, false)
+	return inspectPlan(ctx, dir, false, "")
 }
 
-func inspectPlan(ctx context.Context, dir string, check bool) (workspace.Plan, error) {
+func inspectPlan(ctx context.Context, dir string, check bool, add string) (workspace.Plan, error) {
 	var plan workspace.Plan
 	err := workspace.WithReadLock(ctx, dir, func() error {
 		data, f, err := required(dir, declaration)
@@ -190,13 +196,13 @@ func inspectPlan(ctx context.Context, dir string, check bool) (workspace.Plan, e
 			}
 			return nil
 		}
-		plan, err = prepare(dir, p, f)
+		plan, err = prepare(dir, p, f, add)
 		return err
 	})
 	return plan, err
 }
 
-func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.Plan, error) {
+func prepare(dir string, p *manifest.Project, config workspace.File, add string) (workspace.Plan, error) {
 	before := map[string]workspace.File{declaration: config}
 	changes := []workspace.Change{{Path: declaration, Operation: workspace.OperationAssert}}
 	var api []byte
@@ -283,6 +289,34 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 		changes = append(changes, c)
 	}
 
+	if add != "" {
+		found := false
+		for _, op := range m.Operations {
+			if op.Name != add {
+				continue
+			}
+			pair, e := op.starter(p.Domain)
+			if e != nil {
+				return workspace.Plan{}, e
+			}
+			for _, c := range pair {
+				_, f, e := workspace.ReadFile(dir, c.Path, maxFile)
+				if e != nil {
+					return workspace.Plan{}, e
+				}
+				if f.Exists {
+					return workspace.Plan{}, fmt.Errorf("%s 已存在，拒绝覆盖业务文件", c.Path)
+				}
+				before[c.Path] = f
+				changes = append(changes, c)
+			}
+			found = true
+			break
+		}
+		if !found {
+			return workspace.Plan{}, fmt.Errorf("未声明普通操作 %q", add)
+		}
+	}
 	plan, err := workspace.BuildPlan(dir, changes)
 	if err != nil {
 		return workspace.Plan{}, err

@@ -56,7 +56,7 @@ type agentExit struct{ code int }
 func (e *agentExit) Error() string { return "agent command failed" }
 
 func init() {
-	register(Command{Name: "plan", Summary: "生成 JSON 文件计划：app|fix|sync|contract|events|errors|wrap|new|schema（schema 需授权临时库）", Run: runPlan})
+	register(Command{Name: "plan", Summary: "生成 JSON 文件计划：app|add|fix|sync|contract|events|errors|wrap|new|schema（schema 需授权临时库）", Run: runPlan})
 	register(Command{Name: "apply", Summary: "验证并应用已审查的 JSON 计划（冲突拒绝、可恢复重放）", Run: runApply})
 }
 
@@ -103,15 +103,20 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 	kind, name := "", ""
 	if command == "plan" {
 		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-			fmt.Fprintln(diagnostics, "用法: appkit plan <app|fix|sync|contract|events|errors|wrap> -dir <workspace> [flags]; appkit plan new <domain|system> <name> -dir <workspace> -target <relative-dir>; appkit plan schema -dir <workspace> -allow-temp-db [-dsn <url>]（执行可信迁移 SQL，不写仓库文件）")
+			fmt.Fprintln(diagnostics, "用法: appkit plan <app|add|fix|sync|contract|events|errors|wrap> -dir <workspace> [flags]; appkit plan new <domain|system> <name> -dir <workspace> -target <relative-dir>; appkit plan schema -dir <workspace> -allow-temp-db [-dsn <url>]（执行可信迁移 SQL，不写仓库文件）")
 			return flag.ErrHelp
 		}
 		if len(args) == 0 {
-			return fmt.Errorf("%w: appkit plan <app|fix|sync|contract|events|errors|wrap|new|schema> -dir <workspace>", errAgentUsage)
+			return fmt.Errorf("%w: appkit plan <app|add|fix|sync|contract|events|errors|wrap|new|schema> -dir <workspace>", errAgentUsage)
 		}
 		operation, args = args[0], args[1:]
 		switch operation {
 		case "app", "fix", "sync", "contract", "events", "errors", "wrap", "schema":
+		case "add":
+			if len(args) < 1 {
+				return fmt.Errorf("%w: plan add <operation>", errAgentUsage)
+			}
+			name, args = args[0], args[1:]
 		case "new":
 			if len(args) < 2 || (args[0] != "domain" && args[0] != "system") {
 				return fmt.Errorf("%w: plan new <domain|system> <name> requires -target", errAgentUsage)
@@ -134,7 +139,7 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 		flags.BoolVar(&allowTempDB, "allow-temp-db", false, "授权在一次性临时库执行可信迁移 SQL（不是 SQL 沙箱；需建库权限）")
 		flags.StringVar(&dsn, "dsn", "", "临时库管理连接，默认 TEST_DATABASE_URL；不会写入计划")
 	}
-	if command == "plan" && operation != "app" && operation != "fix" && operation != "sync" && operation != "schema" {
+	if command == "plan" && operation != "add" && operation != "app" && operation != "fix" && operation != "sync" && operation != "schema" {
 		flags.StringVar(&target, "target", "", "工作区相对输出路径（contract/new 是目录，其他是 .go 文件）")
 		if operation != "new" {
 			flags.StringVar(&input, "in", "", "工作区相对输入文件路径（wrap 显式选一个接口源文件）")
@@ -176,10 +181,12 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 	if command == "plan" {
 		var plan workspace.Plan
 		var err error
-		if operation != "app" && operation != "fix" && operation != "sync" && operation != "schema" && (target == "" || (operation != "new" && input == "")) {
+		if operation != "add" && operation != "app" && operation != "fix" && operation != "sync" && operation != "schema" && (target == "" || (operation != "new" && input == "")) {
 			return fmt.Errorf("%w: plan %s requires -target and (except new) -in", errAgentUsage, operation)
 		}
 		switch operation {
+		case "add":
+			plan, err = assembly.PlanAdd(ctx, *dir, name)
 		case "fix":
 			plan, err = fixPlan(ctx, *dir, Version(), ruleset.ResolveWorkflowRefContext)
 		case "app":

@@ -10,7 +10,7 @@ import (
  "github.com/forgeplex/appkit"
 )
 
-func TestRead(t *testing.T){
+func TestGetItem(t *testing.T){
  var actor appkit.Actor
  app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log:slog.Default()})},appkit.Security(appkit.SecurityUserFacing),
  appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){

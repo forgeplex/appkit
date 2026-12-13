@@ -1,0 +1,9 @@
+package catalog
+
+import "context"
+
+type GetItemOutput struct{ ID,Title,Private string }
+func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
+ Reads.Add(1)
+ return s.store.Item(ctx,in.ID)
+}

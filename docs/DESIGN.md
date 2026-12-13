@@ -258,7 +258,7 @@ http 包直接依赖它，不为它预备接口；接口只出现在真正需要
 （Store、外部渠道、外域契约）。
 
 文件与子包怎么长（约定级，见 §7）：**按功能，不按层**。文件以功能名词前置成簇
-（`account.go` 类型与不变量、`account_service.go` 用例、`account_test.go`），
+（`account.go` 类型与不变量、单个操作使用 `usecase_getaccount.go` 和 `usecase_getaccount_test.go`），
 `ls` 就按功能读得出结构；`service.go` 只留 Service 本体与公共件。域真的大了再把功能
 拆成**嵌套在业务包下**的子包（`internal/ledger/account`），父包留共享词汇，每个子包
 声明自己的窄 Store 接口、由 `internal/postgres` 一个结构体全部实现。两条禁令：
@@ -606,6 +606,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 
 | 规则 | 落点 | 强度 |
 |---|---|---|
+| 普通操作独立实现和测试 | AK015 从已解析操作核对专属文件、实现函数、同名测试与失败断言 | ▲ 语法检查无法证明断言有意义，仍须编译并运行用例 |
 | 架构检查的诊断与解释共用编号 | internal/archcheck/rules.go 提供 appkit rules 与 check -json 的本地规则索引，登记静态检查和生成物比对 | ▲ 编号覆盖检查类别，平台审批须独立验证 |
 | 协议路由、权限与服务绑定 | `gen app` 先编译全部 HTTP 模式。受管文件注册路由和访问策略，用声明生成服务包装和精确依赖查找。`Setup` 校验有效处理器并复制到路由槽 | ▲ 生成代码与编译器约束签名，运行时拒绝绑定缺失和空值。源码扫描限制常见旁路，不能证明业务授权或处理器内部行为 |
 | 选中目标的运行前提 | `RequireRuntime` 记录缺少的资源。启动和构建处理器在注册后、服务构造和迁移前消费，迁移命令独立校验迁移集 | ▲ 仅限已声明的前提。注册函数本身必须无外部副作用，依赖数据库目录及远程可用性的检查仍在连接后执行 |
@@ -700,7 +701,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 列表端点分页形态统一（limit 解析/游标编码/响应信封） | `page` 包：`Parse` 值域校验（畸形 422，不静默裁剪）+ 游标不透明编解码（JSON→base64url）+ `List` 信封 + `Trim` 的 limit+1 多取一行技巧；机制归框架，排序键与 keyset SQL 归域 | ▲ `appkit check` 对查询文件中顶层 SELECT 的 OFFSET 给建议，不阻断；不证明分页端点统一使用 `page` |
 | 可选资源引用有统一值格式与结构规则 | `refs.Values` 私有 map + 防御性复制 + 严格平面 JSON；`refs.Schema` 校验声明键、格式、必填与完整快照更新；契约生成器 opt-in `refs` 类型输出 Values 与 OpenAPI 对象 | ▲ API/生成级：采用 Values 的 JSON 入口强制值格式；资源 Schema 必须由业务显式调用，绕过校验的原生存储写入不受保护。不强加 BaseModel 或业务列 |
 | 引用不等于身份，不隐含跨域归属与并发保证 | refs 不进 callctx/claims；Target 只是类型语义；归属与授权经业务契约验证，持久化须版本检查或等效原子约束 | ▲ 边界设计级 + 用例纪律：框架不自动证明目标存在、父子关系、跨域一致性或 Schema 版本兼容；见 [REFS.md](REFS.md) |
-| 业务包 / transport 文件按功能成簇、子包只嵌套在业务包下 | `appkit check`（`CheckLayout`）白名单校验 `internal/` 顶层目录（堵住平级包逃出 `internal/<domain>/**` 机检的洞），并禁止在 `internal/<domain>/` 下建 `model/service/repo/dto` 等按层子包；文件命名与拆分粒度仍由 AGENTS.md「文件怎么分」约定 | ▲ CI 级（目录拓扑）+ 非阻断建议（业务/HTTP 生产文件超过 400 行）；命名仍按可读性 review |
+| 业务包 / transport 文件按功能成簇、子包只嵌套在业务包下 | `appkit check`（`CheckLayout`）白名单校验 `internal/` 顶层目录（堵住平级包逃出 `internal/<domain>/**` 机检的洞），并禁止在 `internal/<domain>/` 下建 `model/service/repo/dto` 等按层子包；普通操作文件由 AK015 检查，其他文件命名与拆分粒度由 AGENTS.md「文件怎么分」约定 | ▲ CI 级（目录拓扑）+ 非阻断建议（业务/HTTP 生产文件超过 400 行）；命名仍按可读性 review |
 | 要求幂等键的业务写端点 fail closed | `idem.ProtectWrite` 强制启用 `WithRequired`；把保护后的 handler 挂到相应 Registry 安全分类下，权限校验仍在回放之外 | ▲ 运行时守卫（显式采用后）；POST 也可用于登录/只读 RPC，框架不按方法推断业务语义 |
 | 框架 DDL 与指南引用不漂移 | 框架仓测试从基础设施 `MigrationSQL` 派生表名，拒绝模板和 docs 中的建表副本；检查 GUIDE 的常见 `make` / `appkit` 引用及 lint README 与注册表一致 | ▲ 测试级；不执行指南 shell、不证明示例的外部环境可用 |
 | 迁移 DDL 与查询/配置静态风险拦截 | `appkit check`（`CheckMigrationDDL` / `CheckQueries` / `CheckConfigs`）静态拦截事务内 `CREATE INDEX CONCURRENTLY`、缺 `DEFAULT` 的 `ADD COLUMN NOT NULL`、`ALTER COLUMN TYPE`、浮点列类型（`REAL`/`DOUBLE PRECISION`/`FLOAT`）、无确认的 `DROP TABLE`/`TRUNCATE`（已发布迁移中的单表 `DROP TABLE` 可用绑定原文件哈希和语句位置的独立审查记录，不改运行时校验）、`db/queries/*.sql` 中的 `SELECT *` 与无 `WHERE` 写查询、非 dev `config/*.yaml` 里的 `disabled`/明文私钥/明文 HTTP OIDC；`domain-ci.yml` 在 PR 期禁止修改/删除已合并迁移并执行 `govulncheck`；AppKit 自身 CI 跑同一个门禁（版本同源 `ruleset.GovulncheckVersion`，测试守住），避免框架把可达漏洞经 MVS 发给下游而自查不到 | ▲ CI 级：正则/语句切分与 YAML 静态检查，不替代真实数据库回放或大表锁评估 |

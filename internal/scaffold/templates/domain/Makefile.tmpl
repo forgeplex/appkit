@@ -78,6 +78,21 @@ lint: check-appkit-version
 		-moneyfloat.skip="$(MONEYFLOAT_SKIP)" ./...
 
 # appkit 架构检查：依赖方向、go.mod require 清单、SQL 跨 schema 引用。
+.PHONY: plan apply fix
+plan: check-tool-version
+	@$(APPKIT) plan fix
+
+apply: check-tool-version
+	@$(APPKIT) apply -plan "$${PLAN:?set PLAN}" -digest "$${DIGEST:?set DIGEST}"
+
+fix: check-tool-version
+	$(APPKIT) fix
+
+
+.PHONY: add
+add: check-tool-version
+	$(APPKIT) add "$${OPERATION:?set OPERATION}"
+
 check: check-tool-version
 	$(APPKIT) check
 
