@@ -46,6 +46,17 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // Resolve the login once from the same optional permission contract used by
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
+	if p.Kind == "domain" {
+		// Never delete a retired tool on the strength of its generated header.
+		const retired = "internal/postgres/schematool"
+		snap, err := workspace.CaptureDirectory(dir, retired)
+		if err != nil {
+			return model{}, workspace.File{}, err
+		}
+		if len(snap.Entries) != 0 {
+			return model{}, workspace.File{}, fmt.Errorf("%s/%s: 已移除独立快照工具，请核对并删除旧工具，使用 db/migrations", retired, snap.Entries[0].Path)
+		}
+	}
 	m, err := resolve(p, api)
 	if err != nil || !p.Tenant {
 		return m, workspace.File{}, err
@@ -238,11 +249,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 				return workspace.Plan{}, fmt.Errorf("%s: 保留策略迁移已变更，拒绝覆盖历史迁移", path)
 			}
 			if f.Exists && !intact(path, b) {
-				hint := "请先恢复手改或移走同名文件"
-				if strings.HasPrefix(path, "internal/postgres/schematool/") {
-					hint = "请核对工具版本并显式执行 appkit schema-tool"
-				}
-				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，%s", path, hint)
+				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，请先恢复手改或移走同名文件", path)
 			}
 
 			if want == nil {

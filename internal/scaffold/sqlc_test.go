@@ -3,6 +3,7 @@ package scaffold
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func TestCheckSQLCInputs(t *testing.T) {
 		}
 	}
 	raw := readFile(t, dir, "sqlc.yaml")
-	for _, data := range []string{strings.Replace(raw, "db/queries", "../other", 1), strings.ReplaceAll(raw, sqlcOutput, "../../other"), raw + "\nplugins: []\n", raw + "\n---\n{}\n"} {
+	for _, data := range []string{strings.Replace(raw, "db/migrations", "db/schema.sql", 1), strings.Replace(raw, "db/queries", "../other", 1), strings.ReplaceAll(raw, sqlcOutput, "../../other"), raw + "\nplugins: []\n", raw + "\n---\n{}\n"} {
 		if err := os.WriteFile(filepath.Join(dir, "sqlc.yaml"), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +51,12 @@ func TestCheckSQLCQueryLifecycle(t *testing.T) {
 	dir, p := sqlcFixture(t)
 	generate := func() {
 		t.Helper()
-		runSchemaAdoptionCommand(t, "go", dir, schemaAdoptionEnv(), "run", sqlcCommand, "generate", "--no-remote")
+		cmd := exec.CommandContext(t.Context(), "go", "run", sqlcCommand, "generate", "--no-remote")
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "GOWORK=off", "GOFLAGS=")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("sqlc: %v\n%s", err, out)
+		}
 	}
 	check := func(want string) {
 		t.Helper()
@@ -264,5 +270,27 @@ func TestSQLCGuardsBeforeWritingOrRemoving(t *testing.T) {
 	}
 	if err := applySQLC(t.Context(), dir, before, nil, receipt, map[string][]byte{name: raw}, map[string][]byte{name: raw}); err == nil {
 		t.Fatal("accepted replaced target")
+	}
+}
+
+func TestSQLCRejectsRetiredSnapshotsBeforeGenerating(t *testing.T) {
+	dir, project := sqlcFixture(t)
+	t.Setenv("PATH", t.TempDir())
+	for _, name := range []string{"db/schema.sql", "db/schema.lock.json"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("local edits"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, err := range []error{CheckSQLC(t.Context(), dir, project), GenerateSQLC(t.Context(), dir)} {
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("retired input %s: %v", name, err)
+			}
+		}
+		if got := readFile(t, dir, name); got != "local edits" {
+			t.Fatalf("modified retired file %s", name)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -370,8 +370,8 @@ COMMENT ON COLUMN identity.credentials.secret IS '密文，明文永不落库。
 （PostgreSQL 原生分区表、生成列、表继承……）不会被
 静默略过——命令会点名那张表并失败，因为一份看起来像 DDL 却漏了约束的文件比没有更危险。
 
-还没启用的仓库（`db/SCHEMA.md` 与 `db/schema/` 都不存在）CI 只打一条提示后放行；
-跑过一次 `make schema` 并提交产出，这个仓库就永久转严。
+PostgreSQL 域的 CI 每次都在临时库里回放迁移。表结构文档可选。
+`db/SCHEMA.md` 或 `db/schema/` 中任一存在就会核对整套文档。两者均不存在时只验迁移回放。
 需要先审查再改文件时，使用 `appkit plan schema -allow-temp-db`，`-timeout 2m`
 控制回放期限；流程与可信 SQL/临时库权限边界见 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)。
 
@@ -1769,41 +1769,18 @@ JSON 的 `checks` 逐项给出对象、预期和实际值，`differences` 列差
 
 独立 CI 可用 `bash scripts/test-db-local.sh go test -race -count=1 ./internal/dbaccess ./pgtx` 在一次性数据库复验双域写入、跨域拒绝与租户嵌套。完整 `make ci` 已包含这些用例。共享登录账号的进程无法依靠数据库区分 Go 模块。需要隔离的目标分开配置数据库身份，并在业务侧另验对象归属。
 
-## 独立 sqlc schema 快照
+## 数据库域升级
 
-迁移是数据库演进的事实源，sqlc 可以只读当前结构。新脚手架携带自包含的
-`internal/postgres/schematool`；既有域用 `appkit schema-tool -dir /path/to/domain`
-安装（只写框架工具源码，不改依赖、迁移、Makefile、sqlc 配置或数据库）。工具使用已存在的 AppKit/pgx
-API，可在仍依赖 v0.9.2 的域中运行，不需要 pg_dump。
+sqlc 的结构输入固定为 `db/migrations`。业务查询放在 `db/queries`。
+只追加迁移，保留已发布迁移的文件名、内容和校验和。不要为了生成代码重建业务库。
+从旧版本升级时，在独立分支按以下顺序清理。
 
-```sh
-# 在域仓库中
-go run ./internal/postgres/schematool -domain invoice
-# 首次生成后，先将 sqlc.yaml 唯一 PostgreSQL schema 输入改为 db/schema.sql
-go run ./internal/postgres/schematool -domain invoice -check-source
-go run ./internal/postgres/schematool -domain invoice -check
-```
+1. 对照已锁定版本核对 `internal/postgres/schematool/` 中的旧工具。先保护手写修改，再删除已确认的旧工具及对应 Make 目标和属性规则。生成器遇到残留文件时会拒绝写入。
+2. 将 `sqlc.yaml` 的唯一 `schema` 输入改为 `db/migrations`。原来采用快照的仓库核对迁移齐全后移除 `db/schema.sql` 与 `db/schema.lock.json`。保留表结构文档 `db/SCHEMA.md` 和 `db/schema/`。
+3. 运行 `make gen` 和 `make verify`。核对查询方法与参数、返回值和现有表模型。分区子表可能增加未引用的内部类型。使用真实查询测试验证影响。
+4. 在可信的一次性 PostgreSQL 测试服务器设置 `TEST_DATABASE_URL`，运行 `appkit schema -check`。该命令在新建的随机数据库执行生产迁移流程，用完后清理。需要建库权限，迁移 SQL 必须可信。未生成文档时也会执行。无数据库域无需连接。
 
-生成与 `-check` 需要 `TEST_DATABASE_URL` 指向测试服务器，并有 CREATEDB 权限。
-工具只在随机命名的一次性数据库里运行 pgmigrate，再读取 catalog，退出时清理；
-迁移 SQL 和测试服务器必须可信；这不是 SQL 沙箱，不应传入生产或共享业务库的
-连接凭证。它不会迁移连接串指向的现有库。输出 `db/schema.sql` 和 `db/schema.lock.json` 后，
-将 sqlc 的 `schema` 输入改为 `db/schema.sql`。脚手架的 `make schema-sqlc` 与
-`make schema-check` 封装上述步骤；`make schema` 保持原有文档/ER 图导出含义。
-新仓库首次采用是显式步骤，以保留 `appkit new` 不依赖数据库的能力。
-
-快照包含当前受支持对象的 DDL，排除迁移历史表，不含 owner/grants/序列运行值；
-是代码生成/阅读输入，不是部署脚本或完整备份。不支持的特性会明确报错。
-采用快照时仅支持一个 PostgreSQL SQL 项与一个 `db/schema.sql` 输入；未采用快照时
-不会把这些约束施加给已有多输入配置。
-显式生成仅在首次无快照/lock 时允许从单个 `db/migrations` 输入起步；生成后须先
-切换 sqlc 配置再运行后续命令。`-check`、`-check-source` 与采用后的普通测试共用
-sqlc 配置校验；配置改回迁移、多输入或非 PostgreSQL 会在连接数据库前失败。
-普通测试校验源/快照哈希，带 TEST_DATABASE_URL 的测试还会重放数据库
-逐字比对；仅修改哈希并不能通过数据库验收。删除一半产物不能关闭检查。
-
-已应用到需保留数据库的迁移继续只追加。开发期仅在明确授权且不需要旧库升级
-兼容时，才可把过渡迁移合并回初始建表；不要自动重建数据库或改 checksum 绕过漂移。
+`make schema` 只更新可读文档。迁移回放能发现 SQL 执行错误，不能证明线上角色具有正确权限，升级已有数据库时还需用原有数据和受限角色分别验收。
 
 ## Agent 的计划/应用与命名实例
 

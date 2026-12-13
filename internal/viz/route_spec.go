@@ -156,11 +156,8 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 func collectRepoEnums(repoDir string) *enumIndex {
 	ei := newEnumIndex()
 
-	// 1. Parse SQL CHECK constraints from db/schema.sql and db/migrations/*.sql
+	// 1. Parse SQL CHECK constraints from migrations.
 	var sqlFiles []string
-	if _, err := os.Stat(filepath.Join(repoDir, "db", "schema.sql")); err == nil {
-		sqlFiles = append(sqlFiles, filepath.Join(repoDir, "db", "schema.sql"))
-	}
 	if entries, err := os.ReadDir(filepath.Join(repoDir, "db", "migrations")); err == nil {
 		for _, e := range entries {
 			if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
@@ -201,7 +198,7 @@ func collectRepoEnums(repoDir string) *enumIndex {
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == "sqlc" || d.Name() == "testdata" || d.Name() == "schematool" {
+			if d.Name() == "sqlc" || d.Name() == "testdata" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -373,7 +370,7 @@ func buildHTTPCodeIndex(repoDir string, scanAllInternal bool) *httpCodeIndex {
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == "sqlc" || d.Name() == "testdata" || d.Name() == "schematool" || d.Name() == "postgres" {
+			if d.Name() == "sqlc" || d.Name() == "testdata" || d.Name() == "postgres" {
 				return filepath.SkipDir
 			}
 			return nil

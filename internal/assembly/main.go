@@ -207,11 +207,6 @@ func (m model) renderFiles() (map[string][]byte, error) {
 		}
 	}
 	if p.Postgres {
-		tools, err := SchemaToolFiles()
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(out, tools)
 		if m.Layout.Declared() {
 			if err := add("isolation", "internal/postgres/isolation.gen.go"); err != nil {
 				return nil, err

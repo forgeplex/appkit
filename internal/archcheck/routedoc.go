@@ -59,7 +59,7 @@ func checkRouteDocs(dir string, advice *[]Violation) ([]Violation, error) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "vendor" || name == "node_modules" || name == "testdata" || name == "sqlc" || name == "schematool" {
+			if name == ".git" || name == "vendor" || name == "node_modules" || name == "testdata" || name == "sqlc" {
 				return filepath.SkipDir
 			}
 			return nil
