@@ -114,6 +114,10 @@ func (p Project) ProtectAdapter(rel string) bool {
 	if strings.HasSuffix(rel, ".sql") {
 		return slices.Contains(p.Adapters.SQL, d)
 	}
-	return strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go") &&
-		(slices.Contains(p.Adapters.Composition, d) || slices.Contains(p.Adapters.Transport, d) || slices.Contains(p.Adapters.Storage, d))
+	return strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go") && p.GoAdapter(d)
+}
+
+// GoAdapter reports whether d is an exact Go adapter package.
+func (p Project) GoAdapter(d string) bool {
+	return slices.Contains(p.Adapters.Composition, d) || slices.Contains(p.Adapters.Transport, d) || slices.Contains(p.Adapters.Storage, d)
 }

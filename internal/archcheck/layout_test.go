@@ -1,6 +1,7 @@
 package archcheck_test
 
 import (
+	"github.com/forgeplex/appkit/internal/manifest"
 	"testing"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
@@ -65,7 +66,7 @@ func TestCheckLayout(t *testing.T) {
 			},
 		},
 		{
-			name: "system 仓库允许自定义 internal 但禁止 sqlc.yaml 与 db/queries",
+			name: "旧版配置 system 仓库允许自定义 internal 但禁止 sqlc.yaml 与 db/queries",
 			cfg:  &archcheck.Config{Version: 1, Kind: archcheck.KindSystem, Module: "github.com/forgeplex/psp"},
 			files: map[string]string{
 				"internal/anything/x.go": "package anything\n",
@@ -88,5 +89,76 @@ func TestCheckLayout(t *testing.T) {
 			}
 			assertViolations(t, got, tt.want)
 		})
+	}
+}
+
+func TestSystemPackageOwnership(t *testing.T) {
+	cfg := &archcheck.Config{Kind: archcheck.KindSystem, Project: &manifest.Project{
+		System:   "shop",
+		Adapters: manifest.Adapters{Composition: []string{"internal/app", "internal/Common/app", "internal/shop/privileged"}, Transport: []string{"internal/web"}},
+	}}
+	dir := writeRepo(t, map[string]string{
+		"internal/shop/order/create.go":   "package order",
+		"internal/shop/privileged/run.go": "package privileged",
+		"internal/app/main.go":            "package app",
+		"internal/web/routes.go":          "package web",
+		"internal/web/child/routes.go":    "package child",
+		"internal/Common/app/main.go":     "package app",
+		"internal/extra.go":               "package extra",
+		"internal/custom/x.go":            "package custom",
+	})
+	got, err := archcheck.CheckLayout(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertViolations(t, got, []wantV{
+		{File: "internal/Common/app/main.go", Msg: "精确匹配"},
+		{File: "internal/custom/x.go", Msg: "精确匹配"},
+		{File: "internal/extra.go", Msg: "精确匹配"},
+		{File: "internal/shop/privileged/run.go", Msg: "精确匹配"},
+		{File: "internal/web/child/routes.go", Msg: "精确匹配"},
+	})
+}
+
+func TestSystemBusinessImports(t *testing.T) {
+	const mod = "example.com/shop"
+	cfg := &archcheck.Config{Kind: archcheck.KindSystem, Module: mod, Project: &manifest.Project{
+		Module: mod, System: "shop", Kind: "system",
+		Adapters: manifest.Adapters{Transport: []string{"internal/web"}},
+	}}
+	dir := writeRepo(t, map[string]string{"internal/shop/order/create.go": `package order
+import (
+"context"
+"net/http"
+"example.com/shop/internal/web"
+)`})
+	vs, err := archcheck.CheckImports(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertViolations(t, vs, []wantV{{File: "internal/shop/order/create.go", Msg: "业务包零 infra"}, {File: "internal/shop/order/create.go", Msg: "组合业务禁止"}})
+}
+
+func TestSystemRemoteProviderTests(t *testing.T) {
+	cfg := &archcheck.Config{Kind: archcheck.KindSystem, Project: &manifest.Project{
+		System: "shop", Packages: []manifest.Package{{Remotes: []manifest.Remote{{}}}},
+	}}
+	dir := writeRepo(t, map[string]string{
+		"internal/remote/provider.go":            "package remote",
+		"internal/remote/provider_test.go":       "package remote_test",
+		"internal/remote/other.go":               "package remote",
+		"internal/remote/child/provider_test.go": "package child",
+	})
+	got, err := archcheck.CheckLayout(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertViolations(t, got, []wantV{
+		{File: "internal/remote/child/provider_test.go", Msg: "精确匹配"},
+		{File: "internal/remote/other.go", Msg: "精确匹配"},
+	})
+	cfg.Project.Packages = nil
+	if got, err := archcheck.CheckLayout(dir, cfg); err != nil || len(got) != 4 {
+		t.Fatalf("undeclared remote: %v %v", got, err)
 	}
 }
