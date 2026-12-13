@@ -1167,14 +1167,18 @@ bootstrap 的 `internal_service` / `mixed` 需要有效服务验签器。上述 
 - 契约调用（进程内）：防火墙剥值后把它放回（自动）；
 - 事件：outbox 发布时快照进 `Event.Meta`，relay 投递前还原进 ctx——异步链路上也连得起来（自动）。
 
-出站 HTTP 这一段也由生成物接管：`appkit gen contract` 产出的 client 在
-`NewClient` 里把传入的 `http.Client` 复制一份、焊上
-`callctx.Transport{Caller: caller}` 再发请求——"忘了装 Transport"的静默
-失效形态不存在。`caller` 参数填**自己**的服务名；但它与 tenant header
-只是传播候选，不是身份证明。严格入站不直接信它们。生产服务调用使用
-`NewSecureClient`，经显式 provider 签发短期服务 JWT；只有 request id 明文传播，
-caller 和租户由接收端 ServiceVerifier 从授权后的签名声明重建。
+跨进程调用使用 `appkit gen contract` 生成的 `NewSecureClient` 或 `NewSecureClientV2`。
+客户端通过显式凭证提供器按请求取得短期服务 JWT。只有 request id 明文传播。
+接收端的 ServiceVerifier 校验授权后，从签名声明重建 caller 和租户。
 配置示例与限制见 [服务认证](SERVICE_AUTH.md)。
+
+两代生成客户端的单次 JSON 响应统一限制为 4 MiB，包括错误响应。
+按 HTTP 传输层交付的实际字节计数，透明解压时按解压后大小计数。
+超过上限时返回 `CONTRACT_RESPONSE_TOO_LARGE`，幂等调用也不自动重试。
+结果未知的写入应先按业务唯一标识查询。大结果使用分页，流式协议使用各自的消息上限。
+
+升级时先更新工具和运行库，再从原始契约执行 `appkit gen contract` 并提交生成物。
+删除本地改写生成客户端的脚本，使用 `appkit gen contract -check` 验证原始生成结果。
 
 非契约型的 HTTP 出站调用可使用 `outbound` 包复用连接、TLS 校验、取消、脱敏
 trace 和低基数请求指标；它只负责通用传输，不提供服务身份凭证，不替代契约

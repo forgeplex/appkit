@@ -28,9 +28,9 @@ func renderClient(doc *contractDoc) []byte {
 	fmt.Fprintf(&b, "package %s\n\n", doc.Package)
 	b.WriteString("import (\n")
 	if needBytes {
-		b.WriteString("\t\"bytes\"\n")
+		b.WriteString("\t\"bytes\"\n\t\"encoding/json\"\n")
 	}
-	b.WriteString("\t\"context\"\n\t\"encoding/json\"\n\t\"io\"\n\t\"net/http\"\n\t\"strings\"\n")
+	b.WriteString("\t\"context\"\n\t\"net/http\"\n\t\"strings\"\n")
 	if needRetry {
 		b.WriteString("\t\"time\"\n")
 	}
@@ -140,19 +140,7 @@ func do[T any](hc *http.Client, hreq *http.Request) (T, error) {
 		}
 		return zero, apperr.Unavailable(err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return zero, apperr.Unavailable(err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return zero, apperr.FromProblem(resp.StatusCode, raw)
-	}
-	var v T
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return zero, apperr.Internal(err)
-	}
-	return v, nil
+	return contract.DecodeUnaryResponse[T](resp)
 }
 
 `)

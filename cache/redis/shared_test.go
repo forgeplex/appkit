@@ -61,6 +61,18 @@ func newStore(t *testing.T, rdb *redis.Client) appkiredis.Store[accountView] {
 	})
 }
 
+// This module also runs on its own, without a host selecting a newer cache.
+func TestStandaloneKeyBoundaries(t *testing.T) {
+	builder := appkicache.NewKeyBuilder("plan").WithoutTenant()
+	valid, err := builder.Key(t.Context(), "group", "entry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key, err := builder.Key(t.Context(), "group\x00entry"); err == nil || key != "" {
+		t.Fatalf("accepted an ambiguous segment, same key as two segments: %t", key == valid)
+	}
+}
+
 func TestGetCachesAndServesHits(t *testing.T) {
 	rdb := testClient(t)
 	st := newStore(t, rdb)

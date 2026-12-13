@@ -12,9 +12,9 @@ func renderClientV2(doc *contractDocV2) []byte {
 	b.WriteString("import (\n\t\"context\"\n")
 	if hasV2Unary(doc) {
 		if hasV2UnaryRequest(doc) {
-			b.WriteString("\t\"bytes\"\n")
+			b.WriteString("\t\"bytes\"\n\t\"encoding/json\"\n")
 		}
-		b.WriteString("\t\"encoding/json\"\n\t\"io\"\n\t\"net/http\"\n\t\"strings\"\n\t\"time\"\n")
+		b.WriteString("\t\"net/http\"\n\t\"strings\"\n\t\"time\"\n")
 	}
 	b.WriteString("\n\t\"github.com/forgeplex/appkit/contract\"\n")
 	if hasV2Streaming(doc) {
@@ -181,13 +181,7 @@ func renderV2HTTPDo(b *bytes.Buffer) {
 		}
 		return zero, apperr.Unavailable(err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil { return zero, apperr.Unavailable(err) }
-	if resp.StatusCode != http.StatusOK { return zero, apperr.FromProblem(resp.StatusCode, raw) }
-	var value T
-	if err := json.Unmarshal(raw, &value); err != nil { return zero, apperr.Internal(err) }
-	return value, nil
+	return contract.DecodeUnaryResponse[T](resp)
 }
 
 `)
