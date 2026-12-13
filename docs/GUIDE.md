@@ -1891,3 +1891,5 @@ appkit check -json
 ### 普通操作的业务文件
 
 对普通操作 GetItem，在 internal 下的领域包内使用 usecase_getitem.go 和 usecase_getitem_test.go。操作名按 ASCII 小写拼接，文件名保持唯一。查询由 *Service 的 GetItem 方法实现。写操作 CreateItem 对应 usecase_createitem.go 中的 createItem 函数，事务由生成的服务方法控制。测试分别使用 TestGetItem 和 TestCreateItem，调用真实实现并用 testing.T 的失败方法断言结果。改名时同步重命名这对业务文件，重新生成后检查是否有残留。AK015 检查文件归属和测试结构，测试结果由 Go 测试执行器验证。
+
+声明操作后执行 `appkit add GetItem`。需要预览时执行 `appkit plan add GetItem` 并使用 apply 应用审查后的计划。创建操作只写不存在的业务文件，生成的业务实现默认返回错误，测试默认失败，必须补齐真实行为。领域脚手架提供 `make add OPERATION=GetItem`。领域与组合项目共用 `make plan`、`make apply PLAN=文件 DIGEST=摘要`、`make fix` 和 `make verify`，其中 make plan 规划确定性修复。

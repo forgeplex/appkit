@@ -13,3 +13,7 @@
 - `internal_service` 和 `mixed` 使用 `security.service`，检查可信签发方、接收方、公钥与委托范围。
 - 探针 `/healthz`、`/readyz` 公开。pprof 只在受支持的开发或已验证服务身份场景启用。
 - 进程内和远程调用均经过生成的契约边界。跨域编排由发起域负责，禁止跨域共享事务。
+
+## 变更与验证
+
+运行 `make plan` 查看确定性修复计划，审查后用 `make apply PLAN=文件 DIGEST=摘要` 应用。直接修复使用 `make fix`。最后运行 `make verify`。检查失败时用 `appkit check -json` 定位，再用 `appkit rules 编号` 查询依据。

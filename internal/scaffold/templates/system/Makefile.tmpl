@@ -38,6 +38,16 @@ verify:
 	$(GO) build -mod=readonly -o /dev/null ./...
 	$(GO) test -mod=readonly ./...
 
+.PHONY: plan apply fix
+plan: check-tool-version
+	@$(APPKIT) plan fix
+
+apply: check-tool-version
+	@$(APPKIT) apply -plan "$${PLAN:?set PLAN}" -digest "$${DIGEST:?set DIGEST}"
+
+fix: check-tool-version
+	$(APPKIT) fix
+
 check: check-tool-version
 	$(APPKIT) check
 

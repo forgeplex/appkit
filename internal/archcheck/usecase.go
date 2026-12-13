@@ -17,7 +17,7 @@ import (
 func checkUseCases(dir, domain string, ops []assembly.UseCase) []Violation {
 	var findings []Violation
 	for _, op := range ops {
-		base := "internal/" + domain + "/usecase_" + strings.ToLower(op.Name)
+		base := op.Base(domain)
 		impl := op.Name
 		if op.Write {
 			impl = strings.ToLower(impl[:1]) + impl[1:]
