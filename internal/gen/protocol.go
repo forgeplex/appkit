@@ -1,4 +1,4 @@
-package assembly
+package gen
 
 import (
 	"cmp"
@@ -8,20 +8,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/forgeplex/appkit/internal/manifest"
 )
 
-// A protocol describes a typed wire adapter whose payload cannot be expressed
+// A Protocol describes a typed wire adapter whose payload cannot be expressed
 // as scalar fields. Adapters supply handlers only. Route selection, the access
 // decision and all calls to Registry.Mount* stay in generated code.
-type protocol struct {
+type Protocol struct {
 	Unless string    `yaml:"unless"`
 	Name   string    `yaml:"name"`
-	Routes []binding `yaml:"routes"`
+	Routes []Binding `yaml:"routes"`
 	When   string    `yaml:"when"`
 }
-type binding struct {
+type Binding struct {
 	Pattern    string `yaml:"pattern"`
 	Public     bool   `yaml:"public"`
 	Permission string `yaml:"permission"`
@@ -30,7 +28,7 @@ type binding struct {
 	Policy     string `yaml:"policy"`
 }
 
-func (b binding) Access() string {
+func (b Binding) Access() string {
 	switch {
 	case b.Public:
 		return "public"
@@ -46,7 +44,7 @@ func (b binding) Access() string {
 var routeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]*$`)
 var routePattern = regexp.MustCompile(`^((GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) )?/[a-zA-Z0-9_./{}:-]+$`)
 
-func (b binding) validate() error {
+func (b Binding) validate() error {
 	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || (!strings.Contains(b.Pattern, " ") && !b.Internal) {
 		return fmt.Errorf("invalid protocol route %q", b.Pattern)
 	}
@@ -62,12 +60,9 @@ func (b binding) validate() error {
 	return nil
 }
 
-func checkProtocols(p *manifest.Project, groups []protocol, ops []operation) (err error) {
+func checkProtocols(groups []Protocol, ops []Operation) (err error) {
 	if len(groups) == 0 {
 		return nil
-	}
-	if !p.Postgres {
-		return fmt.Errorf("typed protocol adapters require a PostgreSQL domain")
 	}
 	// net/http itself defines conflict and wildcard semantics. Every pattern is
 	// compiled before rendering, even when a deployment can disable a callback.
@@ -103,8 +98,8 @@ func checkProtocols(p *manifest.Project, groups []protocol, ops []operation) (er
 			}
 			mux.Handle(b.Pattern, http.NotFoundHandler())
 		}
-		slices.SortFunc(group.Routes, func(a, b binding) int { return cmp.Compare(a.Pattern, b.Pattern) })
+		slices.SortFunc(group.Routes, func(a, b Binding) int { return cmp.Compare(a.Pattern, b.Pattern) })
 	}
-	slices.SortFunc(groups, func(a, b protocol) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(groups, func(a, b Protocol) int { return cmp.Compare(a.Name, b.Name) })
 	return nil
 }

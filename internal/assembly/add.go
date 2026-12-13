@@ -6,13 +6,14 @@ import (
 	"go/format"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 // PlanAdd derives a use case from the resolved application. The user-owned
 // pair is create-only and participates in the same plan as generated wiring.
 func PlanAdd(ctx context.Context, dir, name string) (workspace.Plan, error) {
-	if !opName.MatchString(name) {
+	if !gen.ValidOperationName(name) {
 		return workspace.Plan{}, fmt.Errorf("需要契约操作名")
 	}
 	return inspectPlan(ctx, dir, false, name)
@@ -22,7 +23,7 @@ func (u UseCase) Base(domain string) string {
 	return "internal/" + domain + "/usecase_" + strings.ToLower(u.Name)
 }
 
-func (o operation) starter(domain string) ([]workspace.Change, error) {
+func starter(o operation, domain string) ([]workspace.Change, error) {
 	base := UseCase{Name: o.Name, Write: o.Write()}.Base(domain)
 	var src strings.Builder
 	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n", domain)

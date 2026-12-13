@@ -53,6 +53,10 @@ make verify
 
 ## 一个读取和一个创建操作
 
+从旧版本迁移时，将 api/http.yaml 移至 contract/contract.yaml，为每个操作声明 kind 并删除 idempotency。两个文件同时存在时，生成和检查都会失败。去掉手写的同名响应类型并重新生成。受管契约不允许另写 methods 或 mode。
+
+普通操作的 HTTP 路径与权限取自 operations。生成独立契约包时，同一声明派生 Service、进程内包装、RPC 客户端、服务端与 RPC OpenAPI。RPC 固定使用 POST /rpc/<domain>/<operation>。契约包本身不会启动服务或注册路由。示例域可在仓库根目录执行 `appkit gen contract -in contract/contract.yaml -dir contract/api`，生成后用同一命令加 `-check` 核对。权限、认证及事务仍须在提供方执行。
+
 在 `catalog` 域中，`contract/contract.yaml` 声明普通操作和特殊协议。下面的输入与[可执行验收](../internal/acceptance/managed_test.go)一致。
 
 ```yaml

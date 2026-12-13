@@ -301,7 +301,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 			if op.Name != add {
 				continue
 			}
-			pair, e := op.starter(p.Domain)
+			pair, e := starter(op, p.Domain)
 			if e != nil {
 				return workspace.Plan{}, e
 			}

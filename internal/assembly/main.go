@@ -14,6 +14,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -63,7 +64,7 @@ type model struct {
 
 //go:embed templates/*.tmpl
 var files embed.FS
-var tmpl = template.Must(template.New("app").Funcs(template.FuncMap{"field": exported}).ParseFS(files, "templates/*.tmpl"))
+var tmpl = template.Must(template.New("app").Funcs(template.FuncMap{"field": gen.OperationField}).ParseFS(files, "templates/*.tmpl"))
 
 func render(which string, m model) ([]byte, error) {
 	var source bytes.Buffer
@@ -96,14 +97,14 @@ func Render(p *manifest.Project, api []byte) (map[string][]byte, error) {
 func resolve(p *manifest.Project, api []byte) (model, error) {
 	m := model{Project: p, Modules: p.Modules}
 	if p.Kind == "domain" {
-		surface, err := parseAPI(p, api)
+		ops, protocols, err := gen.ParseOperations(p, api)
 		if err != nil {
 			return model{}, fmt.Errorf("%s: %w", APIFile, err)
 		}
 		m.Ping = p.Domain
 		m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
-		m.Operations = surface.Operations
-		m.Protocols = surface.Protocols
+		m.Operations = ops
+		m.Protocols = protocols
 		slots := map[string]bool{}
 		for i, pkg := range p.Packages {
 			for _, use := range pkg.Consumes {
@@ -123,7 +124,7 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 				if len(words) == 0 {
 					return model{}, fmt.Errorf("invalid contract slot: %s", pkg.Path)
 				}
-				field := "Provide" + exported(strings.Join(words, "_")) + v.Type
+				field := "Provide" + gen.OperationField(strings.Join(words, "_")) + v.Type
 				if slots[field] {
 					return model{}, fmt.Errorf("duplicate contract slot: %s", field)
 				}
