@@ -2,6 +2,14 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.23.0（2026-12-13）
+
+实质变更：PostgreSQL 域的 sqlc 只从 `db/migrations` 生成。移除 `appkit schema-tool`、`appkit schema -mode`、快照 Make 目标和随域复制的独立工具。每个域无需再维护一份命令、测试和第二份 DDL。旧工具、快照或旧输入配置残留会阻止生成或检查，框架不会代删文件。
+
+`appkit schema -check` 对每个启用 PostgreSQL 的域在临时库中执行真实迁移。已有表结构文档的域还会检查文档漂移。无库域无需数据库。文档和 ER 图仍可通过 `appkit schema` 生成，不能用作 sqlc 输入。
+
+升级时先核对迁移齐全并保护手写改动。删除已确认的 `internal/postgres/schematool/`、`db/schema.sql`、`db/schema.lock.json` 及相关 Make 目标和属性规则。将 `sqlc.yaml` 的唯一 schema 设为 `db/migrations`。将 go.mod、CLI、检查器及所用子模块固定到 v0.23.0，运行 `appkit sync`、`make gen`、`make check`，核对生成代码和 go.sum。在可创建临时库的隔离测试实例上设置 TEST_DATABASE_URL，运行 `appkit schema -check` 与完整测试。已有迁移历史保持不变。
+
 ## v0.22.5（2026-12-13）
 
 AppKit v0.22.5 支持在同一宿主中使用业务域的契约和事件，无需为其单独开放 HTTP 端口。
