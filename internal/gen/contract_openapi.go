@@ -193,7 +193,7 @@ func renderRule(b *bytes.Buffer, indent string, r wire.Rule) {
 		fmt.Fprintf(b, indent+"x-appkit-format: %s\n", r.Format)
 	}
 	if r.Format == "decimal" {
-		fmt.Fprintf(b, indent+"x-appkit-precision: %d\n          x-appkit-scale: %d\n", r.Precision, r.Scale)
+		fmt.Fprintf(b, indent+"x-appkit-precision: %d\n%sx-appkit-scale: %d\n", r.Precision, indent, r.Scale)
 	}
 	if r.Min != "" {
 		fmt.Fprintf(b, indent+"x-appkit-min: %q\n", r.Min)
