@@ -1887,3 +1887,7 @@ appkit check -json
 ### 自动修复
 
 在项目根目录运行 `appkit fix`。它把应用生成、领域规则同步和 internal 下手写 Go 文件的格式调整合为一个可恢复的文件计划。要先审查时使用 `appkit plan fix`，再经现有 apply 命令应用同一个计划。两者均不执行迁移。缺少应创建的迁移、生成物存在未验证的手改、源文件格式错误或计划输入变化时停止，先处理原因再生成。权限和业务规则仍需独立审查。
+
+### 普通操作的业务文件
+
+对普通操作 GetItem，在 internal 下的领域包内使用 usecase_getitem.go 和 usecase_getitem_test.go。操作名按 ASCII 小写拼接，文件名保持唯一。查询由 *Service 的 GetItem 方法实现。写操作 CreateItem 对应 usecase_createitem.go 中的 createItem 函数，事务由生成的服务方法控制。测试分别使用 TestGetItem 和 TestCreateItem，调用真实实现并用 testing.T 的失败方法断言结果。改名时同步重命名这对业务文件，重新生成后检查是否有残留。AK015 检查文件归属和测试结构，测试结果由 Go 测试执行器验证。

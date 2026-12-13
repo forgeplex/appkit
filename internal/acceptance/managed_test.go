@@ -165,7 +165,7 @@ func TestManagedDomainAndSystem(t *testing.T) {
 	baseline := read(t, main)
 	initialAPI := read(t, filepath.Join(dir, assembly.APIFile))
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem))
-	write(t, filepath.Join(dir, "internal/catalog/item_service.go"), []byte(`package catalog
+	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
 import ("context";"sync/atomic")
 var Reads atomic.Int64
 type GetItemOutput struct{ID,Title,Secret string}
@@ -174,7 +174,7 @@ func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,erro
  return GetItemOutput{ID:in.ID,Title:"example",Secret:"private"},nil
 }
 `))
-	write(t, filepath.Join(dir, "item_test.go"), render(t, "managed_read_test.go.tmpl", nil))
+	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem_test.go"), render(t, "managed_read_test.go.tmpl", nil))
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +222,8 @@ func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,erro
 	// Change only the declaration and business sources. The consumer must
 	// keep building without editing its generated entrypoint.
 	api := filepath.Join(dir, assembly.APIFile)
-	impl := filepath.Join(dir, "internal/catalog/item_service.go")
-	test := filepath.Join(dir, "item_test.go")
+	impl := filepath.Join(dir, "internal/catalog/usecase_getitem.go")
+	test := filepath.Join(dir, "internal/catalog/usecase_getitem_test.go")
 	regenerate := func() {
 		t.Helper()
 		if err := assembly.Generate(t.Context(), dir, false); err != nil {
@@ -243,6 +243,15 @@ func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,erro
 			data := read(t, file)
 			if bytes.Contains(data, []byte(change[0])) {
 				write(t, file, bytes.ReplaceAll(data, []byte(change[0]), []byte(change[1])))
+			}
+		}
+		if change[0] == "GetItem" {
+			for _, file := range []*string{&impl, &test} {
+				next := strings.Replace(*file, "usecase_getitem", "usecase_finditem", 1)
+				if err := os.Rename(*file, next); err != nil {
+					t.Fatal(err)
+				}
+				*file = next
 			}
 		}
 		regenerate()
@@ -350,10 +359,13 @@ SELECT id, title FROM catalog.items WHERE id = $1;
 	}
 	write(t, filepath.Join(dir, "db/queries/items.sql"), []byte(query))
 	for file, src := range map[string]string{
-		"internal/catalog/item_service.go": "managed_item.go.tmpl",
-		"internal/catalog/store.go":        "managed_store.go.tmpl",
-		"internal/postgres/item.go":        "managed_postgres.go.tmpl",
-		"cmd/catalogd/delivery_test.go":    "managed_delivery_test.go.tmpl",
+		"internal/catalog/usecase_getitem.go":         "managed_query.go.tmpl",
+		"internal/catalog/usecase_getitem_test.go":    "managed_query_test.go.tmpl",
+		"internal/catalog/usecase_createitem.go":      "managed_item.go.tmpl",
+		"internal/catalog/usecase_createitem_test.go": "managed_command_test.go.tmpl",
+		"internal/catalog/store.go":                   "managed_store.go.tmpl",
+		"internal/postgres/item.go":                   "managed_postgres.go.tmpl",
+		"cmd/catalogd/delivery_test.go":               "managed_delivery_test.go.tmpl",
 	} {
 		write(t, filepath.Join(dir, file), render(t, src, struct{ WrongContext, Tenant bool }{wrong, tenant}))
 	}

@@ -53,7 +53,7 @@ func(s *Service) Echo(ctx context.Context, req sample.EchoRequest)(sample.EchoRe
 	write(t, filepath.Join(bravo, "contract_test.go"), render(t, "managed_conform_test.go.tmpl", nil))
 	catalog := project("catalog", consumer+remote)
 	write(t, filepath.Join(catalog, assembly.APIFile), []byte(readItem))
-	write(t, filepath.Join(catalog, "internal/catalog/item_service.go"), []byte(`package catalog
+	write(t, filepath.Join(catalog, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
 import ("context";"example.test/contracts/sample";"github.com/forgeplex/appkit/apperr")
 type GetItemOutput struct {ID,Title string}
 func(s *Service)GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
@@ -61,6 +61,17 @@ func(s *Service)GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error
  if err!=nil{return GetItemOutput{},err}
  if !v.HasDeadline || s.deps.Standby!=nil{return GetItemOutput{},apperr.New("WRONG_BINDING",500,"binding")}
  return GetItemOutput{ID:v.Message,Title:"wrapped"},nil
+}
+`))
+	write(t, filepath.Join(catalog, "internal/catalog/usecase_getitem_test.go"), []byte(`package catalog
+import("testing";"context";"example.test/contracts/sample")
+type echo struct{sample.Service}
+func(echo)Echo(ctx context.Context,in sample.EchoRequest)(sample.EchoReply,error){
+return sample.EchoReply{Message:in.Payload,HasDeadline:true},nil
+}
+func TestGetItem(t *testing.T){
+ out,err:=NewService(Dependencies{Echo:echo{}}).GetItem(t.Context(),GetItemInput{ID:"sample"})
+ if err!=nil||out.ID!="sample"{t.Fatalf("reply %v: %v",out,err)}
 }
 `))
 	if err := assembly.Generate(t.Context(), catalog, false); err != nil {

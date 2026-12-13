@@ -13,13 +13,7 @@ import(
 type OuterContext struct{}{{end}}
 var Reads,Commands,Authorized,Published atomic.Int64
 var Denied,FailOnce atomic.Bool
-type GetItemOutput struct{ ID,Title,Private string }
 type CreateItemOutput struct{ ID,Title,Private string }
-
-func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
- Reads.Add(1)
- return s.store.Item(ctx,in.ID)
-}
 
 func(s *Service) AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
  Authorized.Add(1)

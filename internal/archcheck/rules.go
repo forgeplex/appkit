@@ -29,10 +29,12 @@ const (
 	RouteDocs   = "AK012"
 	RuleDrift   = "AK013"
 	SQLC        = "AK014"
+	UseCases    = "AK015"
 )
 const singlePath = "docs/adr/0194-single-development-path.md"
 
 var rules = []Rule{
+	{UseCases, "docs/adr/0248-baseline.md", "用例文件与测试", "静态检查", "internal/<domain>", "每个普通操作使用独立实现及测试文件", "usecase_getitem.go 和 usecase_getitem_test.go"},
 	{Declaration, singlePath, "项目声明", "解析", ".appkit.yml", "核对版本、角色与 go.mod", "version: 2"},
 	{Assembly, singlePath, "受管装配", "生成与静态检查", "internal/module", "修改声明并重新生成", "appkit gen app"},
 	{Requires, singlePath, "模块边界", "静态检查", "go.mod", "依赖契约模块", "example.org/catalog/contract"},

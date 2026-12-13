@@ -29,7 +29,12 @@ type Problem struct {
 	Line    int
 	Message string
 }
+type UseCase struct {
+	Name  string
+	Write bool
+}
 type Report struct {
+	UseCases []UseCase
 	Files    map[string][]byte
 	Problems []Problem
 	Access   map[string]RouteAccess
@@ -103,6 +108,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
 	for _, o := range m.Operations {
+		report.UseCases = append(report.UseCases, UseCase{Name: o.Name, Write: o.Write()})
 		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
 		if o.Public {
 			access = "public"

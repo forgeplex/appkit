@@ -129,6 +129,7 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		return nil, nil, &CheckError{Layout, err}
 	}
 	record(Layout, vs)
+	record(UseCases, checkUseCases(dir, cfg.Domain, report.UseCases))
 	vs, err = CheckImports(dir, cfg)
 	if err != nil {
 		return nil, nil, &CheckError{Imports, err}
