@@ -29,6 +29,8 @@ var domainWantFiles = []string{
 	"internal/postgres/store.go",
 	"internal/http/handler.go",
 	"contract/contract.yaml",
+	"contract/go.mod",
+	"contract/catalog/catalog.gen.go",
 	"api/http.gen.md",
 	"internal/module/module.go",
 	"db/migrations/0001_appkit_base.sql",
@@ -219,6 +221,8 @@ func TestDomainGoModVersioned(t *testing.T) {
 	}
 	gomod := readFile(t, dir, "go.mod")
 	mustContain(t, "go.mod", gomod, "github.com/forgeplex/appkit v0.7.3")
+	mustContain(t, "contract/go.mod", readFile(t, dir, "contract/go.mod"), "github.com/forgeplex/appkit v0.7.3")
+
 	if strings.Contains(gomod, "appkit dev") {
 		t.Error("发布版本的 go.mod 不应含 devel 联调提示")
 	}
@@ -232,6 +236,7 @@ func TestDomainCustomModule(t *testing.T) {
 		t.Fatalf("Domain: %v", err)
 	}
 	mustContain(t, "go.mod", readFile(t, dir, "go.mod"), "module example.com/x/ledgerx")
+	mustContain(t, "contract/go.mod", readFile(t, dir, "contract/go.mod"), "module example.com/x/ledgerx/contract")
 	mustContain(t, "module.go", readFile(t, dir, "internal/module/module.go"),
 		`"example.com/x/ledgerx/internal/ledger"`)
 }

@@ -32,6 +32,7 @@ contract/contract.yaml → 生成 HTTP 适配器 → 具体 Service → 本域�
 | 增、改、重命名、删除普通 JSON 操作 | `contract/contract.yaml`、相应的用例与测试 |
 | 查询或写入数据库 | 本域接口、`internal/postgres/` 的实现、`db/queries/`，需要改表时追加迁移 |
 | 改变跨域依赖 | `.appkit.yml` 和版本依赖，运行 `appkit sync` 刷新域仓规则，独立审查权限差异 |
+| 新增组合查询 | 单入口 System 的 `contract/contract.yaml` 和 `packages[].consumes`，与域共用 `make add`、用例和测试检查。禁止组合仓持有数据库写入能力。 |
 | 组合已发布域 | System 的 `modules`、依赖版本和运行配置 |
 | 增加远程绑定 | 目标宿主的 `packages[].remotes` 与 `internal/remote/provider.go` |
 

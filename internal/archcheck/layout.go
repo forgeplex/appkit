@@ -42,7 +42,8 @@ var forbiddenLayerDirs = map[string]bool{
 //     depguard / go-arch-lint / archcheck 对 internal/<domain>/** 的零 infra 约束；
 //  2. 禁止在 internal/<domain>/ 下按层拆子包（model/service/repo/dto 等），
 //     子包必须按功能拆分。
-func CheckLayout(dir string, cfg *Config) ([]Violation, error) {
+func CheckLayout(dir string, cfg *Config) ([]Violation, error) { return checkLayout(dir, cfg, nil) }
+func checkLayout(dir string, cfg *Config, owned map[string][]byte) ([]Violation, error) {
 	if cfg.Kind == KindSystem {
 		vs := checkSystemLayout(dir)
 		if cfg.Project == nil {
@@ -68,6 +69,9 @@ func CheckLayout(dir string, cfg *Config) ([]Violation, error) {
 			rel, err := filepath.Rel(dir, path)
 			if err != nil {
 				return err
+			}
+			if _, ok := owned[filepath.ToSlash(rel)]; ok {
+				return nil
 			}
 			pkg := filepath.ToSlash(filepath.Dir(rel))
 			if pkg == "internal/remote" && cfg.Project.HasRemotes() && (d.Name() == "provider.go" || strings.HasSuffix(d.Name(), "_test.go")) {

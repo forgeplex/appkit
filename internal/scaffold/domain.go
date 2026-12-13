@@ -15,6 +15,7 @@ import (
 // domainFiles 是域仓库骨架的模板清单（DESIGN §4 的 Go 惯用形态）。
 var domainFiles = []fileSpec{
 	{tmpl: "go.mod.tmpl", path: "go.mod"},
+	{tmpl: "contract.mod.tmpl", path: "contract/go.mod"},
 	{tmpl: "appkit.yml.tmpl", path: ".appkit.yml"},
 	{tmpl: "gitignore.tmpl", path: ".gitignore"},
 	{tmpl: "gitattributes.tmpl", path: ".gitattributes"},

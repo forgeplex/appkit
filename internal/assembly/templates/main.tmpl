@@ -1,6 +1,7 @@
 package main
 
 import (
+{{if .Composition}}composition "{{.Module}}/internal/module"{{end}}
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if .Database}}"github.com/forgeplex/appkit/bootstrap"
@@ -16,6 +17,7 @@ import (
     {{end}}
 )
 {{define "modules"}}[]appkit.Module{
+{{if .Composition}}composition.New(composition.Options{Log:d.Log},nil),{{end}}
     {{range $i,$m:=.Modules}}
     domain{{$i}}.Module(domain{{$i}}.Options{Log:d.Log,{{if $m.Postgres}}Pool:d.Pool,Bus:d.Bus,{{end}}}),
     {{end}}

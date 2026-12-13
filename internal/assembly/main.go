@@ -49,9 +49,10 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
-	SDK       map[string][]byte
-	Target    manifest.Target
-	Providers []providerSlot
+	SDK         map[string][]byte
+	Composition bool
+	Target      manifest.Target
+	Providers   []providerSlot
 	*manifest.Project
 	Database, Remotes, Writes, Inbox bool
 	Ping                             string
@@ -97,13 +98,32 @@ func Render(p *manifest.Project, api []byte) (map[string][]byte, error) {
 
 func resolve(p *manifest.Project, api []byte) (model, error) {
 	m := model{Project: p, Modules: p.Modules}
-	if p.Kind == "domain" {
-		ops, protocols, sdk, err := gen.ParseOperations(p, api)
+	if p.Kind == "system" && api != nil {
+		if len(p.Targets) > 0 {
+			return model{}, fmt.Errorf("组合查询需要单一应用入口")
+		}
+		copy := *p
+		copy.Domain = p.System
+		m.Project = &copy
+		m.Composition = true
+	}
+	if p.Kind == "system" && !m.Composition {
+		for _, pkg := range p.Packages {
+			if len(pkg.Consumes) > 0 {
+				return model{}, fmt.Errorf("system 消费服务需要组合契约")
+			}
+		}
+	}
+	if p.Kind == "domain" || m.Composition {
+
+		ops, protocols, sdk, err := gen.ParseOperations(m.Project, api)
 		if err != nil {
 			return model{}, fmt.Errorf("%s: %w", APIFile, err)
 		}
-		m.Ping = p.Domain
-		m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
+		if !m.Composition {
+			m.Ping = p.Domain
+			m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
+		}
 		m.SDK = sdk
 		m.Operations = ops
 		m.Protocols = protocols
@@ -153,7 +173,7 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 		if p.Tenant {
 			m.Permissions[p.Domain+":read_all"] = false
 		}
-		if len(m.Protocols) > 0 {
+		if len(m.Protocols) > 0 || m.Composition {
 			m.Permissions = map[string]bool{}
 		}
 		for _, o := range m.Operations {
@@ -194,8 +214,11 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	if err := add("main", "cmd/"+p.Service()+"/main.go"); err != nil {
 		return nil, err
 	}
-	if p.Kind == "system" {
+	if p.Kind == "system" && !m.Composition {
 		return out, nil
+	}
+	if err := add("catalog", "contract/catalog/catalog.gen.go"); err != nil {
+		return nil, err
 	}
 	for name, content := range m.SDK {
 		out["contract/api/"+name] = content
@@ -208,6 +231,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 		{"permission", domain + "permission.go"},
 		{"ping", "internal/http/handler.go"},
 	} {
+		if m.Composition && (f[0] == "root" || f[0] == "ping") {
+			continue
+		}
 		if err := add(f[0], f[1]); err != nil {
 			return nil, err
 		}

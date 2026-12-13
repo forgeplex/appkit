@@ -297,8 +297,8 @@ func (p Project) validate() error {
 			return fmt.Errorf("packages 需要不重复的完整契约包路径，得到 %q", pkg.Path)
 		}
 		seen[pkg.Path] = true
-		if p.Kind == "system" && (len(pkg.Provides) > 0 || len(pkg.Consumes) > 0) {
-			return fmt.Errorf("system 只装配 modules 和 remotes，不提供或消费业务服务")
+		if p.Kind == "system" && len(pkg.Provides) > 0 {
+			return fmt.Errorf("system 不提供领域服务")
 		}
 		provided := map[Instance]bool{}
 		consumed := map[Instance]bool{}

@@ -55,7 +55,7 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 		if d.Type()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%s: 受管项目不支持符号链接", rel)
 		}
-		if d.Name() == "go.mod" && rel != "go.mod" && !(p.Kind == "domain" && rel == "contract/go.mod") {
+		if d.Name() == "go.mod" && rel != "go.mod" && !((p.Kind == "domain" || m.Composition) && rel == "contract/go.mod") {
 			if len(p.Targets) > 0 && (strings.HasPrefix(rel, "sdk/") || strings.HasPrefix(rel, "docs/")) {
 				b, _, err := workspace.ReadFile(dir, rel, maxFile)
 				if err != nil {
@@ -139,10 +139,10 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 	if f.Name.Name == "main" {
 		report(f.Name, "禁止第二个 main，服务入口由 appkit gen app 唯一生成")
 	}
-	domain := p.Kind == "domain" && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
+	domain := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
 	pg := p.Postgres && strings.HasPrefix(rel, "internal/postgres/")
 	sqlc := pg && strings.HasPrefix(rel, "internal/postgres/sqlc/")
-	contract := p.Kind == "domain" && strings.HasPrefix(rel, "contract/")
+	contract := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "contract/")
 	roles := sourceRoles(m, rel)
 	remote := p.HasRemotes() && rel == "internal/remote/provider.go"
 	switch {

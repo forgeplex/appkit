@@ -245,7 +245,7 @@ func TestEditCycle(t *testing.T) {
 	add := generate(ops + readOp + writeOp)
 	const module = "internal/module/module.go"
 	for k, b := range initial {
-		if k != module && k != "internal/catalog/permission.go" && k != "api/http.gen.md" && !bytes.Equal(b, add[k]) {
+		if k != "contract/catalog/catalog.gen.go" && k != module && k != "internal/catalog/permission.go" && k != "api/http.gen.md" && !bytes.Equal(b, add[k]) {
 			t.Errorf("unexpected churn: %s", k)
 		}
 	}
