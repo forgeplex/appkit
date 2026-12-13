@@ -423,7 +423,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 	recordTables := func(repoName, domainName string, tables []TableInfo) {
 		sum.TableCount += len(tables)
 		for _, t := range tables {
-			if t.EnableRLS || t.ForceRLS {
+			if t.EnableRLS {
 				sum.RLSTableCount++
 			}
 			if t.HasTenantID {
@@ -434,6 +434,7 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 						sev = "error"
 					}
 					snap.RLSAudit = append(snap.RLSAudit, RLSAuditIssue{
+						Schema:    t.Schema,
 						Repo:      repoName,
 						Domain:    domainName,
 						Table:     t.Name,
@@ -1325,6 +1326,31 @@ func extractErrorCodes(f *ast.File, seen map[string]bool, out *[]string) {
 }
 
 func extractPermissions(pf *parsedGoFile, repo *RepoInfo, constMap map[string]string, seen map[string]bool) {
+	alias := ""
+	for _, spec := range pf.file.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err == nil && path == "github.com/forgeplex/appkit" {
+			alias = "appkit"
+			if spec.Name != nil {
+				alias = spec.Name.Name
+			}
+			break
+		}
+	}
+	if alias == "" || alias == "_" {
+		return
+	}
+	permissionType := func(expr ast.Expr) bool {
+		if id, ok := expr.(*ast.Ident); ok {
+			return alias == "." && id.Name == "PermissionDecl"
+		}
+		sel, ok := expr.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "PermissionDecl" {
+			return false
+		}
+		id, ok := sel.X.(*ast.Ident)
+		return ok && id.Name == alias
+	}
 	extractDeclLit := func(cl *ast.CompositeLit) {
 		p := PermissionInfo{Repo: repo.Name, Domain: repo.Domain}
 		for _, elt := range cl.Elts {
@@ -1359,8 +1385,8 @@ func extractPermissions(pf *parsedGoFile, repo *RepoInfo, constMap map[string]st
 				}
 			}
 		}
-		// Valid AppKit permission codes contain a namespace separator (e.g. "checkout:write")
-		if p.Code != "" && strings.Contains(p.Code, ":") && !seen[p.Code] {
+		// Registry.Permissions accepts non-empty codes, including protocol permissions.
+		if p.Code != "" && !seen[p.Code] {
 			seen[p.Code] = true
 			repo.Permissions = append(repo.Permissions, p)
 		}
@@ -1372,13 +1398,13 @@ func extractPermissions(pf *parsedGoFile, repo *RepoInfo, constMap map[string]st
 			return true
 		}
 		// Case 1: explicit appkit.PermissionDecl{...}
-		if sel, ok := cl.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "PermissionDecl" {
+		if permissionType(cl.Type) {
 			extractDeclLit(cl)
 			return false
 		}
 		// Case 2: slice []appkit.PermissionDecl{ {Code: ...}, ... }
 		if at, ok := cl.Type.(*ast.ArrayType); ok {
-			if sel, ok := at.Elt.(*ast.SelectorExpr); ok && sel.Sel.Name == "PermissionDecl" {
+			if permissionType(at.Elt) {
 				for _, elt := range cl.Elts {
 					if elemLit, ok := elt.(*ast.CompositeLit); ok {
 						extractDeclLit(elemLit)
@@ -2458,20 +2484,33 @@ func scanSchemaDir(repoDir, defaultSchema string) ([]MigrationFile, []TableInfo,
 	return migrations, parseSQLTables(migSQL.String(), defaultSchema, "db/migrations"), queryFiles
 }
 
+// Keep quotes until lookup. PostgreSQL folds unquoted identifiers, while
+// quoted names (including identifiers passed to format with %I) are exact.
+const (
+	simpleSQLName   = `(?:"\w+"|\w+)`
+	sqlSchemaPrefix = `(?:(` + simpleSQLName + `)\.)?`
+	sqlRelation     = sqlSchemaPrefix + `(` + simpleSQLName + `)`
+)
+
+func sqlName(raw string) string {
+	if strings.HasPrefix(raw, `"`) {
+		return strings.Trim(raw, `"`)
+	}
+	return strings.ToLower(raw)
+}
+
 var (
-	createTableHeadRe = regexp.MustCompile(`(?is)^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?\s*`)
-	partitionOfRe     = regexp.MustCompile(`(?is)^PARTITION\s+OF\s+(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?`)
+	createTableHeadRe = regexp.MustCompile(`(?is)^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?` + sqlRelation + `\s*`)
+	partitionOfRe     = regexp.MustCompile(`(?is)^PARTITION\s+OF\s+` + sqlRelation)
 	partitionByRe     = regexp.MustCompile(`(?is)PARTITION\s+BY\s+(RANGE|LIST|HASH)\s*\(([^)]+)\)`)
-	enableRLSRe       = regexp.MustCompile(`(?is)ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY`)
-	forceRLSRe        = regexp.MustCompile(`(?is)ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?\s+FORCE\s+ROW\s+LEVEL\s+SECURITY`)
-	alterAddColRe     = regexp.MustCompile(`(?is)ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?([a-zA-Z0-9_]+)"?\s+(.+)$`)
-	createIndexRe     = regexp.MustCompile(`(?is)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+(?:ONLY\s+)?(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?`)
+	alterAddColRe     = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?` + sqlRelation + `\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(` + simpleSQLName + `)\s+(.+)$`)
+	createIndexRe     = regexp.MustCompile(`(?is)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+(?:ONLY\s+)?` + sqlRelation)
 	fkInlineRe        = regexp.MustCompile(`(?i)REFERENCES\s+(?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"?(?:\s*\("?([a-zA-Z0-9_]+)"?\))?`)
-	alterFKRe         = regexp.MustCompile(`(?is)ALTER\s+TABLE\s+(?:ONLY\s+)?(?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"?\s+ADD\s+CONSTRAINT\s+\S+\s+FOREIGN\s+KEY\s*\("?([a-zA-Z0-9_]+)"?\)\s+REFERENCES\s+(?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"?\s*\("?([a-zA-Z0-9_]+)"?\)`)
+	alterFKRe         = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(?:ONLY\s+)?` + sqlRelation + `\s+ADD\s+CONSTRAINT\s+\S+\s+FOREIGN\s+KEY\s*\("?([a-zA-Z0-9_]+)"?\)\s+REFERENCES\s+(?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"?\s*\("?([a-zA-Z0-9_]+)"?\)`)
 )
 
 // splitSQLStatements splits PostgreSQL scripts into top-level statements while respecting
-// single-quoted strings, dollar-quoted blocks ($tag$...$tag$), and -- / /* */ comments.
+// quoted strings and identifiers, dollar-quoted blocks, and nested comments.
 func splitSQLStatements(src string) []string {
 	var stmts []string
 	var cur strings.Builder
@@ -2487,33 +2526,42 @@ func splitSQLStatements(src string) []string {
 			cur.WriteByte('\n')
 			continue
 		}
-		// Block comment /* ... */
-		if ch == '/' && i+1 < n && src[i+1] == '*' {
+		// PostgreSQL block comments can nest.
+		if strings.HasPrefix(src[i:], "/*") {
 			i += 2
-			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
-				i++
+			for depth := 1; depth > 0 && i < n; {
+				switch {
+				case strings.HasPrefix(src[i:], "/*"):
+					depth++
+					i += 2
+				case strings.HasPrefix(src[i:], "*/"):
+					depth--
+					i += 2
+				default:
+					i++
+				}
 			}
-			i += 2
 			cur.WriteByte(' ')
 			continue
 		}
-		// Single-quoted string literal
-		if ch == '\'' {
-			cur.WriteByte(ch)
+		if ch == '\'' || ch == '"' {
+			start := i
+			escape := ch == '\'' && i > 0 && (src[i-1] == 'e' || src[i-1] == 'E')
 			i++
 			for i < n {
-				cur.WriteByte(src[i])
-				if src[i] == '\'' {
-					if i+1 < n && src[i+1] == '\'' {
-						cur.WriteByte(src[i+1])
-						i += 2
-						continue
-					}
-					i++
-					break
+				if escape && src[i] == '\\' && i+1 < n {
+					i += 2
+					continue
 				}
 				i++
+				if src[i-1] == ch {
+					if i == n || src[i] != ch {
+						break
+					}
+					i++ // doubled quote
+				}
 			}
+			cur.WriteString(src[start:i])
 			continue
 		}
 		// Dollar-quoted string ($tag$...$tag$)
@@ -2526,8 +2574,13 @@ func splitSQLStatements(src string) []string {
 				tag := src[i : tagEnd+1]
 				endIdx := strings.Index(src[tagEnd+1:], tag)
 				if endIdx >= 0 {
-					// Replace function body with placeholder so inner dynamic SQL isn't misparsed
-					cur.WriteString("$$...$$")
+					// DO executes at migration time. Keep its complete body for the
+					// constrained RLS grammar. Function bodies stay opaque.
+					if strings.EqualFold(strings.TrimSpace(cur.String()), "DO") {
+						cur.WriteString(src[i : tagEnd+1+endIdx+len(tag)])
+					} else {
+						cur.WriteString("$$...$$")
+					}
 					i = tagEnd + 1 + endIdx + len(tag)
 					continue
 				}
@@ -2630,6 +2683,13 @@ func splitTopLevelComma(body string) []string {
 
 func parseSQLTables(sqlText, defaultSchema, source string) []TableInfo {
 	tableMap := map[string]*TableInfo{}
+	key := func(schema, table string) string {
+		if schema == "" {
+			schema = defaultSchema
+		}
+		return sqlName(schema) + "." + sqlName(table)
+	}
+	lookup := func(schema, table string) *TableInfo { return tableMap[key(schema, table)] }
 	var order []string
 	partitionCounts := map[string]int{}
 
@@ -2638,16 +2698,16 @@ func parseSQLTables(sqlText, defaultSchema, source string) []TableInfo {
 		// 1. CREATE TABLE ...
 		if loc := createTableHeadRe.FindStringSubmatchIndex(stmt); loc != nil {
 			m := createTableHeadRe.FindStringSubmatch(stmt)
-			schema := m[1]
+			schema := sqlName(m[1])
 			if schema == "" {
 				schema = defaultSchema
 			}
-			name := m[2]
+			name := sqlName(m[2])
 			rest := strings.TrimSpace(stmt[loc[1]:])
 
 			// Partition child table: CREATE TABLE child PARTITION OF parent ...
 			if pm := partitionOfRe.FindStringSubmatch(rest); pm != nil {
-				parent := pm[2]
+				parent := key(pm[1], pm[2])
 				partitionCounts[parent]++
 				continue
 			}
@@ -2656,7 +2716,8 @@ func parseSQLTables(sqlText, defaultSchema, source string) []TableInfo {
 			if !ok {
 				continue
 			}
-			if _, exists := tableMap[name]; exists {
+			id := key(m[1], m[2])
+			if _, exists := tableMap[id]; exists {
 				continue
 			}
 
@@ -2688,7 +2749,7 @@ func parseSQLTables(sqlText, defaultSchema, source string) []TableInfo {
 				if len(fields) < 2 {
 					continue
 				}
-				colName := strings.Trim(fields[0], `"`)
+				colName := sqlName(fields[0])
 				if !isSQLIdent(colName) {
 					continue
 				}
@@ -2712,27 +2773,18 @@ func parseSQLTables(sqlText, defaultSchema, source string) []TableInfo {
 				}
 			}
 
-			tableMap[name] = t
-			order = append(order, name)
+			tableMap[id] = t
+			order = append(order, id)
 			continue
 		}
 
-		// 2. ENABLE / FORCE ROW LEVEL SECURITY
-		if m := enableRLSRe.FindStringSubmatch(stmt); m != nil {
-			if t, ok := tableMap[m[2]]; ok {
-				t.EnableRLS = true
-			}
-		}
-		if m := forceRLSRe.FindStringSubmatch(stmt); m != nil {
-			if t, ok := tableMap[m[2]]; ok {
-				t.ForceRLS = true
-			}
-		}
+		// 2. Row security settings in migration order.
+		applyRowSecurity(stmt, lookup)
 
 		// 3. ALTER TABLE ... ADD COLUMN ...
 		if m := alterAddColRe.FindStringSubmatch(stmt); m != nil {
-			if t, ok := tableMap[m[2]]; ok {
-				colName := m[3]
+			if t := lookup(m[1], m[2]); t != nil {
+				colName := sqlName(m[3])
 				if isSQLIdent(colName) {
 					exists := false
 					for _, c := range t.Columns {
@@ -2761,16 +2813,16 @@ func parseSQLTables(sqlText, defaultSchema, source string) []TableInfo {
 
 		// 4. ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY
 		if m := alterFKRe.FindStringSubmatch(stmt); m != nil {
-			if t, ok := tableMap[m[1]]; ok {
+			if t := lookup(m[1], m[2]); t != nil {
 				t.ForeignKeys = append(t.ForeignKeys, ForeignKey{
-					Column: m[2], RefTable: m[3], RefColumn: m[4],
+					Column: m[3], RefTable: m[4], RefColumn: m[5],
 				})
 			}
 		}
 
 		// 5. CREATE INDEX ... ON table
 		if m := createIndexRe.FindStringSubmatch(stmt); m != nil {
-			if t, ok := tableMap[m[2]]; ok {
+			if t := lookup(m[1], m[2]); t != nil {
 				t.IndexCount++
 			}
 		}

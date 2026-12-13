@@ -286,6 +286,7 @@ type AuthSchemeAudit struct {
 }
 
 type RLSAuditIssue struct {
+	Schema    string `json:"schema,omitempty"`
 	Repo      string `json:"repo"`
 	Domain    string `json:"domain"`
 	Table     string `json:"table"`

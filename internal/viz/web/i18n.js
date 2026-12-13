@@ -260,8 +260,8 @@ const DICT = {
     'contracts.pubInferred': '由主题前缀推断或来自共享外部域',
     'contracts.subNone': '未检测到本地 Inbox 消费者',
 
-    'schema.rlsPassed': '<strong>租户 RLS 合规审计通过</strong> — 全部 {n} 张含 <code>tenant_id</code> 的表均已启用 ENABLE + FORCE ROW LEVEL SECURITY。',
-    'schema.rlsGap': 'RLS 审计（发现 {n} 张租户表缺少 ENABLE/FORCE RLS）：',
+    'schema.rlsPassed': '<strong>迁移静态检查</strong> · {n} 张含 <code>tenant_id</code> 的表均识别到 ENABLE 和 FORCE。实际策略与角色权限仍需在数据库中核验。',
+    'schema.rlsGap': '迁移静态检查发现 {n} 张租户表未识别到完整的 ENABLE 和 FORCE 设置',
     'schema.searchPlaceholder': '筛选 Schema 或表名…',
     'schema.scopeAll': '全部',
     'schema.scopeLocal': '本地业务域',
@@ -630,8 +630,8 @@ const DICT = {
     'contracts.pubInferred': 'Inferred by topic prefix or external domain',
     'contracts.subNone': 'No local inbox subscribers detected',
 
-    'schema.rlsPassed': '<strong>Tenant RLS Audit Passed</strong> — all {n} tables with <code>tenant_id</code> have both ENABLE and FORCE ROW LEVEL SECURITY.',
-    'schema.rlsGap': 'RLS Audit ({n} tenant tables missing ENABLE/FORCE RLS):',
+    'schema.rlsPassed': '<strong>Static migration scan</strong> · Found ENABLE and FORCE on all {n} tables with <code>tenant_id</code>. Verify actual policies and roles in PostgreSQL.',
+    'schema.rlsGap': 'Static migration scan found {n} tenant tables missing evidence of ENABLE or FORCE',
     'schema.searchPlaceholder': 'Filter schemas or table names…',
     'schema.scopeAll': 'All',
     'schema.scopeLocal': 'Local',

@@ -268,11 +268,11 @@ function initQuickSearch() {
       for (const tbl of r.tables || []) {
         items.push({
           type: t('search.type.table'),
-          badgeClass: tbl.forceRls ? 'badge-ok' : '',
-          title: `${tbl.schema}.${tbl.name}`,
-          sub: `${(tbl.columns || []).length} cols · ${tbl.hasTenantId ? (tbl.forceRls ? 'FORCE RLS' : 'RLS GAP') : t('schema.systemShared')}`,
+          badgeClass: tbl.enableRls && tbl.forceRls ? 'badge-ok' : '',
+          title: tableKey(tbl.schema, tbl.name),
+          sub: `${(tbl.columns || []).length} cols · ${tbl.hasTenantId ? (tbl.enableRls && tbl.forceRls ? 'FORCE RLS' : 'RLS GAP') : t('schema.systemShared')}`,
           hay: `${tbl.schema} ${tbl.name} ${r.name}`.toLowerCase(),
-          action: () => jumpToSchema(r.name, tbl.name),
+          action: () => jumpToSchema(r.name, tableKey(tbl.schema, tbl.name)),
         });
       }
     }
@@ -280,11 +280,11 @@ function initQuickSearch() {
       for (const tbl of ext.tables || []) {
         items.push({
           type: t('search.type.table'),
-          badgeClass: tbl.forceRls ? 'badge-ok' : 'badge-cyan',
-          title: `${tbl.schema}.${tbl.name}`,
+          badgeClass: tbl.enableRls && tbl.forceRls ? 'badge-ok' : 'badge-cyan',
+          title: tableKey(tbl.schema, tbl.name),
           sub: `shared domain-${ext.name} · ${(tbl.columns || []).length} cols`,
           hay: `${tbl.schema} ${tbl.name} domain-${ext.name} ${ext.name}`.toLowerCase(),
-          action: () => jumpToSchema('ext:' + ext.name, tbl.name),
+          action: () => jumpToSchema('ext:' + ext.name, tableKey(tbl.schema, tbl.name)),
         });
       }
     }
@@ -396,6 +396,10 @@ function jumpToEvent(topic) {
   tabApi.selectTabById('tab-contracts');
   state.selectedContractOrEvent = { kind: 'event', id: topic };
   renderContractsPanel(state.snap);
+}
+
+function tableKey(schema, name) {
+  return schema ? `${schema}.${name}` : name;
 }
 
 function jumpToSchema(repoName, tableName = null) {
@@ -1431,7 +1435,7 @@ function renderInspector(nodeId) {
         <div class="insp-section">
           <h4>${esc(t('insp.tables', { n: extTables.length }))}</h4>
           <div class="chip-list">
-            ${extTables.slice(0, 12).map((tbl) => `<button type="button" class="badge link-chip ${tbl.forceRls ? 'badge-ok' : ''}" data-jump-schema="ext:${esc(ext.name)}" data-jump-table="${esc(tbl.name)}">${esc(tbl.name)}</button>`).join('')}
+            ${extTables.slice(0, 12).map((tbl) => `<button type="button" class="badge link-chip ${tbl.enableRls && tbl.forceRls ? 'badge-ok' : ''}" data-jump-schema="ext:${esc(ext.name)}" data-jump-table="${esc(tableKey(tbl.schema, tbl.name))}">${esc(tableKey(tbl.schema, tbl.name))}</button>`).join('')}
             ${extTables.length > 12 ? `<button type="button" class="badge link-chip" data-jump-schema="ext:${esc(ext.name)}">${esc(t('insp.more', { n: extTables.length - 12 }))}</button>` : ''}
           </div>
         </div>
@@ -1555,7 +1559,7 @@ function renderInspector(nodeId) {
       <div class="insp-section">
         <h4>${esc(t('insp.tables', { n: repo.tables.length }))}</h4>
         <div class="chip-list">
-          ${repo.tables.slice(0, 12).map((tbl) => `<button type="button" class="badge link-chip ${tbl.forceRls ? 'badge-ok' : (tbl.hasTenantId ? 'badge-err' : '')}" data-jump-schema="${esc(repo.name)}" data-jump-table="${esc(tbl.name)}">${esc(tbl.name)}</button>`).join('')}
+          ${repo.tables.slice(0, 12).map((tbl) => `<button type="button" class="badge link-chip ${tbl.enableRls && tbl.forceRls ? 'badge-ok' : (tbl.hasTenantId ? 'badge-err' : '')}" data-jump-schema="${esc(repo.name)}" data-jump-table="${esc(tableKey(tbl.schema, tbl.name))}">${esc(tableKey(tbl.schema, tbl.name))}</button>`).join('')}
           ${repo.tables.length > 12 ? `<button type="button" class="badge link-chip" data-jump-schema="${esc(repo.name)}">${esc(t('insp.more', { n: repo.tables.length - 12 }))}</button>` : ''}
         </div>
       </div>
@@ -2605,8 +2609,8 @@ function renderSchemaPanel(s) {
       <div class="audit-banner-items">
         <strong>${esc(t('schema.rlsGap', { n: gaps.length }))}</strong>
         ${gaps.slice(0, 8).map((g) => `
-          <button type="button" class="badge ${g.severity === 'error' ? 'badge-err' : 'badge-warn'} link-chip" data-rls-repo="${esc(g.repo)}" data-rls-table="${esc(g.table)}">
-            ${esc(g.domain)}.${esc(g.table)}
+          <button type="button" class="badge ${g.severity === 'error' ? 'badge-err' : 'badge-warn'} link-chip" data-rls-repo="${esc(g.repo)}" data-rls-table="${esc(tableKey(g.schema, g.table))}">
+            ${esc(tableKey(g.schema, g.table))}
           </button>
         `).join('')}
         ${gaps.length > 8 ? `<span class="muted-note">+${gaps.length - 8}</span>` : ''}
@@ -2707,10 +2711,10 @@ function renderSchemaPanel(s) {
             tbl.indexCount ? `<span class="badge">${tbl.indexCount} idx</span>` : '',
           ].filter(Boolean).join('');
           return `
-            <div class="table-card" data-table="${esc(tbl.name)}">
+            <div class="table-card" data-table="${esc(tableKey(tbl.schema, tbl.name))}">
               <div class="table-card-head">
                 <div class="table-card-head-row">
-                  <span class="table-card-title" title="${esc(tbl.name)}">${esc(tbl.name)}</span>
+                  <span class="table-card-title" title="${esc(tableKey(tbl.schema, tbl.name))}">${esc(tableKey(tbl.schema, tbl.name))}</span>
                   ${rlsBadge}
                 </div>
                 ${metaBadges ? `<div class="table-card-meta">${metaBadges}</div>` : ''}
@@ -2745,6 +2749,9 @@ function renderSchemaPanel(s) {
 function buildMiniERSvg(tables) {
   const edges = [];
   const tableSet = new Set(tables.map((tbl) => tbl.name));
+  // ForeignKey stores only the referenced name. An ambiguous diagram
+  // could link a table to the wrong schema.
+  if (tableSet.size !== tables.length) return '';
   tables.forEach((tbl) => {
     (tbl.foreignKeys || []).forEach((fk) => {
       if (tableSet.has(fk.refTable) && fk.refTable !== tbl.name) {
