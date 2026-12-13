@@ -12,7 +12,7 @@ import (
     "github.com/forgeplex/appkit/tx"
     domain "{{.Module}}/internal/{{.Domain}}"
 )
-{{with .Op}}
+{{with .Op}}{{$op:=.}}
 // Prepare{{.Name}} decodes and authorizes this delivery before the Inbox
 // transaction starts. Only the returned command receives its transaction.
 func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(appkit.EventHandler,error){
@@ -27,12 +27,13 @@ func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(
         return nil,apperr.PermissionDenied("verified delivery tenant required")
     }
     {{end}}
-    {{if .Input}}fields{{else}}_{{end}},err:=wire.DecodeFields(evt.Payload,[]string{ {{range $key,$src:=.Input}}"{{$key}}",{{end}} })
+    {{if .Input}}fields{{else}}_{{end}},err:=wire.DecodeFields(evt.Payload,map[string]wire.Rule{ {{range $key,$src:=.Input}}"{{$key}}":{{$op.RuleLiteral $key}},{{end}} })
     if err!=nil{return nil,err}
-    in:=domain.{{.Name}}Input{
-        {{range $key,$src:=.Input}}{{field $key}}:fields["{{$key}}"],
-        {{end}}
-    }
+    var in domain.{{.Name}}Input
+    {{range $key,$src:=.Input}}
+    {{if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{field $key}});err!=nil{return nil,err}
+    {{else}}in.{{field $key}}=fields["{{$key}}"]{{end}}
+    {{end}}
     if err=domain.Validate{{.Name}}Input(in);err!=nil{return nil,err}
     if err=svc.Authorize{{.Name}}(ctx,in);err!=nil{return nil,err}
     return func(tc context.Context,_ appkit.Event)error{

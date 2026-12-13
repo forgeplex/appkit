@@ -1,0 +1,23 @@
+package t
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+)
+
+func TestCreateBatch(t *testing.T) {
+	n := 0
+	s := NewService(Dependencies{}, nil, func(ctx context.Context, f func(context.Context, Writes) error) error { n++; return f(ctx, nil) })
+	var in CreateBatchInput
+	if err := json.Unmarshal([]byte(`{"lines":[{"cost":"1.001"}]}`), &in.Batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateBatch(t.Context(), in); err == nil || n != 0 {
+		t.Fatal("check before write")
+	}
+	in.Batch.Lines[0].Cost = "1.00"
+	if out, err := s.CreateBatch(t.Context(), in); err != nil || out.Batch.Lines[0].Cost != "1.00" || n != 1 {
+		t.Fatal(err)
+	}
+}

@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"bytes"
+	yaml "go.yaml.in/yaml/v3"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ func TestOperationContract(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
+	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
 	source := query + command + `errors:
   - {code: ITEM_MISSING, status: 404, message: missing}
 events:
@@ -54,9 +56,26 @@ events:
 			t.Errorf("%s missing %s", file, want)
 		}
 	}
-	for _, want := range []string{"x-appkit-validation: server-authoritative", "maxLength: 8", "writeOnly: true", "x-appkit-distinct-from:", "additionalProperties: false", "enum:"} {
+	for _, want := range []string{"x-appkit-validation: server-authoritative", "type: array", "maxItems: 3", "x-appkit-scale: 2", "maxLength: 8", "writeOnly: true", "x-appkit-distinct-from:", "additionalProperties: false", "enum:"} {
 		if !bytes.Contains(read(t, filepath.Join(out, "openapi.yaml")), []byte(want)) {
 			t.Fatal(want)
+		}
+	}
+	var spec map[string]any
+	if err := yaml.Unmarshal(read(t, filepath.Join(out, "openapi.yaml")), &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"CreateItemRequest", "CreateItemReply"} {
+		node := spec
+		for _, key := range []string{"components", "schemas", name, "properties", "batch", "properties", "lines", "items", "properties", "cost"} {
+			child, ok := node[key].(map[string]any)
+			if !ok {
+				t.Fatalf("%s missing schema node %s", name, key)
+			}
+			node = child
+		}
+		if node["x-appkit-scale"] != 2 || node["x-appkit-precision"] != 8 {
+			t.Fatalf("%s cost schema: %v", name, node)
 		}
 	}
 	write(t, filepath.Join(out, "binding_test.go"), render(t, "operation_rpc_test.go.tmpl", nil))

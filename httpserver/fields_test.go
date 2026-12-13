@@ -27,7 +27,7 @@ func TestBindOnlyDeclaredFields(t *testing.T) {
 		r := httptest.NewRequest("POST", "/items/k"+tc.url, strings.NewReader(tc.body))
 		r.SetPathValue("id", "k")
 		r.Header.Set("Content-Type", "application/json")
-		got, err := httpserver.JSONFields(r, fields)
+		got, err := httpserver.JSONFields(r, fields, nil)
 		if (err == nil) != tc.ok || tc.ok && (got["id"] != "k" || got["action"] != "set" || got["title"] != "demo") {
 			t.Fatal(tc.url, len(tc.body), got, err)
 		}
@@ -38,7 +38,7 @@ func TestFieldProblemUsesLogicalName(t *testing.T) {
 	for _, body := range []string{`{}`, `{"key":null}`, `{"key":"sensitive","key":"other"}`, `{"key":17}`, `{"key":" "}`, `{"sensitive":"value"}`} {
 		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
-		_, err := httpserver.JSONFields(r, map[string]string{"id": "body.key"})
+		_, err := httpserver.JSONFields(r, map[string]string{"id": "body.key"}, nil)
 		if err == nil {
 			t.Fatal("missing error")
 		}

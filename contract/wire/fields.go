@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +18,7 @@ const FieldLimit = 1 << 20
 
 // ReadFields accepts exactly the required operation fields in one bounded object.
 // An operation without a request requires a completely empty body.
-func ReadFields(r io.Reader, fields []string) (map[string]string, error) {
+func ReadFields(r io.Reader, fields map[string]Rule) (map[string]string, error) {
 	if r == nil {
 		r = strings.NewReader("")
 	}
@@ -41,16 +42,16 @@ func ValidInput(v string) bool {
 
 // DecodeFields is also used by the generated Inbox adapter. The token stream
 // keeps duplicate keys observable, including differently escaped spellings.
-func DecodeFields(data []byte, fields []string) (map[string]string, error) {
+func DecodeFields(data []byte, fields map[string]Rule) (map[string]string, error) {
 	return decode(data, fields, FieldLimit)
 }
 
 // DecodeReply uses the unary RPC response budget rather than the request limit.
-func DecodeReply(data []byte, fields []string) (map[string]string, error) {
+func DecodeReply(data []byte, fields map[string]Rule) (map[string]string, error) {
 	return decode(data, fields, 4<<20)
 }
 
-func decode(data []byte, fields []string, limit int) (map[string]string, error) {
+func decode(data []byte, fields map[string]Rule, limit int) (map[string]string, error) {
 	invalid := apperr.InvalidArgument("需要完整、字段唯一且无额外内容的 JSON 字符串对象")
 	if len(data) > limit || !utf8.Valid(data) || !pairedEscapes(data) {
 		return nil, invalid
@@ -59,25 +60,30 @@ func decode(data []byte, fields []string, limit int) (map[string]string, error) 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, invalid
 	}
-	declared := make(map[string]bool, len(fields))
-	for _, name := range fields {
-		declared[name] = true
-	}
 	out := make(map[string]string, len(fields))
 	for dec.More() {
 		token, err := dec.Token()
 		key, ok := token.(string)
-		if err != nil || !ok || !declared[key] {
+		rule, known := fields[key]
+		if err != nil || !ok || !known {
 			return nil, invalid
 		}
 		if _, exists := out[key]; exists {
 			return nil, invalid.WithDetail("field", key)
 		}
-		var val string
-		if err := dec.Decode(&val); err != nil || !ValidInput(val) {
-			return nil, invalid.WithDetail("field", key)
+		v, err := rule.read(dec, key)
+		if err != nil {
+			return nil, err
 		}
-		out[key] = val
+		if str, ok := v.(string); ok {
+			out[key] = str
+		} else {
+			raw, e := json.Marshal(v)
+			if e != nil {
+				return nil, invalid
+			}
+			out[key] = string(raw)
+		}
 	}
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
 		return nil, invalid
@@ -85,14 +91,7 @@ func decode(data []byte, fields []string, limit int) (map[string]string, error) 
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, invalid
 	}
-	if len(declared) != len(fields) {
-		return nil, invalid
-	}
-	if len(out) != len(fields) {
-		fields = slices.Clone(fields)
-		slices.Sort(fields)
-	}
-	for _, key := range fields {
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
 		if _, ok := out[key]; !ok {
 			return nil, invalid.WithDetail("field", key)
 		}

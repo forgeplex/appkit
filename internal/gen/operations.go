@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"go/token"
 	"maps"
-	"reflect"
+
 	"regexp"
 	"slices"
 	"strings"
@@ -53,10 +53,10 @@ func (o Operation) scalar(name string) fieldDef {
 }
 
 func (f fieldDef) literal() string {
-	if f.rule == nil || reflect.DeepEqual(*f.rule, wire.Rule{}) {
+	if f.rule == nil {
 		return "wire.Rule{}"
 	}
-	return fmt.Sprintf("%#v", *f.rule)
+	return ruleSource(*f.rule)
 }
 
 func (o Operation) Write() bool { return o.Kind == "command" }
@@ -175,12 +175,20 @@ func (o Operation) validate(owner string) error {
 			}
 		}
 		if other := rule.DistinctFrom; other != "" {
-			if other == field || o.Input[field] == "" || o.Input[other] == "" || slices.Contains(o.Output, field) {
+			if o.Complex(other) || other == field || o.Input[field] == "" || o.Input[other] == "" || slices.Contains(o.Output, field) {
 				return fmt.Errorf("%s: distinct_from 需要另一个输入字段且不可用于输出", field)
 			}
 		}
 		if err := o.Rules[field].Check(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
+		}
+		if rule.Composite() {
+			if src, ok := o.Input[field]; ok && !strings.HasPrefix(src, "body.") {
+				return fmt.Errorf("%s: 复合输入仅支持正文", field)
+			}
+			if err := validateNames(rule); err != nil {
+				return err
+			}
 		}
 	}
 	path, ok := strings.CutPrefix(o.Path, "/"+owner+"/")

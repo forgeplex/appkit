@@ -3,6 +3,7 @@ package gen
 import (
 	"bytes"
 	"fmt"
+	"strings"
 )
 
 // 契约的 HTTP 形态唯一：POST + JSON body，错误一律 problem+json。
@@ -229,17 +230,13 @@ func renderServer(doc *contractDoc) []byte {
 			} else {
 				b.WriteString("_,decodeErr:=")
 			}
-			b.WriteString("wire.ReadFields(r.Body,[]string{")
-			for _, f := range m.Request {
-				fmt.Fprintf(&b, "%q,", f.Name)
-			}
-			b.WriteString("})\nif decodeErr!=nil{apperr.WriteProblem(w,decodeErr);return}\n")
+			fmt.Fprintf(&b, "wire.ReadFields(r.Body,%s)\nif decodeErr!=nil{apperr.WriteProblem(w,decodeErr);return}\n", fieldRules(m.Request))
 			if hasReq {
-				fmt.Fprintf(&b, "req:=%sRequest{", m.Name)
-				for _, f := range m.Request {
-					fmt.Fprintf(&b, "%s:fields[%q],", camel(f.Name), f.Name)
-				}
-				b.WriteString("}\n")
+				fmt.Fprintf(&b, "var req %sRequest\n", m.Name)
+				var bindings strings.Builder
+				bindFields(&bindings, m.Request, "req", "apperr.WriteProblem(w,err);return")
+				b.WriteString(bindings.String())
+				b.WriteString("if err:=req.validateInput();err!=nil{apperr.WriteProblem(w,err);return}\n")
 			}
 		} else if hasReq {
 			fmt.Fprintf(&b, "\t\tvar req %sRequest\n", m.Name)

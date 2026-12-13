@@ -1,0 +1,97 @@
+package gen
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/forgeplex/appkit/contract/wire"
+)
+
+func validateNames(r wire.Rule) error {
+	if r.Items != nil {
+		return validateNames(*r.Items)
+	}
+	seen := map[string]bool{}
+	for _, key := range slices.Sorted(maps.Keys(r.Fields)) {
+		if !fieldName.MatchString(key) {
+			return fmt.Errorf("非法嵌套字段 %q", key)
+		}
+		name := OperationField(key)
+		if seen[name] {
+			return fmt.Errorf("非法或重复的嵌套字段 %q", key)
+		}
+		seen[name] = true
+		if err := validateNames(r.Fields[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o Operation) FieldType(field string) string { return goShape(o.Rules[field]) }
+func (o Operation) Complex(field string) bool     { return o.Rules[field].Composite() }
+
+func goShape(r wire.Rule) string {
+	if r.Items != nil {
+		return "[]" + goShape(*r.Items)
+	}
+	if r.Fields == nil {
+		return "string"
+	}
+	var b strings.Builder
+	b.WriteString("struct{")
+	for _, key := range slices.Sorted(maps.Keys(r.Fields)) {
+		fmt.Fprintf(&b, "%s %s %q;", OperationField(key), goShape(r.Fields[key]), "json:\""+key+"\"")
+	}
+	b.WriteString("}")
+	return b.String()
+}
+
+func ruleSource(r wire.Rule) string {
+	if !r.Composite() {
+		var b strings.Builder
+		b.WriteString("wire.Rule{")
+		value := reflect.ValueOf(r)
+		for i := 0; i < value.NumField(); i++ {
+			field := value.Field(i)
+			if !field.IsZero() {
+				fmt.Fprintf(&b, "%s:%#v,", value.Type().Field(i).Name, field.Interface())
+			}
+		}
+		b.WriteString("}")
+		return b.String()
+	}
+	if r.Items != nil {
+		return fmt.Sprintf("wire.Rule{Items:&%s,MinItems:%d,MaxItems:%d,Sensitive:%t}", ruleSource(*r.Items), r.MinItems, r.MaxItems, r.Sensitive)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "wire.Rule{Sensitive:%t,Fields:map[string]wire.Rule{", r.Sensitive)
+	for _, k := range slices.Sorted(maps.Keys(r.Fields)) {
+		fmt.Fprintf(&b, "%q:%s,", k, ruleSource(r.Fields[k]))
+	}
+	b.WriteString("}}")
+	return b.String()
+}
+
+func fieldRules(fields []fieldDef) string {
+	var b strings.Builder
+	b.WriteString("map[string]wire.Rule{")
+	for _, f := range fields {
+		fmt.Fprintf(&b, "%q:%s,", f.Name, f.literal())
+	}
+	b.WriteString("}")
+	return b.String()
+}
+
+func bindFields(b *strings.Builder, fields []fieldDef, target, onError string) {
+	for _, f := range fields {
+		if f.rule.Composite() {
+			fmt.Fprintf(b, "if err:=wire.Bind(fields[%q],&%s.%s);err!=nil{%s}\n", f.Name, target, camel(f.Name), onError)
+		} else {
+			fmt.Fprintf(b, "%s.%s=fields[%q]\n", target, camel(f.Name), f.Name)
+		}
+	}
+}

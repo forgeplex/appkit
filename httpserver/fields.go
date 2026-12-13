@@ -18,7 +18,7 @@ import (
 // JSONFields reads the generated binding exactly once. The ordinary JSON
 // protocol accepts required string fields. Everything else needs an explicit
 // protocol extension, never a fallback to decoding an arbitrary Go object.
-func JSONFields(r *http.Request, binding map[string]string) (map[string]string, error) {
+func JSONFields(r *http.Request, binding map[string]string, rules map[string]wire.Rule) (map[string]string, error) {
 	if len(r.URL.RawQuery) > 8192 {
 		return nil, apperr.InvalidArgument("query 过长")
 	}
@@ -27,7 +27,7 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 		return nil, apperr.InvalidArgument("query 无效")
 	}
 	result := make(map[string]string, len(binding))
-	var bodyFields []string
+	bodyFields := map[string]wire.Rule{}
 	for _, field := range slices.Sorted(maps.Keys(binding)) {
 		src := binding[field]
 		location, name, _ := strings.Cut(src, ".")
@@ -41,7 +41,7 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 			result[field] = q.Get(name)
 			q.Del(name)
 		case "body":
-			bodyFields = append(bodyFields, name)
+			bodyFields[name] = rules[field]
 		default:
 			return nil, fmt.Errorf("httpserver: 未知输入来源 %q", location)
 		}
@@ -72,8 +72,10 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 		if err != nil {
 			if name, ok := apperr.From(err).Details()["field"].(string); ok {
 				for field, src := range binding {
-					if src == "body."+name {
-						return nil, apperr.From(err).WithDetail("field", field)
+					key, _, _ := strings.Cut(name, ".")
+					key, _, _ = strings.Cut(key, "[")
+					if src == "body."+key {
+						return nil, apperr.From(err).WithDetail("field", field+name[len(key):])
 					}
 				}
 			}

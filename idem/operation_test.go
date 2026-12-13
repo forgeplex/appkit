@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/httpserver"
 )
 
@@ -44,7 +45,7 @@ func TestOperationUsesDecodedFieldsWithoutASecondWireLimit(t *testing.T) {
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/items?code="+tc.query, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set(HeaderKey, "fixture")
-		values, err := httpserver.JSONFields(r, map[string]string{"title": "body.title", "code": "query.code"})
+		values, err := httpserver.JSONFields(r, map[string]string{"title": "body.title", "code": "query.code"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,5 +60,38 @@ func TestOperationUsesDecodedFieldsWithoutASecondWireLimit(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("got %d dispatches, want 1", calls)
+	}
+}
+
+func TestNestedFingerprint(t *testing.T) {
+	_, store := testStore(t)
+	serve := Operation(store, slog.New(slog.DiscardHandler))
+	ctx := appkit.WithActor(t.Context(), appkit.Actor{UserID: "u", TenantID: "t"})
+	rules := map[string]wire.Rule{"items": {Items: &wire.Rule{Fields: map[string]wire.Rule{"a": {}, "b": {}}}, MaxItems: 2}}
+	calls := 0
+	for _, tc := range []struct {
+		input  string
+		status int
+		replay bool
+	}{
+		{`{"lines":[{"a":"1","b":"x"},{"a":"2","b":"y"}]}`, 201, false},
+		{`{"lines":[{"b":"x", "a":"1"},{"a":"2","b":"y"}]}`, 201, true},
+		{`{"lines":[{"a":"2","b":"y"},{"a":"1","b":"x"}]}`, 422, false},
+	} {
+		r := httptest.NewRequestWithContext(ctx, "POST", "/v1/batches", strings.NewReader(tc.input))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(HeaderKey, "nested")
+		values, err := httpserver.JSONFields(r, map[string]string{"items": "body.lines"}, rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		serve(w, r, values, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(201) }))
+		if w.Code != tc.status || (w.Header().Get(HeaderReplayed) == "true") != tc.replay {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 }
