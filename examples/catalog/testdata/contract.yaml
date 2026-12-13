@@ -1,0 +1,19 @@
+version: 1
+package: sample
+system: catalog
+methods:
+  - name: CreateItem
+    path: /create
+    doc: Record one title per item.
+    request:
+      - {name: key, type: string}
+      - {name: title, type: string}
+    response:
+      - {name: title, type: string}
+  - name: GetItem
+    path: /get
+    doc: Read a title.
+    request:
+      - {name: key, type: string}
+    response:
+      - {name: title, type: string}
