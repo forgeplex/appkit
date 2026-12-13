@@ -2,6 +2,18 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.24.0（2026-12-13）
+
+AppKit v0.24.0 统一生成客户端的 JSON 响应读取，修复独立 Redis 模块使用旧缓存键规则的问题。
+
+实质变更：
+v1 和 v2 生成的跨进程单次 JSON 调用都通过 contract.DecodeUnaryResponse 读取响应。成功响应和错误响应最多各 4 MiB，HTTP 透明解压时按解压后字节计。超过上限返回 CONTRACT_RESPONSE_TOO_LARGE（HTTP 502），不会触发框架自动重试。正文读取和关闭失败都保留原因。进程内调用和流式消息的行为不变。
+
+迁移指引
+1. 同步升级运行库、CLI、lint 及使用的 cache/redis 至 v0.24.0。在契约模块用新版 appkit gen contract 重新生成并提交客户端，删除二次改写生成物的脚本。运行 appkit gen contract -check，再发布契约模块并更新消费方。只更新运行库无法改变旧生成文件的读取行为。
+2. 逐个核对大响应。列表拆页，文件或连续消息使用对应的传输协议。写请求返回超限时服务端可能已经提交，按业务唯一标识查证结果，避免重复写入。
+3. 独立引入 cache/redis 时也会使用至少 v0.23.2 的缓存键校验。包含 NUL 的键片段会被拒绝，调用方应传入分开的合法片段。
+
 ## v0.23.3（2026-12-13）
 
 AppKit v0.23.3 修复工作区静态检查对权限码与租户表的误判。
