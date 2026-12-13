@@ -1,6 +1,7 @@
 package httpserver_test
 
 import (
+	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/httpserver"
 	"net/http/httptest"
 	"strings"
@@ -29,6 +30,28 @@ func TestBindOnlyDeclaredFields(t *testing.T) {
 		got, err := httpserver.JSONFields(r, fields)
 		if (err == nil) != tc.ok || tc.ok && (got["id"] != "k" || got["action"] != "set" || got["title"] != "demo") {
 			t.Fatal(tc.url, len(tc.body), got, err)
+		}
+	}
+}
+
+func TestFieldProblemUsesLogicalName(t *testing.T) {
+	for _, body := range []string{`{}`, `{"key":null}`, `{"key":"sensitive","key":"other"}`, `{"key":17}`, `{"key":" "}`, `{"sensitive":"value"}`} {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		_, err := httpserver.JSONFields(r, map[string]string{"id": "body.key"})
+		if err == nil {
+			t.Fatal("missing error")
+		}
+		p := apperr.From(err).Problem()
+		if p.Status != 422 || p.Code != apperr.CodeInvalidArgument || len(p.Details) > 1 {
+			t.Fatal(p)
+		}
+		if strings.Contains(body, `"sensitive":`) {
+			if len(p.Details) > 0 {
+				t.Fatal("unknown field echoed")
+			}
+		} else if p.Details["field"] != "id" {
+			t.Fatal(p)
 		}
 	}
 }

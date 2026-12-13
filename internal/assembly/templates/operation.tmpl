@@ -1,6 +1,7 @@
 package {{.Domain}}
 import (
     "context"
+ {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
 )
@@ -9,6 +10,11 @@ type {{.Name}}Input struct {
     {{range $key,$source:=.Input}}{{field $key}} string
     {{end}}
 }
+{{if .SensitiveInput}}
+func ({{.Name}}Input) String()string{return "[REDACTED]"}
+func ({{.Name}}Input) GoString()string{return "[REDACTED]"}
+func ({{.Name}}Input) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
+{{end}}
 type {{.Name}}Output struct {
     {{range .Output}}{{field .}} string
     {{end}}
@@ -21,6 +27,10 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
     {{range $key,$source:=.Input}}
     if err:=({{$op.RuleLiteral $key}}).Validate("{{$key}}",in.{{field $key}});err!=nil{return err}
     {{end}}
+    {{range $key,$rule:=.Rules}}{{if $rule.DistinctFrom}}
+    if err:=wire.Distinct("{{$key}}",in.{{field $key}},in.{{field $rule.DistinctFrom}});err!=nil{return err}
+    {{end}}{{end}}
+    {{if .Predicate}}if !({{.Predicate}}){return apperr.InvalidArgument("输入不符合契约校验")}{{end}}
     return nil
 }
 // {{.Name}} is the generated entry point for this operation.

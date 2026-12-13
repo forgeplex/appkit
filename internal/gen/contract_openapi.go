@@ -109,6 +109,12 @@ func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, n
 		writeOpenAPIType(b, "          ", f.Type, named)
 		if r := f.rule; r != nil {
 			fmt.Fprintf(b, "          minLength: %d\n", max(1, r.MinLength))
+			if r.Sensitive {
+				b.WriteString("          writeOnly: true\n")
+			}
+			if r.DistinctFrom != "" {
+				fmt.Fprintf(b, "          x-appkit-distinct-from: %q\n", r.DistinctFrom)
+			}
 			if r.MaxLength > 0 {
 				fmt.Fprintf(b, "          maxLength: %d\n", r.MaxLength)
 			}

@@ -14,14 +14,16 @@ import (
 
 // Rule describes a required string. Numeric bounds are exact decimal strings.
 type Rule struct {
-	Format    string   `yaml:"format"`
-	Enum      []string `yaml:"enum"`
-	MinLength int      `yaml:"min_length"`
-	MaxLength int      `yaml:"max_length"`
-	Min       string   `yaml:"min"`
-	Max       string   `yaml:"max"`
-	Precision int      `yaml:"precision"`
-	Scale     int      `yaml:"scale"`
+	Sensitive    bool     `yaml:"sensitive"`
+	DistinctFrom string   `yaml:"distinct_from"`
+	Format       string   `yaml:"format"`
+	Enum         []string `yaml:"enum"`
+	MinLength    int      `yaml:"min_length"`
+	MaxLength    int      `yaml:"max_length"`
+	Min          string   `yaml:"min"`
+	Max          string   `yaml:"max"`
+	Precision    int      `yaml:"precision"`
+	Scale        int      `yaml:"scale"`
 }
 
 var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -126,4 +128,12 @@ func (r Rule) Validate(path, v string) error {
 		return nil
 	}
 	return apperr.InvalidArgument("字段不符合契约").WithDetail("field", path)
+}
+
+// Distinct compares two validated input strings without disclosing their values.
+func Distinct(path, value, other string) error {
+	if value == other {
+		return apperr.InvalidArgument("关联字段不能相同").WithDetail("field", path)
+	}
+	return nil
 }
