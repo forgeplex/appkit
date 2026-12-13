@@ -22,7 +22,7 @@
 
 按已接受的 [ADR-0047 §8](adr/0047-app-host-and-streaming.md#8-generationreload-和-v10-稳定面)，以下新增 API 不因已合并或有本地测试而自动稳定：
 
-- Headless / 新 Host Profile 入口：`appkit.Headless`、`App.Start`、`RunningApp`、`ManagedService` / `ManagedServiceFactory`，以及 `bootstrap` 的 `Core`、`Runner`、`ProfileOptions`、`ProfileDeps`、`Capabilities`、`ProbeOptions`、`RunningProfile` 及其配套生命周期 API。
+- Headless / 新 Host Profile 入口：`appkit.Headless`、`appkit.WithoutHTTP`、`App.Start`、`RunningApp`、`ManagedService` / `ManagedServiceFactory`，以及 `bootstrap` 的 `Core`、`Runner`、`ProfileOptions`、`ProfileDeps`、`Capabilities`、`ProbeOptions`、`RunningProfile` 及其配套生命周期 API。
 - Streaming：`contract` 的 `Stream`、`ClientStream`、`StreamConfig`、`StreamHandler`、`OpenLocal` 和 `contract/streamtest`；`httpserver` 的 SSE 与 WebSocket handler、Hub、配置、限额和 secure client API。
 - Registry Contribution：`appkit.Contribution`、`Contribute`、`ResolveContributions`。
 

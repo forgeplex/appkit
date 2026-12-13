@@ -887,6 +887,13 @@ Broker 时需要保持的生命周期。
 
 #### 嵌入式 Host 与 ManagedService
 
+若宿主只通过契约和事件使用一个域，在组合根用 `appkit.WithoutHTTP(domain.Module(opts))`
+声明该模块的边界。宿主继续用同一个 App 管理依赖、迁移、订阅与关停，无需额外端口。
+此选择覆盖该模块的默认路由、具名路由、Surface 中间件与 HTTP 认证方案，保留权限目录
+和契约守卫。需要公开的路由及其认证方案由对外模块声明。若进程只提供具名 Surface
+或完全没有 HTTP，再用 `appkit.Headless()` 关闭默认监听。其他模块在默认面挂路由仍会报错。
+
+
 当 AppKit 运行在另一个进程或宿主内，而不是由它直接拥有 main 生命周期时，可用
 `App.Start(ctx)`。它不注册 SIGINT/SIGTERM；`Start` 同步完成装配并等待所有受管服务
 Ready 后返回 `*RunningApp`。传入 Context 同时覆盖启动期与运行期，取消会发起优雅

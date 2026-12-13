@@ -295,6 +295,7 @@ type Contribution[T any] struct { Name, Module string; Value T }                
 func Contribute[T any](reg *Registry, name string, ctor func(*Registry) (T, error)) // 实验性：注册扩展集合条目
 func ResolveContributions[T any](reg *Registry) ([]Contribution[T], error)           // 实验性：Setup 中读确定性快照
 func Security(mode SecurityMode) Option                              // HTTP 身份边界模式，Run 必须显式选择
+func WithoutHTTP(m Module) Module                                    // 宿主不装配该模块的 HTTP 层，保留契约、事件和生命周期
 func Headless() Option                                               // 实验性：不启用业务 HTTP；声明路由或 pprof 时启动拒绝
 func DisableMigrations() Option                                       // 未启用迁移 capability 时拒绝有迁移的模块
 func (r *Registry) MountPublic(pattern string, h http.Handler)       // 明示公开路由
@@ -656,6 +657,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | CI 本身不可绕过 | reusable workflow 从 appkit module provenance 解析并固定完整 commit SHA、第三方 Action 固定 commit SHA、默认 `contents: read`；main/release tag protection + required checks | 组织级（仓库 ruleset 必须另行配置，见 `docs/CI_SECURITY.md`） |
 | 唯一服务入口 | `appkit gen app` 生成 `entry.Main`，声明按 v2 严格解析。删除四个旧启动函数及 `RunOptions` | ▲ 编译器阻止旧调用。`check` 验证受管文件并检查额外入口，离开检查器不能保证下游遵守 |
 | HTTP 安全模式不能遗漏 | 仅在启用业务 HTTP 时 `App.Run` 与 Bootstrap Profile 才校验 `SecurityMode`；bootstrap 还要求 `security.mode`，并把 `disabled` 限于 `env=dev`；Headless 无业务 HTTP，Probe-only 走独立的 loopback/认证策略；`App.Migrate` 显式豁免 | ▲ 运行时 + 装配级：业务 Listener 零值不能启动；调用方仍可显式选 `SecurityDisabled`（测试/开发逃生口），自建 Listener 不在该边界内 |
+| 宿主逐模块选择是否接入 HTTP | 组合根 `WithoutHTTP(m)` 显式排除该模块的路由、Surface 中间件和 HTTP 认证方案，覆盖 Register、构造函数及 Setup。权限目录、契约、订阅、迁移与 Worker 仍按原规则校验。不能阻止手写代码私开监听 | ▲ 运行时守卫 |
 | Headless 不静默丢弃 HTTP 行为 | `appkit.Headless()` 在 route/pprof 校验处拒绝已声明业务路由；Bootstrap 把关闭的 Bus/Migrations capability 覆盖性写入 App，并在声明 Consumer/Migration 时 fail-fast | ▲ 运行时守卫 + 测试级；只覆盖 Registry 声明面，模块自行开启的网络 Listener 仍须由调用方治理 |
 | Probe Listener 默认不暴露公网 | `ProbeOptions` 默认 `127.0.0.1:8081`；非 loopback 需显式确认网络边界并提供认证 middleware；处理器只匹配两个精确路径 | ▲ Bootstrap 装配级：不可信 middleware 的认证强度无法静态证明，网络策略仍须独立验证 |
 | OS Signal 不被多个层重复拥有 | 生成的 `entry.Main` 调用框架宿主；`App.Start` / `Core.Start` / `Core.Execute` 不注册框架 Signal Handler | ▲ API 路径 + 子进程测试级；应用仍可自行安装 handler，必须避免与框架入口叠加 |

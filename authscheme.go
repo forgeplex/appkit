@@ -134,6 +134,9 @@ func (r *Registry) AuthScheme(decl AuthSchemeDecl, wrap RouteAuthWrapper) {
 		panic(fmt.Sprintf("appkit: 模块 %q 在 Register 阶段之后调用 AuthScheme——"+
 			"认证方案声明必须在 Register 阶段完成", r.current))
 	}
+	if r.withoutHTTP[r.current] {
+		return
+	}
 	decl = normalizeAuthSchemeDecl(decl)
 	if decl.Name == "" {
 		panic(fmt.Sprintf("appkit: 模块 %q 声明了空 AuthScheme.Name", r.current))
@@ -165,6 +168,9 @@ func (r *Registry) AuthPolicies(decls ...AuthPolicyDecl) {
 	if r.registered {
 		panic(fmt.Sprintf("appkit: 模块 %q 在 Register 阶段之后调用 AuthPolicies——"+
 			"策略声明必须在 Register 阶段完成", r.current))
+	}
+	if r.withoutHTTP[r.current] {
+		return
 	}
 	for _, raw := range decls {
 		d := normalizeAuthPolicyDecl(raw)
@@ -230,6 +236,9 @@ func (r *Registry) mountAuthSchemeOn(surface, pattern, scheme, policy string, h 
 	}
 	if h == nil {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
+	}
+	if r.withoutHTTP[r.current] {
+		return
 	}
 	r.mounts = append(r.mounts, mountReg{
 		surface:    surface,
