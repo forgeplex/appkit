@@ -160,6 +160,10 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		if f.Exists && bytes.Equal(b, out[name]) {
 			continue
 		}
+		if key, ok := strings.CutPrefix(name, "contract/api/"); ok && f.Exists && !gen.IntactSDK(key, b) {
+			report.Problems = append(report.Problems, Problem{name, 1, sdkMigration})
+			continue
+		}
 		why := "内容不一致"
 		if !f.Exists {
 			why = "缺失"
@@ -169,12 +173,16 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	if p.Kind == "domain" || m.Composition {
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			path := "contract/api/" + name
-			_, f, e := workspace.ReadFile(dir, path, maxFile)
+			b, f, e := workspace.ReadFile(dir, path, maxFile)
 			if e != nil {
 				return Report{}, e
 			}
 			if f.Exists {
-				report.Problems = append(report.Problems, Problem{path, 1, "契约生成物已退役，请执行 appkit gen app"})
+				hint := "契约生成物已退役，请执行 appkit gen app"
+				if !gen.IntactSDK(name, b) {
+					hint = sdkMigration
+				}
+				report.Problems = append(report.Problems, Problem{path, 1, hint})
 			}
 		}
 	}
@@ -307,7 +315,10 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 			}
 			verified := intact(path, b)
 			if name, ok := strings.CutPrefix(path, "contract/api/"); ok {
-				verified = gen.IntactSDK(name, b)
+				if f.Exists && !gen.IntactSDK(name, b) {
+					return workspace.Plan{}, fmt.Errorf("%s: %s", path, sdkMigration)
+				}
+				verified = true
 			}
 			if f.Exists && !verified {
 				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，请先恢复手改或移走同名文件", path)
@@ -408,3 +419,5 @@ func retentionMigration(dir string, p *manifest.Project, files map[string][]byte
 	files[base+name] = []byte(retention.MigrationSQL(p.Domain))
 	return nil
 }
+
+const sdkMigration = "SDK 校验和缺失或不符，拒绝覆盖或删除。请先备份并移出旧文件，再执行 appkit gen app 并对比差异"
