@@ -89,7 +89,7 @@ operations:
 
 ### 查询
 
-在 `internal/catalog/item_service.go` 写出输出和业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
+运行 `make add OPERATION=GetItem`，在 `internal/catalog/usecase_getitem.go` 写出输出和业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
 
 ```go
 type GetItemOutput struct {
@@ -105,7 +105,7 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 ### 创建与重试
 
-生成器负责 `(*Service).CreateItem` 的事务入口。领域提供 `CreateItemOutput` 和以下两个签名对应的实现。
+运行 `make add OPERATION=CreateItem` 后，补齐 usecase_createitem.go 和独立测试。生成器负责 `(*Service).CreateItem` 的事务入口。领域提供 `CreateItemOutput` 和以下两个签名对应的实现。
 
 ```go
 func (s *Service) AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error

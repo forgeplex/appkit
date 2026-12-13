@@ -260,10 +260,10 @@ SaaS schema partition 路由。多个 `-tenant` 域怎么拼成「运营平台 +
 ## 4. 第三步：写第一个用例
 
 以 `identity` 域为例，先在 `api/http.yaml` 声明 `GetUser`，路径为
-`GET /identity/v1/users/{id}`，权限为 `identity:read`。在 `internal/identity/user_service.go`
+`GET /identity/v1/users/{id}`，权限为 `identity:read`。运行 `make add OPERATION=GetUser`，在 `internal/identity/usecase_getuser.go`
 提供 `GetUserOutput` 和 `(*Service).GetUser`。用例从本域 `Store` 查询，按当前身份判断能否查看该用户。
 
-创建操作同样由接口声明决定。框架生成写入入口，业务实现 `AuthorizeCreateUser` 和
+新建 CreateUser 时运行 `make add OPERATION=CreateUser`，补齐 usecase_createuser.go 和对应测试。框架生成写入入口，业务实现 `AuthorizeCreateUser` 和
 `createUser(ctx, w, in)`。授权在回放前执行。写入时从受管的 `Writes` 调用持久化方法，
 对应实现通过 `sqlc.New(w.db)` 使用当前事务。在同一事务中保护业务唯一性、写入结果、记录审计和事件。
 身份数据和密码摘要不进入公开响应。完整的一读、一写、一次事件投递示例见

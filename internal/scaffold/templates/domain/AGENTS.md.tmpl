@@ -6,9 +6,9 @@
    声明 `name`、`method`、`path`、`input`、`output`、访问策略、`success` 和 `idempotency`。
    读取使用 GET、200、none。必填字符串来自 `path.id` 或 `query.<name>`。用 `permission` 指定本域权限。
    只有经过独立评审的公开读取可以使用 `public: true`。
-2. 运行 `make gen`。框架生成入口、装配、权限目录、路由、请求类型、响应映射和 `api/http.gen.md`。
-   改名、删除也走这个命令。不要手写或改 `main`、`init`、中间件、路由、生成的 Service 或模块装配。
-3. 在 `internal/{{.Name}}/` 提供输出类型和业务方法。读取用例的签名见下例。对象权限在返回数据前按当前身份校验。
+2. 新增时运行 `make add OPERATION=GetItem`，将 GetItem 换成声明的操作名。框架生成入口、装配、权限目录、路由、请求类型、响应映射和 `api/http.gen.md`。
+   修改、改名或删除时同步处理实现和测试，再运行 `make gen`。不要手写或改 `main`、`init`、中间件、路由、生成的 Service 或模块装配。
+3. 在 `internal/{{.Name}}/` 补齐新建文件中的输出类型、业务方法和对应测试。读取用例的签名见下例。对象权限在返回数据前按当前身份校验。
    响应只投影声明的标量字段。错误返回 `apperr`，框架负责 RFC 9457 输出。
 
 ```go
@@ -53,7 +53,7 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 ## 文件与验收
 
-按功能聚合。`<功能>.go` 放领域类型，`<功能>_service.go` 放用例，`<功能>_test.go` 放测试。
+按功能聚合。`<功能>.go` 放领域类型，每个操作使用 `usecase_<操作名小写>.go` 和 `usecase_<操作名小写>_test.go`。
 大功能拆到 `internal/{{.Name}}/<功能>/`，不按层拆，不拆成平级包。
 
 提交前运行 `make verify`，它调用 `make check`、`make lint` 和独立模块测试。
@@ -63,4 +63,4 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 ## 变更与验证
 
 运行 `make plan` 查看确定性修复计划，审查后用 `make apply PLAN=文件 DIGEST=摘要` 应用。直接修复使用 `make fix`。最后运行 `make verify`。检查失败时用 `appkit check -json` 定位，再用 `appkit rules 编号` 查询依据。
-普通操作先声明，再执行 `make add OPERATION=GetItem`。填写领域包中对应的 usecase_getitem.go 和 usecase_getitem_test.go，替换默认失败的测试。写操作还须完成授权。禁止覆盖已有业务文件。
+以 GetItem 为例，填写领域包中对应的 usecase_getitem.go 和 usecase_getitem_test.go，替换默认失败的测试。写操作还须完成授权。禁止覆盖已有业务文件。
