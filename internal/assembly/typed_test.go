@@ -124,6 +124,36 @@ func TestTypedApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, dir, "test", "-mod=mod", "./...")
+
+	// An offline command has its own pool and never runs the server's Setup.
+	// Both entry points must enforce the same generated layout and current login.
+	write(t, dir, declaration, []byte(typedProject+"settings: true\ntenant: true\nsharedTables: [currencies]\n"))
+	write(t, dir, "db/migrations/0002_currencies.sql", []byte("CREATE TABLE catalog.currencies (code text PRIMARY KEY);\n"))
+	write(t, dir, "internal/module/tenant_test.go", []byte(`package module
+ import (
+  "os"
+  "strings"
+  "testing"
+  "github.com/forgeplex/appkit"
+  "github.com/forgeplex/appkit/apptest/pgtest"
+  "example.org/catalog/internal/postgres"
+ )
+ func TestTenantVerification(t *testing.T) {
+  var opts Options
+  if err:=opts.verifyTenant(t.Context());err==nil{t.Fatal("accepted a missing pool")}
+  ctx,pool:=pgtest.TenantDatabase(t,Schema,os.DirFS("../../db/migrations"),postgres.TenantIsolation())
+  opts.Pool=pool
+  if err:=opts.verifyTenant(ctx);err!=nil{t.Fatal(err)}
+  if _,err:=pool.Exec(ctx,"CREATE TABLE catalog.unprotected (tenant_id text NOT NULL)");err!=nil{t.Fatal(err)}
+  if err:=opts.verifyTenant(ctx);err==nil||!strings.Contains(err.Error(),"unprotected"){t.Fatalf("offline: %v",err)}
+  app:=appkit.New([]appkit.Module{New(opts,nil)},appkit.SkipMigrations(),appkit.Security(appkit.SecurityMixed))
+  if err:=app.BuildHandlers(ctx);err==nil||!strings.Contains(err.Error(),"unprotected"){t.Fatalf("setup: %v",err)}
+ }
+ `))
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "test", "-mod=mod", "-count=1", "-run", "^TestTenantVerification$", "./internal/module")
 }
 
 func TestTypedProtocolValidation(t *testing.T) {
@@ -175,10 +205,11 @@ func TestTypedCodeOwnership(t *testing.T) {
 	const store = "internal/postgres/internal.go"
 	const analytics = "internal/postgres/analytics/report.go"
 	const imports = `package module
- import (a "github.com/forgeplex/appkit"; billing "example.org/catalog/contract/audit";items "example.org/catalog/contract/items";q "example.org/catalog/internal/postgres/sqlc")
+ import (a "github.com/forgeplex/appkit";pgtx "github.com/forgeplex/appkit/pgtx"; billing "example.org/catalog/contract/audit";items "example.org/catalog/contract/items";q "example.org/catalog/internal/postgres/sqlc")
  `
 	for _, tc := range []struct{ file, body string }{
 		{ports, "func main(){}"},
+		{ports, `func setup(){ pgtx.VerifyTenantRLS(ctx,pool,"other") }`},
 		{ports, "func setup(){ reg.MountPublic(path,handler) }"},
 		{ports, "func setup(){ a.ResolveOptional[billing.Service](r) }"},
 		{ports, "func setup(){ a.ProvideValue(r,foreign) }"},

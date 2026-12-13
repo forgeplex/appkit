@@ -55,6 +55,13 @@ func New(opts Options,migrations fs.FS)appkit.Module{
 
 func(m *mod)Name()string{return Schema}
 
+{{if or .Tenant .Layout.Declared}}
+// verifyTenant checks the actual pool on every invocation, including offline work.
+func(opts *Options)verifyTenant(ctx context.Context)error{
+ if opts==nil || opts.Pool==nil{return fmt.Errorf("{{.Domain}}: PostgreSQL pool required")}
+ return pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}})
+}
+{{end}}
 func(m *mod)Register(reg *appkit.Registry)error{
  {{if .Embedded}}
  if m.opts.Embedded && m.opts.Pool!=nil{return fmt.Errorf("{{.Domain}}: embedded storage and PostgreSQL cannot be combined")}
@@ -78,9 +85,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  reg.Permissions(permissions...)
  {{if or .Tenant .Layout.Declared}}
  if m.opts.Pool!=nil {
-   reg.Setup(func(ctx context.Context)error {
-     return pgtx.VerifyTenantRLS(ctx,m.opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}})
-   })
+   reg.Setup(m.opts.verifyTenant)
  }
  {{end}}
  var handlers, bindings api.Endpoints
