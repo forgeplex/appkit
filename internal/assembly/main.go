@@ -49,6 +49,7 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
+	SDK       map[string][]byte
 	Target    manifest.Target
 	Providers []providerSlot
 	*manifest.Project
@@ -97,12 +98,13 @@ func Render(p *manifest.Project, api []byte) (map[string][]byte, error) {
 func resolve(p *manifest.Project, api []byte) (model, error) {
 	m := model{Project: p, Modules: p.Modules}
 	if p.Kind == "domain" {
-		ops, protocols, err := gen.ParseOperations(p, api)
+		ops, protocols, sdk, err := gen.ParseOperations(p, api)
 		if err != nil {
 			return model{}, fmt.Errorf("%s: %w", APIFile, err)
 		}
 		m.Ping = p.Domain
 		m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
+		m.SDK = sdk
 		m.Operations = ops
 		m.Protocols = protocols
 		slots := map[string]bool{}
@@ -194,6 +196,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	}
 	if p.Kind == "system" {
 		return out, nil
+	}
+	for name, content := range m.SDK {
+		out["contract/api/"+name] = content
 	}
 	domain := "internal/" + p.Domain + "/"
 	for _, f := range [][2]string{

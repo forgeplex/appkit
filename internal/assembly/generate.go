@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -152,11 +153,31 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		if f.Exists && bytes.Equal(b, out[name]) {
 			continue
 		}
+		if key, ok := strings.CutPrefix(name, "contract/api/"); ok && f.Exists && !gen.IntactSDK(key, b) {
+			report.Problems = append(report.Problems, Problem{name, 1, sdkMigration})
+			continue
+		}
 		why := "内容不一致"
 		if !f.Exists {
 			why = "缺失"
 		}
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
+	}
+	if p.Kind == "domain" {
+		for _, name := range gen.RetiredContractFiles(m.SDK) {
+			path := "contract/api/" + name
+			b, f, e := workspace.ReadFile(dir, path, maxFile)
+			if e != nil {
+				return Report{}, e
+			}
+			if f.Exists {
+				hint := "契约生成物已退役，请执行 appkit gen app"
+				if !gen.IntactSDK(name, b) {
+					hint = sdkMigration
+				}
+				report.Problems = append(report.Problems, Problem{path, 1, hint})
+			}
+		}
 	}
 	extra, err := scan(dir, m, out)
 	report.Problems = append(report.Problems, extra...)
@@ -244,6 +265,9 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" {
+		for _, name := range gen.RetiredContractFiles(m.SDK) {
+			out["contract/api/"+name] = nil
+		}
 		if !p.Layout.Declared() {
 			const iso = "internal/postgres/isolation.gen.go"
 			if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
@@ -274,11 +298,22 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 		}
 		before[path] = f
 		c := workspace.Change{Path: path, Operation: workspace.OperationAssert}
+		if want == nil && !f.Exists {
+			changes = append(changes, c)
+			continue
+		}
 		if !f.Exists || !bytes.Equal(b, want) {
 			if f.Exists && strings.HasSuffix(path, retention.MigrationSuffix) {
 				return workspace.Plan{}, fmt.Errorf("%s: 保留策略迁移已变更，拒绝覆盖历史迁移", path)
 			}
-			if f.Exists && !intact(path, b) {
+			verified := intact(path, b)
+			if name, ok := strings.CutPrefix(path, "contract/api/"); ok {
+				if f.Exists && !gen.IntactSDK(name, b) {
+					return workspace.Plan{}, fmt.Errorf("%s: %s", path, sdkMigration)
+				}
+				verified = true
+			}
+			if f.Exists && !verified {
 				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，请先恢复手改或移走同名文件", path)
 			}
 
@@ -377,3 +412,5 @@ func retentionMigration(dir string, p *manifest.Project, files map[string][]byte
 	files[base+name] = []byte(retention.MigrationSQL(p.Domain))
 	return nil
 }
+
+const sdkMigration = "SDK 校验和缺失或不符，拒绝覆盖或删除。请先备份并移出旧文件，再执行 appkit gen app 并对比差异"

@@ -222,6 +222,11 @@ func renderResolvedContract(sourceName string, doc *contractDoc) (map[string][]b
 			}
 		}
 	}
+	if doc.Operations != nil {
+		for name, data := range files {
+			files[name] = stampSDK(name, data)
+		}
+	}
 	return files, nil
 }
 

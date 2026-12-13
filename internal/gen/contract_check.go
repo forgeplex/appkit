@@ -69,7 +69,7 @@ func CheckContract(inPath, outDir string) error {
 			drift = append(drift, ContractDrift{Path: name, Reason: "stale"})
 		}
 	}
-	for _, name := range retiredContractFiles(files) {
+	for _, name := range RetiredContractFiles(files) {
 		outPath := filepath.Join(outDir, name)
 		_, err := os.Lstat(outPath)
 		if err == nil {

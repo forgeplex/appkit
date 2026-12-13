@@ -55,7 +55,7 @@ make verify
 
 从旧版本迁移时，将 api/http.yaml 移至 contract/contract.yaml，为每个操作声明 kind 并删除 idempotency。两个文件同时存在时，生成和检查都会失败。去掉手写的同名响应类型并重新生成。受管契约不允许另写 methods 或 mode。
 
-普通操作的 HTTP 路径与权限取自 operations。生成独立契约包时，同一声明派生 Service、进程内包装、RPC 客户端、服务端与 RPC OpenAPI。RPC 固定使用 POST /rpc/<domain>/<operation>。契约包本身不会启动服务或注册路由。示例域可在仓库根目录执行 `appkit gen contract -in contract/contract.yaml -dir contract/api`，生成后用同一命令加 `-check` 核对。权限、认证及事务仍须在提供方执行。
+普通操作的 HTTP 路径与权限取自 operations。生成独立契约包时，同一声明派生 Service、进程内包装、RPC 客户端、服务端与 RPC OpenAPI。RPC 固定使用 POST /rpc/<domain>/<operation>。契约包本身不会启动服务或注册路由。运行 `make gen` 会同时更新 contract/api 下的 SDK。应用装配与 SDK 共同参与同一文件计划，任一受管文件存在手改时拒绝覆盖或删除。权限、认证及事务仍须在提供方执行。
 
 在 `catalog` 域中，`contract/contract.yaml` 声明普通操作和特殊协议。下面的输入与[可执行验收](../internal/acceptance/managed_test.go)一致。
 
@@ -266,3 +266,10 @@ adapters:
 存量 v2 数据库域升级时，先在 SQL 和生成物均未改动的提交上更新工具与依赖。将 Makefile 中 `gen` 目标的 `$(SQLC) generate --no-remote` 换为 `$(APPKIT) gen sqlc`，移除旧 `SQLC` 变量，保留首行 `$(APPKIT) gen app`。这是一次受管构建文件变更，按[独立检查约定](BOUNDARY.md)核对。运行 `make gen` 建立首份记录，然后才改查询。第一次接管只接受与干净重建一致的已有文件。遇到未知或被改动文件时，保留本地差异，在原提交核对并恢复生成物后再生成。回退时一起恢复已验证的依赖、Makefile 与对应生成物。纯读取无库域和组合仓无需此步骤。
 - `make verify` 忽略外层工作区，域仓分别验证根模块与存在的 `contract/`。只在消费方真的改动依赖时扩测。候选契约单独验证，不能替代正式版本。独立批准见[架构边界](BOUNDARY.md)。
 逐仓验证 URL、鉴权、业务结果、重复投递、错误和事务回滚。已应用的 SQL 保持不变，数据结构变更另加迁移。
+
+### 升级旧的操作 SDK
+
+首次接管旧版生成的 `contract/api` 时，只有生成头的文件无法证明内容未被修改。
+遇到校验和缺失或不符时，先将提示列出的文件备份并移出仓库，再运行
+`appkit gen app`，逐份对比差异。把仍需要的定义迁入契约后重新生成，
+保留手写文件在受管路径之外。不要直接删除目录或给旧文件补签。

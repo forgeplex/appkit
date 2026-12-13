@@ -42,7 +42,13 @@ events:
 			t.Errorf("%s missing %s", file, want)
 		}
 	}
-	w.goOK(t, w.contracts, nil, "test", "-mod=mod", "./...")
+	write(t, filepath.Join(out, "binding_test.go"), render(t, "operation_rpc_test.go.tmpl", nil))
+	logs := w.goOK(t, w.contracts, nil, "test", "-v", "-count=1", "-mod=mod", "./...")
+	for _, binding := range []string{"local", "https"} {
+		if !bytes.Contains(logs, []byte("PASS: TestOperationBindings/"+binding+" ")) {
+			t.Fatalf("missing %s execution: %s", binding, logs)
+		}
+	}
 	for _, bad := range []string{source + "methods: []\n", strings.Replace(source, "kind: query", "kind: command", 1), strings.Replace(source, "status: 404", "status: 201", 1)} {
 		if _, err := assembly.Render(p, []byte(bad)); err == nil {
 			t.Error("accepted invalid application")
