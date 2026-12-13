@@ -13,7 +13,7 @@
 
 ```go
 
-func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, error)
+func (s *Service) getItem(ctx context.Context, in GetItemInput) (GetItemOutput, error)
 ```
 {{if not .NoDatabase}}
 ## 读写边界

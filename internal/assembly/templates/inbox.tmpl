@@ -8,7 +8,7 @@ import (
     {{end}}
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/apperr"
-    "github.com/forgeplex/appkit/httpserver"
+    "github.com/forgeplex/appkit/contract/wire"
     "github.com/forgeplex/appkit/tx"
     domain "{{.Module}}/internal/{{.Domain}}"
 )
@@ -27,7 +27,7 @@ func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(
         return nil,apperr.PermissionDenied("verified delivery tenant required")
     }
     {{end}}
-    {{if .Input}}fields{{else}}_{{end}},err:=httpserver.DecodeFields(evt.Payload,[]string{ {{range $key,$src:=.Input}}"{{$key}}",{{end}} })
+    {{if .Input}}fields{{else}}_{{end}},err:=wire.DecodeFields(evt.Payload,[]string{ {{range $key,$src:=.Input}}"{{$key}}",{{end}} })
     if err!=nil{return nil,err}
     in:=domain.{{.Name}}Input{
         {{range $key,$src:=.Input}}{{field $key}}:fields["{{$key}}"],

@@ -1,5 +1,9 @@
 package {{.Domain}}
-{{if .Op.Write}}import "context"{{end}}
+import (
+    "context"
+    "github.com/forgeplex/appkit/apperr"
+    "github.com/forgeplex/appkit/contract/wire"
+)
 {{with .Op}}
 type {{.Name}}Input struct {
     {{range $key,$source:=.Input}}{{field $key}} string
@@ -12,15 +16,30 @@ type {{.Name}}Output struct {
 {{if .Write}}
 var _ func(context.Context,Writes,{{.Name}}Input)({{.Name}}Output,error)={{.Command}}
 
-// {{.Name}} is the only dispatch to the domain command. Business code receives
-// no pool, transaction selector or client. The write capability expires on return.
+{{end}}
+// {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
+    {{range $key,$source:=.Input}}
+    if err=wire.Required("{{$key}}",in.{{field $key}});err!=nil{return}
+    {{end}}
+    validate:=func(out {{.Name}}Output)error{
+        {{range .Output}}
+        if !wire.ValidInput(out.{{field .}}){return apperr.New("INVALID_OUTPUT",500,"操作输出不符合契约")}
+        {{end}}
+        return nil
+    }
+    {{if .Write}}
     err=s.write(ctx,func(tc context.Context,w Writes)error{
         var e error
         out,e={{.Command}}(tc,w,in)
-        return e
+        if e!=nil{return e}
+        return validate(out)
     })
+    {{else}}
+    out,err=s.{{.Command}}(ctx,in)
+    if err==nil{err=validate(out)}
+    {{end}}
+    if err!=nil{out={{.Name}}Output{}}
     return
 }
-{{end}}
 {{end}}

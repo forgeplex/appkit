@@ -25,10 +25,7 @@ func checkUseCases(dir, domain string, ops []assembly.UseCase) []Violation {
 
 	for _, op := range ops {
 		base := op.Base(domain)
-		impl := op.Name
-		if op.Write {
-			impl = strings.ToLower(impl[:1]) + impl[1:]
-		}
+		impl := strings.ToLower(op.Name[:1]) + op.Name[1:]
 		for _, test := range []bool{false, true} {
 			file, name := base+".go", impl
 			if test {

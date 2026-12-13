@@ -12,7 +12,7 @@ import(
 {{if .WrongContext}}// Deliberately retain the request context only for the mismatched-context probe.
 type OuterContext struct{}{{end}}
 var Reads,Commands,Authorized,Published atomic.Int64
-var Denied,FailOnce atomic.Bool
+var Denied,FailOnce,BadOutput atomic.Bool
 
 func(s *Service) AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
  Authorized.Add(1)
@@ -35,5 +35,6 @@ func createItem(ctx context.Context,w Writes,in CreateItemInput)(CreateItemOutpu
     Published.Add(1)
  }
  if in.Code=="rollback" || FailOnce.Swap(false){return result,apperr.New("ROLLBACK",500,"rollback")}
+ if BadOutput.Swap(false){return CreateItemOutput{ID:in.ID},nil}
  return CreateItemOutput{ID:in.ID,Title:in.Title},nil
 }

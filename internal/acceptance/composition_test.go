@@ -22,7 +22,7 @@ func TestCompositionQuery(t *testing.T) {
 	test := filepath.Join(d, "internal/shop/usecase_getitem_test.go")
 	write(t, impl, []byte(`package shop
 import "context"
-func(s *Service)GetItem(_ context.Context,in GetItemInput)(GetItemOutput,error){return GetItemOutput{ID:in.ID,Title:"item"},nil}`))
+func(s *Service)getItem(_ context.Context,in GetItemInput)(GetItemOutput,error){return GetItemOutput{ID:in.ID,Title:"item"},nil}`))
 	write(t, test, []byte(`package shop
 import "testing"
 func TestGetItem(t *testing.T){

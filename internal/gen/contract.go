@@ -276,7 +276,7 @@ func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
 	}
 	files := map[string][]byte{
 		"service.gen.go": service,
-		"wrap.gen.go":    renderWrap(doc.Package, "Service", doc.System, methods, imports),
+		"wrap.gen.go":    renderWrap(doc.Package, "Service", doc.System, methods, imports, doc.Operations != nil),
 	}
 	if doc.Mode != contractModeInProcess {
 		files["client.gen.go"] = renderClient(doc)
@@ -594,6 +594,10 @@ func renderService(doc *contractDoc) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
 	fmt.Fprintf(&b, "package %s\n\n", doc.Package)
+	if len(doc.Operations) > 0 {
+		b.WriteString("import \"github.com/forgeplex/appkit/apperr\"\n")
+		b.WriteString("import \"github.com/forgeplex/appkit/contract/wire\"\n")
+	}
 	if doc.usesRefs() {
 		b.WriteString("import (\n\t\"context\"\n")
 		if doc.usesTime() {
@@ -642,6 +646,32 @@ func renderService(doc *contractDoc) []byte {
 		fmt.Fprintf(&b, "\t%s\n", methodSig(&m))
 	}
 	b.WriteString("}\n")
+	if len(doc.Operations) > 0 {
+		for _, m := range doc.Methods {
+			fmt.Fprintf(&b, "func(r *%sReply) UnmarshalJSON(data []byte)error{fields,err:=wire.DecodeReply(data,[]string{", m.Name)
+			for _, f := range m.Response {
+				fmt.Fprintf(&b, "%q,", f.Name)
+			}
+			fmt.Fprintf(&b, "});if err!=nil{return apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")};*r=%sReply{", m.Name)
+			for _, f := range m.Response {
+				fmt.Fprintf(&b, "%s:fields[%q],", camel(f.Name), f.Name)
+			}
+			b.WriteString("};return nil}\n")
+			fmt.Fprintf(&b, "func checked%s(r %sReply,err error)(%sReply,error){if err!=nil{return %sReply{},err}\n", m.Name, m.Name, m.Name, m.Name)
+			for _, f := range m.Response {
+				fmt.Fprintf(&b, "if !wire.ValidInput(r.%s){return %sReply{},apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")}\n", camel(f.Name), m.Name)
+			}
+			b.WriteString("return r,nil}\n")
+			if len(m.Request) == 0 {
+				continue
+			}
+			fmt.Fprintf(&b, "\nfunc (r %sRequest) validateInput()error{\n", m.Name)
+			for _, f := range m.Request {
+				fmt.Fprintf(&b, "if err:=wire.Required(%q,r.%s);err!=nil{return err}\n", f.Name, camel(f.Name))
+			}
+			b.WriteString("return nil\n}\n")
+		}
+	}
 	return b.Bytes()
 }
 
