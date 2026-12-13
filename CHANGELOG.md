@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.23.2（2026-12-13）
+
+AppKit v0.23.2 修复嵌入式域增加普通接口时的挂载条件，并让启动预检同时报告已知的总线与运行依赖错误。
+
+在声明 embedded: true 的域中，普通操作统一读取 module.Options 的 Headless bool。启用 Headless 时，生成器不挂载普通 HTTP 路由。专有协议组继续显式声明 unless: Headless。显式选择 Embedded 本地存储时，可使用普通读取，依赖 PostgreSQL 的普通 POST 不会挂载。未选择本地存储时仍要求连接池。权限目录、契约和事件入口保持独立。
+
+Inbox 命令需要 PostgreSQL，关闭 HTTP 不会取消订阅。启动时缺少总线能力的错误会带上已登记的首个运行依赖错误。BuildHandlers 无需订阅，单独迁移仍不要求业务运行配置。
+
+升级时更新 go.mod 和同版本 CLI，执行 appkit sync、make gen、make verify。支持嵌入式存储且声明普通操作的域须提供上述 Headless 字段，核对 api/http.gen.md、目标的实际路由和权限目录，并在独立环境验证事件投递与回滚。本版不提供无数据库写命令的替代入口。
+
 ## v0.23.1（2026-12-13）
 
 AppKit v0.23.1 修正独立架构边界检查。专有协议新增路由、切换访问策略、改变启停条件都需要独立核对。只有新增的受权限保护的普通 operations 沿用普通评审流程。公开读取、Inbox 订阅和已有权限变更继续要求独立批准。
