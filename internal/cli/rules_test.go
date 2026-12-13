@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/internal/scaffold"
+)
+
+func TestRulesIndex(t *testing.T) {
+	var out bytes.Buffer
+	if err := describeRules([]string{"-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var rules []archcheck.Rule
+	if err := json.Unmarshal(out.Bytes(), &rules); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, r := range rules {
+		if r.ID == "" || seen[r.ID] || r.Title == "" || r.Location == "" || r.Fix == "" || r.Example == "" || r.Mechanism == "" {
+			t.Fatalf("invalid rule %+v", r)
+		}
+		seen[r.ID] = true
+		if _, err := os.Stat(filepath.Join("../..", r.ADR)); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := describeRules([]string{"-json", r.ID}, &out); err != nil {
+			t.Fatal(err)
+		}
+		var one []archcheck.Rule
+		if err := json.Unmarshal(out.Bytes(), &one); err != nil || len(one) != 1 || one[0] != r {
+			t.Fatalf("%v %s", err, out.String())
+		}
+	}
+	if len(seen) == 0 || describeRules([]string{"AK999"}, &out) == nil {
+		t.Fatal("empty index or unknown ID accepted")
+	}
+}
+
+func TestCheckReport(t *testing.T) {
+	dir := t.TempDir()
+	check := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := checkProject([]string{"-dir", dir, "-json"}, &out)
+		var ds []diagnostic
+		if e := json.Unmarshal(out.Bytes(), &ds); e != nil {
+			t.Fatalf("%v %s", e, out.String())
+		}
+		if want == "" {
+			if err != nil || len(ds) != 0 {
+				t.Fatalf("unexpected %v %s", err, out.String())
+			}
+			return
+		}
+		for _, d := range ds {
+			if d.Rule.ID == want && err != nil && d.Severity == "error" && d.Reason != "" && d.File != "" && d.Line > 0 {
+				return
+			}
+		}
+		t.Fatalf("want %s, got %v %s", want, err, out.String())
+	}
+	check(archcheck.Declaration)
+	if err := scaffold.System(scaffold.Options{Name: "shop", Module: "example.org/shop", Dir: dir, WorkflowRef: agentWorkflowRef}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "misc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "internal", "misc", "misc.go"), []byte("package misc\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	check(archcheck.Assembly)
+	if err := os.MkdirAll(filepath.Join(dir, "db", "queries"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check(archcheck.Layout)
+}
