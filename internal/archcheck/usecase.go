@@ -5,7 +5,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/assembly"
@@ -15,7 +17,12 @@ import (
 // checkUseCases checks source ownership and the presence of a nonempty test.
 // The ordinary compiler and test runner still own typing and behavior.
 func checkUseCases(dir, domain string, ops []assembly.UseCase) []Violation {
+	if domain == "" {
+		return nil
+	}
 	var findings []Violation
+	expected := map[string]bool{}
+
 	for _, op := range ops {
 		base := op.Base(domain)
 		impl := op.Name
@@ -27,6 +34,7 @@ func checkUseCases(dir, domain string, ops []assembly.UseCase) []Violation {
 			if test {
 				file, name = base+"_test.go", "Test"+op.Name
 			}
+			expected[file] = true
 			data, state, err := workspace.ReadFile(dir, file, workspace.MaxPlanContentBytes)
 			if err != nil || !state.Exists {
 				reason := fmt.Sprintf("%s 必须在独立文件 %s 中实现", name, file)
@@ -40,6 +48,10 @@ func checkUseCases(dir, domain string, ops []assembly.UseCase) []Violation {
 			f, err := parser.ParseFile(fset, filepath.Base(file), data, parser.ParseComments|parser.SkipObjectResolution)
 			if err != nil {
 				findings = append(findings, parseErrViolation(file, err))
+				continue
+			}
+			if hasStarterLiteral(f, op.Name) {
+				findings = append(findings, Violation{File: file, Line: 1, Msg: "请完成 " + op.Name + " 的业务实现、授权和测试，移除脚手架占位"})
 				continue
 			}
 			valid := false
@@ -70,6 +82,17 @@ func checkUseCases(dir, domain string, ops []assembly.UseCase) []Violation {
 				}
 				findings = append(findings, Violation{File: file, Line: 1, Msg: msg})
 			}
+		}
+	}
+	root := "internal/" + domain
+	entries, err := os.ReadDir(filepath.Join(dir, root))
+	if err != nil && !os.IsNotExist(err) {
+		findings = append(findings, Violation{File: root, Line: 1, Msg: err.Error()})
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() && strings.HasPrefix(name, "usecase_") && strings.HasSuffix(name, ".go") && !expected[root+"/"+name] {
+			findings = append(findings, Violation{File: root + "/" + name, Line: 1, Msg: "声明中没有对应操作，请核对已删除或改名的业务文件"})
 		}
 	}
 	return findings
@@ -107,6 +130,21 @@ func hasAssertion(fn *ast.FuncDecl) bool {
 			found = true
 		}
 		return true
+	})
+	return found
+}
+
+func hasStarterLiteral(f *ast.File, name string) bool {
+	var found bool
+	ast.Inspect(f, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if ok && lit.Kind == token.STRING {
+			value, _ := strconv.Unquote(lit.Value)
+			if value == "implement "+name || value == "implement "+name+" authorization" || value == "replace with a business assertion" {
+				found = true
+			}
+		}
+		return !found
 	})
 	return found
 }

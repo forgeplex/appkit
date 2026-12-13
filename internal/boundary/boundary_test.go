@@ -266,3 +266,25 @@ func TestManagedPrefixNarrowingChangesApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeclaredSDKVersionNeedsIndependentReview(t *testing.T) {
+	a, b := checkout(t), checkout(t)
+	for _, dir := range []string{a, b} {
+		write(t, dir, ".appkit.yml", decl+"libraries: [example.org/provider/sdk]\n")
+		write(t, dir, "go.mod", mod+"require example.org/provider v1.0.0\n")
+	}
+	unchanged, err := Compare(ctx, a, b)
+	if err != nil || unchanged.Require("") != nil {
+		t.Fatal(unchanged, err)
+	}
+	write(t, b, "go.mod", mod+"require example.org/provider v1.0.1\n")
+	first, err := Compare(ctx, a, b)
+	if err != nil || first.Require("") == nil || first.Require(first.Digest) != nil {
+		t.Fatal(first, err)
+	}
+	write(t, b, "go.mod", mod+"require example.org/provider v1.0.2\n")
+	next, err := Compare(ctx, a, b)
+	if err != nil || next.Require(first.Digest) == nil {
+		t.Fatal("approval carried to another version", err)
+	}
+}

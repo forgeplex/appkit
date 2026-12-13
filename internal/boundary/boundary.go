@@ -266,7 +266,9 @@ func snapshot(root string) (*state, error) {
 			}
 			s[rel+" module"] = f.Module.Mod.Path
 			for _, req := range f.Require {
-				if req.Mod.Path == "github.com/forgeplex/appkit" || strings.HasPrefix(req.Mod.Path, "github.com/forgeplex/appkit/") {
+				// A change to the module supplying a declared library also
+				// changes the reviewed SDK, even if its import path is stable.
+				if manifest.Under(req.Mod.Path, manifest.Framework) || slices.ContainsFunc(p.Libraries, func(pkg string) bool { return manifest.Under(pkg, req.Mod.Path) }) {
 					s[rel+" "+req.Mod.Path] = req.Mod.Version
 				}
 			}

@@ -38,4 +38,8 @@ func TestUseCaseOwnership(t *testing.T) {
 	check(1)
 	put("usecase_createitem_test.go", "func TestCreateItem(t *testing.T){if !ok{t.Errorf(\"failure\")}}")
 	check(0)
+	put("usecase_retired.go", "func retired(){}")
+	check(1)
+	put("usecase_getitem_test.go", `func TestGetItem(t *testing.T){t.Fatal("replace with a business assertion")}`)
+	check(2)
 }

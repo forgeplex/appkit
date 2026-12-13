@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 // CheckImports 用 go/parser（ImportsOnly）扫描全部 .go 文件的 import 边界。
@@ -110,6 +112,9 @@ func checkFileImports(path, rel string, cfg *Config) ([]Violation, error) {
 		if msg == "" && cfg.Project != nil && !cfg.Project.AllowsImport(imp) {
 			msg = fmt.Sprintf("禁止 import %s，请移除兄弟域实现依赖，或在 .appkit.yml packages 中声明获准的完整契约包路径", imp)
 		}
+		if msg == "" && cfg.Project != nil && !strings.HasSuffix(rel, "_test.go") {
+			msg = checkTechnicalImport(imp, loc, cfg.Project)
+		}
 		if msg != "" {
 			vs = append(vs, Violation{File: rel, Line: fset.PositionFor(spec.Path.Pos(), false).Line, Msg: msg})
 		}
@@ -177,4 +182,35 @@ func parseErrViolation(rel string, err error) Violation {
 		return Violation{File: rel, Line: el[0].Pos.Line, Msg: "Go 源文件解析失败: " + el[0].Msg}
 	}
 	return Violation{File: rel, Line: 1, Msg: "Go 源文件解析失败: " + err.Error()}
+}
+
+// Approval is a property of the protected declaration diff. A matching
+// declaration here only establishes local eligibility for that exact package.
+func checkTechnicalImport(imp string, loc fileLoc, p *manifest.Project) string {
+	if loc.inDomain {
+		for _, driver := range []string{"database/sql", "net", "os/exec", manifest.Framework + "/pgtx", manifest.Framework + "/pgmigrate", manifest.Framework + "/cache/redis", "github.com/redis/go-redis"} {
+			if underPkg(imp, driver) && imp != "net/url" && imp != "net/netip" {
+				return fmt.Sprintf("业务包禁止直接依赖 %s，请通过受管适配器调用", imp)
+			}
+		}
+	}
+	first, _, _ := strings.Cut(imp, "/")
+	if !strings.Contains(first, ".") || underPkg(imp, p.Module) || underPkg(imp, manifest.Framework) || p.ContractModule(imp) != "" {
+		return ""
+	}
+	for _, m := range p.Modules {
+		if imp == m.Path || strings.HasPrefix(imp, m.Path+"/builtin/") {
+			return ""
+		}
+	}
+	if loc.pgxExempt && underPkg(imp, "github.com/jackc/pgx/v5") {
+		return ""
+	}
+	if imp == "github.com/google/uuid" || imp == "github.com/shopspring/decimal" {
+		return ""
+	}
+	if (p.Managed(imp) || (!loc.inDomain && !loc.inContract)) && slices.Contains(p.Libraries, imp) {
+		return ""
+	}
+	return fmt.Sprintf("未获准的技术依赖 %s，请把 SDK 放在适配器中并通过 libraries 登记精确包路径", imp)
 }
