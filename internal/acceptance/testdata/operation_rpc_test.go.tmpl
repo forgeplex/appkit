@@ -2,8 +2,10 @@ package api_test
 
 import (
 	"context"
+ "encoding/json"
 	"crypto/ed25519"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +25,8 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 	if _, ok := ctx.Deadline(); !ok || ctx.Value(privateKey{}) != nil {
 		return api.GetItemReply{}, apperr.PermissionDenied("invalid boundary")
 	}
-	if in.ID == "absent" {
+	if in.ID=="invalid"{return api.GetItemReply{ID:"partial"},nil}
+ if in.ID == "absent" {
 		return api.GetItemReply{}, api.ErrItemMissing
 	}
 	return api.GetItemReply{ID: in.ID, Title: "item"}, nil
@@ -60,10 +63,21 @@ func TestOperationBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, payload := range []string{`{"id":"x","id":"x"}`, `{"id":"x"}{}`, `{"id":"x","unknown":0}`, `{"id":null}`, `{"ID":"x"}`} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/rpc/catalog/GetItem", strings.NewReader(payload))
+		api.NewHTTPHandler(local).ServeHTTP(rec, req)
+		if rec.Code != 422 || provider.calls.Load() != 0 {
+			t.Fatalf("bad payload reached service: %d", rec.Code)
+		}
+	}
 	for name, svc := range map[string]api.Service{"local": local, "https": remote} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.WithValue(context.Background(), privateKey{}, "private")
 			before := provider.calls.Load()
+			if _, err := svc.GetItem(ctx, api.GetItemRequest{ID: " "}); !apperr.Is(err, apperr.CodeInvalidArgument) || provider.calls.Load() != before {
+				t.Fatalf("invalid request reached service: %v", err)
+			}
 			if _, err := svc.GetItem(tx.With(ctx, struct{}{}), api.GetItemRequest{ID: "x"}); err == nil || provider.calls.Load() != before {
 				t.Fatalf("transaction reached provider: %v", err)
 			}
@@ -79,6 +93,15 @@ func TestOperationBindings(t *testing.T) {
 			if err != nil || out.ID != "x" || out.Title != "new" || provider.calls.Load() != before+3 {
 				t.Fatalf("command %+v %v", out, err)
 			}
+            invalid,badErr:=svc.GetItem(ctx,api.GetItemRequest{ID:"invalid"})
+            if badErr==nil||apperr.From(badErr).Status()!=500||invalid!=(api.GetItemReply{}){t.Fatalf("partial output %v %v",invalid,badErr)}
 		})
 	}
+}
+
+func TestReplyWire(t *testing.T){
+ for _,body:=range []string{`{"id":"a","title":"b","extra":"c"}`,`{"id":"a","id":"b","title":"b"}`,`{"ID":"a","title":"b"}`,`{"id":1,"title":"b"}`,`{"id":"x","title":null}`}{
+  var reply api.GetItemReply
+  if json.Unmarshal([]byte(body),&reply)==nil||reply!=(api.GetItemReply{}){t.Fatal("noncanonical reply")}
+ }
 }

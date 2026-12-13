@@ -28,6 +28,9 @@ import (
  domain "example.test/catalog/internal/catalog"
 )
 
+type brokenWriter struct{*httptest.ResponseRecorder}
+func (brokenWriter) Write([]byte)(int,error){return 0,fmt.Errorf("response lost")}
+
 // Observe actual Inbox INSERT attempts, including those that roll back.
 type inboxTrace struct{attempts,begins,claims atomic.Int64}
 func(p *inboxTrace)TraceQueryStart(ctx context.Context, _ *pgx.Conn,d pgx.TraceQueryStartData)context.Context{
@@ -261,4 +264,28 @@ func TestDelivery(t *testing.T){
  group.Wait()
  if domain.Commands.Load()!=before+1{t.Fatalf("concurrent commands=%d",domain.Commands.Load()-before)}
  counts(9,4,4,1)
+ domain.BadOutput.Store(true)
+ published:=domain.Published.Load()
+ const retryBody=`{"key":"e","title":"recovery"}`
+ check(500,post("ok",retryBody,"recover"))
+ if domain.Published.Load()!=published+1{t.Fatal("invalid output must exercise both writes")}
+ counts(10,4,4,1)
+ if check(500,post("ok",retryBody,"recover")).Header().Get(idem.HeaderReplayed)!="true"{t.Fatal("missing failed response replay")}
+ counts(10,4,4,1)
+ check(201,post("ok",retryBody,"fresh"))
+ counts(11,5,5,1)
+ check(201,post("ok",retryBody,"fresh"))
+ counts(11,5,5,1)
+
+ const lostBody=`{"key":"f","title":"lost"}`
+ app.Handler().ServeHTTP(brokenWriter{httptest.NewRecorder()},post("ok",lostBody,"socket-loss"))
+ counts(12,6,6,1)
+ if check(409,post("ok",lostBody,"socket-loss")).Header().Get(idem.HeaderStatus)!=idem.StatusExecuted{t.Fatal("lost write must stay executed")}
+ counts(12,6,6,1)
+ const droppedBody=`{"key":"g","title":"dropped"}`
+ app.Handler().ServeHTTP(httptest.NewRecorder(),post("ok",droppedBody,"dropped"))
+ counts(13,7,7,1)
+ recovered:=check(201,post("ok",droppedBody,"dropped"))
+ if recovered.Header().Get(idem.HeaderReplayed)!="true"||recovered.Body.String()!=`{"id":"g","title":"dropped"}`{t.Fatal("lost response not recovered")}
+ counts(13,7,7,1)
 }

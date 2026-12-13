@@ -107,13 +107,19 @@ func renderClientMethod(b *bytes.Buffer, doc *contractDoc, m methodDef) {
 		body = fmt.Sprintf(`		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, http.NoBody)
 `, m.Path)
 	}
+	if doc.Operations != nil && hasReq {
+		body = fmt.Sprintf("if err:=req.validateInput();err!=nil{return %s{},err}\n", respType) + body
+	}
+	response := "do[" + respType + "](c.hc, hreq)"
+	if len(doc.Operations) > 0 {
+		response = "checked" + m.Name + "(" + response + ")"
+	}
 	body += fmt.Sprintf(`		if err != nil {
 			return %s{}, apperr.Internal(err)
 		}
 		hreq.Header.Set("Content-Type", "application/json")
-		return do[%s](c.hc, hreq)
-	})`, respType, respType)
-
+		return %s
+	})`, respType, response)
 	switch {
 	case hasResp && m.Idempotent:
 		fmt.Fprintf(b, "\treturn retryUnavailable(ctx, func() (%s, error) {\n\t\treturn %s\n\t})\n}\n\n", respType, call+body)
@@ -191,6 +197,9 @@ func renderServer(doc *contractDoc) []byte {
 	} else {
 		b.WriteString("import (\n")
 	}
+	if len(doc.Operations) > 0 {
+		b.WriteString("\t\"github.com/forgeplex/appkit/contract/wire\"\n")
+	}
 	b.WriteString(`	"encoding/json"
 	"net/http"
 
@@ -214,7 +223,25 @@ func renderServer(doc *contractDoc) []byte {
 			call += ", req"
 		}
 		call += ")"
-		if hasReq {
+		if doc.Operations != nil {
+			if hasReq {
+				b.WriteString("fields,decodeErr:=")
+			} else {
+				b.WriteString("_,decodeErr:=")
+			}
+			b.WriteString("wire.ReadFields(r.Body,[]string{")
+			for _, f := range m.Request {
+				fmt.Fprintf(&b, "%q,", f.Name)
+			}
+			b.WriteString("})\nif decodeErr!=nil{apperr.WriteProblem(w,decodeErr);return}\n")
+			if hasReq {
+				fmt.Fprintf(&b, "req:=%sRequest{", m.Name)
+				for _, f := range m.Request {
+					fmt.Fprintf(&b, "%s:fields[%q],", camel(f.Name), f.Name)
+				}
+				b.WriteString("}\n")
+			}
+		} else if hasReq {
 			fmt.Fprintf(&b, "\t\tvar req %sRequest\n", m.Name)
 			if doc.fieldsUseRefs(m.Request) {
 				b.WriteString("\t\tif err := decodeRefsRequest(r.Body, &req); err != nil {\n")
@@ -224,6 +251,9 @@ func renderServer(doc *contractDoc) []byte {
 			b.WriteString("\t\t\tapperr.WriteProblem(w, apperr.InvalidArgument(\"请求体不是合法 JSON\"))\n\t\t\treturn\n\t\t}\n")
 		}
 		if len(m.Response) > 0 {
+			if len(doc.Operations) > 0 {
+				call = "checked" + m.Name + "(" + call + ")"
+			}
 			fmt.Fprintf(&b, "\t\treply, err := %s\n", call)
 			b.WriteString("\t\tif err != nil {\n\t\t\tapperr.WriteProblem(w, err)\n\t\t\treturn\n\t\t}\n")
 			b.WriteString("\t\twriteJSON(w, reply)\n")

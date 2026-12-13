@@ -102,7 +102,7 @@ func renderWrapInterface(fset *token.FileSet, file *ast.File, decl *ast.Interfac
 	if err != nil {
 		return nil, err
 	}
-	return formatGo(file.Name.Name+" wrapper", renderWrap(file.Name.Name, iface, system, methods, imports))
+	return formatGo(file.Name.Name+" wrapper", renderWrap(file.Name.Name, iface, system, methods, imports, false))
 }
 
 func eligibleWrapSource(name string) bool {
@@ -354,7 +354,7 @@ func isStdlib(p string) bool {
 	return !strings.Contains(strings.SplitN(p, "/", 2)[0], ".")
 }
 
-func renderWrap(pkg, iface, system string, methods []method, imports []impSpec) []byte {
+func renderWrap(pkg, iface, system string, methods []method, imports []impSpec, managed bool) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
 	fmt.Fprintf(&b, "package %s\n\n", pkg)
@@ -399,6 +399,13 @@ func renderWrap(pkg, iface, system string, methods []method, imports []impSpec) 
 			resp := types.ExprString(m.resp)
 			fmt.Fprintf(&b, "func (w wrapped%s) %s(ctx context.Context%s) (%s, error) {\n", iface, m.name, reqSig, resp)
 			fmt.Fprintf(&b, "\treturn contract.Call(ctx, %q, %q, w.timeout, func(ctx context.Context) (%s, error) {\n", system, m.name, resp)
+			if managed && m.req != nil {
+				fmt.Fprintf(&b, "if err:=req.validateInput();err!=nil{return %s{},err}\n", resp)
+			}
+			if managed {
+				fmt.Fprintf(&b, "return checked%s(w.inner.%s(ctx%s))\n})\n}\n", m.name, m.name, callArg)
+				continue
+			}
 			fmt.Fprintf(&b, "\t\treturn w.inner.%s(ctx%s)\n\t})\n}\n\n", m.name, callArg)
 			continue
 		}

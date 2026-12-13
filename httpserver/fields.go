@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,12 +8,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/contract/wire"
 )
-
-const fieldLimit = 1 << 20
 
 // JSONFields reads the generated binding exactly once. The ordinary JSON
 // protocol accepts required string fields. Everything else needs an explicit
@@ -51,11 +48,11 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 	}
 	var data []byte
 	if r.Body != nil {
-		data, err = io.ReadAll(io.LimitReader(r.Body, fieldLimit+1))
+		data, err = io.ReadAll(io.LimitReader(r.Body, wire.FieldLimit+1))
 		if err != nil {
 			return nil, apperr.InvalidArgument("无法读取请求体")
 		}
-		if len(data) > fieldLimit {
+		if len(data) > wire.FieldLimit {
 			return nil, apperr.New(apperr.CodeInvalidArgument, http.StatusRequestEntityTooLarge, "请求体过大")
 		}
 	}
@@ -68,7 +65,7 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 		if err != nil || media != "application/json" {
 			return nil, apperr.InvalidArgument("请求体需要 application/json")
 		}
-		body, err := DecodeFields(data, bodyFields)
+		body, err := wire.DecodeFields(data, bodyFields)
 		if err != nil {
 			return nil, err
 		}
@@ -79,56 +76,11 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 		}
 	}
 	for _, v := range result {
-		if !validInput(v) {
+		if !wire.ValidInput(v) {
 			return nil, apperr.InvalidArgument("输入值为空或无效")
 		}
 	}
 	return result, nil
-}
-
-func validInput(v string) bool {
-	return strings.TrimSpace(v) != "" && utf8.ValidString(v) && !strings.ContainsRune(v, 0)
-}
-
-// DecodeFields is also used by the generated Inbox adapter. The token stream
-// keeps duplicate keys observable, including differently escaped spellings.
-func DecodeFields(data []byte, fields []string) (map[string]string, error) {
-	invalid := apperr.InvalidArgument("需要完整、字段唯一且无额外内容的 JSON 字符串对象")
-	if len(data) > fieldLimit || !utf8.Valid(data) {
-		return nil, invalid
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, invalid
-	}
-	out := make(map[string]string, len(fields))
-	for dec.More() {
-		token, err := dec.Token()
-		key, ok := token.(string)
-		if err != nil || !ok || len(out) >= len(fields) {
-			return nil, invalid
-		}
-		if _, exists := out[key]; exists {
-			return nil, invalid
-		}
-		var val string
-		if err := dec.Decode(&val); err != nil || !validInput(val) {
-			return nil, invalid
-		}
-		out[key] = val
-	}
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(out) != len(fields) {
-		return nil, invalid
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, invalid
-	}
-	for _, key := range fields {
-		if _, ok := out[key]; !ok {
-			return nil, invalid
-		}
-	}
-	return out, nil
 }
 
 // PublicScalar limits generated responses to primitive values. In particular

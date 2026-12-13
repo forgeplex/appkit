@@ -1,0 +1,28 @@
+package wire
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/apperr"
+)
+
+func TestRequiredFields(t *testing.T) {
+	for _, raw := range []string{`{}`, `null`, `{"id":null}`, `{"ID":"x"}`, `{"id":1}`, `{"id":"x","extra":"y"}`, `{"id":"x","\u0069d":"y"}`, `{"id":"x"}{}`, `{"id":" "}`, `{"id":"\u0000"}`, `{"id":"` + strings.Repeat("x", FieldLimit) + `"}`} {
+		if _, err := ReadFields(strings.NewReader(raw), []string{"id"}); !apperr.Is(err, apperr.CodeInvalidArgument) {
+			t.Fatalf("unexpected %v for %d bytes", err, len(raw))
+		}
+	}
+	if v, err := ReadFields(strings.NewReader(`{"id":"0"}`), []string{"id"}); err != nil || v["id"] != "0" {
+		t.Fatal(v, err)
+	}
+	if _, err := ReadFields(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFields(strings.NewReader("{}"), nil); err == nil {
+		t.Fatal("unexpected payload")
+	}
+	if err := Required("id", "sensitive\x00"); err == nil || strings.Contains(err.Error(), "sensitive") || apperr.From(err).Details()["field"] != "id" {
+		t.Fatal(err)
+	}
+}

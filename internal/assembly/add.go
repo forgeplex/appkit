@@ -31,7 +31,7 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 		fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
 		fmt.Fprintf(&src, "func %s(ctx context.Context,w Writes,in %sInput)", o.Command(), o.Name)
 	} else {
-		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Name, o.Name)
+		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Command(), o.Name)
 	}
 	fmt.Fprintf(&src, "(%[1]sOutput,error){return %[1]sOutput{},errors.New(\"implement %[1]s\")}\n", o.Name)
 	impl, err := format.Source([]byte(src.String()))

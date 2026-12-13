@@ -97,7 +97,7 @@ operations:
 运行 `make add OPERATION=GetItem`，在 `internal/catalog/usecase_getitem.go` 实现业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
 
 ```go
-func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, error) {
+func (s *Service) getItem(ctx context.Context, in GetItemInput) (GetItemOutput, error) {
     return s.store.Item(ctx, in.ID)
 }
 ```
@@ -267,6 +267,19 @@ adapters:
 存量 v2 数据库域升级时，先在 SQL 和生成物均未改动的提交上更新工具与依赖。将 Makefile 中 `gen` 目标的 `$(SQLC) generate --no-remote` 换为 `$(APPKIT) gen sqlc`，移除旧 `SQLC` 变量，保留首行 `$(APPKIT) gen app`。这是一次受管构建文件变更，按[独立检查约定](BOUNDARY.md)核对。运行 `make gen` 建立首份记录，然后才改查询。第一次接管只接受与干净重建一致的已有文件。遇到未知或被改动文件时，保留本地差异，在原提交核对并恢复生成物后再生成。回退时一起恢复已验证的依赖、Makefile 与对应生成物。纯读取无库域和组合仓无需此步骤。
 - `make verify` 忽略外层工作区，域仓分别验证根模块与存在的 `contract/`。只在消费方真的改动依赖时扩测。候选契约单独验证，不能替代正式版本。独立批准见[架构边界](BOUNDARY.md)。
 逐仓验证 URL、鉴权、业务结果、重复投递、错误和事务回滚。已应用的 SQL 保持不变，数据结构变更另加迁移。
+
+### 普通操作的字符串输入
+
+迁移时将 `httpserver.DecodeFields` 替换为 `wire.DecodeFields`（导入
+`github.com/forgeplex/appkit/contract/wire`），重新生成应用和 SDK。
+声明的 JSON 字段必须恰好各出现一次，值为非空白字符串，允许字符串 "0"。
+拒绝 null、数字、额外字段、重复键、尾随对象和超过 1 MiB 的正文。
+没有请求参数的 RPC 必须使用空正文。旧的手写协议不自动获得这些检查。
+
+查询实现随操作名首字母小写，例如将原来的 `(*Service).GetItem` 改为
+`(*Service).getItem`。公开方法由框架生成，负责调用前的必填字段检查、
+返回前的输出检查。命令在事务回调内检查输出，失败时业务写入和事件一起回滚。
+HTTP 去重记录可能保留失败响应。同键重复投递不能用于判断业务是否已提交。
 
 ### 升级旧的操作 SDK
 

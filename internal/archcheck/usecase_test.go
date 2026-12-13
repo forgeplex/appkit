@@ -27,13 +27,13 @@ func TestUseCaseOwnership(t *testing.T) {
 		}
 	}
 	check(4)
-	put("usecase_getitem.go", "func(s *Service)GetItem(){return}\nfunc createItem(){return}")
+	put("usecase_getitem.go", "func(s *Service)getItem(){return}\nfunc createItem(){return}")
 	put("usecase_getitem_test.go", "func TestGetItem(t *testing.T){if !ok{t.Fatal(err)}}")
 	check(2)
 	put("usecase_createitem.go", "func (s *Service) createItem(){return}")
 	put("usecase_createitem_test.go", "func TestCreateItem(t *testing.T){ t.Skip() }")
 	check(2)
-	put("usecase_getitem.go", "func(s *Service)GetItem(){return}")
+	put("usecase_getitem.go", "func(s *Service)getItem(){return}")
 	put("usecase_createitem.go", "func createItem(){return}")
 	check(1)
 	put("usecase_createitem_test.go", "func TestCreateItem(t *testing.T){if !ok{t.Errorf(\"failure\")}}")

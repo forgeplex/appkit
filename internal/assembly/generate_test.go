@@ -267,7 +267,7 @@ func TestEditCycle(t *testing.T) {
 		if k == "internal/catalog/op_getitem.gen.go" {
 			_, before, _ := bytes.Cut(v, []byte("package catalog"))
 			_, after, _ := bytes.Cut(mod[k], []byte("package catalog"))
-			if !bytes.Contains(before, []byte("Title string")) || !bytes.Equal(bytes.Replace(before, []byte("Title"), []byte("Label"), 1), after) {
+			if !bytes.Contains(before, []byte("Title string")) || !bytes.Equal(bytes.ReplaceAll(before, []byte("Title"), []byte("Label")), after) {
 				t.Errorf("unexpected DTO change in %s", k)
 			}
 			continue

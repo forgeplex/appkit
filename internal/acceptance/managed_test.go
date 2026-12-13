@@ -168,7 +168,7 @@ func TestManagedDomainAndSystem(t *testing.T) {
 	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
 import ("context";"sync/atomic")
 var Reads atomic.Int64
-func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
+func(s *Service) getItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
  Reads.Add(1)
  return GetItemOutput{ID:in.ID,Title:"example"},nil
 }
@@ -255,6 +255,7 @@ var _ = GetItemOutput{Secret:"private"}
 			}
 		}
 		if change[0] == "GetItem" {
+			write(t, impl, bytes.ReplaceAll(read(t, impl), []byte("getItem"), []byte("findItem")))
 			for _, file := range []*string{&impl, &test} {
 				next := strings.Replace(*file, "usecase_getitem", "usecase_finditem", 1)
 				if err := os.Rename(*file, next); err != nil {
