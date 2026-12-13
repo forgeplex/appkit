@@ -26,3 +26,17 @@ func TestRequiredFields(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUnicodeEscapes(t *testing.T) {
+	for _, v := range []string{`\uD800`, `\uDC00`, `\ud800\u0061`, `\ud800\\udc00`} {
+		if _, err := DecodeFields([]byte(`{"id":"`+v+`"}`), []string{"id"}); err == nil {
+			t.Fatal(v)
+		}
+	}
+	for raw, want := range map[string]string{`\ud83d\ude80`: "🚀", `\\ud800`: `\ud800`, `\ufffd`: "�"} {
+		fields, err := DecodeFields([]byte(`{"id":"`+raw+`"}`), []string{"id"})
+		if err != nil || fields["id"] != want {
+			t.Fatal(raw, fields, err)
+		}
+	}
+}

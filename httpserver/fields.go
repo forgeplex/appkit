@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/forgeplex/appkit/apperr"
@@ -26,14 +28,15 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 	}
 	result := make(map[string]string, len(binding))
 	var bodyFields []string
-	for field, src := range binding {
+	for _, field := range slices.Sorted(maps.Keys(binding)) {
+		src := binding[field]
 		location, name, _ := strings.Cut(src, ".")
 		switch location {
 		case "path":
 			result[field] = r.PathValue(name)
 		case "query":
 			if len(q[name]) != 1 {
-				return nil, apperr.InvalidArgument("query 字段必须恰好出现一次")
+				return nil, apperr.InvalidArgument("query 字段必须恰好出现一次").WithDetail("field", field)
 			}
 			result[field] = q.Get(name)
 			q.Del(name)
@@ -67,6 +70,13 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 		}
 		body, err := wire.DecodeFields(data, bodyFields)
 		if err != nil {
+			if name, ok := apperr.From(err).Details()["field"].(string); ok {
+				for field, src := range binding {
+					if src == "body."+name {
+						return nil, apperr.From(err).WithDetail("field", field)
+					}
+				}
+			}
 			return nil, err
 		}
 		for field, src := range binding {
@@ -75,9 +85,9 @@ func JSONFields(r *http.Request, binding map[string]string) (map[string]string, 
 			}
 		}
 	}
-	for _, v := range result {
-		if !wire.ValidInput(v) {
-			return nil, apperr.InvalidArgument("输入值为空或无效")
+	for _, field := range slices.Sorted(maps.Keys(result)) {
+		if !wire.ValidInput(result[field]) {
+			return nil, apperr.InvalidArgument("输入值为空或无效").WithDetail("field", field)
 		}
 	}
 	return result, nil
