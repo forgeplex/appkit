@@ -86,11 +86,3 @@ func decode(data []byte, fields []string, limit int) (map[string]string, error) 
 	}
 	return out, nil
 }
-
-// Required checks a generated field path without echoing the request value.
-func Required(path, value string) error {
-	if ValidInput(value) {
-		return nil
-	}
-	return apperr.InvalidArgument("字段必须是非空字符串").WithDetail("field", path)
-}

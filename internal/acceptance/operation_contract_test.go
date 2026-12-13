@@ -13,7 +13,13 @@ import (
 
 func TestOperationContract(t *testing.T) {
 	p := &manifest.Project{Kind: "domain", Domain: "catalog", Module: "example.test/catalog", Postgres: true}
-	source := readItem + createItem + `errors:
+	query := strings.Replace(readItem, "    success: 200", "    rules: {id: {max_length: 8}, title: {enum: [item]}}\n    success: 200", 1)
+	for _, bad := range []string{"unknown: {format: uuid}", "id: {format: float}", "id: {format: decimal, precision: 2, scale: 3}", "id: {unknown: x}"} {
+		if _, err := assembly.Render(p, []byte(strings.Replace(query, "id: {max_length: 8}", bad, 1))); err == nil {
+			t.Fatalf("bad rule accepted: %s", bad)
+		}
+	}
+	source := query + createItem + `errors:
   - {code: ITEM_MISSING, status: 404, message: missing}
 events:
   - name: ItemAdded
@@ -40,6 +46,11 @@ events:
 	} {
 		if !bytes.Contains(read(t, filepath.Join(out, file)), []byte(want)) {
 			t.Errorf("%s missing %s", file, want)
+		}
+	}
+	for _, want := range []string{"x-appkit-validation: server-authoritative", "maxLength: 8", "additionalProperties: false", "enum:"} {
+		if !bytes.Contains(read(t, filepath.Join(out, "openapi.yaml")), []byte(want)) {
+			t.Fatal(want)
 		}
 	}
 	write(t, filepath.Join(out, "binding_test.go"), render(t, "operation_rpc_test.go.tmpl", nil))

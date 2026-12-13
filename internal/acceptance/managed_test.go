@@ -43,8 +43,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 5 {
-		t.Fatalf("expected API, protocol, domain, system and multi-program YAML examples, got %d", len(snippets))
+	if len(snippets) != 6 {
+		t.Fatalf("expected API, protocol, domain, system, multi-program and scalar rule YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -67,6 +67,11 @@ func TestApplicationGuide(t *testing.T) {
 		var api []byte
 		if kind == "domain" {
 			api = []byte(snippets[0])
+			query := strings.Replace(readItem, "output: [id, title]", "output: [id, title, at, amount, sequence, phase]", 1)
+			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[5]), "\n", "\n    ") + "\n"
+			if _, err := assembly.Render(p, []byte(query)); err != nil {
+				t.Fatalf("scalar rules: %v", err)
+			}
 			if _, err := assembly.Render(p, []byte(snippets[1])); err != nil {
 				t.Fatalf("protocol: %v", err)
 			}

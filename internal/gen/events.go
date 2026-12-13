@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 
+	"github.com/forgeplex/appkit/contract/wire"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -33,6 +34,7 @@ func (e *eventDef) UnmarshalYAML(n *yaml.Node) error {
 }
 
 type fieldDef struct {
+	rule     *wire.Rule
 	Name     string `yaml:"name"`
 	Type     string `yaml:"type"`
 	Required bool   `yaml:"required"`

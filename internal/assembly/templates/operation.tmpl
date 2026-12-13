@@ -4,7 +4,7 @@ import (
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
 )
-{{with .Op}}
+{{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct {
     {{range $key,$source:=.Input}}{{field $key}} string
     {{end}}
@@ -17,14 +17,18 @@ type {{.Name}}Output struct {
 var _ func(context.Context,Writes,{{.Name}}Input)({{.Name}}Output,error)={{.Command}}
 
 {{end}}
+func Validate{{.Name}}Input(in {{.Name}}Input)error{
+    {{range $key,$source:=.Input}}
+    if err:=({{$op.RuleLiteral $key}}).Validate("{{$key}}",in.{{field $key}});err!=nil{return err}
+    {{end}}
+    return nil
+}
 // {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    {{range $key,$source:=.Input}}
-    if err=wire.Required("{{$key}}",in.{{field $key}});err!=nil{return}
-    {{end}}
+    if err=Validate{{.Name}}Input(in);err!=nil{return}
     validate:=func(out {{.Name}}Output)error{
         {{range .Output}}
-        if !wire.ValidInput(out.{{field .}}){return apperr.New("INVALID_OUTPUT",500,"操作输出不符合契约")}
+        if ({{$op.RuleLiteral .}}).Validate("",out.{{field .}})!=nil{return apperr.New("INVALID_OUTPUT",500,"操作输出不符合契约")}
         {{end}}
         return nil
     }
