@@ -679,6 +679,9 @@ func(%[1]sRequest)LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
 				fmt.Fprintf(&b, "if err:=(%s).Validate(%q,r.%s);err!=nil{return err}\n", f.literal(), f.Name, camel(f.Name))
 			}
 			for _, f := range m.Request {
+				if f.rule == nil {
+					continue
+				}
 				if other := f.rule.DistinctFrom; other != "" {
 					fmt.Fprintf(&b, "if err:=wire.Distinct(%q,r.%s,r.%s);err!=nil{return err}\n", f.Name, camel(f.Name), camel(other))
 				}
