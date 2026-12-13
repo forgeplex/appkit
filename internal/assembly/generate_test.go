@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -271,7 +272,7 @@ func TestEditCycle(t *testing.T) {
 			}
 			continue
 		}
-		if k != "api/http.gen.md" && k != "internal/http/op_getitem.gen.go" && !bytes.Equal(v, mod[k]) {
+		if k != "contract/api/service.gen.go" && k != "contract/api/openapi.yaml" && k != "api/http.gen.md" && k != "internal/http/op_getitem.gen.go" && !bytes.Equal(v, mod[k]) {
 			t.Errorf("mapping change touched %s", k)
 		}
 	}
@@ -407,6 +408,47 @@ func TestRejectParallelOperationSource(t *testing.T) {
 		t.Fatal("applied after legacy source appeared")
 	}
 	if _, err := Plan(t.Context(), d); err == nil || !strings.Contains(err.Error(), retiredAPIFile) {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedContractOutputs(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project))
+	write(t, d, APIFile, []byte(ops+readOp))
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(d, APIFile)
+	out := filepath.Join(d, "contract/api")
+	if err := gen.CheckContract(input, out); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(out, "client.gen.go")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := append(bytes.Clone(b), []byte("// edit\n")...)
+	if err := os.WriteFile(path, edit, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{ops + readOp, empty} {
+		write(t, d, APIFile, []byte(data))
+		if err := Generate(t.Context(), d, false); err == nil {
+			t.Fatal("edited SDK overwritten")
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(edit, after) {
+			t.Fatal("lost edit")
+		}
+	}
+	if err := os.WriteFile(path, b, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := gen.CheckContract(input, out); err != nil {
 		t.Fatal(err)
 	}
 }

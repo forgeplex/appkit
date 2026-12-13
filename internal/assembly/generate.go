@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -158,6 +159,18 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		}
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
 	}
+	if p.Kind == "domain" {
+		for _, name := range gen.RetiredContractFiles(m.SDK) {
+			path := "contract/api/" + name
+			_, f, e := workspace.ReadFile(dir, path, maxFile)
+			if e != nil {
+				return Report{}, e
+			}
+			if f.Exists {
+				report.Problems = append(report.Problems, Problem{path, 1, "契约生成物已退役，请执行 appkit gen app"})
+			}
+		}
+	}
 	extra, err := scan(dir, m, out)
 	report.Problems = append(report.Problems, extra...)
 	return report, err
@@ -244,6 +257,9 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" {
+		for _, name := range gen.RetiredContractFiles(m.SDK) {
+			out["contract/api/"+name] = nil
+		}
 		if !p.Layout.Declared() {
 			const iso = "internal/postgres/isolation.gen.go"
 			if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
@@ -274,11 +290,19 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 		}
 		before[path] = f
 		c := workspace.Change{Path: path, Operation: workspace.OperationAssert}
+		if want == nil && !f.Exists {
+			changes = append(changes, c)
+			continue
+		}
 		if !f.Exists || !bytes.Equal(b, want) {
 			if f.Exists && strings.HasSuffix(path, retention.MigrationSuffix) {
 				return workspace.Plan{}, fmt.Errorf("%s: 保留策略迁移已变更，拒绝覆盖历史迁移", path)
 			}
-			if f.Exists && !intact(path, b) {
+			verified := intact(path, b)
+			if name, ok := strings.CutPrefix(path, "contract/api/"); ok {
+				verified = gen.IntactSDK(name, b)
+			}
+			if f.Exists && !verified {
 				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，请先恢复手改或移走同名文件", path)
 			}
 

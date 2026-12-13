@@ -48,24 +48,25 @@ func (o Operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Nam
 
 // ParseOperations validates the same contract as the standalone SDK generator
 // and then enforces the actual application capabilities.
-func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol, error) {
+func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol, map[string][]byte, error) {
 	doc, err := parseContractSource("contract/contract.yaml", data)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if doc.Operations == nil {
-		return nil, nil, fmt.Errorf("需要 operations 列表")
+		return nil, nil, nil, fmt.Errorf("需要 operations 列表")
 	}
 	if doc.System != "" && doc.System != p.Domain {
-		return nil, nil, fmt.Errorf("契约归属与项目不一致")
+		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	if !p.Postgres && (len(doc.Protocols) > 0 || slices.ContainsFunc(doc.Operations, Operation.Write)) {
-		return nil, nil, fmt.Errorf("command 和协议适配器需要 postgres")
+		return nil, nil, nil, fmt.Errorf("command 和协议适配器需要 postgres")
 	}
-	if _, err := renderResolvedContract("contract/contract.yaml", doc); err != nil {
-		return nil, nil, err
+	files, err := renderResolvedContract("contract/contract.yaml", doc)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	return doc.Operations, doc.Protocols, nil
+	return doc.Operations, doc.Protocols, files, nil
 }
 
 func prepareOperations(api *contractDoc) error {
