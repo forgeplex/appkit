@@ -2,15 +2,19 @@ package gen
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/format"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -29,6 +33,8 @@ type contractDoc struct {
 	Package string      `yaml:"package"`
 	System  string      `yaml:"system"`
 	Types   []typeDef   `yaml:"types"`
+	Errors  []codeDef   `yaml:"errors"`
+	Events  []eventDef  `yaml:"events"`
 	Methods []methodDef `yaml:"methods"`
 }
 
@@ -95,23 +101,17 @@ func Contract(inPath, outDir string) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return fmt.Errorf("创建输出目录: %w", err)
 	}
-	for _, name := range contractOutputFilenames(files) {
-		outPath := filepath.Join(outDir, name)
-		if err := os.WriteFile(outPath, files[name], 0o644); err != nil {
-			return fmt.Errorf("写出 %s: %w", outPath, err)
-		}
+	plan, err := PlanContractOutputs(outDir, ".", "", workspace.File{}, files)
+	if err != nil {
+		return err
 	}
-	return nil
+	_, err = workspace.Apply(context.Background(), outDir, plan)
+	return err
 }
 
 // contractFilenames gives both generation and drift diagnostics a stable order.
 var contractFilenames = []string{
 	"client.gen.go", "openapi.yaml", "server.gen.go", "service.gen.go", "wrap.gen.go",
-}
-
-// contractInProcessFilenames lists the files generated when mode is "inprocess".
-var contractInProcessFilenames = []string{
-	"service.gen.go", "wrap.gen.go",
 }
 
 // contractV2Filenames use distinct names so a V2 schema can be generated next
@@ -121,13 +121,7 @@ var contractV2Filenames = []string{
 }
 
 func contractOutputFilenames(files map[string][]byte) []string {
-	if _, ok := files["service_v2.gen.go"]; ok {
-		return contractV2Filenames
-	}
-	if _, ok := files["client.gen.go"]; !ok {
-		return contractInProcessFilenames
-	}
-	return contractFilenames
+	return slices.Sorted(maps.Keys(files))
 }
 
 // RenderContract reads and validates contract.yaml, returning every generated
@@ -178,6 +172,74 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 	doc, err := parseContractSource(sourceName, data)
 	if err != nil {
 		return nil, err
+	}
+	files, err := renderContractAPI(doc)
+	if err != nil {
+		return nil, err
+	}
+	if len(doc.Errors) > 0 {
+		codes, err := validateCodes(sourceName, codesDoc{Version: doc.Version, Package: doc.Package, Codes: doc.Errors})
+		if err != nil {
+			return nil, err
+		}
+		files["contract_errors.gen.go"], err = formatGo(sourceName, renderCodes(codes))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(doc.Events) > 0 {
+		events, err := validateEvents(sourceName, eventsDoc{Version: doc.Version, Package: doc.Package, Events: doc.Events})
+		if err != nil {
+			return nil, err
+		}
+		files["contract_events.gen.go"], err = formatGo(sourceName, renderEvents(events))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(doc.Errors)+len(doc.Events) > 0 {
+		names := map[string]string{}
+		for _, name := range contractOutputFilenames(files) {
+			if !strings.HasSuffix(name, ".go") {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), name, files[name], 0)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range slices.Sorted(maps.Keys(f.Scope.Objects)) {
+				if prev, ok := names[id]; ok {
+					return nil, fmt.Errorf("%s: %s 和 %s 重复定义 %s", sourceName, prev, name, id)
+				}
+				names[id] = name
+			}
+		}
+	}
+	return files, nil
+}
+
+func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
+	if len(doc.Methods)+len(doc.Types) == 0 {
+		return map[string][]byte{}, nil
+	}
+	if len(doc.Methods) == 0 {
+		var b bytes.Buffer
+		b.WriteString(header)
+		fmt.Fprintf(&b, "package %s\n\n", doc.Package)
+		if doc.usesTime() {
+			b.WriteString("import \"time\"\n")
+		}
+		if doc.usesRefs() {
+			b.WriteString("import \"github.com/forgeplex/appkit/refs\"\n")
+		}
+		for _, t := range doc.Types {
+			renderStruct(&b, t.Name, t.Doc, t.Fields, nil)
+		}
+		formatted, err := format.Source(b.Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("types.gen.go: %w", err)
+		}
+		return map[string][]byte{"types.gen.go": formatted}, nil
 	}
 	service := renderService(doc)
 	fset := token.NewFileSet()
@@ -237,7 +299,7 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 		return nil, err
 	}
 	var doc contractDoc
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := manifest.Strict(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", inPath, err)
 	}
 	if doc.Version != 1 {
@@ -251,10 +313,13 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 	if !rePackage.MatchString(doc.Package) {
 		return nil, fmt.Errorf("%s: package %q 非法（须匹配 ^[a-z][a-z0-9]*$）", inPath, doc.Package)
 	}
-	if !rePackage.MatchString(doc.System) {
+	if (len(doc.Methods) > 0 || doc.System != "") && !rePackage.MatchString(doc.System) {
 		return nil, fmt.Errorf("%s: system %q 非法（须匹配 ^[a-z][a-z0-9]*$，span 命名与错误归属用它）", inPath, doc.System)
 	}
-	if len(doc.Methods) == 0 {
+	if len(doc.Methods) == 0 && doc.Mode != "" {
+		return nil, fmt.Errorf("%s: 纯类型包不允许指定服务 mode", inPath)
+	}
+	if len(doc.Methods)+len(doc.Types)+len(doc.Errors)+len(doc.Events) == 0 {
 		return nil, fmt.Errorf("%s: methods 为空，没有可生成的内容", inPath)
 	}
 

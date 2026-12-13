@@ -67,6 +67,10 @@ func parseCodesSource(inPath string, data []byte) (*codesDoc, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", inPath, err)
 	}
+	return validateCodes(inPath, doc)
+}
+
+func validateCodes(inPath string, doc codesDoc) (*codesDoc, error) {
 	if doc.Version != 1 {
 		return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", inPath, doc.Version)
 	}
@@ -94,8 +98,8 @@ func parseCodesSource(inPath string, data []byte) (*codesDoc, error) {
 			return nil, fmt.Errorf("%s: 错误码 %q 与 %q 生成同名标识符 %s", at, c.Code, orig, name)
 		}
 		seenCamel[name] = c.Code
-		if c.Status < 100 || c.Status > 599 {
-			return nil, fmt.Errorf("%s: 错误码 %s 的 status %d 越界（须为 100–599 的 HTTP 状态码）", at, c.Code, c.Status)
+		if c.Status < 400 || c.Status > 599 {
+			return nil, fmt.Errorf("%s: 错误码 %s 的 status %d 越界（须为 400–599 的 HTTP 状态码）", at, c.Code, c.Status)
 		}
 		if c.Message == "" {
 			return nil, fmt.Errorf("%s: 错误码 %s 缺少 message", at, c.Code)

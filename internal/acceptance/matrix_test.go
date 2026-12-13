@@ -55,11 +55,6 @@ func TestContractVersionMatrix(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !client.additive && server.additive {
-				if err := gen.CheckContractCompatibility(filepath.Join(dir, "client.yaml"), filepath.Join(dir, "server.yaml")); err != nil {
-					t.Fatal(err)
-				}
-			}
 			for _, impl := range []struct{ dst, model string }{
 				{w.reusable, "example.test/contracts/sample"},
 				{filepath.Join(dir, "receiver"), "example.test/compat/server"},

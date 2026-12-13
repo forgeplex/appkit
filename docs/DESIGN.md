@@ -71,7 +71,7 @@ github.com/forgeplex/
 2. **契约（接口 + DTO + 事件 + 错误码）只有一个事实源**：psp-contracts。
    Go 类型全部由 contract.yaml / 事件 schema / 错误码注册表生成（`appkit gen`），
    杜绝"Go 接口和契约文档双源真理"漂移——OpenAPI 是从 contract.yaml 派生的
-   导出物（文档与 oasdiff 门禁的输入），不是第二份手写事实。
+   导出物（文档与消费者验证的输入），不是第二份手写事实。
 3. **域 repo 的实现全部在 `internal/`**，对外只暴露一个 `Module()` 入口包，
    且这个入口只被 psp（和本域自己的 cmd/）import。
 
@@ -182,11 +182,11 @@ psp-contracts/
 │   ├── server.gen.go            # HTTP 暴露：与 client 互为镜像的编解码
 │   ├── events.gen.go            # 事件类型
 │   ├── codes.gen.go             # 错误码常量与 sentinel
-│   └── openapi.yaml             # 派生导出：文档 + oasdiff 门禁输入（非事实源，禁手改）
+│   └── openapi.yaml             # 派生导出：文档 + 消费者验证输入（非事实源，禁手改）
 ├── authv1/ merchantv1/ gatewayv1/ ...
 ├── go.mod                       # module github.com/forgeplex/psp-contracts
 │                                #   零重依赖（stdlib + appkit 的 contract/apperr/callctx）
-└── .github/workflows/           # 生成 drift check + oasdiff 门禁 + tag 发布
+└── .github/workflows/           # 生成 drift check + 消费者验证 + tag 发布
 ```
 
 要点：
@@ -196,9 +196,9 @@ psp-contracts/
   oapi-codegen 消费；落地时反转：契约的核心语义（粗粒度方法形态、幂等声明、
   错误身份 = 错误码）在 OpenAPI 里只能靠扩展字段旁挂，而 contract.yaml 与
   events/errors 同风格、校验报错带行号。openapi.yaml 退为派生导出——
-  文档与 oasdiff 破坏性变更门禁消费它，但改契约永远从 contract.yaml 入手。
+  它用于生成文档和核验调用，契约只在 contract.yaml 中修改。
 - 契约变更流程：改 contract.yaml → `appkit gen contract` 重新生成 →
-  CI 跑 oasdiff（对 openapi.yaml 判破坏性）与 drift check（生成物未手改）→ tag。
+  CI 检查生成物漂移，运行受影响的消费者测试，通过后才能打标签。
 - HTTP 形态唯一：全方法 POST + JSON body，错误一律 problem+json。
   契约调用是 RPC 语义而非 REST 资源语义，client/server 编解码因此只有一份约定。
 - `version: 1` 永远只表达 Unary；生成 API、调用语义与 OpenAPI 保持兼容。`version: 2`
@@ -210,7 +210,7 @@ psp-contracts/
   Upgrade 前遵守分类路由和认证边界，Upgrade 后不刷新凭证；Host 通过受管 Hub 跟踪
   hijacked socket。Hub/每连接的连接数、应用 data 帧与 payload 速率必须显式有界；
   速率耗尽时使用可取消背压，不静默丢帧。AsyncAPI 不作为首期事实源或输出。
-- `contract-check` 对相同 schema version 做保守比较；V2 方法形态、消息字段、
+- `contract-check` 仅供手动查看同一 schema version 的差异，不参与发布判定；V2 方法形态、消息字段、
   requiredness、cursor 映射和 terminal event 变化均参与兼容判定。V1 与 V2 之间
   不做隐式迁移；新增方法不能静默扩宽已有生成 interface。
 
@@ -645,7 +645,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 正式依赖与本仓候选可区分 | [域仓共享 CI](../.github/workflows/domain-ci.yml) 关闭工作区，根模块和嵌套契约分别用只读模式验证，拒绝实际使用的本地目录替换。契约变更或缺少比较基线时，在临时工作区单列候选结果 | ▲ CI 级。新骨架的 `make verify` 忽略联调工作区。候选通过不能抵消正式失败，发布前仍须核对实际版本和消费仓采用的工作流 |
 | 契约生成检查不改工作区 | `gen contract -check` 复用内存 renderer；V1 比对五份产物，V2 比对独立的四份 `_v2` 产物 | ▲ 本地/CI 级；不等于跨版本语义兼容检查 |
 | 复用模块升级不靠肉眼猜测 | `internal/acceptance` 的四个独立 Go module 验证两消费者共享实现、兼容升级与指定编译拒绝；含本地/HTTP 边界断言 | ▲ 测试/CI 级；只证明夹具及断言范围，不是任意业务语义证明 |
-| 契约升级的结构性破坏可提前发现 | `contract-check` 比较 V1 方法/字段/路径/重试语义；V2 另比较调用形态、方向字段、cursor 与终态元数据 | ▲ 本地/CI 级；保守模型门禁，不替代通用 OpenAPI、滚动版本或消费方测试 |
+| 契约升级的结构性破坏可提前发现 | `contract-check` 比较 V1 方法/字段/路径/重试语义；V2 另比较调用形态、方向字段、cursor 与终态元数据 | ▲ 本地工具，历史比较仅供手动查询，不替代通用 OpenAPI、滚动版本或消费方测试 |
 | Agent 初始化/单文件生成共享同一事实源 | events/errors/wrap 使用捕获字节的纯 renderer；new 的直接生成和计划复用内置模板及 DDL 库函数 | ▲ 工具运行时级；new 只 create，wrap 显式选接口源文件 |
 | Schema 计划不漏掉新增迁移或误清手写文件 | 捕获迁移内容为不可变 fs.FS；v1alpha2 绑定迁移及输出目录成员；只为带生成头的旧文档规划删除 | ▲ 工具运行时级；SQL 在授权的临时库执行而非沙箱，apply 是离线文件变更 |
 | 域间实现依赖 | Go 约束 `internal/`，其余由模块声明、import 与规则校验 | ★ Go 内部包可见性。▲ 其他依赖约束由检查器与 CI 执行 |
@@ -659,7 +659,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 忘发事件不可能 | outbox.Publish 是事务 API 的一等公民 | ★ API 设计级 |
 | 基础设施数据保留 | [ADR-0010](adr/0010-retention.md) 由 v2 域声明驱动生成、追加迁移和宿主任务。数据库按类串行控制批准、暂停和限速。审计先归档再核验 | ★ 已批准摘要、截止条件和已提交归档回读。▲ 运维确认窗口、权限划分和异地恢复。无法覆盖数据库所有者或同库灾损 |
 | 生成物禁手改 | CI 重新生成后 `git diff --exit-code` | ▲ CI 级 |
-| appkit/contracts API 变更审查 | 0.x 阶段 `ci.yml` 的 `apidiff` 输出非阻断变更报告供发版审查，合同变更用 `contract-check` / `oasdiff` 门禁 | ▲ CI 级 |
+| appkit/contracts API 变更审查 | 0.x 阶段 `ci.yml` 的 `apidiff` 输出非阻断变更报告供发版审查，契约变更验证当前生成物及消费者 | ▲ CI 级 |
 | CI 本身不可绕过 | reusable workflow 从 appkit module provenance 解析并固定完整 commit SHA、第三方 Action 固定 commit SHA、默认 `contents: read`；main/release tag protection + required checks | 组织级（仓库 ruleset 必须另行配置，见 `docs/CI_SECURITY.md`） |
 | 唯一服务入口 | `appkit gen app` 生成 `entry.Main`，声明按 v2 严格解析。删除四个旧启动函数及 `RunOptions` | ▲ 编译器阻止旧调用。`check` 验证受管文件并检查额外入口，离开检查器不能保证下游遵守 |
 | HTTP 安全模式不能遗漏 | 仅在启用业务 HTTP 时 `App.Run` 与 Bootstrap Profile 才校验 `SecurityMode`；bootstrap 还要求 `security.mode`，并把 `disabled` 限于 `env=dev`；Headless 无业务 HTTP，Probe-only 走独立的 loopback/认证策略；`App.Migrate` 显式豁免 | ▲ 运行时 + 装配级：业务 Listener 零值不能启动；调用方仍可显式选 `SecurityDisabled`（测试/开发逃生口），自建 Listener 不在该边界内 |

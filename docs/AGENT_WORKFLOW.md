@@ -161,25 +161,12 @@ SQL 可能导致不同规划结果，不承诺跨环境的绝对纯函数。appl
 
 `gen contract -check` 独立执行只读漂移检查，列出缺失、内容变化或非普通文件；
 不会创建输出目录，也不删除目录里未知文件。它验证生成一致性，不验证两个契约版本
-是否向后兼容。跨版本兼容仍需要现有 apidiff / oasdiff 门禁与调用测试。
+是否向后兼容。升级只验目标声明、生成物和受影响的消费者。
 
 ### 契约升级检查
 
-```sh
-go run ./cmd/appkit contract-check \
-  -base internal/gen/testdata/contract.yaml \
-  -candidate internal/gen/testdata/contract.yaml
-```
+重新生成并运行 `gen contract -check`，按目标版本构建提供方和各消费者，分别验证本地与远程调用。路由变化必须同时更新客户端、服务端及 OpenAPI。历史差异仅供查看，不决定能否发布。
 
-实际升级时将 `-base` 换成已发布基线、`-candidate` 换成候选 YAML。
-命令只读、stdout 输出版本化 JSON；不兼容返回 `error.code=contract_incompatible`、
-有序 `data.issues` 和退出码 3。帮助为 0，参数错误为 2，读取/解析失败为非零。
-
-这是 AppKit 模型的保守门禁：拒绝旧方法/类型/字段删除、方法路径/参数形态、字段
-类型/requiredness、system/package 与重试语义改变；新增方法扩大 Service 接口，
-会破坏旧实现，同样拒绝。允许新 DTO 及已有请求/响应里的可选字段扩展；首次给
-无请求/无响应方法添加字段会改变 Go 签名，仍拒绝。`required` 字段新增也拒绝。
-它不推断实现的业务语义，不替代消费者编译、调用测试或通用 OpenAPI 兼容检查。
 四个独立 Go module 的真实升级验证见 [FRAMEWORK_ACCEPTANCE.md](FRAMEWORK_ACCEPTANCE.md)。
 
 ## Agent JSON 与退出码

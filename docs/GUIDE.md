@@ -421,7 +421,7 @@ appkit gen events -in identityv1/events.yaml -out identityv1/events.gen.go
 同风格），`appkit gen contract` 一次产出五份文件——`service.gen.go`（Service
 接口 + 传值 DTO）、`wrap.gen.go`（进程内 wrapper）、`client.gen.go`（HTTP
 client，实现同一接口）、`server.gen.go`（`NewHTTPHandler`）、`openapi.yaml`
-（派生导出，供文档与 oasdiff 门禁消费）：
+（派生导出，用于文档和调用核验）：
 
 ```yaml
 # identityv1/contract.yaml
@@ -449,6 +449,10 @@ appkit gen contract -in identityv1/contract.yaml -dir identityv1
 （空 request 即无参，空 response 即仅 error）——契约按网络边界设计
 （DESIGN §5.3）。`idempotent: true` 的方法，生成 client 会对可用性故障做
 有界重试；`doc` 必填——契约是给别的团队读的。
+
+在 version 1 的 contract.yaml 顶层声明 errors 和 events，生成同包的 contract_errors.gen.go 与 contract_events.gen.go。错误状态码限定在 400 至 599，事件名称和主题分别唯一。没有服务方法时仅生成声明对应的文件。删除声明后再次生成会清理相应受管文件，缺少生成标记时拒绝删除。不要在同一个包中重复生成相同符号。
+
+纯类型契约只需在 contract.yaml 中声明 version 1、package 和非空 types。省略 methods、mode 与 system，生成器只输出 types.gen.go。消费者直接引用该包，无需绑定 Service。生成和检查仍使用同一套 gen contract 命令。
 
 ### Streaming Contract v2
 
@@ -493,7 +497,6 @@ Stream 方法不能声明 `idempotent`，框架不会自动重试流。
 ```sh
 appkit gen contract -in feedv2/contract.yaml -dir feedv2
 appkit gen contract -check -in feedv2/contract.yaml -dir feedv2
-appkit contract-check -base feedv2/contract.yaml -candidate feedv2-next/contract.yaml
 ```
 
 V2 会生成 `service_v2.gen.go`、`client_v2.gen.go`、`server_v2.gen.go` 和
@@ -1793,7 +1796,7 @@ sqlc 的结构输入固定为 `db/migrations`。业务查询放在 `db/queries`�
 schema 文档使用 `appkit plan schema -allow-temp-db`：临时库执行需显式授权，
 不写目标文件；计划还绑定迁移/输出目录成员，apply 无需数据库。
 `appkit gen contract -check` 可独立检查契约产物，无需先覆盖生成文件。
-`appkit contract-check -base <yaml> -candidate <yaml>` 检查 AppKit 契约模型的保守兼容规则；
+`appkit contract-check -base <yaml> -candidate <yaml>` 仅供手动查看历史差异，不参与验收。
 真实跨项目复用/升级与 PostgreSQL 验收入口见 [FRAMEWORK_ACCEPTANCE.md](FRAMEWORK_ACCEPTANCE.md)。
 同一契约需要多份实现时使用 `ProvideContractNamed` / `ResolveNamed` / `RemoteNamed`，
 保持实例名与 tenant / merchant 身份分离。
