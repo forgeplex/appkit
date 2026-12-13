@@ -287,3 +287,24 @@ HTTP 去重记录可能保留失败响应。同键重复投递不能用于判断
 遇到校验和缺失或不符时，先将提示列出的文件备份并移出仓库，再运行
 `appkit gen app`，逐份对比差异。把仍需要的定义迁入契约后重新生成，
 保留手写文件在受管路径之外。不要直接删除目录或给旧文件补签。
+
+### 标量字段规则
+
+在操作内使用 `rules`，键必须是输入或输出字段名。两端同名字段使用同一条规则。
+以下片段适用于含有这些字段的操作。
+
+```yaml
+rules:
+  id: {format: uuid}
+  at: {format: utc}
+  amount: {format: decimal, precision: 18, scale: 2, min: "0.01"}
+  sequence: {format: integer, min: "0", max: "9007199254740993"}
+  title: {min_length: 1, max_length: 50}
+  phase: {enum: [pending, done]}
+```
+
+所有值都按字符串传输。UUID 使用小写连字符形式。时间以 UTC 的 RFC3339Nano
+规范形式表示，使用 Z 后缀，去掉小数末尾多余的零。长度按 Unicode 码点计数。
+整数和十进制数拒绝正号、前导零、负零及指数，含符号最多 128 字节。
+十进制总精度最多 38 位，小数最多 18 位，整数部分最多 precision 减 scale 位。
+上下界均包含端点。OpenAPI 的 x-appkit 扩展供其他语言参考，服务端执行最终校验。

@@ -1,0 +1,129 @@
+package wire
+
+import (
+	"errors"
+	"math/big"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/forgeplex/appkit/apperr"
+)
+
+// Rule describes a required string. Numeric bounds are exact decimal strings.
+type Rule struct {
+	Format    string   `yaml:"format"`
+	Enum      []string `yaml:"enum"`
+	MinLength int      `yaml:"min_length"`
+	MaxLength int      `yaml:"max_length"`
+	Min       string   `yaml:"min"`
+	Max       string   `yaml:"max"`
+	Precision int      `yaml:"precision"`
+	Scale     int      `yaml:"scale"`
+}
+
+var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+var exactPattern = regexp.MustCompile("^-?(0|[1-9][0-9]*)([.][0-9]+)?$")
+
+func (r Rule) number(v string) *big.Rat {
+	if len(v) > 128 || !exactPattern.MatchString(v) {
+		return nil
+	}
+	whole, frac, point := strings.Cut(strings.TrimPrefix(v, "-"), ".")
+	if r.Format == "integer" && point {
+		return nil
+	}
+	if r.Format == "decimal" && (len(frac) > r.Scale || len(strings.TrimLeft(whole, "0")) > r.Precision-r.Scale) {
+		return nil
+	}
+	n, ok := new(big.Rat).SetString(v)
+	if !ok || n.Sign() == 0 && strings.HasPrefix(v, "-") {
+		return nil
+	}
+	return n
+}
+
+// Check rejects contradictory declarations during generation.
+func (r Rule) Check() error {
+	invalid := errors.New("字段规则无效")
+	if r.MinLength < 0 || r.MaxLength < 0 || r.MaxLength > 0 && r.MaxLength < r.MinLength {
+		return invalid
+	}
+	switch r.Format {
+	case "", "uuid", "utc", "integer":
+		if r.Precision != 0 || r.Scale != 0 {
+			return invalid
+		}
+	case "decimal":
+		if r.Precision < 1 || r.Precision > 38 || r.Scale < 0 || r.Scale > 18 || r.Scale > r.Precision {
+			return invalid
+		}
+	default:
+		return invalid
+	}
+	if r.Min != "" || r.Max != "" {
+		if r.Format != "decimal" && r.Format != "integer" {
+			return invalid
+		}
+		lo, hi := r.number(r.Min), r.number(r.Max)
+		if r.Min != "" && lo == nil || r.Max != "" && hi == nil || lo != nil && hi != nil && lo.Cmp(hi) > 0 {
+			return invalid
+		}
+	}
+	if r.Enum != nil && len(r.Enum) == 0 {
+		return invalid
+	}
+	seen := map[string]bool{}
+	for _, v := range r.Enum {
+		if seen[v] || !r.valid(v) {
+			return invalid
+		}
+		seen[v] = true
+	}
+	return nil
+}
+
+func (r Rule) valid(v string) bool {
+	if !ValidInput(v) {
+		return false
+	}
+	n := utf8.RuneCountInString(v)
+	if n < r.MinLength || r.MaxLength > 0 && n > r.MaxLength {
+		return false
+	}
+	switch r.Format {
+	case "":
+		return true
+	case "utc":
+		t, e := time.Parse(time.RFC3339Nano, v)
+		return e == nil && strings.HasSuffix(v, "Z") && v == t.UTC().Format(time.RFC3339Nano)
+	case "uuid":
+		return uuidPattern.MatchString(v)
+	case "integer", "decimal":
+		x := r.number(v)
+		if x == nil {
+			return false
+		}
+		for _, bound := range []string{r.Min, r.Max} {
+			if bound == "" {
+				continue
+			}
+			b := r.number(bound)
+			if b == nil || bound == r.Min && x.Cmp(b) < 0 || bound == r.Max && x.Cmp(b) > 0 {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Validate never includes field values in errors.
+func (r Rule) Validate(path, v string) error {
+	if r.valid(v) && (r.Enum == nil || slices.Contains(r.Enum, v)) {
+		return nil
+	}
+	return apperr.InvalidArgument("字段不符合契约").WithDetail("field", path)
+}

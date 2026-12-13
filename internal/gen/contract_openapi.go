@@ -99,11 +99,38 @@ func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, n
 	if doc != "" {
 		fmt.Fprintf(b, "      description: %s\n", strconv.Quote(doc))
 	}
+	if len(fields) > 0 && fields[0].rule != nil {
+		b.WriteString("      additionalProperties: false\n      x-appkit-validation: server-authoritative\n")
+	}
 	b.WriteString("      properties:\n")
 	var required []string
 	for _, f := range fields {
 		fmt.Fprintf(b, "        %s:\n", strconv.Quote(f.Name))
 		writeOpenAPIType(b, "          ", f.Type, named)
+		if r := f.rule; r != nil {
+			fmt.Fprintf(b, "          minLength: %d\n", max(1, r.MinLength))
+			if r.MaxLength > 0 {
+				fmt.Fprintf(b, "          maxLength: %d\n", r.MaxLength)
+			}
+			if r.Format != "" {
+				fmt.Fprintf(b, "          x-appkit-format: %s\n", r.Format)
+			}
+			if r.Format == "decimal" {
+				fmt.Fprintf(b, "          x-appkit-precision: %d\n          x-appkit-scale: %d\n", r.Precision, r.Scale)
+			}
+			if r.Min != "" {
+				fmt.Fprintf(b, "          x-appkit-min: %q\n", r.Min)
+			}
+			if r.Max != "" {
+				fmt.Fprintf(b, "          x-appkit-max: %q\n", r.Max)
+			}
+			if len(r.Enum) > 0 {
+				b.WriteString("          enum:\n")
+				for _, v := range r.Enum {
+					fmt.Fprintf(b, "            - %q\n", v)
+				}
+			}
+		}
 		if f.Required {
 			required = append(required, f.Name)
 		}

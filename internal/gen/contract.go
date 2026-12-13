@@ -659,7 +659,7 @@ func renderService(doc *contractDoc) []byte {
 			b.WriteString("};return nil}\n")
 			fmt.Fprintf(&b, "func checked%s(r %sReply,err error)(%sReply,error){if err!=nil{return %sReply{},err}\n", m.Name, m.Name, m.Name, m.Name)
 			for _, f := range m.Response {
-				fmt.Fprintf(&b, "if !wire.ValidInput(r.%s){return %sReply{},apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")}\n", camel(f.Name), m.Name)
+				fmt.Fprintf(&b, "if (%s).Validate(\"\",r.%s)!=nil{return %sReply{},apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")}\n", f.literal(), camel(f.Name), m.Name)
 			}
 			b.WriteString("return r,nil}\n")
 			if len(m.Request) == 0 {
@@ -667,7 +667,7 @@ func renderService(doc *contractDoc) []byte {
 			}
 			fmt.Fprintf(&b, "\nfunc (r %sRequest) validateInput()error{\n", m.Name)
 			for _, f := range m.Request {
-				fmt.Fprintf(&b, "if err:=wire.Required(%q,r.%s);err!=nil{return err}\n", f.Name, camel(f.Name))
+				fmt.Fprintf(&b, "if err:=(%s).Validate(%q,r.%s);err!=nil{return err}\n", f.literal(), f.Name, camel(f.Name))
 			}
 			b.WriteString("return nil\n}\n")
 		}

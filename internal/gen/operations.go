@@ -5,25 +5,28 @@ import (
 	"fmt"
 	"go/token"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 type Operation struct {
-	Name       string            `yaml:"name"`
-	Method     string            `yaml:"method"`
-	Path       string            `yaml:"path"`
-	Input      map[string]string `yaml:"input"`
-	Output     []string          `yaml:"output"`
-	Permission string            `yaml:"permission"`
-	Public     bool              `yaml:"public"`
-	Challenge  bool              `yaml:"challenge"`
-	Success    int               `yaml:"success"`
-	Kind       string            `yaml:"kind"`
-	Inbox      string            `yaml:"inbox"`
+	Rules      map[string]wire.Rule `yaml:"rules,omitempty"`
+	Name       string               `yaml:"name"`
+	Method     string               `yaml:"method"`
+	Path       string               `yaml:"path"`
+	Input      map[string]string    `yaml:"input"`
+	Output     []string             `yaml:"output"`
+	Permission string               `yaml:"permission"`
+	Public     bool                 `yaml:"public"`
+	Challenge  bool                 `yaml:"challenge"`
+	Success    int                  `yaml:"success"`
+	Kind       string               `yaml:"kind"`
+	Inbox      string               `yaml:"inbox"`
 }
 
 var (
@@ -35,6 +38,22 @@ var (
 
 func OperationField(field string) string  { return camel(field) }
 func ValidOperationName(name string) bool { return opName.MatchString(name) }
+
+func (o Operation) RuleLiteral(field string) string {
+	return o.scalar(field).literal()
+}
+
+func (o Operation) scalar(name string) fieldDef {
+	rule := o.Rules[name]
+	return fieldDef{Name: name, Type: "string", Required: true, rule: &rule}
+}
+
+func (f fieldDef) literal() string {
+	if f.rule == nil || reflect.DeepEqual(*f.rule, wire.Rule{}) {
+		return "wire.Rule{}"
+	}
+	return fmt.Sprintf("%#v", *f.rule)
+}
 
 func (o Operation) Write() bool { return o.Kind == "command" }
 func (o Operation) Idempotency() string {
@@ -116,10 +135,10 @@ func prepareOperations(api *contractDoc) error {
 	for _, o := range api.Operations {
 		m := methodDef{Name: o.Name, Path: "/rpc/" + api.System + "/" + o.Name, Doc: o.Name + " " + o.Kind}
 		for _, name := range slices.Sorted(maps.Keys(o.Input)) {
-			m.Request = append(m.Request, fieldDef{Name: name, Type: "string", Required: true})
+			m.Request = append(m.Request, o.scalar(name))
 		}
 		for _, name := range o.Output {
-			m.Response = append(m.Response, fieldDef{Name: name, Type: "string"})
+			m.Response = append(m.Response, o.scalar(name))
 		}
 		api.Methods = append(api.Methods, m)
 	}
@@ -127,6 +146,14 @@ func prepareOperations(api *contractDoc) error {
 }
 
 func (o Operation) validate(owner string) error {
+	for _, field := range slices.Sorted(maps.Keys(o.Rules)) {
+		if _, ok := o.Input[field]; !ok && !slices.Contains(o.Output, field) {
+			return fmt.Errorf("未声明的规则字段 %q", field)
+		}
+		if err := o.Rules[field].Check(); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+	}
 	path, ok := strings.CutPrefix(o.Path, "/"+owner+"/")
 	if !ok || !resource.MatchString(path) {
 		return fmt.Errorf("path 需要 /%s/v<major>/<resource>，可追加 /{id}", owner)

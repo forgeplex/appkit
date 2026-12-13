@@ -25,7 +25,7 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 	if _, ok := ctx.Deadline(); !ok || ctx.Value(privateKey{}) != nil {
 		return api.GetItemReply{}, apperr.PermissionDenied("invalid boundary")
 	}
-	if in.ID=="invalid"{return api.GetItemReply{ID:"partial"},nil}
+	if in.ID=="invalid"{return api.GetItemReply{ID:"partial",Title:"other"},nil}
  if in.ID == "absent" {
 		return api.GetItemReply{}, api.ErrItemMissing
 	}
@@ -75,6 +75,7 @@ func TestOperationBindings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.WithValue(context.Background(), privateKey{}, "private")
 			before := provider.calls.Load()
+            if _,err:=svc.GetItem(ctx,api.GetItemRequest{ID:"excessive"});!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before{t.Fatalf("length: %v",err)}
 			if _, err := svc.GetItem(ctx, api.GetItemRequest{ID: " "}); !apperr.Is(err, apperr.CodeInvalidArgument) || provider.calls.Load() != before {
 				t.Fatalf("invalid request reached service: %v", err)
 			}

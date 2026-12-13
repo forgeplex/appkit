@@ -22,7 +22,7 @@ func TestRequiredFields(t *testing.T) {
 	if _, err := ReadFields(strings.NewReader("{}"), nil); err == nil {
 		t.Fatal("unexpected payload")
 	}
-	if err := Required("id", "sensitive\x00"); err == nil || strings.Contains(err.Error(), "sensitive") || apperr.From(err).Details()["field"] != "id" {
+	if err := (Rule{}).Validate("id", "sensitive\x00"); err == nil || strings.Contains(err.Error(), "sensitive") || apperr.From(err).Details()["field"] != "id" {
 		t.Fatal(err)
 	}
 }
