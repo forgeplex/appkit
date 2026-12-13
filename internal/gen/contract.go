@@ -62,6 +62,7 @@ func (t *typeDef) UnmarshalYAML(n *yaml.Node) error {
 // methodDef 是一条契约方法。request/response 为字段列表：空 request 表示
 // 无请求 DTO，空 response 表示仅 error 返回——与 wrap.go 的 shapeDoc 同构。
 type methodDef struct {
+	predicate  string
 	Name       string     `yaml:"name"`
 	Path       string     `yaml:"path"`
 	Doc        string     `yaml:"doc"`
@@ -682,6 +683,9 @@ func(%[1]sRequest)LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
 				if other := f.rule.DistinctFrom; other != "" {
 					fmt.Fprintf(&b, "if err:=wire.Distinct(%q,r.%s,r.%s);err!=nil{return err}\n", f.Name, camel(f.Name), camel(other))
 				}
+			}
+			if m.predicate != "" {
+				fmt.Fprintf(&b, "in:=r;if !(%s){return apperr.InvalidArgument(\"输入不符合契约校验\")}\n", m.predicate)
 			}
 			b.WriteString("return nil\n}\n")
 		}

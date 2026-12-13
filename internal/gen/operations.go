@@ -15,6 +15,8 @@ import (
 )
 
 type Operation struct {
+	Validate   string `yaml:"validate,omitempty"`
+	checked    string
 	Rules      map[string]wire.Rule `yaml:"rules,omitempty"`
 	Name       string               `yaml:"name"`
 	Method     string               `yaml:"method"`
@@ -38,6 +40,8 @@ var (
 
 func OperationField(field string) string  { return camel(field) }
 func ValidOperationName(name string) bool { return opName.MatchString(name) }
+
+func (o Operation) Predicate() string { return o.checked }
 
 func (o Operation) RuleLiteral(field string) string {
 	return o.scalar(field).literal()
@@ -101,7 +105,7 @@ func prepareOperations(api *contractDoc) error {
 	}
 
 	names, routes, topics, permissions := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, o := range api.Operations {
+	for i, o := range api.Operations {
 		name := strings.ToLower(o.Name)
 		if !opName.MatchString(o.Name) || !token.IsIdentifier(o.Command()) || name == "ping" || names[name] || routes[o.Pattern()] {
 			return fmt.Errorf("无效或重复的操作/路由 %q %q", o.Name, o.Pattern())
@@ -111,6 +115,11 @@ func prepareOperations(api *contractDoc) error {
 		if err := o.validate(api.System); err != nil {
 			return fmt.Errorf("%s: %w", o.Name, err)
 		}
+		checked, err := predicate(o)
+		if err != nil {
+			return fmt.Errorf("%s: %w", o.Name, err)
+		}
+		api.Operations[i].checked = checked
 		if o.Inbox != "" {
 			if topics[o.Inbox] {
 				return fmt.Errorf("重复的 inbox topic %q", o.Inbox)
@@ -133,7 +142,7 @@ func prepareOperations(api *contractDoc) error {
 		return err
 	}
 	for _, o := range api.Operations {
-		m := methodDef{Name: o.Name, Path: "/rpc/" + api.System + "/" + o.Name, Doc: o.Name + " " + o.Kind}
+		m := methodDef{predicate: o.checked, Name: o.Name, Path: "/rpc/" + api.System + "/" + o.Name, Doc: o.Name + " " + o.Kind}
 		for _, name := range slices.Sorted(maps.Keys(o.Input)) {
 			m.Request = append(m.Request, o.scalar(name))
 		}

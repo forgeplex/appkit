@@ -77,6 +77,7 @@ func TestOperationBindings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.WithValue(context.Background(), privateKey{}, "private")
 			before := provider.calls.Load()
+            if _,err:=svc.GetItem(ctx,api.GetItemRequest{ID:"denied"});!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before{t.Fatalf("custom check: %v",err)}
             if _,err:=svc.GetItem(ctx,api.GetItemRequest{ID:"excessive"});!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before{t.Fatalf("length: %v",err)}
 			if _, err := svc.GetItem(ctx, api.GetItemRequest{ID: " "}); !apperr.Is(err, apperr.CodeInvalidArgument) || provider.calls.Load() != before {
 				t.Fatalf("invalid request reached service: %v", err)

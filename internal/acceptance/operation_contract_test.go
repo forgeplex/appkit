@@ -13,7 +13,7 @@ import (
 
 func TestOperationContract(t *testing.T) {
 	p := &manifest.Project{Kind: "domain", Domain: "catalog", Module: "example.test/catalog", Postgres: true}
-	query := strings.Replace(readItem, "    success: 200", "    rules: {id: {max_length: 8}, title: {enum: [item]}}\n    success: 200", 1)
+	query := strings.Replace(readItem, "    success: 200", "    validate: |\n      func(in Input) bool { return in.ID != \"denied\" }\n    rules: {id: {max_length: 8}, title: {enum: [item]}}\n    success: 200", 1)
 	for _, bad := range []string{"unknown: {format: uuid}", "id: {format: float}", "id: {format: decimal, precision: 2, scale: 3}", "id: {unknown: x}"} {
 		if _, err := assembly.Render(p, []byte(strings.Replace(query, "id: {max_length: 8}", bad, 1))); err == nil {
 			t.Fatalf("bad rule accepted: %s", bad)
