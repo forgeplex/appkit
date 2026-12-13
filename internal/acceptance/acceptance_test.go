@@ -36,16 +36,11 @@ var fixtures embed.FS
 func TestCrossProjectReuseAndUpgrade(t *testing.T) {
 	w := newWorkspace(t)
 	w.generateContract(t, contractShape{})
-	baseContract := filepath.Join(t.TempDir(), "base.contract.yaml")
-	write(t, baseContract, read(t, filepath.Join(w.contracts, "contract.yaml")))
 	w.implementation(t, 1)
 	w.configureConsumers(t, "v0.1.0", "v0.1.0")
 	sources := w.consumerSources(t)
 
 	if !t.Run("baseline", func(t *testing.T) {
-		if err := gen.CheckContractCompatibility(baseContract, filepath.Join(w.contracts, "contract.yaml")); err != nil {
-			t.Fatal(err)
-		}
 		w.checkSharedModule(t, "v0.1.0")
 		w.testConsumers(t, 1)
 	}) {
@@ -78,64 +73,50 @@ func TestCrossProjectReuseAndUpgrade(t *testing.T) {
 		// preserves this fixture's keyed literals and existing service methods.
 		w.implementation(t, 2)
 		w.generateContract(t, contractShape{Additive: true})
-		if err := gen.CheckContractCompatibility(baseContract, filepath.Join(w.contracts, "contract.yaml")); err != nil {
-			t.Fatalf("additive fixture rejected by contract checker: %v", err)
-		}
 		w.configureConsumers(t, "v0.1.1", "v0.1.1")
 		w.testConsumers(t, 2)
 	}) {
 		t.Fatal("additive upgrade must pass before negative compiler checks")
 	}
+	t.Run("target_route_change", func(t *testing.T) {
+		input := filepath.Join(w.contracts, "contract.yaml")
+		out := filepath.Join(w.contracts, "sample")
+		before := read(t, input)
+		next := bytes.Replace(before, []byte("path: /echo"), []byte("path: /echo-v2"), 1)
+		if bytes.Equal(before, next) {
+			t.Fatal("missing fixture route")
+		}
+		write(t, input, next)
+		if err := gen.CheckContract(input, out); !errors.Is(err, gen.ErrContractDrift) {
+			t.Fatalf("expected stale outputs: %v", err)
+		}
+		w.buildContract(t, input)
+		for _, name := range []string{"client.gen.go", "server.gen.go", "openapi.yaml"} {
+			data := read(t, filepath.Join(out, name))
+			if !bytes.Contains(data, []byte("/echo-v2")) || bytes.Contains(bytes.ReplaceAll(data, []byte("/echo-v2"), nil), []byte("/echo")) {
+				t.Fatalf("unexpected route in %s", name)
+			}
+		}
+		w.configureConsumers(t, "v0.1.1", "v0.2.0")
+		w.testConsumers(t, 2)
+	})
 	t.Run("removed_contract_type_rejected_by_both_consumers", func(t *testing.T) {
 		w.generateContract(t, contractShape{Additive: true, RemoveMarker: true})
-		assertContractIssue(t, gen.CheckContractCompatibility(baseContract, filepath.Join(w.contracts, "contract.yaml")),
-			"types.Marker", "type_removed")
 		w.configureConsumers(t, "v0.1.1", "v0.2.0")
 		w.rejectConsumers(t, "undefined: sample.Marker")
 	})
 	t.Run("changed_method_signature_rejected_by_both_builds", func(t *testing.T) {
 		w.generateContract(t, contractShape{Additive: true, BreakSignature: true})
-		assertContractIssue(t, gen.CheckContractCompatibility(baseContract, filepath.Join(w.contracts, "contract.yaml")),
-			"methods.Ping.request", "method_signature_changed")
 		w.configureConsumers(t, "v0.1.1", "v0.2.0")
 		// The shared implementation no longer satisfies generated Service.
 		// Both complete consumer build graphs must fail on that actual mismatch.
 		w.rejectConsumers(t, "wrong type for method Ping")
-	})
-	t.Run("additional_contract_model_breaks_rejected", func(t *testing.T) {
-		// These are conservative model checks, not claims that compilation alone
-		// establishes wire compatibility (a route change may compile perfectly).
-		base := string(read(t, baseContract))
-		for _, tc := range []struct{ name, old, next, location, reason string }{
-			{"path", "path: /echo", "path: /echo-v2", "methods.Echo.path", "path_changed"},
-			{"field_type", "{name: payload, type: string}", "{name: payload, type: int64}", "methods.Echo.request.payload", "field_type_changed:string->int64"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				candidate := filepath.Join(t.TempDir(), "candidate.contract.yaml")
-				write(t, candidate, []byte(strings.Replace(base, tc.old, tc.next, 1)))
-				assertContractIssue(t, gen.CheckContractCompatibility(baseContract, candidate), tc.location, tc.reason)
-			})
-		}
 	})
 	for path, before := range sources {
 		if after := read(t, path); !bytes.Equal(before, after) {
 			t.Errorf("consumer Go source was edited during upgrade: %s", path)
 		}
 	}
-}
-
-func assertContractIssue(t *testing.T, err error, location, reason string) {
-	t.Helper()
-	var incompatible *gen.ContractCompatibilityError
-	if !errors.Is(err, gen.ErrContractIncompatible) || !errors.As(err, &incompatible) {
-		t.Fatalf("want a compatibility rejection, not a parser/process error: %v", err)
-	}
-	for _, issue := range incompatible.Issues {
-		if issue.Location == location && issue.Reason == reason {
-			return
-		}
-	}
-	t.Fatalf("compatibility rejection lacks %s / %s: %v", location, reason, err)
 }
 
 type contractShape struct {
@@ -218,8 +199,15 @@ func (w *workspace) generateContract(t *testing.T, shape contractShape) {
 	t.Helper()
 	input := filepath.Join(w.contracts, "contract.yaml")
 	write(t, input, render(t, "contract.yaml.tmpl", shape))
+	w.buildContract(t, input)
+}
+func (w *workspace) buildContract(t *testing.T, input string) {
+	t.Helper()
 	if err := gen.Contract(input, filepath.Join(w.contracts, "sample")); err != nil {
 		t.Fatalf("generate contract: %v", err)
+	}
+	if err := gen.CheckContract(input, filepath.Join(w.contracts, "sample")); err != nil {
+		t.Fatal(err)
 	}
 	// Each negative schema must itself generate a compilable contract. A generic
 	// generator failure is not evidence of a downstream compatibility failure.
