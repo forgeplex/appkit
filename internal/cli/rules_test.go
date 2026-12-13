@@ -3,8 +3,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
@@ -26,6 +31,23 @@ func TestRulesIndex(t *testing.T) {
 			t.Fatalf("invalid rule %+v", r)
 		}
 		seen[r.ID] = true
+		path, name, ok := strings.Cut(r.Evidence, "#")
+		if !ok || !strings.HasSuffix(path, "_test.go") || !strings.HasPrefix(name, "Test") || r.Limit == "" {
+			t.Fatalf("invalid evidence %+v", r)
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join("../..", path), nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, decl := range file.Decls {
+			if f, ok := decl.(*ast.FuncDecl); ok && f.Recv == nil && f.Name.Name == name {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s missing %s", r.ID, r.Evidence)
+		}
 		if _, err := os.Stat(filepath.Join("../..", r.ADR)); err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +60,12 @@ func TestRulesIndex(t *testing.T) {
 			t.Fatalf("%v %s", err, out.String())
 		}
 	}
-	if len(seen) == 0 || describeRules([]string{"AK999"}, &out) == nil {
+	for i := 1; i <= 19; i++ {
+		if !seen[fmt.Sprintf("AK%03d", i)] {
+			t.Errorf("missing rule %d", i)
+		}
+	}
+	if describeRules([]string{"AK999"}, &out) == nil {
 		t.Fatal("empty index or unknown ID accepted")
 	}
 }
