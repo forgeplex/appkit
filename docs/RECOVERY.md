@@ -35,6 +35,6 @@ go test -race -count=1 ./internal/gen/genfixture -run '^TestSecureGeneratedClien
 git grep -nE 'idem\.(Middleware|WithKeyScope|WithCanonicalizer|WithRequired)|\.Mount(Public|Permission)?\(' -- '*.go'
 ```
 
-对照路由、受保护范围、幂等键、有效期和历史指纹。手写入口可能允许空键、全局作用域或不同指纹。遇到同一路由双注册、作用域不明确或旧结果仍可回放时，先确定迁移窗口。保留已经验证的旧版本和生成物用于回退。v2 业务接口只在 `api/http.yaml` 声明，按[受管应用指南](APPLICATIONS.md)重新生成并验证，逐项移除旧注册，不添加兼容开关。框架不改变存量通用中间件的默认语义。
+对照路由、受保护范围、幂等键、有效期和历史指纹。手写入口可能允许空键、全局作用域或不同指纹。遇到同一路由双注册、作用域不明确或旧结果仍可回放时，先确定迁移窗口。保留已经验证的旧版本和生成物用于回退。v2 业务接口只在 `contract/contract.yaml` 声明，按[受管应用指南](APPLICATIONS.md)重新生成并验证，逐项移除旧注册，不添加兼容开关。框架不改变存量通用中间件的默认语义。
 
 外部查询的真实性、结果对应关系、实际告警阈值、业务归属及环境操作由领域负责。框架不会生成行业状态机或替消费方决定未知操作是否可以重做。

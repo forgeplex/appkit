@@ -14,7 +14,7 @@ mkit 保留为设计与机制参考，不再作为需要同步建设的第二套
 ## 在受管项目中开发普通操作
 
 先读[应用开发指南](APPLICATIONS.md)。v2 使用 `.appkit.yml` 声明能力与依赖，
-`api/http.yaml` 声明域的普通接口。受管文件只通过生成器更新。
+`contract/contract.yaml` 声明域的普通接口。受管文件只通过生成器更新。
 日常操作使用 `make gen` 和 `make verify`。需要预览时，在目标仓库根目录执行以下流程。
 
 ```sh

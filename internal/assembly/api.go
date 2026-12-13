@@ -11,20 +11,21 @@ import (
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
-const APIFile = "api/http.yaml"
+const retiredAPIFile = "api/http.yaml"
+const APIFile = "contract/contract.yaml"
 
 type operation struct {
-	Name        string            `yaml:"name"`
-	Method      string            `yaml:"method"`
-	Path        string            `yaml:"path"`
-	Input       map[string]string `yaml:"input"`
-	Output      []string          `yaml:"output"`
-	Permission  string            `yaml:"permission"`
-	Public      bool              `yaml:"public"`
-	Challenge   bool              `yaml:"challenge"`
-	Success     int               `yaml:"success"`
-	Idempotency string            `yaml:"idempotency"`
-	Inbox       string            `yaml:"inbox"`
+	Name       string            `yaml:"name"`
+	Method     string            `yaml:"method"`
+	Path       string            `yaml:"path"`
+	Input      map[string]string `yaml:"input"`
+	Output     []string          `yaml:"output"`
+	Permission string            `yaml:"permission"`
+	Public     bool              `yaml:"public"`
+	Challenge  bool              `yaml:"challenge"`
+	Success    int               `yaml:"success"`
+	Kind       string            `yaml:"kind"`
+	Inbox      string            `yaml:"inbox"`
 }
 
 var (
@@ -47,7 +48,13 @@ func exported(field string) string {
 	return b.String()
 }
 
-func (o operation) Write() bool     { return o.Method == "POST" }
+func (o operation) Write() bool { return o.Kind == "command" }
+func (o operation) Idempotency() string {
+	if o.Write() {
+		return "required"
+	}
+	return "none"
+}
 func (o operation) Pattern() string { return o.Method + " " + o.Path }
 func (o operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Name[1:] }
 
@@ -111,12 +118,12 @@ func (o operation) validate(p *manifest.Project) error {
 	}
 	switch o.Method {
 	case "GET":
-		if o.Success != 200 || o.Idempotency != "none" || o.Inbox != "" {
-			return fmt.Errorf("GET 需要 success 200 和 idempotency none，不能声明 inbox")
+		if o.Success != 200 || o.Kind != "query" || o.Inbox != "" {
+			return fmt.Errorf("GET 需要 kind query 和 success 200，不能声明 inbox")
 		}
 	case "POST":
-		if !p.Postgres || o.Public || o.Success != 200 && o.Success != 201 || o.Idempotency != "required" {
-			return fmt.Errorf("POST 需要 postgres、permission、success 200/201 和 idempotency required")
+		if !p.Postgres || o.Public || o.Success != 200 && o.Success != 201 || o.Kind != "command" {
+			return fmt.Errorf("POST 需要 kind command、postgres、permission 和 success 200/201")
 		}
 		if o.Inbox != "" && !topicName.MatchString(o.Inbox) {
 			return fmt.Errorf("inbox 需要有版本的 topic")

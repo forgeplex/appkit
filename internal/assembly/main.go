@@ -267,7 +267,7 @@ func writeOperation(b *strings.Builder, o operation) {
 	if o.Challenge {
 		access += " + challenge"
 	}
-	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency)
+	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency())
 	for _, field := range slices.Sorted(maps.Keys(o.Input)) {
 		fmt.Fprintf(b, "- %s ← %s (required string)\n", field, o.Input[field])
 	}

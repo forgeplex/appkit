@@ -102,7 +102,7 @@ appkit new domain clients  -dir clients
 | 位置 | 谁来改 |
 |---|---|
 | `.appkit.yml` | 维护者声明域名、资源能力、契约包与实例。变更后刷新规则并审查边界差异 |
-| `api/http.yaml` | 开发者维护所有普通 JSON 操作。接口文档 `api/http.gen.md` 自动生成 |
+| `contract/contract.yaml` | 开发者维护所有普通 JSON 操作。接口文档 `api/http.gen.md` 自动生成 |
 | `internal/identity/` | 开发者按功能提供用例、输出类型、对象授权和消费方接口。Service 定义、输入与写入入口由框架生成 |
 | `db/migrations/`、`db/queries/` | 开发者追加业务迁移和查询。基础迁移由 AppKit 生成 |
 | `internal/postgres/` | 开发者实现查询和写入方法。框架提供只读回调与绑定的写执行器，sqlc 生成查询 |
@@ -259,7 +259,7 @@ SaaS schema partition 路由。多个 `-tenant` 域怎么拼成「运营平台 +
 
 ## 4. 第三步：写第一个用例
 
-以 `identity` 域为例，先在 `api/http.yaml` 声明 `GetUser`，路径为
+以 `identity` 域为例，先在 `contract/contract.yaml` 声明 `GetUser`，路径为
 `GET /identity/v1/users/{id}`，权限为 `identity:read`。运行 `make add OPERATION=GetUser`，在 `internal/identity/usecase_getuser.go`
 提供 `GetUserOutput` 和 `(*Service).GetUser`。用例从本域 `Store` 查询，按当前身份判断能否查看该用户。
 
@@ -1462,7 +1462,7 @@ ctx 里预置的 `Actor` / `ServicePrincipal` 以及 `callctx` 的 tenant/caller
 
 ### 路由权限与对象授权
 
-v2 域在 `api/http.yaml` 为操作声明 `permission` 和可选的 `challenge`。
+v2 域在 `contract/contract.yaml` 为操作声明 `permission` 和可选的 `challenge`。
 框架生成权限目录、路由绑定及访问策略。显式公开的读取需要独立审查。
 对象授权由领域提供。写请求每次回放之前都重新鉴权，读取在返回数据前校验。
 旧仓迁移时保留原有策略并比对行为，特殊协议的底层挂载 API 仅供框架适配器使用。
