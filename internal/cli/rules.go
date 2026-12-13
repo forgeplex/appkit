@@ -11,7 +11,7 @@ import (
 )
 
 func init() {
-	register(Command{Name: "rules", Summary: "列出本地检查覆盖范围或解释一个规则编号", Run: func(args []string) error { return describeRules(args, os.Stdout) }})
+	register(Command{Name: "rules", Summary: "列出检查机制和覆盖边界或解释一个规则编号", Run: func(args []string) error { return describeRules(args, os.Stdout) }})
 }
 
 func describeRules(args []string, out io.Writer) error {
@@ -36,7 +36,7 @@ func describeRules(args []string, out io.Writer) error {
 		return json.NewEncoder(out).Encode(selected)
 	}
 	for _, r := range selected {
-		if _, err := fmt.Fprintf(out, "%s %s [%s] %s\n  %s · %s · %s\n", r.ID, r.Title, r.Mechanism, r.ADR, r.Location, r.Fix, r.Example); err != nil {
+		if _, err := fmt.Fprintf(out, "%s %s [%s] %s\n  %s · %s · %s\n  %s · %s\n", r.ID, r.Title, r.Mechanism, r.ADR, r.Location, r.Fix, r.Example, r.Evidence, r.Limit); err != nil {
 			return err
 		}
 	}
