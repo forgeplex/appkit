@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.23.3（2026-12-13）
+
+AppKit v0.23.3 修复工作区静态检查对权限码与租户表的误判。
+
+appkit viz -lint 从 AppKit 声明中读取可解析的非空权限码，不再假定权限码包含冒号。迁移扫描按 schema 和表名跟踪 ENABLE、FORCE、DISABLE 和 NO FORCE。固定字面量表名数组上的无条件 FOREACH 可以使用 format 和 %I 设置行级安全。其他包的同名声明、被注释的语句、未执行的函数体和其他 schema 下的同名表不提供有效证据。
+
+升级工作区使用的 CLI 后，重新执行 appkit viz -lint -fail-on error。静态结果无法证明权限已注册、策略正确或服务角色实际受限。遇到条件分支、动态名称或复杂 SQL 时，请在一次性 PostgreSQL 中回放迁移并核验实际角色和策略。确认有缺口时追加迁移，保留已应用的文件。
+
+本版只调整工作区检查和显示。运行时、代码生成、清单格式和公开 API 均未改变。
+
 ## v0.23.2（2026-12-13）
 
 AppKit v0.23.2 修复嵌入式域增加普通接口时的挂载条件，并让启动预检同时报告已知的总线与运行依赖错误。
