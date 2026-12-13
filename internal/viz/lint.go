@@ -179,7 +179,6 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 				if !matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
 					continue
 				}
-				catPrefix := strings.SplitN(rt.Permission, ":", 2)[0]
 				target := formatLintRouteTarget(rt)
 				addIssue(UnifiedLintIssue{
 					Severity: "error",
@@ -190,8 +189,8 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 					File:     rt.File,
 					Line:     rt.Line,
 					Target:   target,
-					Message:  fmt.Sprintf("route %s binds permission %q which is not declared in any PermissionCatalog()", target, rt.Permission),
-					Fix:      fmt.Sprintf("Declare appkit.PermissionDecl{Code: %q, Name: \"...\", Category: %q} in the owning domain's permission.go / PermissionCatalog(), or fix the constant bound on this route.", rt.Permission, catPrefix),
+					Message:  fmt.Sprintf("route %s binds permission %q without a matching declaration in the scanned sources", target, rt.Permission),
+					Fix:      "Check the permission in the operation declaration or protocolPermissions for custom protocols. Regenerate with make gen and verify the registered catalog.",
 				})
 			}
 
@@ -303,8 +302,8 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 				continue
 			}
 			tableRef := issue.Table
-			if issue.Domain != "" {
-				tableRef = issue.Domain + "." + issue.Table
+			if issue.Schema != "" {
+				tableRef = issue.Schema + "." + issue.Table
 			}
 			var rule, msg, fix string
 			if isExt {
@@ -318,12 +317,12 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 				fix = fmt.Sprintf("Upstream dependency (%s); do not patch in local repo — track/fix in upstream domain repo.", issue.Repo)
 			} else if !issue.EnableRLS {
 				rule = "rls-missing-enable"
-				msg = fmt.Sprintf("table %s contains tenant_id but is missing ENABLE ROW LEVEL SECURITY", tableRef)
-				fix = fmt.Sprintf("Add a new forward migration (never edit applied migrations) with:\nALTER TABLE %q.%q ENABLE ROW LEVEL SECURITY;\nALTER TABLE %q.%q FORCE ROW LEVEL SECURITY;\n-- plus tenant isolation policy via pgtx.TenantPolicySQL(%q, %q), then run make schema", issue.Domain, issue.Table, issue.Domain, issue.Table, issue.Domain, issue.Table)
+				msg = fmt.Sprintf("migration scan found tenant_id on %s without ENABLE ROW LEVEL SECURITY", tableRef)
+				fix = "Verify the migration result in disposable PostgreSQL. If the gap is real, add a forward migration for ENABLE, FORCE and the tenant isolation policy. Run appkit schema -check and verify the policy under the service role."
 			} else {
 				rule = "rls-missing-force"
-				msg = fmt.Sprintf("table %s has ENABLE RLS but is missing FORCE ROW LEVEL SECURITY", tableRef)
-				fix = fmt.Sprintf("Add a new forward migration with:\nALTER TABLE %q.%q FORCE ROW LEVEL SECURITY;\nthen run make schema", issue.Domain, issue.Table)
+				msg = fmt.Sprintf("migration scan found ENABLE RLS on %s without FORCE ROW LEVEL SECURITY", tableRef)
+				fix = "Verify the migration result in disposable PostgreSQL. If the gap is real, add a forward migration for FORCE ROW LEVEL SECURITY. Run appkit schema -check and verify the policy under the service role."
 			}
 			addIssue(UnifiedLintIssue{
 				Severity: sev,
