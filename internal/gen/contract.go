@@ -2,16 +2,17 @@ package gen
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/format"
 	"go/parser"
 	"go/token"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -96,13 +97,12 @@ func Contract(inPath, outDir string) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return fmt.Errorf("创建输出目录: %w", err)
 	}
-	for _, name := range contractOutputFilenames(files) {
-		outPath := filepath.Join(outDir, name)
-		if err := os.WriteFile(outPath, files[name], 0o644); err != nil {
-			return fmt.Errorf("写出 %s: %w", outPath, err)
-		}
+	plan, err := PlanContractOutputs(outDir, ".", "", workspace.File{}, files)
+	if err != nil {
+		return err
 	}
-	return nil
+	_, err = workspace.Apply(context.Background(), outDir, plan)
+	return err
 }
 
 // contractFilenames gives both generation and drift diagnostics a stable order.

@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"path"
 	"sort"
 	"strings"
 
@@ -46,17 +45,23 @@ func Contract(ctx context.Context, root, input, target string) (workspace.Plan, 
 	if !relative(input) || !(target == "." || relative(target)) {
 		return workspace.Plan{}, fmt.Errorf("%w: -in and -target must be normalized workspace-relative paths", workspace.ErrInvalidPath)
 	}
-	return build(ctx, root, input, func(data []byte) (map[string][]byte, error) {
+	var plan workspace.Plan
+	err := workspace.WithReadLock(ctx, root, func() error {
+		data, state, err := workspace.ReadFile(root, input, workspace.MaxPlanContentBytes)
+		if err != nil {
+			return err
+		}
+		if !state.Exists {
+			return fmt.Errorf("input %q: %w", input, fs.ErrNotExist)
+		}
 		files, err := gen.RenderContractSource(input, data)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out := make(map[string][]byte, len(files))
-		for name, content := range files {
-			out[path.Join(target, name)] = content
-		}
-		return out, nil
+		plan, err = gen.PlanContractOutputs(root, target, input, state, files)
+		return err
 	})
+	return plan, err
 }
 
 func relative(name string) bool {
