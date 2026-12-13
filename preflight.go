@@ -1,6 +1,7 @@
 package appkit
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -207,7 +208,9 @@ func (a *App) preflight(start bool) error {
 	}
 	if start {
 		if err := a.validateConsumers(); err != nil {
-			return err
+			// Both failures are already known. Report them before constructing
+			// services, running migrations or subscribing the first handler.
+			return errors.Join(err, a.reg.runtimeErr)
 		}
 	}
 	surfaces, err := a.validateRoutes(start)

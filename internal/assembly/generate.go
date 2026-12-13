@@ -107,6 +107,12 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		if o.Public {
 			access = "public"
 		}
+		if m.Embedded {
+			access += " unless=Headless"
+			if o.Write() {
+				access += " unless=Embedded"
+			}
+		}
 		report.Access[o.Pattern()] = RouteAccess{Policy: access, AuthenticatedOperation: !o.Public}
 		if o.Inbox != "" {
 			report.Access["inbox "+o.Inbox] = RouteAccess{Policy: o.Pattern()}
