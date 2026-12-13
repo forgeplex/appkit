@@ -161,93 +161,6 @@ func TestTypedApplication(t *testing.T) {
 	run(t, dir, "test", "-mod=mod", "-count=1", "-run", "^TestTenantVerification$", "./internal/module")
 }
 
-// Exercise the generated program, including the protocol and the ordinary
-// operation in the same module. Headless must not discard event consumers.
-func TestEmbeddedOperations(t *testing.T) {
-	const protocol = `protocols:
-  - name: Export
-    unless: Headless
-    routes: [{pattern: "GET /catalog/export", public: true}]
-`
-	for _, tc := range []struct {
-		name, command, test string
-	}{
-		{"http", strings.Split(writeOp, "    inbox:")[0], `
- func TestHTTP(t *testing.T){
-   for _,o := range []Options{{Embedded:true,Headless:true},{Pool:new(pgxpool.Pool),Headless:true}} {
-    a:=appkit.New([]appkit.Module{Module(o)},appkit.Headless(),appkit.SkipMigrations())
-    if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
-   }
-   for _,o:=range []Options{{Embedded:true},{Pool:new(pgxpool.Pool)}}{
-    a:=appkit.New([]appkit.Module{Module(o)},appkit.Security(appkit.SecurityMixed),appkit.SkipMigrations())
-    if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
-    patterns:=map[string]bool{}
-    for _,r:= range a.Routes(){patterns[r.Pattern]=true}
-    if !patterns["GET /catalog/export"]||!patterns["GET /catalog/v1/items/{id}"]||patterns["POST /catalog/v1/items"]==o.Embedded {t.Fatalf("embedded=%t routes=%v",o.Embedded,patterns)}
-   }
-   a:=appkit.New([]appkit.Module{Module(Options{Pool:new(pgxpool.Pool)})},appkit.Headless(),appkit.SkipMigrations())
-   if err:=a.BuildHandlers(t.Context());err==nil||!strings.Contains(err.Error(),"Headless"){t.Fatalf("exposed HTTP: %v",err)}
- }
-`},
-		{"inbox", writeOp, `
- type subscriber struct{topics []string}
- func(b *subscriber)Subscribe(topic string,h appkit.EventHandler){b.topics=append(b.topics,topic)}
- func TestInbox(t *testing.T){
-   db:=Options{Headless:true,Pool:new(pgxpool.Pool)}
-   start:=func(o Options,more ...appkit.Option)error{
-    a:=appkit.New([]appkit.Module{Module(o)},append(more,appkit.Headless(),appkit.SkipMigrations())...)
-    h,err:=a.Start(t.Context())
-    if err!=nil{return err}
-    return h.Shutdown(t.Context())
-   }
-   if err:=start(db);err==nil||!strings.Contains(err.Error(),"catalog.item.create.v1"){t.Fatalf("missing bus: %v",err)}
-   b:=new(subscriber)
-   if err:=start(Options{Headless:true,Embedded:true},appkit.Bus(b));err==nil||!strings.Contains(err.Error(),"PostgreSQL"){t.Fatalf("database-free inbox: %v",err)}
-   if len(b.topics)!=0{t.Fatal("subscription before preflight")}
-   if err:=start(db,appkit.Bus(b));err!=nil{t.Fatal(err)}
-   if len(b.topics)!=1||b.topics[0]!="catalog.item.create.v1"{t.Fatalf("subscriptions: %v",b.topics)}
- }
-`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			files := typedFixture(t)
-			files[declaration] += "embedded: true\n"
-			files[APIFile] = ops + strings.Replace(readOp, "permission: catalog:read", "public: true", 1) + tc.command + protocol
-			files["catalog_test.go"] += tc.test
-			for name, data := range files {
-				write(t, dir, name, []byte(data))
-			}
-			if err := Generate(t.Context(), dir, false); err != nil {
-				t.Fatal(err)
-			}
-			if err := Generate(t.Context(), dir, true); err != nil {
-				t.Fatal(err)
-			}
-			p, err := manifest.ParseV2([]byte(files[declaration]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			report, err := Inspect(dir, p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for key, want := range map[string]string{
-				"GET /catalog/v1/items/{id}": "public unless=Headless",
-				"POST /catalog/v1/items":     "catalog:create challenge=false unless=Headless unless=Embedded",
-			} {
-				if got := report.Access[key].Policy; got != want {
-					t.Fatalf("%s policy = %q, want %q", key, got, want)
-				}
-			}
-			if tc.name == "inbox" && report.Access["inbox catalog.item.create.v1"].Policy != "POST /catalog/v1/items" {
-				t.Fatal("inbox must be independent of HTTP exclusions")
-			}
-			run(t, dir, "test", "-mod=mod", "./...")
-		})
-	}
-}
-
 func TestTypedProtocolValidation(t *testing.T) {
 	p, err := manifest.ParseV2([]byte(typedProject))
 	if err != nil {
@@ -426,5 +339,92 @@ func TestSettingsOnlyUsesWiringTypes(t *testing.T) {
 	}
 	if len(inspectSource(m, "internal/module/settings/more.go", []byte(good))) == 0 {
 		t.Fatal("accepted second loader")
+	}
+}
+
+// Exercise the generated program, including the protocol and the ordinary
+// operation in the same module. Headless must not discard event consumers.
+func TestEmbeddedOperations(t *testing.T) {
+	const protocol = `protocols:
+  - name: Export
+    unless: Headless
+    routes: [{pattern: "GET /catalog/export", public: true}]
+`
+	for _, tc := range []struct {
+		name, command, test string
+	}{
+		{"http", strings.Split(writeOp, "    inbox:")[0], `
+ func TestHTTP(t *testing.T){
+   for _,o := range []Options{{Embedded:true,Headless:true},{Pool:new(pgxpool.Pool),Headless:true}} {
+    a:=appkit.New([]appkit.Module{Module(o)},appkit.Headless(),appkit.SkipMigrations())
+    if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+   }
+   for _,o:=range []Options{{Embedded:true},{Pool:new(pgxpool.Pool)}}{
+    a:=appkit.New([]appkit.Module{Module(o)},appkit.Security(appkit.SecurityMixed),appkit.SkipMigrations())
+    if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+    patterns:=map[string]bool{}
+    for _,r:= range a.Routes(){patterns[r.Pattern]=true}
+    if !patterns["GET /catalog/export"]||!patterns["GET /catalog/v1/items/{id}"]||patterns["POST /catalog/v1/items"]==o.Embedded {t.Fatalf("embedded=%t routes=%v",o.Embedded,patterns)}
+   }
+   a:=appkit.New([]appkit.Module{Module(Options{Pool:new(pgxpool.Pool)})},appkit.Headless(),appkit.SkipMigrations())
+   if err:=a.BuildHandlers(t.Context());err==nil||!strings.Contains(err.Error(),"Headless"){t.Fatalf("exposed HTTP: %v",err)}
+ }
+`},
+		{"inbox", writeOp, `
+ type subscriber struct{topics []string}
+ func(b *subscriber)Subscribe(topic string,h appkit.EventHandler){b.topics=append(b.topics,topic)}
+ func TestInbox(t *testing.T){
+   db:=Options{Headless:true,Pool:new(pgxpool.Pool)}
+   start:=func(o Options,more ...appkit.Option)error{
+    a:=appkit.New([]appkit.Module{Module(o)},append(more,appkit.Headless(),appkit.SkipMigrations())...)
+    h,err:=a.Start(t.Context())
+    if err!=nil{return err}
+    return h.Shutdown(t.Context())
+   }
+   if err:=start(db);err==nil||!strings.Contains(err.Error(),"catalog.item.create.v1"){t.Fatalf("missing bus: %v",err)}
+   b:=new(subscriber)
+   if err:=start(Options{Headless:true,Embedded:true},appkit.Bus(b));err==nil||!strings.Contains(err.Error(),"PostgreSQL"){t.Fatalf("database-free inbox: %v",err)}
+   if len(b.topics)!=0{t.Fatal("subscription before preflight")}
+   if err:=start(db,appkit.Bus(b));err!=nil{t.Fatal(err)}
+   if len(b.topics)!=1||b.topics[0]!="catalog.item.create.v1"{t.Fatalf("subscriptions: %v",b.topics)}
+ }
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := typedFixture(t)
+			files[declaration] += "embedded: true\n"
+			files[APIFile] = ops + strings.Replace(readOp, "permission: catalog:read", "public: true", 1) + tc.command + protocol
+			files["catalog_test.go"] += tc.test
+			for name, data := range files {
+				write(t, dir, name, []byte(data))
+			}
+			if err := Generate(t.Context(), dir, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := Generate(t.Context(), dir, true); err != nil {
+				t.Fatal(err)
+			}
+			p, err := manifest.ParseV2([]byte(files[declaration]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := Inspect(dir, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]string{
+				"GET /catalog/v1/items/{id}": "public unless=Headless",
+				"POST /catalog/v1/items":     "catalog:create challenge=false unless=Headless unless=Embedded",
+			} {
+				if got := report.Access[key].Policy; got != want {
+					t.Fatalf("%s policy = %q, want %q", key, got, want)
+				}
+			}
+			if tc.name == "inbox" && report.Access["inbox catalog.item.create.v1"].Policy != "POST /catalog/v1/items" {
+				t.Fatal("inbox must be independent of HTTP exclusions")
+			}
+			run(t, dir, "test", "-mod=mod", "./...")
+		})
 	}
 }
