@@ -66,6 +66,9 @@ func Compare(ctx Context, base, candidate string) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("候选: %w", err)
 	}
+	if before.project != after.project {
+		return Report{}, fmt.Errorf("应用目录发生变化 %q → %q，需要重新建立受保护基线", before.project, after.project)
+	}
 	var r Report
 	for k, v := range before.values {
 		if frozen(k) {
@@ -119,12 +122,56 @@ func frozen(k string) bool {
 func hash(data []byte) string { d := sha256.Sum256(data); return hex.EncodeToString(d[:]) }
 
 type state struct {
+	project                 string
 	values                  map[string]string
 	authenticatedOperations map[string]bool
 }
 
-func snapshot(dir string) (*state, error) {
-	s := make(map[string]string)
+// The protected workflow always supplies entire checkouts. A candidate cannot
+// choose a different module to be reviewed or hide the repository workflow.
+func projectDir(root string) (string, error) {
+	var project string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && path != root && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if d.Name() != ".appkit.yml" {
+			return nil
+		}
+		if project != "" || !d.Type().IsRegular() {
+			return errors.New("仓库必须只有一份普通文件 .appkit.yml")
+		}
+		project, err = filepath.Rel(root, filepath.Dir(path))
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if project == "" {
+		return "", errors.New("仓库缺少 .appkit.yml")
+	}
+	return filepath.ToSlash(project), nil
+}
+
+func repositoryInput(rel string) bool {
+	switch filepath.Base(rel) {
+	case "go.work", "go.work.sum", "go.mod", "go.sum", "Makefile", ".golangci.yml", ".go-arch-lint.yml", "sqlc.yaml":
+		return true
+	}
+	return strings.HasPrefix(rel, ".github/") || strings.HasPrefix(rel, ".appkit/") ||
+		strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql")
+}
+
+func snapshot(root string) (*state, error) {
+	project, err := projectDir(root)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(root, project)
+	s := map[string]string{"应用目录": project}
 	ordinary := make(map[string]bool)
 	data, _, err := workspace.ReadFile(dir, ".appkit.yml", 8<<20)
 	if err != nil {
@@ -149,11 +196,11 @@ func snapshot(dir string) (*state, error) {
 			ordinary[key] = true
 		}
 	}
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(dir, path)
+		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
@@ -169,6 +216,20 @@ func snapshot(dir string) (*state, error) {
 		}
 		if !d.Type().IsRegular() || strings.ContainsAny(rel, "\x00\r\n") {
 			return fmt.Errorf("不支持链接或特殊文件 %q", rel)
+		}
+		if project != "." {
+			if local, ok := strings.CutPrefix(rel, project+"/"); ok {
+				rel = local
+			} else {
+				if repositoryInput(rel) {
+					data, err := os.ReadFile(path)
+					if err != nil {
+						return err
+					}
+					s["仓库 "+rel] = hash(data)
+				}
+				return nil
+			}
 		}
 		mod := d.Name() == "go.mod"
 		source := strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql")
@@ -272,7 +333,7 @@ func snapshot(dir string) (*state, error) {
 	for _, v := range vs {
 		s[fmt.Sprintf("存量违规 %s:%d %s", v.File, v.Line, v.Msg)] = "仅此位置"
 	}
-	return &state{values: s, authenticatedOperations: ordinary}, nil
+	return &state{project: project, values: s, authenticatedOperations: ordinary}, nil
 }
 
 var exemption = regexp.MustCompile(`(?i)(//\s*(nolint\b|lint:ignore|lint:file-ignore|#nosec)|appkit:\s*(ignore|allow-|exempt)|--\s*nolint)`)
