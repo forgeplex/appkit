@@ -674,6 +674,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 没人跑迁移不可能 | 登记了迁移却既无 `Migrator` 又无 `SkipMigrations()` → 启动报错；`-migrate` 无 `database.url` 亦报错 | ★ 装配级 fail-fast |
 | 独立 sqlc 快照不与迁移脱节 | 脚手架分发独立 schema 工具，在随机临时库回放迁移并读取 catalog，生成 `db/schema.sql` 与来源锁；采用后普通测试检查摘要，带测试 DSN 时重放逐字比对 | ▲ 生成/CI 级：默认仍读取 migrations；仅离线哈希不证明数据库一致。快照仅支持一个 PostgreSQL SQL 项，不支持的结构失败；不是 SQL 沙箱或部署备份 |
 | schema 文档不与迁移脱节 | `appkit schema` 把 `db/migrations` 应用到一次性临时库（复用生产的迁移 runner）再读回 `pg_catalog`；在固定数据库环境、可复现迁移下生成确定性文档，不承诺跨 PostgreSQL/扩展/模板库或随机 SQL 的绝对纯函数。CI 一步 `-check` 比对，缺文件/被手改/删表后的残留都算漂移。渲染不了的特性（原生分区表、生成列、继承…）点名报错；RLS 如实渲染（策略被删/FORCE 被摘即漂移） | ▲ CI 级，**有个洞**：`db/SCHEMA.md` 与 `db/schema/` 都不存在时打条 `::notice` 后放行；从不启用的仓库永远不被检查，跑过一次 `make schema` 就永久转严。新增检查随 appkit release + sync 显式进入下游，不会由 main 突然扩散。 |
+| 独立维护连接的租户校验 | 带协议适配器的租户域由生成器将 Setup 与 `opts.verifyTenant(ctx)` 绑定到同一检查，复用登录角色与表范围。 | ★ 调用时缺少连接或实库不符合声明会报错。▲ 离线入口须在首次访问前调用并检查结果，受管 Store 使用同一池由集成测试验证。 |
 | v2 租户表结构 | 生成的 `TenantTarget` 核对实际登录身份、非空 text 租户列、完整 B-tree 前缀索引和同 schema 分区。迁移检查覆盖常规列、主键和索引 | ★ 启动期拒绝。▲ 离线检查无法执行动态 SQL 或判断实际分区继承，提示验库 |
 | service-role 权限声明与实库核验 | `db/access.yaml` 只写一次。[db-access](GUIDE.md#核验实际权限) 离线校验、生成、对比追加迁移，显式 verify 用真实登录只读比对角色、继承、PUBLIC、列权限和 RLS 策略 | ▲ 独立验收只覆盖声明范围。实际读写由一次性数据库另验。共享账号只能约束权限并集，业务对象归属由领域判断 |
 | 表有说明（`COMMENT ON TABLE`） | 缺的表在 `db/SCHEMA.md` 表清单里标 ⚠ 缺说明并给出该补的那一句；`appkit schema -check` 在 CI 里逐表打 `::warning` 注解 | ▲ 软约束：不阻断 CI（刻意的，存量仓库不会突然红），且 `db/SCHEMA.md` 带 `linguist-generated` 在 PR diff 里默认折叠——⚠ 没人主动打开就看不见，::warning 注解是让它浮出水面的那一半 |
