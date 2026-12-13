@@ -65,6 +65,12 @@ func(opts *Options)verifyTenant(ctx context.Context)error{
 func(m *mod)Register(reg *appkit.Registry)error{
  {{if .Embedded}}
  if m.opts.Embedded && m.opts.Pool!=nil{return fmt.Errorf("{{.Domain}}: embedded storage and PostgreSQL cannot be combined")}
+ {{- if .Inbox}}
+ // The inbox is independent of the HTTP surface and requires durable writes.
+ if m.opts.Embedded {
+  reg.RequireRuntime(fmt.Errorf("{{.Domain}}: PostgreSQL pool required for inbox commands"))
+ }
+ {{end}}
  if !m.opts.Embedded {
  {{end}}
  if m.migrations!=nil {reg.Migrations(Schema,m.migrations)}

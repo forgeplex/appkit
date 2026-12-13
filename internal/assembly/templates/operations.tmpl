@@ -1,8 +1,12 @@
 {{define "mountOperations"}}
         {{range .Operations}}
         var handle{{.Name}} http.Handler
+        {{- if $.Embedded}}
+        if !opts.Headless{{if .Write}} && !opts.Embedded{{end}} { {{end}}
         // @route {{.Name}}
         reg.Mount{{if .Public}}Public("{{.Pattern}}",{{else}}Permission("{{.Pattern}}","{{.Permission}}",{{end}}http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){handle{{.Name}}.ServeHTTP(w,r)}))
+        {{- if $.Embedded}}
+        }{{end}}
         {{if .Inbox}}
         reg.Consumer("{{.Inbox}}",func(ctx context.Context,evt appkit.Event)error{
             command,err:=inbox.Prepare{{.Name}}(ctx,svc,evt)

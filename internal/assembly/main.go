@@ -233,6 +233,13 @@ func (m model) renderFiles() (map[string][]byte, error) {
 			}
 		}
 		writeOperation(&docs, o)
+		if m.Embedded {
+			docs.WriteString("HTTP disabled by `Headless`")
+			if o.Write() {
+				docs.WriteString(" or `Embedded`")
+			}
+			docs.WriteString("\n\n")
+		}
 	}
 	for _, group := range m.Protocols {
 		fmt.Fprintf(&docs, "## %s\n\n", group.Name)

@@ -156,6 +156,16 @@ protocols:
 - 共享表在 `sharedTables` 逐一列出。`sharedRows` 标记允许读取全局行的租户表。`tenantChildren` 每条指定 `table`、`column`、`parent`，通过唯一父键定位所有者。按日分区时加 `dailyPartitions: true`。普通写不得切换租户。经审查的跨租户批处理需声明 `tenantBatch` 并实现 `authorizeTenantWrite`，用已验证业务归属逐个授权。失败使外层事务回滚。
 - `embedded: true` 表示声明了嵌入式存储能力。运行时 `Embedded` 与 PostgreSQL 连接池互斥。无库可执行文件仍要独立验证编译依赖。启动与构建处理器在构造前检查运行前提，单独迁移无需运行期业务依赖。
 
+在 `embedded: true` 的域里添加普通操作时，`internal/module.Options` 要提供 `Headless bool`。生成器根据宿主选择的运行模式挂载接口。协议组通过 `unless: Headless` 显式关闭，普通操作自动遵守下表，无需逐个添加开关。
+
+| 域选项 | 普通 GET | 普通 POST |
+|---|---|---|
+| 提供 PostgreSQL 连接池 | 挂载 | 挂载 |
+| `Embedded: true`，使用本地存储 | 挂载 | 不挂载 |
+| `Headless: true`，只使用契约或事件 | 不挂载 | 不挂载 |
+
+仅在显式选择本地存储时省去数据库。漏配连接池仍会报错。`Headless` 保留权限目录、契约和事件。声明了 `inbox` 的命令必须使用 PostgreSQL，启动时还要提供总线。框架将读取和写入的挂载条件写入 `api/http.gen.md` 和边界检查结果。宿主的 `appkit.Headless()` 仍会拒绝任何残留的 HTTP 路由。
+
 源码检查能拦住直接绕过生成入口、手写导出契约包装、裸连接池和常见别名。它不替代真实权限检查。协议适配器需用请求回放、拒绝用例和实际数据库事务证明业务行为，尤其要覆盖开关关闭和事务回滚。
 
 ## 跨域调用与组合

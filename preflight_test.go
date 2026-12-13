@@ -226,3 +226,36 @@ func TestRuntimeRequirementBeforeSideEffects(t *testing.T) {
 		})
 	}
 }
+
+func TestMissingBusAndRuntimeDependency(t *testing.T) {
+	missing := errors.New("missing storage")
+	for _, operation := range []string{"start", "handlers", "migrate"} {
+		t.Run(operation, func(t *testing.T) {
+			var p phases
+			mod := ak.ModuleFunc("catalog", func(r *ak.Registry) error {
+				r.RequireRuntime(missing)
+				r.Migrations("catalog", fstest.MapFS{})
+				r.Consumer("catalog.created.v1", func(context.Context, ak.Event) error { return nil })
+				ak.Provide(r, func(*ak.Registry) (int, error) { p.construct++; return 1, nil })
+				r.Setup(func(context.Context) error { p.setup++; return nil })
+				return nil
+			})
+			app := ak.New([]ak.Module{mod}, p.options()...)
+			if operation == "migrate" {
+				if err := app.Migrate(t.Context()); err != nil || p != (phases{migrate: 1}) {
+					t.Fatalf("migration %v %v", err, p)
+				}
+				return
+			}
+			var err error
+			if operation == "start" {
+				_, err = app.Start(t.Context())
+			} else {
+				err = app.BuildHandlers(t.Context())
+			}
+			if !errors.Is(err, missing) || strings.Contains(err.Error(), "catalog.created.v1") != (operation == "start") || p != (phases{}) {
+				t.Fatalf("preflight %v %v", err, p)
+			}
+		})
+	}
+}
