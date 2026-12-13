@@ -32,7 +32,13 @@ type Problem struct {
 type Report struct {
 	Files    map[string][]byte
 	Problems []Problem
-	Access   map[string]string
+	Access   map[string]RouteAccess
+}
+
+// RouteAccess keeps the review decision independent of the human-readable policy.
+type RouteAccess struct {
+	Policy                 string
+	AuthenticatedOperation bool
 }
 
 func required(dir, path string) ([]byte, workspace.File, error) {
@@ -95,24 +101,30 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
-	report := Report{Files: out, Access: map[string]string{}}
+	report := Report{Files: out, Access: map[string]RouteAccess{}}
 	for _, o := range m.Operations {
 		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
 		if o.Public {
 			access = "public"
 		}
-		report.Access[o.Pattern()] = access
+		report.Access[o.Pattern()] = RouteAccess{Policy: access, AuthenticatedOperation: !o.Public}
 		if o.Inbox != "" {
-			report.Access["inbox "+o.Inbox] = o.Pattern()
+			report.Access["inbox "+o.Inbox] = RouteAccess{Policy: o.Pattern()}
 		}
 	}
 	for _, group := range m.Protocols {
 		for _, b := range group.Routes {
 			access := b.Access()
+			if b.Permission != "" {
+				access = "permission " + b.Permission
+			}
 			if group.When != "" {
 				access += " when=" + group.When
 			}
-			report.Access[b.Pattern] = access + " adapter=" + group.Name
+			if group.Unless != "" {
+				access += " unless=" + group.Unless
+			}
+			report.Access[b.Pattern] = RouteAccess{Policy: access + " adapter=" + group.Name}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(out)) {

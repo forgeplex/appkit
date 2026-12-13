@@ -67,22 +67,21 @@ func Compare(ctx Context, base, candidate string) (Report, error) {
 		return Report{}, fmt.Errorf("候选: %w", err)
 	}
 	var r Report
-	for k, v := range before {
+	for k, v := range before.values {
 		if frozen(k) {
 			r.Inventory = append(r.Inventory, k+" "+v)
 		}
-		if w, ok := after[k]; !ok || w != v {
+		if w, ok := after.values[k]; !ok || w != v {
 			if ok || !frozen(k) && !strings.HasPrefix(k, "访问 ") {
 				r.Changes = append(r.Changes, "- "+k+" "+v)
 			}
 		}
 	}
-	for k, v := range after {
-		if old, ok := before[k]; !ok || old != v {
-			// New authenticated JSON operations follow the normal review process.
-			// New public endpoints, background consumers and any change to an
-			// existing access policy need an independent approval.
-			if !ok && strings.HasPrefix(k, "访问 ") && !strings.HasPrefix(k, "访问 inbox ") && v != "public" {
+	for k, v := range after.values {
+		if old, ok := before.values[k]; !ok || old != v {
+			// Only authenticated operations get the ordinary path on first addition.
+			// Adapter routes and policy changes always need independent approval.
+			if !ok && after.authenticatedOperations[k] {
 				continue
 			}
 			r.Changes = append(r.Changes, "+ "+k+" "+v)
@@ -93,7 +92,7 @@ func Compare(ctx Context, base, candidate string) (Report, error) {
 	if len(r.Changes) > 0 {
 		// Include the complete normalized state, not just the added entry. An
 		// approval cannot move between repos, tools, bases or subsequent expansions.
-		data, err := json.Marshal([]any{"appkit-boundary-v1", ctx, before, after})
+		data, err := json.Marshal([]any{"appkit-boundary-v1", ctx, before.values, after.values})
 		if err != nil {
 			return Report{}, err
 		}
@@ -119,10 +118,14 @@ func frozen(k string) bool {
 }
 func hash(data []byte) string { d := sha256.Sum256(data); return hex.EncodeToString(d[:]) }
 
-type state map[string]string
+type state struct {
+	values                  map[string]string
+	authenticatedOperations map[string]bool
+}
 
-func snapshot(dir string) (state, error) {
-	s := state{}
+func snapshot(dir string) (*state, error) {
+	s := make(map[string]string)
+	ordinary := make(map[string]bool)
 	data, _, err := workspace.ReadFile(dir, ".appkit.yml", 8<<20)
 	if err != nil {
 		return nil, err
@@ -140,7 +143,11 @@ func snapshot(dir string) (state, error) {
 		return nil, fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
 	}
 	for pattern, access := range managedApp.Access {
-		s["访问 "+pattern] = access
+		key := "访问 " + pattern
+		s[key] = access.Policy
+		if access.AuthenticatedOperation {
+			ordinary[key] = true
+		}
 	}
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -265,7 +272,7 @@ func snapshot(dir string) (state, error) {
 	for _, v := range vs {
 		s[fmt.Sprintf("存量违规 %s:%d %s", v.File, v.Line, v.Msg)] = "仅此位置"
 	}
-	return s, nil
+	return &state{values: s, authenticatedOperations: ordinary}, nil
 }
 
 var exemption = regexp.MustCompile(`(?i)(//\s*(nolint\b|lint:ignore|lint:file-ignore|#nosec)|appkit:\s*(ignore|allow-|exempt)|--\s*nolint)`)
