@@ -3,6 +3,9 @@ package gen
 import (
 	"bytes"
 	"fmt"
+	"github.com/forgeplex/appkit/contract/wire"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -106,36 +109,10 @@ func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, n
 	var required []string
 	for _, f := range fields {
 		fmt.Fprintf(b, "        %s:\n", strconv.Quote(f.Name))
-		writeOpenAPIType(b, "          ", f.Type, named)
-		if r := f.rule; r != nil {
-			fmt.Fprintf(b, "          minLength: %d\n", max(1, r.MinLength))
-			if r.Sensitive {
-				b.WriteString("          writeOnly: true\n")
-			}
-			if r.DistinctFrom != "" {
-				fmt.Fprintf(b, "          x-appkit-distinct-from: %q\n", r.DistinctFrom)
-			}
-			if r.MaxLength > 0 {
-				fmt.Fprintf(b, "          maxLength: %d\n", r.MaxLength)
-			}
-			if r.Format != "" {
-				fmt.Fprintf(b, "          x-appkit-format: %s\n", r.Format)
-			}
-			if r.Format == "decimal" {
-				fmt.Fprintf(b, "          x-appkit-precision: %d\n          x-appkit-scale: %d\n", r.Precision, r.Scale)
-			}
-			if r.Min != "" {
-				fmt.Fprintf(b, "          x-appkit-min: %q\n", r.Min)
-			}
-			if r.Max != "" {
-				fmt.Fprintf(b, "          x-appkit-max: %q\n", r.Max)
-			}
-			if len(r.Enum) > 0 {
-				b.WriteString("          enum:\n")
-				for _, v := range r.Enum {
-					fmt.Fprintf(b, "            - %q\n", v)
-				}
-			}
+		if f.rule != nil {
+			renderRule(b, "          ", *f.rule)
+		} else {
+			writeOpenAPIType(b, "          ", f.Type, named)
 		}
 		if f.Required {
 			required = append(required, f.Name)
@@ -176,5 +153,58 @@ func writeOpenAPIType(b *bytes.Buffer, indent, typeStr string, named map[string]
 		fmt.Fprintf(b, "%sdescription: 具名引用值；仅保证结构，资源规则、归属和授权须由领域校验。ID 最多 %d UTF-8 字节，不允许空白或控制字符。\n", indent, refs.MaxIDBytes)
 		fmt.Fprintf(b, "%spropertyNames:\n%s  type: string\n%s  maxLength: %d\n%s  pattern: '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$'\n", indent, indent, indent, refs.MaxKeyBytes, indent)
 		fmt.Fprintf(b, "%sadditionalProperties:\n%s  type: string\n%s  minLength: 1\n%s  maxLength: %d\n", indent, indent, indent, indent, refs.MaxIDBytes)
+	}
+}
+
+func renderRule(b *bytes.Buffer, indent string, r wire.Rule) {
+	if r.Sensitive && r.Composite() {
+		b.WriteString(indent + "writeOnly: true\n")
+	}
+	if r.Items != nil {
+		fmt.Fprintf(b, "%stype: array\n%sminItems: %d\n%smaxItems: %d\n%sitems:\n", indent, indent, r.MinItems, indent, r.MaxItems, indent)
+		renderRule(b, indent+"  ", *r.Items)
+		return
+	}
+	if r.Fields != nil {
+		fmt.Fprintf(b, "%stype: object\n%sadditionalProperties: false\n%sproperties:\n", indent, indent, indent)
+		keys := slices.Sorted(maps.Keys(r.Fields))
+		for _, k := range keys {
+			fmt.Fprintf(b, "%s  %q:\n", indent, k)
+			renderRule(b, indent+"    ", r.Fields[k])
+		}
+		b.WriteString(indent + "required:\n")
+		for _, k := range keys {
+			fmt.Fprintf(b, "%s  - %q\n", indent, k)
+		}
+		return
+	}
+	b.WriteString(indent + "type: string\n")
+	fmt.Fprintf(b, indent+"minLength: %d\n", max(1, r.MinLength))
+	if r.Sensitive {
+		b.WriteString(indent + "writeOnly: true\n")
+	}
+	if r.DistinctFrom != "" {
+		fmt.Fprintf(b, indent+"x-appkit-distinct-from: %q\n", r.DistinctFrom)
+	}
+	if r.MaxLength > 0 {
+		fmt.Fprintf(b, indent+"maxLength: %d\n", r.MaxLength)
+	}
+	if r.Format != "" {
+		fmt.Fprintf(b, indent+"x-appkit-format: %s\n", r.Format)
+	}
+	if r.Format == "decimal" {
+		fmt.Fprintf(b, indent+"x-appkit-precision: %d\n          x-appkit-scale: %d\n", r.Precision, r.Scale)
+	}
+	if r.Min != "" {
+		fmt.Fprintf(b, indent+"x-appkit-min: %q\n", r.Min)
+	}
+	if r.Max != "" {
+		fmt.Fprintf(b, indent+"x-appkit-max: %q\n", r.Max)
+	}
+	if len(r.Enum) > 0 {
+		b.WriteString(indent + "enum:\n")
+		for _, v := range r.Enum {
+			fmt.Fprintf(b, indent+"  - %q\n", v)
+		}
 	}
 }

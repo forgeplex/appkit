@@ -7,7 +7,7 @@ import (
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct {
-    {{range $key,$source:=.Input}}{{field $key}} string
+    {{range $key,$source:=.Input}}{{field $key}} {{$op.FieldType $key}}
     {{end}}
 }
 {{if .SensitiveInput}}
@@ -16,7 +16,7 @@ func ({{.Name}}Input) GoString()string{return "[REDACTED]"}
 func ({{.Name}}Input) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
 {{end}}
 type {{.Name}}Output struct {
-    {{range .Output}}{{field .}} string
+    {{range .Output}}{{field .}} {{$op.FieldType .}}
     {{end}}
 }
 {{if .Write}}

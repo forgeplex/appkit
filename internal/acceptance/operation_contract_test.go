@@ -25,6 +25,7 @@ func TestOperationContract(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
+	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
 	source := query + command + `errors:
   - {code: ITEM_MISSING, status: 404, message: missing}
 events:
@@ -54,7 +55,7 @@ events:
 			t.Errorf("%s missing %s", file, want)
 		}
 	}
-	for _, want := range []string{"x-appkit-validation: server-authoritative", "maxLength: 8", "writeOnly: true", "x-appkit-distinct-from:", "additionalProperties: false", "enum:"} {
+	for _, want := range []string{"x-appkit-validation: server-authoritative", "type: array", "maxItems: 3", "x-appkit-scale: 2", "maxLength: 8", "writeOnly: true", "x-appkit-distinct-from:", "additionalProperties: false", "enum:"} {
 		if !bytes.Contains(read(t, filepath.Join(out, "openapi.yaml")), []byte(want)) {
 			t.Fatal(want)
 		}

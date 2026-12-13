@@ -14,16 +14,20 @@ import (
 
 // Rule describes a required string. Numeric bounds are exact decimal strings.
 type Rule struct {
-	Sensitive    bool     `yaml:"sensitive"`
-	DistinctFrom string   `yaml:"distinct_from"`
-	Format       string   `yaml:"format"`
-	Enum         []string `yaml:"enum"`
-	MinLength    int      `yaml:"min_length"`
-	MaxLength    int      `yaml:"max_length"`
-	Min          string   `yaml:"min"`
-	Max          string   `yaml:"max"`
-	Precision    int      `yaml:"precision"`
-	Scale        int      `yaml:"scale"`
+	Fields       map[string]Rule `yaml:"fields"`
+	Items        *Rule           `yaml:"items"`
+	MinItems     int             `yaml:"min_items"`
+	MaxItems     int             `yaml:"max_items"`
+	Sensitive    bool            `yaml:"sensitive"`
+	DistinctFrom string          `yaml:"distinct_from"`
+	Format       string          `yaml:"format"`
+	Enum         []string        `yaml:"enum"`
+	MinLength    int             `yaml:"min_length"`
+	MaxLength    int             `yaml:"max_length"`
+	Min          string          `yaml:"min"`
+	Max          string          `yaml:"max"`
+	Precision    int             `yaml:"precision"`
+	Scale        int             `yaml:"scale"`
 }
 
 var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -48,8 +52,34 @@ func (r Rule) number(v string) *big.Rat {
 }
 
 // Check rejects contradictory declarations during generation.
-func (r Rule) Check() error {
+func (r Rule) Check() error { return r.check(0) }
+func (r Rule) check(depth int) error {
 	invalid := errors.New("字段规则无效")
+	if depth > 6 || depth > 0 && (r.Sensitive || r.DistinctFrom != "") {
+		return invalid
+	}
+	if r.Composite() {
+		if r.Format != "" || r.Enum != nil || r.MinLength != 0 || r.MaxLength != 0 || r.Min != "" || r.Max != "" || r.Precision != 0 || r.Scale != 0 || r.DistinctFrom != "" {
+			return invalid
+		}
+		if r.Items != nil {
+			if r.Fields != nil || r.MinItems < 0 || r.MaxItems < 1 || r.MaxItems > 1000 || r.MinItems > r.MaxItems {
+				return invalid
+			}
+			return r.Items.check(depth + 1)
+		}
+		if len(r.Fields) == 0 || len(r.Fields) > 64 {
+			return invalid
+		}
+		for _, child := range r.Fields {
+			if err := child.check(depth + 1); err != nil {
+				return err
+			}
+		}
+	}
+	if r.MinItems != 0 || r.MaxItems != 0 {
+		return invalid
+	}
 	if r.MinLength < 0 || r.MaxLength < 0 || r.MaxLength > 0 && r.MaxLength < r.MinLength {
 		return invalid
 	}
@@ -123,7 +153,7 @@ func (r Rule) valid(v string) bool {
 }
 
 // Validate never includes field values in errors.
-func (r Rule) Validate(path, v string) error {
+func (r Rule) validateString(path, v string) error {
 	if r.valid(v) && (r.Enum == nil || slices.Contains(r.Enum, v)) {
 		return nil
 	}

@@ -580,6 +580,9 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 	for _, f := range fields {
 		goType, _ := resolveType(&f, named) // checkFields 已校验，err 不可能非 nil
 		goName := camel(f.Name)
+		if f.rule != nil {
+			goType = goShape(*f.rule)
+		}
 		if base := strings.TrimPrefix(f.Type, "[]"); base == "decimal" {
 			fmt.Fprintf(b, "\t// %s 是十进制数字符串：用 money.Parse 解析，全系统禁 float 金额。\n", goName)
 		}
@@ -652,15 +655,11 @@ func renderService(doc *contractDoc) []byte {
 	b.WriteString("}\n")
 	if len(doc.Operations) > 0 {
 		for _, m := range doc.Methods {
-			fmt.Fprintf(&b, "func(r *%sReply) UnmarshalJSON(data []byte)error{fields,err:=wire.DecodeReply(data,[]string{", m.Name)
-			for _, f := range m.Response {
-				fmt.Fprintf(&b, "%q,", f.Name)
-			}
-			fmt.Fprintf(&b, "});if err!=nil{return apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")};*r=%sReply{", m.Name)
-			for _, f := range m.Response {
-				fmt.Fprintf(&b, "%s:fields[%q],", camel(f.Name), f.Name)
-			}
-			b.WriteString("};return nil}\n")
+			fmt.Fprintf(&b, "func(r *%sReply) UnmarshalJSON(data []byte)error{fields,err:=wire.DecodeReply(data,%s);if err!=nil{return apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")};var v %sReply\n", m.Name, fieldRules(m.Response), m.Name)
+			var bindings strings.Builder
+			bindFields(&bindings, m.Response, "v", "return err")
+			b.WriteString(bindings.String())
+			b.WriteString("*r=v;return nil}\n")
 			fmt.Fprintf(&b, "func checked%s(r %sReply,err error)(%sReply,error){if err!=nil{return %sReply{},err}\n", m.Name, m.Name, m.Name, m.Name)
 			for _, f := range m.Response {
 				fmt.Fprintf(&b, "if (%s).Validate(\"\",r.%s)!=nil{return %sReply{},apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")}\n", f.literal(), camel(f.Name), m.Name)

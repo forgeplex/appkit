@@ -36,7 +36,7 @@ func predicate(o Operation) (string, error) {
 	}
 	fields := map[string]bool{}
 	for key := range o.Input {
-		fields[OperationField(key)] = true
+		fields[OperationField(key)] = !o.Complex(key)
 	}
 	used := false
 	var check func(ast.Expr, int) types.BasicKind

@@ -35,7 +35,7 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 }
 func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.CreateItemReply, error) {
 	c.calls.Add(1)
-	return api.CreateItemReply{ID: in.ID, Title: in.Title}, nil
+	return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
 }
 
 func TestOperationBindings(t *testing.T) {
@@ -94,13 +94,16 @@ func TestOperationBindings(t *testing.T) {
 				t.Fatalf("error mapping %v", err)
 			}
 			req:=api.CreateItemRequest{ID:"x",Title:"new",Code:"ok",Pin:"x"}
+            if err:=json.Unmarshal([]byte(`{"lines":[{"cost":"2.345"}]}`),&req.Batch);err!=nil{t.Fatal(err)}
+            if _,e:=svc.CreateItem(ctx,req);e==nil||apperr.From(e).Details()["field"]!="batch.lines[0].cost"||provider.calls.Load()!=before+2{t.Fatalf("nested check: %v",e)}
+            req.Batch.Lines[0].Cost="2.34"
  if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+2{t.Fatalf("distinct: %v",err)}
  req.Pin="secret-value"
  var logs strings.Builder
  slog.New(slog.NewJSONHandler(&logs,nil)).Info("request","input",req)
  if strings.Contains(logs.String()+fmt.Sprintf("%+v %#v",req,req),req.Pin){t.Fatal("sensitive field leaked")}
  out,err:=svc.CreateItem(ctx,req)
-			if err != nil || out.ID != "x" || out.Title != "new" || provider.calls.Load() != before+3 {
+			if err != nil || out.ID != "x" || len(out.Batch.Lines)!=1||out.Batch.Lines[0].Cost!="2.34"||out.Title != "new" || provider.calls.Load() != before+3 {
 				t.Fatalf("command %+v %v", out, err)
 			}
             invalid,badErr:=svc.GetItem(ctx,api.GetItemRequest{ID:"invalid"})
