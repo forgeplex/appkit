@@ -88,6 +88,77 @@ func TestTenantLoginComesFromAccessContract(t *testing.T) {
 	}
 }
 
+func TestNonTenantLoginComesFromAccessContract(t *testing.T) {
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		decl string
+	}{
+		{name: "omitted-tenant", decl: project},
+		{name: "explicit-tenant-false", decl: project + "tenant: false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			write(t, d, declaration, []byte(tc.decl))
+			write(t, d, APIFile, []byte(empty))
+
+			// Plan created before db/access.yaml exists must be rejected if the
+			// access contract is added concurrently.
+			plan, err := Plan(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, d, accessFile, access)
+			if _, err := workspace.Apply(t.Context(), d, plan); err == nil {
+				t.Fatal("stale plan accepted a new login contract")
+			}
+
+			for _, login := range []string{parsed.Roles.Login.Name, "catalog_app", ""} {
+				if login == "" {
+					if err := os.Remove(filepath.Join(d, accessFile)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					write(t, d, accessFile, bytes.ReplaceAll(access, []byte(parsed.Roles.Login.Name), []byte(login)))
+				}
+				if err := Generate(t.Context(), d, true); err == nil {
+					t.Fatal("stale module accepted")
+				}
+				if err := Generate(t.Context(), d, false); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(filepath.Join(d, "internal/module/module.go"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(got, []byte("VerifyTenantRLS")) || bytes.Contains(got, []byte("TenantIsolation")) {
+					t.Fatalf("non-tenant module must not call tenant verification:\n%s", got)
+				}
+				wantCall := `pgtx.VerifyRole(ctx, opts.Pool, Schema, "` + login + `")`
+				if login == "" {
+					if bytes.Contains(got, []byte("VerifyRole")) {
+						t.Fatalf("module without db/access.yaml should not call VerifyRole:\n%s", got)
+					}
+				} else if !bytes.Contains(got, []byte(wantCall)) {
+					t.Fatalf("missing %s:\n%s", wantCall, got)
+				}
+			}
+
+			write(t, d, accessFile, []byte("broken"))
+			if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), accessFile) {
+				t.Fatalf("invalid contract: %v", err)
+			}
+		})
+	}
+}
+
 func TestScopeIsDerivedFromTarget(t *testing.T) {
 	for _, tenant := range []bool{false, true} {
 		p, err := manifest.ParseV2([]byte(project))

@@ -13,7 +13,7 @@ import (
  {{if .Writes}}
  "github.com/forgeplex/appkit/idem"
  {{end}}
- {{if or .Writes .Tenant .Layout.Declared}}"github.com/forgeplex/appkit/pgtx"{{end}}
+ {{if or .Writes .Tenant .Layout.Declared .LoginRole}}"github.com/forgeplex/appkit/pgtx"{{end}}
  {{if or .Writes .Layout.Declared}}"{{.Module}}/internal/postgres"{{end}}
  {{if .Inbox}}
  "github.com/forgeplex/appkit/outbox"
@@ -61,6 +61,12 @@ func(opts *Options)verifyTenant(ctx context.Context)error{
  if opts==nil || opts.Pool==nil{return fmt.Errorf("{{.Domain}}: PostgreSQL pool required")}
  return pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}})
 }
+{{else if .LoginRole}}
+// verifyRole checks the actual pool on every invocation, including offline work.
+func(opts *Options)verifyRole(ctx context.Context)error{
+ if opts==nil || opts.Pool==nil{return fmt.Errorf("{{.Domain}}: PostgreSQL pool required")}
+ return pgtx.VerifyRole(ctx,opts.Pool,Schema,{{printf "%q" .LoginRole}})
+}
 {{end}}
 func(m *mod)Register(reg *appkit.Registry)error{
  {{if .Embedded}}
@@ -92,6 +98,10 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{if or .Tenant .Layout.Declared}}
  if m.opts.Pool!=nil {
    reg.Setup(m.opts.verifyTenant)
+ }
+ {{else if .LoginRole}}
+ if m.opts.Pool!=nil {
+   reg.Setup(m.opts.verifyRole)
  }
  {{end}}
  var handlers, bindings api.Endpoints

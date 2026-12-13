@@ -80,7 +80,7 @@ func New(opts Options,migrations fs.FS)appkit.Module{
         reg.MountPublic(api.PingPattern,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ping.ServeHTTP(w,r)}))
        {{template "mountOperations" .}}
         reg.Setup(func(ctx context.Context)error{
-            {{if or .Tenant .Layout.Declared}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}});err!=nil{return err}{{end}}
+            {{if or .Tenant .Layout.Declared}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}});err!=nil{return err}{{else if .LoginRole}}if err:=pgtx.VerifyRole(ctx,opts.Pool,Schema,{{printf "%q" .LoginRole}});err!=nil{return err}{{end}}
             svc=appkit.MustResolve[*domain.Service](reg)
             ping=api.NewPingHandler(opts.Log,svc)
            {{template "setupOperations" .}}

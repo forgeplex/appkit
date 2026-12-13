@@ -3,6 +3,8 @@
 //
 // [NewKeyBuilder] 默认要求上下文带租户，缺失时返回 [ErrNoTenant]。
 // [KeyBuilder.WithoutTenant] 仅允许全局数据使用独立命名空间。
+// 无租户对象范围键使用 [NewScopedKeyBuilder]：显式传入非空对象 scope 段，
+// 不读取 callctx 租户，空段或含 NUL 返回 [ErrInvalidKey]。
 // 键的组成部分含 NUL 时返回 [ErrInvalidKey]。直接传入 Get 的字符串
 // 不会自动补齐或验证租户。
 //

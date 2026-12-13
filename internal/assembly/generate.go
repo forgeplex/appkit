@@ -64,7 +64,7 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 		}
 	}
 	m, err := resolve(p, api)
-	if err != nil || !p.Tenant {
+	if err != nil || p.Kind != "domain" || !p.Postgres {
 		return m, workspace.File{}, err
 	}
 	raw, f, err := workspace.ReadFile(dir, accessFile, maxFile)
@@ -212,7 +212,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 	if err != nil {
 		return workspace.Plan{}, err
 	}
-	if p.Tenant {
+	if p.Kind == "domain" && p.Postgres {
 		before[accessFile] = access
 		changes = append(changes, workspace.Change{Path: accessFile, Operation: workspace.OperationAssert})
 	}

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/forgeplex/appkit/callctx"
@@ -81,6 +82,80 @@ func (b *KeyBuilder) Key(ctx context.Context, segments ...string) (string, error
 			sb.WriteString(keySep)
 		}
 		sb.WriteString(seg)
+	}
+	return sb.String(), nil
+}
+
+// ScopedKeyBuilder constructs tenant-independent cache keys scoped to explicit
+// object identifiers. Unlike [KeyBuilder], it never reads callctx.TenantID and
+// requires at least one non-empty scope segment plus non-empty sub-segments.
+//
+// A ScopedKeyBuilder is safe for concurrent use.
+type ScopedKeyBuilder struct {
+	prefix string
+}
+
+// NewScopedKeyBuilder returns a ScopedKeyBuilder for non-tenant object-scoped
+// keys. prefix is an optional namespace prepended before the scope segment;
+// pass "" for no namespace.
+func NewScopedKeyBuilder(prefix string) *ScopedKeyBuilder {
+	return &ScopedKeyBuilder{prefix: prefix}
+}
+
+// Key builds a cache key from an explicit non-empty scope segment and optional
+// non-empty sub-segments. It never inspects context or callctx.TenantID.
+//
+// Empty, whitespace-only, or NUL-containing segments return an error matching
+// [ErrInvalidKey].
+func (b *ScopedKeyBuilder) Key(scope string, segments ...string) (string, error) {
+	return b.build(scope, segments, false)
+}
+
+// Prefix builds a key prefix ending with the internal segment separator for
+// [Cache.InvalidatePrefix]. Ending with the separator prevents boundary
+// collisions between adjacent scopes (for example "item-1" and "item-10").
+//
+// Validation rules match [ScopedKeyBuilder.Key].
+func (b *ScopedKeyBuilder) Prefix(scope string, segments ...string) (string, error) {
+	return b.build(scope, segments, true)
+}
+
+func (b *ScopedKeyBuilder) build(scope string, segments []string, trailingSep bool) (string, error) {
+	if b == nil {
+		return "", fmt.Errorf("%w: nil key builder", ErrInvalidKey)
+	}
+	if strings.Contains(b.prefix, keySep) {
+		return "", ErrInvalidKey
+	}
+	if b.prefix != "" && strings.TrimSpace(b.prefix) == "" {
+		return "", fmt.Errorf("%w: blank prefix", ErrInvalidKey)
+	}
+	if strings.Contains(scope, keySep) {
+		return "", ErrInvalidKey
+	}
+	if strings.TrimSpace(scope) == "" {
+		return "", fmt.Errorf("%w: empty scope segment", ErrInvalidKey)
+	}
+	for _, seg := range segments {
+		if strings.Contains(seg, keySep) {
+			return "", ErrInvalidKey
+		}
+		if strings.TrimSpace(seg) == "" {
+			return "", fmt.Errorf("%w: empty key segment", ErrInvalidKey)
+		}
+	}
+	var sb strings.Builder
+	if b.prefix != "" {
+		sb.WriteString(b.prefix)
+		sb.WriteString(keySep)
+	}
+	sb.WriteString(scope)
+	for _, seg := range segments {
+		sb.WriteString(keySep)
+		sb.WriteString(seg)
+	}
+	if trailingSep {
+		sb.WriteString(keySep)
 	}
 	return sb.String(), nil
 }

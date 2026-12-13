@@ -148,6 +148,12 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 	var tenant *tenantDDL
 	if cfg.Project != nil && cfg.Project.Tenant {
 		tenant = &tenantDDL{schema: cfg.Project.Domain, tables: make(map[string]*tenantTable), shared: cfg.Project.SharedTables, children: cfg.Project.TenantChildren}
+	} else if cfg.Project != nil && cfg.Kind == KindDomain && len(cfg.Project.SharedTables) > 0 {
+		advice = append(advice, Violation{
+			File: ".appkit.yml",
+			Line: 1,
+			Msg:  "[shared-tables] 非租户域声明 sharedTables 仍会触发租户 RLS 全表豁免校验；若不需要租户表隔离校验，请移除 sharedTables 并通过 db/access.yaml 启用启动期低权限角色校验",
+		})
 	}
 	vs, err = checkMigrationDDL(dir, &advice, tenant)
 	if err != nil {
