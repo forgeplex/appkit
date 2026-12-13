@@ -450,6 +450,8 @@ appkit gen contract -in identityv1/contract.yaml -dir identityv1
 （DESIGN §5.3）。`idempotent: true` 的方法，生成 client 会对可用性故障做
 有界重试；`doc` 必填——契约是给别的团队读的。
 
+在 version 1 的 contract.yaml 顶层声明 errors 和 events，生成同包的 contract_errors.gen.go 与 contract_events.gen.go。错误状态码限定在 400 至 599，事件名称和主题分别唯一。没有服务方法时仅生成声明对应的文件。删除声明后再次生成会清理相应受管文件，缺少生成标记时拒绝删除。不要在同一个包中重复生成相同符号。
+
 纯类型契约只需在 contract.yaml 中声明 version 1、package 和非空 types。省略 methods、mode 与 system，生成器只输出 types.gen.go。消费者直接引用该包，无需绑定 Service。生成和检查仍使用同一套 gen contract 命令。
 
 ### Streaming Contract v2

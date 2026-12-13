@@ -15,7 +15,7 @@ func retiredContractFiles(files map[string][]byte) []string {
 		return nil
 	}
 	var retired []string
-	for _, name := range append([]string{"types.gen.go"}, contractFilenames...) {
+	for _, name := range append([]string{"types.gen.go", "contract_errors.gen.go", "contract_events.gen.go"}, contractFilenames...) {
 		if _, ok := files[name]; !ok {
 			retired = append(retired, name)
 		}

@@ -97,6 +97,10 @@ func parseEventsSource(inPath string, data []byte) (*eventsDoc, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", inPath, err)
 	}
+	return validateEvents(inPath, doc)
+}
+
+func validateEvents(inPath string, doc eventsDoc) (*eventsDoc, error) {
 	if doc.Version != 1 {
 		return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", inPath, doc.Version)
 	}
