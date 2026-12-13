@@ -2,6 +2,14 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.22.4（2026-12-13）
+
+AppKit v0.22.4 让使用协议适配器的租户域在独立维护任务中复用启动时的数据库隔离检查。
+
+维护任务可能使用另一条连接，不会经过服务启动时的 Setup。生成器现在把校验放在 internal/module 的 Options.verifyTenant 方法中。Setup 与离线任务使用同一份登录角色和表声明，每次调用都在当前连接池上核实。该方法只在模块内部使用，未新增公开 API、配置开关或手写校验入口。
+
+升级时将使用方的 AppKit 和工具更新到同一版本，运行 appkit sync、appkit gen app 和项目校验，提交生成的差异。独立任务先调用 opts.verifyTenant(ctx)，失败立即停止，成功后向受管存储传入同一连接池。分别验证受限账号、高权限账号及策略漂移时的行为。已有启动入口自动使用生成的检查。
+
 ## v0.22.3（2026-12-13）
 
 AppKit v0.22.3 统一了域配置读取和生成装配的依赖方向。
