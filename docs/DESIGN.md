@@ -621,6 +621,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 受保护的租户业务入口使用可信范围 | 由项目声明生成 HTTP、Inbox 检查。HTTP 角色与传播租户一致，投递租户须存在且匹配已记录范围。受管 POST 先验键，再按当前授权回放 | ★ 生成路径运行时拒绝。公开入口和基础设施事务保留现有语义。对象归属与外部结果由领域判断 |
 | 消费仓升级对照使用固定提交 | [框架验收](FRAMEWORK_ACCEPTANCE.md)在独立副本按发布版本测试根模块和契约，候选替换另列，`-verify` 复验输入 | ▲ 维护者实测，受检源码和测试范围有限，实际环境及业务效果需另验 |
 | SSE 不暴露双向能力 | `contract.ServerStream[T]` 仅含 `Recv/Close`，生成式 SSE dial 返回该接口；`ClientStream` 保留双向方法 | ★ 类型/代码生成级；Local/SSE/WSS 的共同接收语义由 `streamtest.VerifyServer` 验证，双向另由 `Verify` 验证 |
+| 出站调用中断信号 | 等待响应时使用 `apperr.CallInterrupted` 识别本地错误链中的取消、超时、EOF 和网络错误。结果未知先查证，框架不据此自动重试 | ▲ API 与测试级。正常流结束也可能是 EOF，远端错误码不携带本地 cause。返回值不能证明是否已提交 |
 | 出站自动观测不削弱服务认证与传输策略 | 生成 Unary 与 `NewSecureHTTPClient` 共用 `outbound.InstrumentTransport`；SSE/WSS 复用 secure client，101 body 保留升级接口；HTTPConfig 只提供连接预算 | ▲ 生成装配 + 运行时守卫 + TLS/collector 测试；手写 transport 仍可绕过观测，配置不能证明下游运行时启用 |
 | Stream 不继承 Unary 调用期限与值边界 | `contract.OpenLocal` 显式校验事务、应用 `Firewall`、根最大时长/idle policy 与有界双向队列；`contract/streamtest` 锁定 Local 行为；SSE 与 WSS adapter 分别锁定 framing、per-frame deadline、背压、取消、终态、凭证过期及 Host drain | ▲ 运行时 + 本地/HTTP 集成测试；含 Local、SSE 与 WSS 传输测试，不代表 required CI、下游运行、发布或业务验收 |
 | WebSocket 连接准入与应用消息速率有有限边界 | `NewWebSocketHubWithLimits` 要求显式 `MaxConnections` 与双向帧/字节速率及 burst；Hub 在 Upgrade 前原子计算 pending+active；每连接只对应用 `data` 帧 paced backpressure；旧无界 Hub 无法 Start/接纳 Upgrade | ▲ Hub/连接运行时守卫 + 并发/速率/取消本地测试；仅单 Hub 与单连接预算，不是跨副本全局配额 |
