@@ -160,7 +160,9 @@ protocols:
 
 生成器用 Go HTTP 路由规则检查冲突。每条路由必须明确选择公开、权限、内部服务或一对已声明的签名方案与策略。内部服务前缀可以省略方法。只有签名回调能用 `when` 显式开启，`unless` 用于关闭某组入口。关闭的路由也参与静态冲突检查。
 
-`Liveness` 是保留名。路径必须是本域的 `GET /<domain>/ping`。需要在无 HTTP 模式关闭探针时保留 `unless: Headless` 并在模块选项中提供 `Headless bool`，否则省略这行。删掉原来的探针处理器和手工绑定，再运行 `appkit gen app`。生成的探针固定返回空响应，不检查数据库或业务依赖。已有就绪检查和带业务报文的端点不能直接换成这个探针。
+按探针实际检查的对象选择声明。进程存活使用 `Liveness`，固定返回 204。依赖就绪使用 `Readiness`，框架从注册表取得本域服务并调用 `Ping(context.Context) error`，成功返回 204，失败返回 503，响应不包含底层错误。两者共用本域公开的 `GET /<domain>/ping`，同一域只能选一个。把原来的 `Ping` 组改为对应保留名，删除手写处理器和绑定，再运行 `appkit gen app`。需要在无 HTTP 模式关闭探针时保留 `unless: Headless` 并在模块选项中提供 `Headless bool`，否则省略这行。
+
+未声明协议或内部 RPC 的普通域由生成器自动选择探针。有 PostgreSQL 时检查依赖，无库时只报告存活。独立域的 `-minimal` 模式只报告存活。契约内单次调用按[单次调用 RPC](GUIDE.md#域内单次调用-rpc)在方法上声明访问要求，探针和这些方法都不需要填写 `Endpoints`。
 
 - `internal/http` 解码报文、调用本域 Service、编码结果。`internal/module/ports.go` 的 `compose` 装配业务依赖，填充生成的 `Endpoints`。处理器缺失或有类型的空值会在 Setup 被拒绝。权限元数据由本域 `protocolPermissions` 声明。路由、访问策略和普通操作由生成器统一挂载。
 - `packages[].provides` 生成类型明确的服务工厂槽，工厂仅返回实现。框架注册并包装一元契约。消费方按 `consumes[].field` 使用生成的解析函数。`optional` 仅允许未提供，构造失败或返回空值都会中止。`nameFrom` 从模块选项取实例名，指定了名字就必须精确找到它。仅使用值类型的包只填 `path`。
