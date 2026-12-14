@@ -621,11 +621,13 @@ PostgreSQL 域在 .appkit.yml 的 jobs 列表声明任务，例如
 生成后实现 Service.NextReconcile(ctx) (*JobWork, error)，没有到期任务返回 nil。
 宿主通过 Registry.Worker 和数据库锁调度。声明 jobs 的域使用 `Options.DisableWorkers` 控制本模块的生成任务，关闭时不注册调度器。独立的 Outbox relay 和自定义 Worker 有各自的启停条件。锁默认使用业务池，也可由宿主提供 `Options.LockPool`。锁池必须指向所有副本共享的同一数据库，至少允许两条连接。业务读写继续使用 `Options.Pool`。协议装配域在自己的 Options 中提供 `DisableWorkers bool` 和 `LockPool *pgxpool.Pool`。启动与构建处理器会预检任务配置，独立迁移不启动任务。执行回调必须遵守上下文取消。
 Save 按旧 Revision 条件更新并独立提交，在网络调用前持久化 Checking。
-Dispatch 和 Verify 均使用原标识。结果未知时只能查证。首次查证等待 backoffSeconds，
+Dispatch 和 Verify 均使用原标识。派发结果未知时只能查证。首次查证等待 backoffSeconds，
 连续查证仍无结论时，间隔逐次翻倍，最长一小时。上例依次等待 5、10、20、40 秒，
 第 4 次查证仍无结论就进入 Dead。重启后沿用已保存的 Checks 和 Next。
 确认可以重试时按派发次数单独计算指数退避。maxAttempts 分别限制派发次数和每次派发后的
-查证次数。人工恢复从查证开始，禁止直接重发。升级时按业务允许的等待时间复核查证间隔。
+查证次数。人工恢复会清零查证次数，下次调度立即查证，禁止直接重发。这次查证计入次数，
+若仍无结论，从基础间隔开始等待。上例恢复后立即查证，再分别等待 5、10、20 秒查证。
+升级时按业务允许的等待时间复核查证间隔。
 
 长流程的等待条件、步骤顺序、补偿规则及授权由流程所有者维护。聚合状态机只决定自身动作能否发生。
 调度器一次只推进一条到期记录。等待外部信号时先持久化等待条件并归还工作线程，

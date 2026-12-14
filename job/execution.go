@@ -149,7 +149,12 @@ func (p Policy) Advance(ctx context.Context, e Execution, now time.Time) error {
 		if e.Checks >= p.MaxAttempts {
 			e.Phase = Dead
 		} else {
-			e.Next = now.Add(p.delay(e.Checks))
+			// Recovery verifies immediately, without consuming the first delay.
+			doublings := e.Checks
+			if e.Recovery && !dispatch {
+				doublings--
+			}
+			e.Next = now.Add(p.delay(doublings))
 		}
 	}
 	return p.save(ctx, e)

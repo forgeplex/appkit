@@ -235,8 +235,18 @@ func TestVerificationBackoffAcrossRestarts(t *testing.T) {
 	if err := p.Recover(t.Context(), state); err != nil {
 		t.Fatal(err)
 	}
+	if !state.Next.IsZero() || state.Checks != 0 {
+		t.Fatal("recovery must be immediately eligible")
+	}
+	for i, minutes := range []int{15, 30, 60, 60} {
+		tick(now)
+		if state.Phase != Checking || sends != 1 || checks != 6+i || state.Checks != 1+i || !state.Next.Equal(now.Add(time.Duration(minutes)*time.Minute)) {
+			t.Fatal(state)
+		}
+		now = state.Next
+	}
 	tick(now)
-	if state.Phase != Checking || sends != 1 || checks != 6 || state.Checks != 1 || !state.Next.Equal(now.Add(30*time.Minute)) {
+	if state.Phase != Dead || sends != 1 || checks != 10 || state.Checks != 5 {
 		t.Fatal(state)
 	}
 }
