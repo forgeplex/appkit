@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -86,6 +87,10 @@ func Serve(root, addr string) error {
 // requests (CSRF / DNS-rebinding / simple text/plain POST from arbitrary websites).
 func requireSameOriginPOST(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHost(r.Host) {
+			writeJSONError(w, http.StatusForbidden, "non-loopback Host header rejected")
+			return
+		}
 		if strings.TrimSpace(r.Header.Get("X-AppKit-Studio")) != "1" {
 			writeJSONError(w, http.StatusForbidden, "missing required X-AppKit-Studio header")
 			return
@@ -109,6 +114,26 @@ func requireSameOriginPOST(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func isLoopbackHost(hostport string) bool {
+	host := strings.TrimSpace(hostport)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 func newMux(srv *appServer) (http.Handler, error) {
