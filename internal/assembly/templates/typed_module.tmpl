@@ -9,9 +9,9 @@ import (
  "github.com/forgeplex/appkit"
  domain "{{.Module}}/internal/{{.Domain}}"
  api "{{.Module}}/internal/http"
- "context"
- "net/http"
- "reflect"
+ {{if or .HasProtocolAdapters .Tenant .Layout.Declared .Operations .Jobs}}"context"{{end}}
+ {{if or .HasProtocolAdapters .Operations}}"net/http"{{end}}
+ {{if .HasProtocolAdapters}}"reflect"{{end}}
  {{if .Writes}}
  "github.com/forgeplex/appkit/idem"
  {{end}}
@@ -96,7 +96,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
    reg.Setup(m.opts.verifyTenant)
  }
  {{end}}
- var handlers, bindings api.Endpoints
+ var {{if .HasProtocolAdapters}}handlers, {{end}}bindings api.Endpoints
  {{if .Providers}}var services providers{{end}}
  if err:=m.compose(reg,&bindings{{if .Providers}},&services{{end}});err!=nil{return err}
  {{range .Providers}}
@@ -115,21 +115,21 @@ func(m *mod)Register(reg *appkit.Registry)error{
 
  {{range $b:=$g.Routes}}
  // @route {{$g.Name}}
- reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}protocolHandler(&handlers.{{$g.Name}}))
+ reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
  {{end}}
  {{if or $g.When $g.Unless}} } {{end}}
  {{end}}
- // Register all policies before resolving services. Setup hooks run in
+ {{if .HasProtocolAdapters}}// Register all policies before resolving services. Setup hooks run in
  // declaration order, so service-bound codecs must be ready by this point.
  reg.Setup(func(context.Context)error{
- {{range $g:=.Protocols}}
+ {{range $g:=.Protocols}}{{if $g.Liveness}}{{continue}}{{end}}
  {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
  if !boundProtocol(bindings.{{$g.Name}}) {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
  {{if or $g.When $g.Unless}} } {{end}}
  {{end}}
  handlers=bindings
  return nil
- })
+ }){{end}}
  {{if or .Operations .Jobs}}
  opts:=m.opts
  {{if .Writes}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
@@ -146,7 +146,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  return nil
 }
 
-// No request is accepted before the host completes Setup. The guard also
+{{if .HasProtocolAdapters}}// No request is accepted before the host completes Setup. The guard also
 // keeps isolated, pre-start handler probes fail-closed.
 func protocolHandler(slot *http.Handler)http.Handler{
  return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
@@ -165,3 +165,4 @@ func boundProtocol(h http.Handler)bool{
  }
  return true
 }
+{{end}}

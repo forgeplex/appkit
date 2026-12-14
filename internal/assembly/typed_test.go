@@ -27,7 +27,9 @@ func typedFixture(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := ops + strings.Replace(readOp, "permission: catalog:read", "public: true", 1) + writeOp + typedRoutes
+	api := ops + strings.Replace(readOp, "permission: catalog:read", "public: true", 1) + writeOp + typedRoutes + `  - name: Liveness
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`
 	return map[string]string{
 		declaration: typedProject + "settings: true\n", APIFile: api,
 		"internal/module/settings/options.go": `package settings
@@ -104,6 +106,9 @@ func typedFixture(t *testing.T) map[string]string {
     {Options{Pool:pool,AuditName:"absent"},"absent"},
   }{if _,err:=build(tc.o);err==nil||!strings.Contains(err.Error(),tc.want){t.Fatalf("wanted %s, got %v",tc.want,err)}}
   a,err:=build(Options{Pool:pool}); if err!=nil{t.Fatal(err)}
+  w:=httptest.NewRecorder()
+  a.Handler().ServeHTTP(w,httptest.NewRequest("GET","/catalog/ping",nil))
+  if w.Code!=204||w.Body.Len()!=0{t.Fatal(w.Code,w.Body.String())}
   for path,want:=range map[string]string{"/catalog/export":"wrapped ok","/catalog/v1/items/a123":"a123"}{
    w:=httptest.NewRecorder()
    a.Handler().ServeHTTP(w,httptest.NewRequest("GET",path,nil))
@@ -117,6 +122,10 @@ func typedFixture(t *testing.T) map[string]string {
 func TestTypedApplication(t *testing.T) {
 	dir := t.TempDir()
 	files := typedFixture(t)
+	// A regular Probe operation must not collide with the generated probe.
+	for _, name := range []string{APIFile, "internal/catalog/logic.go", "catalog_test.go"} {
+		files[name] = strings.NewReplacer("GetItem", "Probe", "getItem", "probe").Replace(files[name])
+	}
 	const snapshot = "internal/module/snapshots/store.go"
 	files[snapshot] = `package snapshots
 import (
@@ -364,6 +373,9 @@ func TestEmbeddedOperations(t *testing.T) {
   - name: Export
     unless: Headless
     routes: [{pattern: "GET /catalog/export", public: true}]
+  - name: Liveness
+    unless: Headless
+    routes: [{pattern: "GET /catalog/ping", public: true}]
 `
 	for _, tc := range []struct {
 		name, command, test string
@@ -469,6 +481,68 @@ func TestGeneratedJob(t *testing.T) {
 		if err := Generate(t.Context(), d, check); err != nil {
 			t.Fatal(err)
 		}
+	}
+	run(t, d, "test", "-mod=mod", "./...")
+}
+
+func TestLivenessIsFixed(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(typedProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const live = `protocols:
+  - name: Liveness
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`
+	for _, change := range [][2]string{{"GET", "POST"}, {"catalog/ping", "orders/ping"}, {"public: true", "permission: catalog:read"}, {"Liveness", "Liveness\n    unless: Custom"}, {"public: true}", "public: true}, {pattern: 'GET /catalog/extra', public: true}"}} {
+		if _, err := Render(p, []byte(ops+readOp+strings.Replace(live, change[0], change[1], 1))); err == nil || !strings.Contains(err.Error(), "Liveness") {
+			t.Fatalf("%v: %v", change, err)
+		}
+	}
+}
+
+func TestLivenessOnly(t *testing.T) {
+	d := t.TempDir()
+	files := typedFixture(t)
+	files[declaration] = project
+	delete(files, "internal/module/settings/options.go")
+	files[APIFile] = empty + `protocols:
+  - name: Liveness
+    unless: Headless
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`
+	files["internal/catalog/logic.go"] = `package catalog
+ import "github.com/forgeplex/appkit"
+ type state struct{}
+ func protocolPermissions()[]appkit.PermissionDecl{return nil}
+ `
+	files["internal/module/ports.go"] = `package module
+ import ("io/fs";"log/slog";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool"
+ "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http")
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Headless bool}
+ type mod struct{opts Options;migrations fs.FS}
+ func(m *mod)compose(r *appkit.Registry,e *api.Endpoints)error{
+  appkit.Provide(r,func(*appkit.Registry)(*catalog.Service,error){return &catalog.Service{},nil})
+  return nil
+ }
+ `
+	files["catalog_test.go"] = `package catalog
+ import ("testing";"net/http/httptest";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool")
+ func TestProbe(t *testing.T) {
+  for headless,want:=range map[bool]int{false:204,true:404}{
+   a:=appkit.New([]appkit.Module{Module(Options{Pool:new(pgxpool.Pool),Headless:headless})},appkit.SkipMigrations(),appkit.Security(appkit.SecurityMixed))
+   if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+   w:=httptest.NewRecorder()
+   a.Handler().ServeHTTP(w,httptest.NewRequest("GET","/catalog/ping",nil))
+   if w.Code!=want{t.Fatal(headless,w.Code,w.Body.String())}
+  }
+ }
+ `
+	for name, data := range files {
+		write(t, d, name, []byte(data))
+	}
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
 	}
 	run(t, d, "test", "-mod=mod", "./...")
 }

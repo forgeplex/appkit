@@ -5,7 +5,7 @@ import "net/http"
 // Endpoints is filled by the typed adapters. The generated module fixes
 // every pattern and policy and rejects missing bindings before serving.
 type Endpoints struct {
- {{range .Protocols}}{{.Name}} http.Handler
+ {{range .Protocols}}{{if .Liveness}}{{continue}}{{end}}{{.Name}} http.Handler
  {{end}}
 }
 
@@ -20,7 +20,16 @@ type Protocol struct{
 func(e Endpoints)Protocols()[]Protocol{
  return []Protocol{
  {{range $g:=.Protocols}}{{range $b:=$g.Routes}}
- {Pattern:{{printf "%q" $b.Pattern}},Permission:{{printf "%q" $b.Permission}},AuthScheme:{{printf "%q" $b.Scheme}},AuthPolicy:{{printf "%q" $b.Policy}},Public:{{$b.Public}},Internal:{{$b.Internal}},Handler:e.{{$g.Name}}},
+ {Pattern:{{printf "%q" $b.Pattern}},Permission:{{printf "%q" $b.Permission}},AuthScheme:{{printf "%q" $b.Scheme}},AuthPolicy:{{printf "%q" $b.Policy}},Public:{{$b.Public}},Internal:{{$b.Internal}},Handler:{{if $g.Liveness}}NewLivenessHandler(){{else}}e.{{$g.Name}}{{end}}},
  {{end}}{{end}}
  }
 }
+
+{{range .Protocols}}{{if .Liveness}}
+// NewLivenessHandler reports process liveness only. Readiness checks run separately.
+func NewLivenessHandler()http.Handler{
+ return http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){
+ w.WriteHeader(http.StatusNoContent)
+ })
+}
+{{end}}{{end}}
