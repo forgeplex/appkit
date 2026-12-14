@@ -1,8 +1,8 @@
 package main
 
 import (
- {{if or .Target.Exposure .Target.RequestGuard}}"github.com/forgeplex/appkit"{{end}}
- {{if .Target.RequestGuard}}"log/slog"
+ {{if or .Target.Exposure .Target.RequestGuard .Target.ObserveResponse}}"github.com/forgeplex/appkit"{{end}}
+ {{if .Target.RequestGuard}}"log/slog"{{end}}{{if or .Target.RequestGuard .Target.ObserveResponse}}
  "github.com/forgeplex/appkit/httpserver"{{end}}
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if eq .Target.Mode "postgres"}}
@@ -19,14 +19,15 @@ func main() {
         {{if .Target.Tasks}}if done, err := operation(ctx, f); done || err != nil { return err }{{end}}
         opts, err := options(f)
         if err != nil { return err }
-        {{if .Target.Exposure}}
+        {{if or .Target.Exposure .Target.ObserveResponse}}
         previous:=opts.AppOptions
         opts.AppOptions=func(d bootstrap.Deps)[]appkit.Option{
            var extra []appkit.Option
            if previous!=nil{extra=previous(d)}
-           return append(extra,appkit.ExposeOperations(
+           {{if .Target.ObserveResponse}}extra=append(extra, appkit.Middleware(httpserver.ObserveResponse(observeResponse))){{end}}
+           {{if .Target.Exposure}}return append(extra,appkit.ExposeOperations(
            {{range $name,$b:=.Target.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
-           {{end}}))
+           {{end}})){{else}}return extra{{end}}
         }
         {{end}}
         return bootstrap.Postgres(opts)(ctx, f)
