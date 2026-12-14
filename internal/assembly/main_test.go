@@ -148,3 +148,41 @@ func serveBinary(t *testing.T, dir, bin string, args []string, dsn, path string,
 		break
 	}
 }
+
+// A generated single-entry host must not require its database operations in
+// the explicit development probe process. Full startup still rejects omissions.
+func TestGeneratedMinimalExposure(t *testing.T) {
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo)))
+	output, err := Render(&manifest.Project{Kind: "system", System: "shop",
+		Modules:  []manifest.Module{{Path: "example.org/shop/sample", Postgres: true}},
+		Exposure: map[string]manifest.HTTPExposure{"sample.ReadItem": {Audience: "user"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", output["cmd/shop/main.go"])
+	write(t, dir, "sample/module.go", []byte(`package sample
+ import ("log/slog";"github.com/jackc/pgx/v5/pgxpool";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit")
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus}
+ func Module(Options)appkit.Module{panic("minimal opened the data plane")}
+`))
+	write(t, dir, "main_test.go", []byte(`package main
+ import ("testing";"strings";"github.com/jackc/pgx/v5/pgxpool";"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/bootstrap")
+ func TestRequiresBinding(t *testing.T){
+  opts:=options()
+  full:=opts.AppOptions(bootstrap.Deps{Pool:&pgxpool.Pool{}})
+  app:=appkit.New(nil,append(full,appkit.Security(appkit.SecurityMixed))...)
+  if err:=app.BuildHandlers(t.Context());err==nil||!strings.Contains(err.Error(),"unbound HTTP operation"){t.Fatal(err)}
+ }
+`))
+	run(t, dir, "mod", "tidy")
+	run(t, dir, "test", "-count=1", "-mod=readonly", ".")
+	run(t, dir, "build", "-mod=readonly", "-o", "shop", ".")
+	serveBinary(t, dir, "shop", []string{"-minimal"}, "unused-invalid", "/healthz", 200)
+	serveBinary(t, dir, "shop", []string{"-minimal"}, "unused-invalid", "/sample/items/1", 404)
+}
