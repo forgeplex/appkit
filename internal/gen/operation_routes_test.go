@@ -36,7 +36,7 @@ func TestResourceRoutes(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range []string{"action.create", "post", "patch/other", "action.", "action.read", ""} {
+	for _, bad := range []string{"action.create", "action.search", "post", "patch/other", "action.", "action.read", ""} {
 		o := Operation{Resource: "catalog/v1/items", Action: bad}
 		if o.route("catalog") == nil {
 			t.Fatal(bad)
