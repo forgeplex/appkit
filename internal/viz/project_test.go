@@ -48,3 +48,87 @@ func TestDomainsAreClassifiedByDeclaration(t *testing.T) {
 		t.Errorf("got %s", group)
 	}
 }
+
+func TestDeclarationInventory(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, path, content string) {
+		t.Helper()
+		p := filepath.Join(root, name, path)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("shop", ".appkit.yml", "version: 2\nkind: system\nsystem: shop\nmodule: example.com/shop\n")
+	write("items", ".appkit.yml", "version: 2\nkind: domain\ndomain: catalog\nmodule: example.org/catalog\npostgres: true\n")
+	write("items", "contract/contract.yaml", `version: 1
+operations:
+  - name: GetItem
+    resource: catalog/v1/items
+    action: read
+    input: {id: path.id}
+    output: [id, title]
+    permission: catalog:read
+  - name: CreateItem
+    resource: catalog/v1/items
+    action: create
+    input: {id: body.key, title: body.title, code: query.code}
+    output: [id, title]
+    permission: catalog:create
+    inbox: catalog.item.create.v1
+protocols:
+  - name: Export
+    routes:
+      - {pattern: "GET /catalog/export", public: true}
+      - {pattern: "GET /catalog/download", public: true}
+  - name: Liveness
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`)
+	scan := func() *WorkspaceSnapshot {
+		t.Helper()
+		snap, err := ScanWorkspace(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap
+	}
+	snap := scan()
+	rep := BuildUnifiedLintReport(snap, LintOptions{})
+	if len(rep.Declarations) != 2 || rep.Summary.Errors != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	filtered := BuildUnifiedLintReport(snap, LintOptions{Repos: []string{"catalog"}, Categories: []string{"declaration"}})
+	if len(filtered.Declarations) != 1 || filtered.Declarations[0].Repo != "items" {
+		t.Fatalf("filter %+v", filtered)
+	}
+	c := filtered.Declarations[0].Counts
+	if c == nil || c.Reads != 1 || c.Writes != 1 || c.Inboxes != 1 || c.LivenessBindings != 1 || c.AdapterBindings != 2 || c.AdapterGroups != 1 {
+		t.Fatalf("counts %+v", c)
+	}
+	if !strings.Contains(FormatUnifiedLintText(filtered, false), "adapter-bindings=2") {
+		t.Fatal("missing inventory")
+	}
+	for _, opts := range []LintOptions{{ChangedOnly: true}, {Categories: []string{"rls"}}} {
+		if len(BuildUnifiedLintReport(snap, opts).Declarations) != 0 {
+			t.Fatal("leaked full inventory")
+		}
+	}
+	for _, opts := range []LintOptions{
+		{Categories: []string{"declaration"}, Repos: []string{"catalog", "missing"}},
+		{Categories: []string{"declaration"}, ChangedOnly: true},
+	} {
+		if !ShouldFailLint(BuildUnifiedLintReport(snap, opts), "error") {
+			t.Fatalf("accepted incomplete scan %+v", opts)
+		}
+	}
+	if !ShouldFailLint(BuildUnifiedLintReport(&WorkspaceSnapshot{}, LintOptions{Categories: []string{"declaration"}}), "error") {
+		t.Fatal("empty project set")
+	}
+	write("items", "contract/contract.yaml", "version: 1\noperations: invalid\n")
+	rep = BuildUnifiedLintReport(scan(), LintOptions{Repos: []string{"items"}})
+	if !ShouldFailLint(rep, "error") || rep.Summary.ByRule["declaration-invalid"] != 1 || len(rep.Declarations) != 1 || rep.Declarations[0].Counts != nil || rep.Declarations[0].Error == "" {
+		t.Fatalf("missing failure %+v", rep)
+	}
+}

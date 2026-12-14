@@ -146,7 +146,7 @@ index 111..222 100644
 func TestScanWorkspaceFixture(t *testing.T) {
 	ws := t.TempDir()
 	domDir := filepath.Join(ws, "demo")
-	for _, sub := range []string{"internal/demo", "internal/http", "internal/module", "db/migrations"} {
+	for _, sub := range []string{"contract", "internal/demo", "internal/http", "internal/module", "db/migrations"} {
 		if err := os.MkdirAll(filepath.Join(domDir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -158,6 +158,7 @@ func TestScanWorkspaceFixture(t *testing.T) {
 		}
 	}
 	mustWrite(".appkit.yml", "version: 2\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\npostgres: true\n")
+	mustWrite("contract/contract.yaml", "version: 1\noperations: []\n")
 	mustWrite("go.mod", "module github.com/forgeplex/demo\n\ngo 1.24\n")
 	mustWrite("internal/demo/permission.go", `package demo
 import "github.com/forgeplex/appkit"

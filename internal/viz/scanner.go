@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -649,6 +650,12 @@ func analyzeRepo(
 		repo.Lifecycles = scanLifecycles(dir, repo.Domain)
 	}
 
+	repo.Declarations = &DeclarationReport{Repo: repo.Name}
+	if counts, err := assembly.CountDeclarations(dir, cfg); err != nil {
+		repo.Declarations.Error = err.Error()
+	} else {
+		repo.Declarations.Counts = &counts
+	}
 	parseGoMod(filepath.Join(dir, "go.mod"), &repo, localModuleSet, externalMap)
 
 	constMap := map[string]string{}
