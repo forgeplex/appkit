@@ -409,8 +409,8 @@ steps:
 按维度声明顺序填写完整状态组合。运行 `appkit gen app` 后，将私有字段
 `state lifecycle` 初始化为 `initialLifecycle()`。在 aggregate.go 定义私有值类型
 `guardFacts` 和 `func guardPaid(f guardFacts) bool`，由领域行为调用
-`state.applyFinish(f)`。不匹配或守卫拒绝时返回 false，全部维度保持不变。
-图与矩阵在 lifecycle.gen.md。当前生成器只处理内存转换，不能代替并发版本控制和持久化历史。
+`state.applyFinish(f)`。返回 (Transition, bool)，不匹配或守卫拒绝时返回零值和 false，全部维度保持不变。
+图与矩阵在 lifecycle.gen.md。
 
 Guard 只能返回一个基于事实字段的表达式，支持布尔逻辑、整数和字符串比较。禁止调用其他函数、读取包变量、接收通道或赋值。
 
@@ -418,3 +418,12 @@ Guard 只能返回一个基于事实字段的表达式，支持布尔逻辑、�
 未知或不可达组合返回 false，必须拒绝加载。维度按名称排序，改名或删除编码前须迁移存量记录。
 生成的 lifecycle.gen_test.go 遍历可达组合与所有动作，使用零值事实核对守卫结果。
 领域测试须补充具体业务事实，覆盖守卫两种结果及业务效果。
+
+PostgreSQL 写入以聚合包名为业务表名。例如 item 聚合在消费方 Writes 声明
+`AdvanceItem(context.Context, string, int64, item.Transition) error`。
+命令将成功动作的结果、记录 ID 和读取时的版本交给生成的 Writer，
+任何错误均须返回，放弃当前内存对象。出现冲突时重新读取和授权。
+表需保证 (tenant_id, id) 唯一，使用文本键、文本 lifecycle_state
+和非负 bigint lifecycle_version。无租户时使用空租户键。
+运行时要求 Actor、租户一致性和请求 ID。历史写入 audit_log，
+继承审计保留策略，不自动发布跨域事件。新记录需在创建时保存初始快照与版本。

@@ -41,6 +41,8 @@ func (m Model) Render(pkg string) ([]byte, []byte, error) {
 	}
 	fmt.Fprintf(&src, "func initialLifecycle()lifecycle{return %s}\n", tuple(init))
 	m.snapshots(&src, tuple)
+	fmt.Fprintln(&src, `type Transition struct{action,before,after string}
+ func(t Transition) Values()(string,string,string){return t.action,t.before,t.after}`)
 	nodes := map[string]int{}
 	node := func(c []string) int {
 		k := strings.Join(c, " / ")
@@ -63,11 +65,11 @@ func (m Model) Render(pkg string) ([]byte, []byte, error) {
 		fmt.Fprintf(&doc, "S%d --> S%d: %s [%s]\n", node(s.From), node(s.To), s.Action, s.Guard)
 	}
 	for _, a := range order {
-		fmt.Fprintf(&src, "func(v *lifecycle)apply%s(f guardFacts)bool{switch *v{\n", a)
+		fmt.Fprintf(&src, "func(v *lifecycle)apply%s(f guardFacts)(Transition,bool){switch *v{\n", a)
 		for _, s := range actions[a] {
-			fmt.Fprintf(&src, "case %s: if !guard%s(f){return false};*v=%s;return true\n", tuple(s.From), s.Guard, tuple(s.To))
+			fmt.Fprintf(&src, "case %s: if !guard%s(f){return Transition{},false};*v=%s;return Transition{%q,%q,%q},true\n", tuple(s.From), s.Guard, tuple(s.To), s.Action, m.key(s.From), m.key(s.To))
 		}
-		fmt.Fprintln(&src, "};return false}")
+		fmt.Fprintln(&src, "};return Transition{},false}")
 	}
 	fmt.Fprintln(&doc, "```\n\n| From | Action | Guard | To |\n|---|---|---|---|")
 	for _, s := range m.Steps {

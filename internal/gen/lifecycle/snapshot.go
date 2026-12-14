@@ -63,7 +63,7 @@ func (m Model) Tests(pkg string) ([]byte, error) {
 	for _, c := range m.tuples() {
 		fmt.Fprintf(&b, "%q,\n", m.key(c))
 	}
-	fmt.Fprintln(&b, "}\nactions:=map[string]func(*lifecycle,guardFacts)bool{")
+	fmt.Fprintln(&b, "}\nactions:=map[string]func(*lifecycle,guardFacts)(Transition,bool){")
 	seen := map[string]bool{}
 	for _, s := range m.Steps {
 		if !seen[s.Action] {
@@ -83,7 +83,8 @@ func (m Model) Tests(pkg string) ([]byte, error) {
  v:=start
  edge,exists:=allowed[[2]string{from,action}]
  want:=exists&&edge.guard(facts)
- if apply(&v,facts)!=want||(!want&&v!=start)||(want&&v.snapshot()!=edge.to){t.Fatal(from,action)}
+ change,ok:=apply(&v,facts)
+ if ok!=want||(!want&&(v!=start||change!=(Transition{})))||(want&&(v.snapshot()!=edge.to||change!=(Transition{action,from,edge.to}))){t.Fatal(from,action)}
  }
  }
  }`)

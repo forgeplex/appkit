@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-func lifecycleFiles(dir string, p *manifest.Project, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change) error {
+func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change) error {
 	if p.Kind != "domain" {
 		return nil
 	}
@@ -54,6 +54,16 @@ func lifecycleFiles(dir string, p *manifest.Project, out map[string][]byte, befo
 		}
 		code, doc := folder+"lifecycle.gen.go", folder+"lifecycle.gen.md"
 		test := folder + "lifecycle.gen_test.go"
+		adapter := "internal/postgres/lifecycle_" + e.Name() + ".gen.go"
+		if state.Exists && writer {
+			b, err := lifecycleAdapter(p, e.Name())
+			if err != nil {
+				return err
+			}
+			if b != nil {
+				out[adapter] = mark(adapter, b)
+			}
+		}
 		if !state.Exists {
 			for _, k := range []string{code, doc, test} {
 				b, s, err := workspace.ReadFile(dir, k, maxFile)
