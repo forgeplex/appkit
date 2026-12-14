@@ -1541,6 +1541,19 @@ function renderInspector(nodeId) {
       </div>
     ` : ''}
 
+    ${(repo.lifecycles || []).length ? `
+      <div class="insp-section">
+        <h4>${esc(t('insp.lifecycle'))}</h4>
+        ${repo.lifecycles.map(l => `
+          <details open>
+            <summary>${esc(l.name)} · ${esc((l.axes || []).join(' / '))}</summary>
+            ${(l.gaps || []).length ? `<p>${esc(t('insp.lifecycleGap'))} · ${esc(l.gaps.join(', '))}</p>` : ''}
+            <ul class="mini-list">${(l.edges || []).map(edge => `<li>${esc(edge)}</li>`).join('')}</ul>
+          </details>`).join('')}
+        <p>${esc(t('insp.lifecycleStatic'))}</p>
+      </div>
+    ` : ''}
+
     ${(repo.routeGroups || []).length ? `
       <div class="insp-section">
         <h4>${esc(t('insp.routeGroups', { n: (repo.routes || []).length }))}</h4>

@@ -322,3 +322,8 @@ func writeOperation(b *strings.Builder, o operation) {
 	}
 	b.WriteByte('\n')
 }
+
+// MatchesGenerated verifies the path-bound stamp and fresh rendered body.
+func MatchesGenerated(path string, actual, body []byte) bool {
+	return bytes.Equal(actual, mark(path, body))
+}
