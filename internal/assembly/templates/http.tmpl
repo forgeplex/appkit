@@ -53,10 +53,14 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
         {{if .Paginated}}
         httpserver.WritePage(w,out.Items,map[string]string{"limit":in.Limit,{{if eq .Action "list"}}"next_cursor":out.NextCursor,{{else}}"page":in.Page,"total":out.Total,{{end}}})
         {{else}}
-        httpserver.WriteFields(w,{{.Success}},map[string]any{
-            {{range .Output}}"{{.}}":{{if $op.Complex .}}out.{{field .}}{{else}}httpserver.PublicScalar(out.{{field .}}){{end}},
+        {{if .HasOptionalOutput}}values:=map[string]any{ {{else}}httpserver.WriteFields(w,{{.Success}},map[string]any{ {{end}}
+            {{range .Output}}{{if (index $op.Rules .).Optional}}{{continue}}{{end}}"{{.}}":{{if $op.Complex .}}out.{{field .}}{{else}}httpserver.PublicScalar(out.{{field .}}){{end}},
             {{end}}
-        })
+        }{{if .HasOptionalOutput}}
+        {{range .Output}}{{if (index $op.Rules .).Optional}}
+        if value:=out.{{field .}};value!=nil{values["{{.}}"]=httpserver.PublicScalar(*value)}
+        {{end}}{{end}}
+        httpserver.WriteFields(w,{{.Success}},values){{else}}){{end}}
         {{end}}
         {{if .Write}}})){{end}}
     })

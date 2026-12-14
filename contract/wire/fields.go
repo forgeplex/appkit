@@ -43,15 +43,15 @@ func ValidInput(v string) bool {
 // DecodeFields is also used by the generated Inbox adapter. The token stream
 // keeps duplicate keys observable, including differently escaped spellings.
 func DecodeFields(data []byte, fields map[string]Rule) (map[string]string, error) {
-	return decode(data, fields, FieldLimit)
+	return decode(data, fields, FieldLimit, false)
 }
 
 // DecodeReply uses the unary RPC response budget rather than the request limit.
 func DecodeReply(data []byte, fields map[string]Rule) (map[string]string, error) {
-	return decode(data, fields, 4<<20)
+	return decode(data, fields, 4<<20, true)
 }
 
-func decode(data []byte, fields map[string]Rule, limit int) (map[string]string, error) {
+func decode(data []byte, fields map[string]Rule, limit int, reply bool) (map[string]string, error) {
 	invalid := apperr.InvalidArgument("需要完整、字段唯一且无额外内容的 JSON 字符串对象")
 	if len(data) > limit || !utf8.Valid(data) || !pairedEscapes(data) {
 		return nil, invalid
@@ -71,7 +71,7 @@ func decode(data []byte, fields map[string]Rule, limit int) (map[string]string, 
 		if _, exists := out[key]; exists {
 			return nil, invalid.WithDetail("field", key)
 		}
-		v, err := rule.read(dec, key)
+		v, err := rule.read(dec, key, reply)
 		if err != nil {
 			return nil, err
 		}
@@ -92,7 +92,7 @@ func decode(data []byte, fields map[string]Rule, limit int) (map[string]string, 
 		return nil, invalid
 	}
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		if _, ok := out[key]; !ok {
+		if _, ok := out[key]; !ok && !(reply && fields[key].Optional) {
 			return nil, invalid.WithDetail("field", key)
 		}
 	}

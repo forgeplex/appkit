@@ -172,6 +172,10 @@ func renderRule(b *bytes.Buffer, indent string, r wire.Rule) {
 			fmt.Fprintf(b, "%s  %q:\n", indent, k)
 			renderRule(b, indent+"    ", r.Fields[k])
 		}
+		keys = slices.DeleteFunc(keys, func(k string) bool { return r.Fields[k].Optional })
+		if len(keys) == 0 {
+			return
+		}
 		b.WriteString(indent + "required:\n")
 		for _, k := range keys {
 			fmt.Fprintf(b, "%s  - %q\n", indent, k)

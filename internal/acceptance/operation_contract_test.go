@@ -4,6 +4,7 @@ import (
 	"bytes"
 	yaml "go.yaml.in/yaml/v3"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,19 +16,34 @@ import (
 func TestOperationContract(t *testing.T) {
 	p := &manifest.Project{Kind: "domain", Domain: "catalog", Module: "example.test/catalog", Postgres: true}
 	query := strings.Replace(readItem, "    action: read", "    validate: |\n      func(in Input) bool { return in.ID != \"denied\" }\n    rules: {id: {max_length: 8}, title: {enum: [item]}}\n    action: read", 1)
-	for _, bad := range []string{"unknown: {format: uuid}", "id: {format: float}", "id: {format: decimal, precision: 2, scale: 3}", "id: {unknown: x}"} {
+	query = strings.NewReplacer("output: [id, title]", "output: [id, title, review]", "title: {enum: [item]}", "title: {enum: [item]}, review: {optional: true, enum: [accepted]}").Replace(query)
+	for _, bad := range []string{"id: {optional: true}", "unknown: {format: uuid}", "id: {format: float}", "id: {format: decimal, precision: 2, scale: 3}", "id: {unknown: x}"} {
 		if _, err := assembly.Render(p, []byte(strings.Replace(query, "id: {max_length: 8}", bad, 1))); err == nil {
 			t.Fatalf("bad rule accepted: %s", bad)
 		}
 	}
 	command := strings.Replace(createItem, "input: {id:", "rules: {pin: {sensitive: true, distinct_from: id}}\n    input: {pin: body.pin, id:", 1)
-	for _, bad := range []string{"pin: {distinct_from: unknown}", "pin: {distinct_from: pin}", "id: {sensitive: true}", "code: {sensitive: true}", "pin: {sensitive: true, enum: [bad]}"} {
+	for _, bad := range []string{"pin: {fields: {secret: {optional: true}}}", "pin: {distinct_from: unknown}", "pin: {distinct_from: pin}", "id: {sensitive: true}", "code: {sensitive: true}", "pin: {sensitive: true, enum: [bad]}"} {
 		if _, err := assembly.Render(p, []byte(query+strings.Replace(command, "pin: {sensitive: true, distinct_from: id}", bad, 1))); err == nil {
 			t.Fatal(bad)
 		}
 	}
 	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
-	source := query + command + `errors:
+	source := query + command + `  - name: ListReviews
+    resource: catalog/v1/reviews
+    action: list
+    permission: catalog:read
+    input: {}
+    output: [id, outcome]
+    rules: {outcome: {optional: true, enum: [accepted]}}
+  - name: ReportReviews
+    resource: catalog/v1/reviews
+    action: report
+    permission: catalog:read
+    input: {}
+    output: [id, outcome]
+    rules: {outcome: {optional: true, enum: [accepted]}}
+errors:
   - {code: ITEM_MISSING, status: 404, message: missing}
 events:
   - name: ItemAdded
@@ -64,6 +80,17 @@ events:
 	var spec map[string]any
 	if err := yaml.Unmarshal(read(t, filepath.Join(out, "openapi.yaml")), &spec); err != nil {
 		t.Fatal(err)
+	}
+	reply := spec["components"].(map[string]any)["schemas"].(map[string]any)["GetItemReply"].(map[string]any)
+	if !slices.Equal(reply["required"].([]any), []any{"id", "title"}) || reply["properties"].(map[string]any)["review"] == nil {
+		t.Fatal(reply)
+	}
+	for _, name := range []string{"ListReviewsReply", "ReportReviewsReply"} {
+		page := spec["components"].(map[string]any)["schemas"].(map[string]any)[name].(map[string]any)
+		row := page["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
+		if !slices.Contains(page["required"].([]any), any("items")) || !slices.Equal(row["required"].([]any), []any{"id"}) || row["properties"].(map[string]any)["outcome"] == nil {
+			t.Fatalf("%s: %v", name, page)
+		}
 	}
 	for _, name := range []string{"CreateItemRequest", "CreateItemReply"} {
 		node := spec
