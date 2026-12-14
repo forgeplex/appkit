@@ -282,7 +282,14 @@ func (o Operation) validate(owner string) error {
 		if err := o.Rules[field].Check(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
 		}
-		if src, input := o.Input[field]; input && hasOptional(rule) {
+		if rule.Optional && rule.Composite() {
+			if !o.Write() || !strings.HasPrefix(o.Input[field], "body.") || slices.Contains(o.Output, field) {
+				return fmt.Errorf("%s: 可选对象或数组仅用于独立的命令正文输入", field)
+			}
+			if rule.Sensitive && rule.Items != nil && hasOptional(*rule.Items) {
+				return fmt.Errorf("%s: 敏感数组的元素不能包含可选字段", field)
+			}
+		} else if src, input := o.Input[field]; input && hasOptional(rule) {
 			filter := !o.Write() && strings.HasPrefix(src, "query.")
 			body := o.Write() && strings.HasPrefix(src, "body.")
 			if !(filter || body) || rule.Sensitive || slices.Contains(o.Output, field) {

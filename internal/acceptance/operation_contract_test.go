@@ -29,7 +29,7 @@ func TestOperationContract(t *testing.T) {
 		}
 	}
 	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
-	command = strings.NewReplacer("input: {batch:", "input: {rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "rows: {max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
+	command = strings.NewReplacer("input: {batch:", "input: {details: body.details, tags: body.tags, rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "details: {optional: true, fields: {label: {}}}, tags: {optional: true, sensitive: true, max_items: 2, items: {}}, rows: {max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
 	source := query + command + `  - name: ListReviews
     resource: catalog/v1/reviews
     action: list
@@ -127,6 +127,9 @@ events:
 	}
 	withTag := strings.Replace(source, "input: {filter: query.state}", "input: {filter: query.state, tag: query.tag}", 1)
 	for _, bad := range []string{
+		strings.Replace(source, "tags: body.tags", "tags: query.tags", 1),
+		strings.Replace(source, "tags: {optional: true, sensitive: true, max_items: 2, items: {}}", "tags: {optional: true, sensitive: true, max_items: 2, items: {fields: {id: {optional: true}}}}", 1),
+		strings.Replace(source, "outcome: {optional: true, enum: [accepted]}", "outcome: {optional: true, items: {}, max_items: 2}", 1),
 		strings.Replace(source, "action: list", "action: list\n    validate: 'func(in Input) bool { return in.Filter != \"bad\" }'", 1),
 		strings.Replace(withTag, "rules: {filter:", "rules: {tag: {distinct_from: filter}, filter:", 1),
 		strings.Replace(source, "rules: {batch:", "rules: {code: {optional: true}, batch:", 1),

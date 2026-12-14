@@ -106,8 +106,18 @@ func (r Rule) Validate(path string, value any) error {
 	return r.validate(path, reflect.ValueOf(value))
 }
 func (r Rule) validate(path string, v reflect.Value) error {
-	if r.Optional {
-		if !v.IsValid() || v.Type() != reflect.TypeFor[*string]() {
+	if r.Optional && r.Items != nil && v.Kind() == reflect.Slice && v.IsNil() {
+		return nil
+	}
+	if r.Optional && r.Items == nil {
+		if v.Kind() != reflect.Pointer {
+			return malformed(path)
+		}
+		if r.Fields != nil {
+			if v.Type().Elem().Kind() != reflect.Struct {
+				return malformed(path)
+			}
+		} else if v.Type() != reflect.TypeFor[*string]() {
 			return malformed(path)
 		}
 		if v.IsNil() {

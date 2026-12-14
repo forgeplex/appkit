@@ -158,6 +158,8 @@ func TestDelivery(t *testing.T){
    {`{"lines":[{"label":""}],"key":"a","title":"Hello"}`,"rows[0].label"},
    {`{"lines":[{"label":"bad"}],"key":"a","title":"Hello"}`,"rows[0].label"},
    {`{"lines":[{"label":"gift","label":"gift"}],"key":"a","title":"Hello"}`,"rows[0].label"},
+   {`{"lines":[{}],"key":"a","title":"Hello","tags":null}`,"tags"},
+   {`{"lines":[{}],"key":"a","title":"Hello","details":null}`,"details"},
    {`{"lines":[{}],"key":"a","title":"Hello","comment":null}`,"note"},
    {`{"lines":[{}],"key":"a","title":"Hello","comment":"invalid"}`,"note"},
    {`{"lines":[{}],"key":"a","title":"Hello","private":"do-not-echo"}`,""},
@@ -213,6 +215,7 @@ func TestDelivery(t *testing.T){
  if replay.Header().Get(idem.HeaderReplayed)!="true"||replay.Body.String()!=public{t.Fatal("replay missing")}
  check(422,post("ok",`{"lines":[{"label":"gift"}],"key":"a","title":"Hello"}`,"a"))
  check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","comment":"rush"}`,"a"))
+ check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","tags":[]}`,"a"))
  check(422,post("different",data,"a"))
  check(422,post("ok",`{"lines":[{}],"key":"a","title":"Different"}`,"a"))
  check(403,request("POST",create,data,"a","u","t","catalog:read"))
@@ -269,6 +272,8 @@ func TestDelivery(t *testing.T){
    {`{"rows":[{"label":""}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
    {`{"rows":[{"label":"bad"}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
    {`{"rows":[{"label":"gift","label":"gift"}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
+   {`{"rows":[{}],"id":"c","title":"hi","code":"ok","tags":null}`,"tags"},
+   {`{"rows":[{}],"id":"c","title":"hi","code":"ok","details":null}`,"details"},
    {`{"rows":[{}],"id":"c","title":"hi","code":"ok","note":null}`,"note"},
     {`{"rows":[{}],"id":"c","title":"hi","code":"ok","note":"invalid"}`,"note"},
     {`{"rows":[{}],"id":null,"title":null,"code":"ok"}`,"id"},

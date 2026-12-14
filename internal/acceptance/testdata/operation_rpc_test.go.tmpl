@@ -41,6 +41,7 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.CreateItemReply, error) {
 	c.calls.Add(1)
 	if in.Note!=nil{in.Title=*in.Note}
+ if in.Tags!=nil && in.Details!=nil {in.Title=fmt.Sprintf("%s-%d",in.Details.Label,len(in.Tags))}
  if len(in.Rows)>1 && in.Rows[1].Label!=nil {in.Title=*in.Rows[1].Label}
  return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
 }
@@ -109,6 +110,8 @@ func TestOperationBindings(t *testing.T) {
  for _,tc:=range []struct{name,body,field string}{
     {"null id",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a"}],"code":"ok","id":null,"pin":"do-not-echo","title":"new"}`,"id"},
     {"empty id",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a"}],"code":"ok","id":"","pin":"do-not-echo","title":"new"}`,"id"},
+    {"null details",`{"details":null,"batch":{"lines":[{"cost":"2.34"}]},`+siblings+`}`,"details"},
+    {"null tags",`{"tags":null,"batch":{"lines":[{"cost":"2.34"}]},`+siblings+`}`,"tags"},
     {"null label",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a","label":null}],"code":"ok","id":"x","pin":"do-not-echo","title":"new"}`,"rows[0].label"},
     {"missing batch",`{`+siblings+`}`,"batch"},
     {"null cost",`{"batch":{"lines":[{"cost":null}]},`+siblings+`}`,"batch.lines[0].cost"},
@@ -173,6 +176,15 @@ func TestOperationBindings(t *testing.T) {
             invalid(apperr.From(idErr).Problem(),"id")
  if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+2{t.Fatalf("distinct: %v",err)}
  req.Pin="secret-value"
+ for _,tags:=range [][]string{ {},{"sensitive-tag"}}{
+  probe:=req
+  probe.Tags=tags
+  if err:=json.Unmarshal([]byte(`{"label":"tags"}`),&probe.Details);err!=nil{t.Fatal(err)}
+  got,err:=svc.CreateItem(ctx,probe)
+  if err!=nil||got.Title!=fmt.Sprintf("tags-%d",len(tags)){t.Fatalf("array presence lost %v",err)}
+  if strings.Contains(fmt.Sprintf("%+v %#v",probe,probe),"sensitive-tag"){t.Fatal("tags logged")}
+ }
+ before+=2
  var logs strings.Builder
  slog.New(slog.NewJSONHandler(&logs,nil)).Info("request","input",req)
  if strings.Contains(logs.String()+fmt.Sprintf("%+v %#v",req,req),req.Pin){t.Fatal("sensitive field leaked")}
