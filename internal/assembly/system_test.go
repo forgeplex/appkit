@@ -61,6 +61,10 @@ func execute(ctx context.Context,args []string)error{fmt.Println(args);return ct
 
 func TestGeneratedSystemPrograms(t *testing.T) {
 	dir := systemFixture(t)
+	write(t, dir, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, exposure: {catalog.ReadItem: {audience: user}}", 1)))
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

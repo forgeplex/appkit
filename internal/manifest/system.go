@@ -13,9 +13,10 @@ import (
 // Target names a generated cmd/<name>/main.go. Flags and adapter selection
 // belong to the executable, never to an individual domain or business route.
 type Target struct {
-	Name  string `yaml:"name"`
-	Mode  string `yaml:"mode"`
-	Tasks bool   `yaml:"tasks"`
+	Exposure map[string]HTTPExposure `yaml:"exposure"`
+	Name     string                  `yaml:"name"`
+	Mode     string                  `yaml:"mode"`
+	Tasks    bool                    `yaml:"tasks"`
 }
 
 // Adapters grants narrowly scoped capabilities to exact directories. Neither

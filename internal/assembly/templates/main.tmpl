@@ -37,12 +37,20 @@ func remotes()[]appkit.Option{
 }
 {{end}}
 
+{{if .Exposure}}
+func exposures()appkit.Option{
+ return appkit.ExposeOperations(
+ {{range $name,$b:=.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
+ {{end}})
+}
+{{end}}
+{{define "appOptions"}}{{if .Exposure}}{{if .Remotes}}append([]appkit.Option{exposures()},remotes()...){{else}}[]appkit.Option{exposures()}{{end}}{{else if .Remotes}}remotes(){{else}}nil{{end}}{{end}}
 func main(){
     {{if .Database}}
     entry.Main(bootstrap.Postgres(options()))
     {{else}}
     entry.Main(entry.HTTP("{{.Service}}",func(d entry.Deps)([]appkit.Module,[]appkit.Option,error){
-        return {{template "modules" .}},{{if .Remotes}}remotes(){{else}}nil{{end}},nil
+        return {{template "modules" .}},{{template "appOptions" .}},nil
     }))
     {{end}}
 }
@@ -58,7 +66,7 @@ func options() bootstrap.Options {
             return []appkit.Module{domain0.Module(opts)},nil
             {{else}}return {{template "modules" .}},nil{{end}}
         },
-        {{if .Remotes}}AppOptions:func(bootstrap.Deps)[]appkit.Option{return remotes()},{{end}}
+        {{if or .Remotes .Exposure}}AppOptions:func(bootstrap.Deps)[]appkit.Option{return {{template "appOptions" .}}},{{end}}
         Minimal:func(bootstrap.Deps)([]appkit.Module,error){
             {{if .Ping}}
             return []appkit.Module{appkit.ModuleFunc("{{.Ping}}",func(reg *appkit.Registry)error{

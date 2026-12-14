@@ -64,30 +64,26 @@ make verify
 version: 1
 operations:
   - name: GetItem
-    kind: query
-    method: GET
-    path: /catalog/v1/items/{id}
+    resource: catalog/v1/items
+    action: read
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
-    success: 200
   - name: CreateItem
-    kind: command
-    method: POST
-    path: /catalog/v1/items
+    resource: catalog/v1/items
+    action: create
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
-    success: 201
     inbox: catalog.item.create.v1
 ```
 
 `name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入和输出类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
 
-- 路径为 `/<domain>/v<非零主版本>/<资源>`，可追加 `/{id}`。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
-- 输入均为必填，路径和查询参数使用字符串，POST 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或 POST 的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失字段均拒绝。
+- 声明 `resource: <domain>/v<非零主版本>/<资源>` 与 `action`。由框架决定路径、方法、读写种类和成功状态码，删除旧的 kind、method、path 和 success。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
+- 输入均为必填，路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或 POST 的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失字段均拒绝。
 - 普通操作只投影声明的字符串、数组和对象。私有数据不会因结构体增加字段而自动公开。
-- 查询声明 `kind: query`，GET 固定 200。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。写入声明 `kind: command`，POST 要求数据库、200 或 201 和 `Idempotency-Key`。框架按操作种类确定幂等策略。
+- 查询声明 `action: read`，GET 固定 200。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。写入要求数据库和 `Idempotency-Key`。create 生成 POST 集合路径，返回 201。read、replace、patch、delete 依次生成 GET、PUT、PATCH、DELETE，路径追加 /{id}。action.approve 生成 POST /{id}/actions/approve，其他业务动作遵循相同格式。除 create 外均返回 200。DELETE 不接收正文。成功响应通过 data 包裹，失败响应保持 RFC 9457。框架按操作种类确定幂等策略。
 - 受保护请求经身份清洗、请求 ID、恢复、日志、追踪、身份验证及路由授权后进入生成的输入解析。业务错误用 `apperr` 返回，框架统一输出 RFC 9457。缺身份、缺权限或解析失败不会进入用例。
 - `tenant: true` 的受保护操作还要求已验证用户的租户与 `callctx` 中的租户一致且非空。标准身份验证器从已经验证的声明填充二者。缺少范围或冲突返回 403。匿名请求仍为 401。公开读取和探针保持原语义。租户 Inbox 使用受信任的投递上下文，事件记录中的租户不能与之冲突，消息体没有授予身份的作用。
 - 受管 POST 在进入对象授权前校验唯一的 `Idempotency-Key`，空值、首尾空白、控制字节、重复或超过 256 字节均拒绝。随后执行当前对象授权，最后才能占键或回放结果。不同业务主体的授权规则由领域实现。受管代码不追加另一层幂等中间件。
@@ -332,7 +328,7 @@ rules:
 
 在 `rules` 中使用 `fields` 声明对象，用 `items` 声明数组元素。每个数组必须指定
 `max_items`（1 至 1000）。省略 `min_items` 时允许空数组，缺失和 null 仍被拒绝。
-最多六层，每个对象最多 64 个字段。输入对象和数组仅用于 POST 正文与对应的
+最多六层，每个对象最多 64 个字段。输入对象和数组仅用于 POST、PUT 和 PATCH 正文与对应的
 Inbox、RPC 请求。相同规则用于输出。以下规则表示批次中有一至三条明细。
 
     batch:
@@ -347,3 +343,35 @@ Inbox、RPC 请求。相同规则用于输出。以下规则表示批次中有�
 业务代码访问生成的 Go 字段，例如 `in.Batch.Lines[0].Cost`。非法值的字段路径为
 `batch.lines[0].cost`。对象键顺序不影响幂等请求摘要，数组元素顺序保留。
 涉及敏感信息时标记整个顶层输入，不能投影该字段。自定义表达式限顶层标量。
+
+### 分页
+
+普通列表声明 `action: list`，报表声明 `action: report`。两者均为 GET。
+只声明筛选字段和单行输出字段，分页参数由框架加入。列表使用集合路径，
+报表在集合路径后追加 `/reports/summary`。两者的 HTTP limit 默认 50，
+取值范围 1 至 200。列表接收 cursor，报表接收 page（默认 1），拒绝混用。
+RPC 请求显式提供这些字段，标量都是字符串。
+
+业务实现填充生成的 Items 切片，空结果返回空切片。行类型名为操作名加 Row。
+列表提供 NextCursor，空字符串表示已到末页。报表提供 Total。HTTP 成功响应中
+data 是行数组，pagination 包含 limit 和 next_cursor，或 limit、page 和 total。
+
+### 宿主开放操作
+
+生成契约本身不会开放 HTTP 路由。单程序宿主在 .appkit.yml 的 exposure 下
+显式绑定操作，多程序项目分别在各自的 postgres 目标内声明。例如
+
+    exposure:
+      catalog.GetItem: {audience: user}
+      catalog.CreateItem: {audience: api, scheme: merchant, policy: create}
+      catalog.ReadStatus: {audience: public}
+
+未绑定的普通操作不挂载。public 还需要契约明确允许公开读取。服务调用使用
+service。机器调用必须由身份提供方设置经验证的身份及同主体、同租户的 Actor，
+并接受业务权限检查。api 还需要宿主已注册匹配的 scheme 和 policy。
+开放清单和公开策略变化进入独立边界比较。迁移时先生成并核对清单，再验证宿主
+实际身份链。独立平台试点见 #199。
+
+普通路由进入 API 身份提供方前，框架限制正文为 1 MiB、查询串为 8192 字节。
+受信提供方负责验证原始字节、时效和防重放，成功后设置主体与 Actor 并保留
+请求的 GetBody。业务解码使用原始正文的独立读取器。受控协议适配器不使用这套缓冲。

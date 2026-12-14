@@ -4,7 +4,7 @@
         {{- if $.Embedded}}
         if !opts.Headless{{if .Write}} && !opts.Embedded{{end}} { {{end}}
         // @route {{.Name}}
-        reg.Mount{{if .Public}}Public("{{.Pattern}}",{{else}}Permission("{{.Pattern}}","{{.Permission}}",{{end}}http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){handle{{.Name}}.ServeHTTP(w,r)}))
+        reg.MountOperation("{{.Name}}","{{.Pattern}}","{{.Permission}}",http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){handle{{.Name}}.ServeHTTP(w,r)}))
         {{- if $.Embedded}}
         }{{end}}
         {{if .Inbox}}

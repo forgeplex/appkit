@@ -86,7 +86,7 @@ func TestDelivery(t *testing.T){
  admin,pool:=database(t,trace)
  ctx:=t.Context()
  bus:=outbox.NewDirectBus()
- app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},
+ app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"},appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"}),
     appkit.HTTPAddr("127.0.0.1:0"),appkit.DrainDelay(0),appkit.SkipMigrations(),appkit.Bus(bus),appkit.Security(appkit.SecurityUserFacing),
     appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
        // Synthetic trusted verifier, inside the identity-clearing boundary.
@@ -175,7 +175,7 @@ func TestDelivery(t *testing.T){
  counts(1,0,0,0)
  if domain.Published.Load()!=1 || domain.Commands.Load()!=rejected+1{t.Fatal("rollback must run both writes")}
  out:=check(201,post("ok",data,"a"))
- const public=`{"id":"a","title":"Hello"}`
+ const public=`{"data":{"id":"a","title":"Hello"}}`
  if out.Body.String()!=public||domain.Commands.Load()!=rejected+2{t.Fatal(out.Body.String())}
  counts(2,1,1,0)
  check(401,request("GET",base+"/a","","","","",""))
@@ -286,6 +286,6 @@ func TestDelivery(t *testing.T){
  app.Handler().ServeHTTP(httptest.NewRecorder(),post("ok",droppedBody,"dropped"))
  counts(13,7,7,1)
  recovered:=check(201,post("ok",droppedBody,"dropped"))
- if recovered.Header().Get(idem.HeaderReplayed)!="true"||recovered.Body.String()!=`{"id":"g","title":"dropped"}`{t.Fatal("lost response not recovered")}
+ if recovered.Header().Get(idem.HeaderReplayed)!="true"||recovered.Body.String()!=`{"data":{"id":"g","title":"dropped"}}`{t.Fatal("lost response not recovered")}
  counts(13,7,7,1)
 }

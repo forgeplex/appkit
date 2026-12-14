@@ -14,7 +14,7 @@ import (
 
 func TestOperationContract(t *testing.T) {
 	p := &manifest.Project{Kind: "domain", Domain: "catalog", Module: "example.test/catalog", Postgres: true}
-	query := strings.Replace(readItem, "    success: 200", "    validate: |\n      func(in Input) bool { return in.ID != \"denied\" }\n    rules: {id: {max_length: 8}, title: {enum: [item]}}\n    success: 200", 1)
+	query := strings.Replace(readItem, "    action: read", "    validate: |\n      func(in Input) bool { return in.ID != \"denied\" }\n    rules: {id: {max_length: 8}, title: {enum: [item]}}\n    action: read", 1)
 	for _, bad := range []string{"unknown: {format: uuid}", "id: {format: float}", "id: {format: decimal, precision: 2, scale: 3}", "id: {unknown: x}"} {
 		if _, err := assembly.Render(p, []byte(strings.Replace(query, "id: {max_length: 8}", bad, 1))); err == nil {
 			t.Fatalf("bad rule accepted: %s", bad)
@@ -85,7 +85,7 @@ events:
 			t.Fatalf("missing %s execution: %s", binding, logs)
 		}
 	}
-	for _, bad := range []string{source + "methods: []\n", strings.Replace(source, "kind: query", "kind: command", 1), strings.Replace(source, "status: 404", "status: 201", 1)} {
+	for _, bad := range []string{source + "methods: []\n", strings.Replace(source, "action: read", "action: create", 1), strings.Replace(source, "status: 404", "status: 201", 1)} {
 		if _, err := assembly.Render(p, []byte(bad)); err == nil {
 			t.Error("accepted invalid application")
 		}

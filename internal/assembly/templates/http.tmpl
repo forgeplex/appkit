@@ -50,10 +50,14 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
         {{end}}
         out,err:=svc.{{.Name}}(r.Context(),in)
         if err!=nil{httpserver.WriteError(log,w,err);return}
+        {{if .Paginated}}
+        httpserver.WritePage(w,out.Items,map[string]string{"limit":in.Limit,{{if eq .Action "list"}}"next_cursor":out.NextCursor,{{else}}"page":in.Page,"total":out.Total,{{end}}})
+        {{else}}
         httpserver.WriteFields(w,{{.Success}},map[string]any{
             {{range .Output}}"{{.}}":{{if $op.Complex .}}out.{{field .}}{{else}}httpserver.PublicScalar(out.{{field .}}){{end}},
             {{end}}
         })
+        {{end}}
         {{if .Write}}})){{end}}
     })
 }

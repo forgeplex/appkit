@@ -377,10 +377,16 @@ func (a *App) mountRoutesIntoMux(mux *http.ServeMux, surface string, dry bool) (
 				}
 				return false, fmt.Errorf("路由 %q: %w", m.pattern, wrapErr)
 			}
+			if m.operation {
+				h = verifiedBody(h)
+			}
 			h = wrap(m.authPolicy, h)
 			if h == nil {
 				return false, fmt.Errorf("appkit: 模块 %q 的 AuthScheme %q 包装路由 %q 时返回了 nil handler", m.module, m.authScheme, m.pattern)
 			}
+		}
+		if !dry && m.operation {
+			h = boundedOperation(h)
 		}
 		if m.pattern == "/" {
 			hasRoot = true

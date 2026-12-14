@@ -20,22 +20,18 @@ const frameworkSHA = "0123456789abcdef0123456789abcdef01234567"
 const readItem = `version: 1
 operations:
   - name: GetItem
-    kind: query
-    method: GET
-    path: /catalog/v1/items/{id}
+    resource: catalog/v1/items
+    action: read
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
-    success: 200
 `
 const createItem = `  - name: CreateItem
-    kind: command
-    method: POST
-    path: /catalog/v1/items
+    resource: catalog/v1/items
+    action: create
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
-    success: 201
     inbox: catalog.item.create.v1
 `
 

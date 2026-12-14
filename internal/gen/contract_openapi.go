@@ -179,7 +179,9 @@ func renderRule(b *bytes.Buffer, indent string, r wire.Rule) {
 		return
 	}
 	b.WriteString(indent + "type: string\n")
-	fmt.Fprintf(b, indent+"minLength: %d\n", max(1, r.MinLength))
+	if !r.Cursor {
+		fmt.Fprintf(b, indent+"minLength: %d\n", max(1, r.MinLength))
+	}
 	if r.Sensitive {
 		b.WriteString(indent + "writeOnly: true\n")
 	}

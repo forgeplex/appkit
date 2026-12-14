@@ -1,6 +1,6 @@
 # {{.Name}} 组合仓库
 
-领域写入和存储由对应的域负责。单入口组合仓库可在 `contract/contract.yaml` 声明 `kind: query`，通过 `packages[].consumes` 引用契约。使用 `make add OPERATION=GetItem` 生成实现与测试，在 `internal/{{.Name}}/` 补齐。禁止直写领域表。
+领域写入和存储由对应的域负责。单入口组合仓库可在 `contract/contract.yaml` 声明 `action: read`，通过 `packages[].consumes` 引用契约。使用 `make add OPERATION=GetItem` 生成实现与测试，在 `internal/{{.Name}}/` 补齐。禁止直写领域表。
 
 1. 在 `go.mod` 固定模块版本，在 `.appkit.yml` 的 `modules` 列出模块入口 `path` 和 `postgres` 能力。
 2. 如有远程绑定，使用 `packages[].remotes`。唯一的凭据提供适配点是 `internal/remote/provider.go` 中的 `Lookup`，签名见 AppKit 的 `docs/APPLICATIONS.md`。
