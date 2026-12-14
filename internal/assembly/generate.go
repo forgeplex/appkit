@@ -119,6 +119,9 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
+	if err := lifecycleFiles(dir, p, out, nil, nil); err != nil {
+		return Report{}, err
+	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
 	for _, o := range m.Operations {
 		report.UseCases = append(report.UseCases, UseCase{Name: o.Name, Write: o.Write()})
@@ -267,6 +270,9 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 		if err := retireTargets(dir, out); err != nil {
 			return workspace.Plan{}, err
 		}
+	}
+	if err := lifecycleFiles(dir, p, out, before, &changes); err != nil {
+		return workspace.Plan{}, err
 	}
 	// Only former per-operation paths can disappear when editing the domain API.
 	// Never remove a directory, an arbitrary path from a manifest or an

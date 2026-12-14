@@ -393,3 +393,21 @@ UUIDv4（ID）和安全随机字节（Random）。后两者的错误须向上传
 同一聚合的行为可拆到同包其他文件。此检查只覆盖聚合目录，接口嵌入与行为正确性仍需测试。
 
 写操作是包内函数，通过生成的 `w CommandScope` 访问事务内写端口及 `w.Inputs`，无需持有整个 Service。迁移时把命令参数类型从 Writes 改为 CommandScope，持久化适配器继续实现 Writes。
+
+### 聚合状态
+
+在聚合的 aggregate.go 同目录声明 state.yaml。例如
+
+```yaml
+axes:
+  - {name: Order, initial: Open, codes: [Open, Done], terminal: [Done]}
+  - {name: Shipment, initial: Held, codes: [Held, Sent], terminal: [Sent]}
+steps:
+  - {action: Finish, guard: Paid, from: [Open, Held], to: [Done, Sent]}
+```
+
+按维度声明顺序填写完整状态组合。运行 `appkit gen app` 后，将私有字段
+`state lifecycle` 初始化为 `initialLifecycle()`。聚合定义私有值类型
+`guardFacts` 和 `func guardPaid(f guardFacts) bool`，由领域行为调用
+`state.applyFinish(f)`。不匹配或守卫拒绝时返回 false，全部维度保持不变。
+图与矩阵在 lifecycle.gen.md。当前生成器只处理内存转换，不能代替并发版本控制和持久化历史。

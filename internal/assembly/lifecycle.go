@@ -1,0 +1,88 @@
+package assembly
+
+import (
+	"fmt"
+	"github.com/forgeplex/appkit/internal/gen/lifecycle"
+	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
+	"os"
+	"path/filepath"
+)
+
+func lifecycleFiles(dir string, p *manifest.Project, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change) error {
+	if p.Kind != "domain" {
+		return nil
+	}
+	base := "internal/" + p.Domain + "/aggregate"
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(base)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s: expected directory", base)
+	}
+	f, err := root.Open(base)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		folder := base + "/" + e.Name() + "/"
+		name := folder + "state.yaml"
+		data, state, err := workspace.ReadFile(dir, name, maxFile)
+		if err != nil {
+			return err
+		}
+		if changes != nil {
+			before[name] = state
+			*changes = append(*changes, workspace.Change{Path: name, Operation: workspace.OperationAssert})
+		}
+		code, doc := folder+"lifecycle.gen.go", folder+"lifecycle.gen.md"
+		if !state.Exists {
+			for _, k := range []string{code, doc} {
+				b, s, err := workspace.ReadFile(dir, k, maxFile)
+				if err != nil {
+					return err
+				}
+				if !s.Exists {
+					continue
+				}
+				if changes == nil || !intact(k, b) {
+					return fmt.Errorf("%s: missing state.yaml", k)
+				}
+				out[k] = nil
+			}
+			continue
+		}
+		if _, s, err := workspace.ReadFile(dir, folder+"aggregate.go", maxFile); err != nil {
+			return err
+		} else if !s.Exists {
+			return fmt.Errorf("%s: missing aggregate.go", name)
+		}
+		m, err := lifecycle.Parse(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		src, graph, err := m.Render(filepath.Base(e.Name()))
+		if err != nil {
+			return err
+		}
+		out[code], out[doc] = mark(code, src), mark(doc, graph)
+	}
+	return nil
+}
