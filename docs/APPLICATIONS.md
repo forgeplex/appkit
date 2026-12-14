@@ -431,3 +431,16 @@ PostgreSQL 写入以聚合包名为业务表名。例如 item 聚合在消费方
 有状态聚合使用私有字段 `state lifecycle`，仅在 New 和 Restore 的结构体初始化时赋值。
 查询可以读取 lifecycle_state 和 lifecycle_version。db/queries 的 SET 目标禁止使用这两列，
 普通 SQL 的风险豁免标记不适用于状态更新。生成的适配器由事务内的 Writes 端口调用。
+
+### 跨投递的业务事实
+
+Inbox 以事件标识去重。不同事件可能描述同一业务效果，领域应先验证证据并为该效果生成
+稳定的业务键与规范化证据。在当前事务内使用 outbox.ReceiveFact，按租户、消费者及业务键串行判定。
+只持久化必要的已验证字段，不保存原始回调、密钥或身份令牌。证据上限 1 MiB。
+同键不同证据返回 Conflict，原证据保持不变，调用方需记录并处理冲突。
+
+等待补证时返回 Waiting，提交后可由新证据触发 outbox.RecoverFact，按原键读取。
+只有 Applied 携带事务内效果。外部调用必须移出该事务。
+已生效的事实返回 AlreadyApplied，不重做业务效果。Rejected 和主动判定的 Conflict 为终态。
+错误必须返回给事务执行器。迁移用 outbox.FactMigrationSQL 生成，租户域需先安装 TenantScopeSQL。
+事实记录独立于短期 Inbox 清理，当前不自动过期。恢复触发与证据有效性由领域负责。
