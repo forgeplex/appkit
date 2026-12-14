@@ -62,6 +62,7 @@ func (t *typeDef) UnmarshalYAML(n *yaml.Node) error {
 // methodDef 是一条契约方法。request/response 为字段列表：空 request 表示
 // 无请求 DTO，空 response 表示仅 error 返回——与 wrap.go 的 shapeDoc 同构。
 type methodDef struct {
+	Permission  string `yaml:"permission,omitempty"`
 	InternalRPC string `yaml:"internalRPC"`
 	predicate   string
 	Name        string     `yaml:"name"`
@@ -74,9 +75,19 @@ type methodDef struct {
 }
 
 func (m *methodDef) UnmarshalYAML(n *yaml.Node) error {
+	if err := checkMappingKeys("contract", *n, "method", "name", "doc", "path", "internalRPC", "permission", "idempotent", "request", "response"); err != nil {
+		return err
+	}
 	type plain methodDef
 	if err := n.Decode((*plain)(m)); err != nil {
 		return err
+	}
+	if m.Permission == "" {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "permission" {
+				return fmt.Errorf("line %d: permission must not be empty", n.Line)
+			}
+		}
 	}
 	m.line = n.Line
 	return nil
@@ -175,13 +186,19 @@ func RenderPublishedPackage(sourceName string, data []byte, pkg string) (*Publis
 	return &result, nil
 }
 
-func (p *PublishedPackage) addInternal(path, access string) {
+func (p *PublishedPackage) addInternal(path, access, permission string) {
 	if p != nil && access != "" {
-		p.Internal = append(p.Internal, Binding{Pattern: "POST " + path, Internal: true, TenantRPC: access == "tenant"})
+		p.Internal = append(p.Internal, Binding{Pattern: "POST " + path, Internal: true, RPCPermission: permission, TenantRPC: access == "tenant"})
 	}
 }
 
-func validateRPC(at, name, access string, allowed bool) error {
+func validateRPC(at, name, access, system, permission string, allowed bool) error {
+	if permission != "" {
+		owner, action, ok := strings.Cut(permission, ":")
+		if !ok || access != "tenant" || owner != system || !fieldName.MatchString(action) {
+			return fmt.Errorf("%s: %s 的 permission 要求 internalRPC: tenant 和本域权限", at, name)
+		}
+	}
 	if access == "" {
 		return nil
 	}
@@ -211,7 +228,7 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
 		}
 		for _, method := range doc.Methods {
-			published.addInternal(method.Path, method.InternalRPC)
+			published.addInternal(method.Path, method.InternalRPC, method.Permission)
 		}
 		files := renderContractV2(doc)
 		for _, name := range contractV2Filenames {
@@ -242,7 +259,7 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		}
 	}
 	for _, method := range doc.Methods {
-		published.addInternal(method.Path, method.InternalRPC)
+		published.addInternal(method.Path, method.InternalRPC, method.Permission)
 	}
 	return renderResolvedContract(sourceName, doc)
 }
@@ -337,6 +354,12 @@ func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
 	methods, err := checkMethods(fset, "Service", decl)
 	if err != nil {
 		return nil, err
+	}
+	for i, m := range methods {
+		if m.name != doc.Methods[i].Name {
+			return nil, fmt.Errorf("契约方法顺序与声明不符")
+		}
+		methods[i].permission = doc.Methods[i].Permission
 	}
 	imports, err := collectImports(fset, file, "Service", methods)
 	if err != nil {
@@ -489,7 +512,7 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 			return fmt.Errorf("%s: 方法名 %q 与 %s:%d 重复", at, m.Name, inPath, prev)
 		}
 		seenName[m.Name] = m.line
-		if err := validateRPC(at, m.Name, m.InternalRPC, doc.Mode != contractModeInProcess); err != nil {
+		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, doc.Mode != contractModeInProcess); err != nil {
 			return err
 		}
 		if m.Path != "" || doc.Mode != contractModeInProcess {

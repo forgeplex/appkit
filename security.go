@@ -60,7 +60,7 @@ const (
 // 注入本结构；具体业务权限仍由路由与服务实现判定。
 type ServicePrincipal struct {
 	// OperationPermissions is assigned by the recipient after scope verification.
-	// It applies only to generated operations with audience service.
+	// It applies to generated service operations and permission-bound tenant RPCs.
 	OperationPermissions []string
 	Subject              string
 	Issuer               string

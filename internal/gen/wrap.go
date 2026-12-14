@@ -25,9 +25,10 @@ const shapeDoc = "契约方法必须是「ctx + 至多一个请求 DTO → 至�
 
 // method 是一条通过校验的契约方法。
 type method struct {
-	name string
-	req  ast.Expr // 可为 nil
-	resp ast.Expr // 可为 nil（仅 error 方法）
+	permission string
+	name       string
+	req        ast.Expr // 可为 nil
+	resp       ast.Expr // 可为 nil（仅 error 方法）
 }
 
 // Wrap 解析 srcDir 包中的接口 iface，生成同包的契约 wrapper 文件：
@@ -354,6 +355,13 @@ func isStdlib(p string) bool {
 	return !strings.Contains(strings.SplitN(p, "/", 2)[0], ".")
 }
 
+func unaryCall(system, name, permission string) string {
+	if permission != "" {
+		return fmt.Sprintf("delegation.Call(ctx, %q, %q, %q", system, name, permission)
+	}
+	return fmt.Sprintf("contract.Call(ctx, %q, %q", system, name)
+}
+
 func renderWrap(pkg, iface, system string, methods []method, imports []impSpec, managed bool) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
@@ -373,6 +381,12 @@ func renderWrap(pkg, iface, system string, methods []method, imports []impSpec, 
 	}
 	if len(rest) > 0 {
 		b.WriteString("\n")
+	}
+	for _, m := range methods {
+		if m.permission != "" {
+			b.WriteString("\t\"github.com/forgeplex/appkit/contract/delegation\"\n")
+			break
+		}
 	}
 	for _, s := range rest {
 		writeImport(&b, s)
@@ -398,7 +412,7 @@ func renderWrap(pkg, iface, system string, methods []method, imports []impSpec, 
 		if m.resp != nil {
 			resp := types.ExprString(m.resp)
 			fmt.Fprintf(&b, "func (w wrapped%s) %s(ctx context.Context%s) (%s, error) {\n", iface, m.name, reqSig, resp)
-			fmt.Fprintf(&b, "\treturn contract.Call(ctx, %q, %q, w.timeout, func(ctx context.Context) (%s, error) {\n", system, m.name, resp)
+			fmt.Fprintf(&b, "\treturn %s, w.timeout, func(ctx context.Context) (%s, error) {\n", unaryCall(system, m.name, m.permission), resp)
 			if managed && m.req != nil {
 				fmt.Fprintf(&b, "if err:=req.validateInput();err!=nil{return %s{},err}\n", resp)
 			}
@@ -410,7 +424,7 @@ func renderWrap(pkg, iface, system string, methods []method, imports []impSpec, 
 			continue
 		}
 		fmt.Fprintf(&b, "func (w wrapped%s) %s(ctx context.Context%s) error {\n", iface, m.name, reqSig)
-		fmt.Fprintf(&b, "\t_, err := contract.Call(ctx, %q, %q, w.timeout, func(ctx context.Context) (struct{}, error) {\n", system, m.name)
+		fmt.Fprintf(&b, "\t_, err := %s, w.timeout, func(ctx context.Context) (struct{}, error) {\n", unaryCall(system, m.name, m.permission))
 		fmt.Fprintf(&b, "\t\treturn struct{}{}, w.inner.%s(ctx%s)\n\t})\n\treturn err\n}\n\n", m.name, callArg)
 	}
 	return b.Bytes()
