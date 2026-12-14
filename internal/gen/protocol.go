@@ -15,11 +15,12 @@ import (
 // decision and all calls to Registry.Mount* stay in generated code.
 type Protocol struct {
 	// RPC is a generated import alias, never user-supplied binding metadata.
-	RPC    string    `yaml:"-"`
-	Unless string    `yaml:"unless"`
-	Name   string    `yaml:"name"`
-	Routes []Binding `yaml:"routes"`
-	When   string    `yaml:"when"`
+	RPCSuffix string    `yaml:"-"`
+	RPC       string    `yaml:"-"`
+	Unless    string    `yaml:"unless"`
+	Name      string    `yaml:"name"`
+	Routes    []Binding `yaml:"routes"`
+	When      string    `yaml:"when"`
 }
 
 // Liveness is reserved for the framework-owned, dependency-free 204 probe.

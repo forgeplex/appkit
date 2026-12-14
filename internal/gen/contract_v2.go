@@ -18,6 +18,7 @@ type contractDocV2 struct {
 }
 
 type methodDefV2 struct {
+	InternalRPC   string     `yaml:"internalRPC"`
 	Name          string     `yaml:"name"`
 	Path          string     `yaml:"path"`
 	Doc           string     `yaml:"doc"`
@@ -142,6 +143,9 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		default:
 			return nil, fmt.Errorf("%s: 方法 %s 的 kind %q 非法（须为 unary|server_stream|bidi_stream）", at, m.Name, m.Kind)
 		}
+		if err := validateRPC(at, m.Name, m.InternalRPC, m.Kind == "unary"); err != nil {
+			return nil, err
+		}
 		if m.Kind != "unary" && m.Idempotent {
 			return nil, fmt.Errorf("%s: Streaming 方法 %s 不能声明 idempotent；框架不自动重试 Stream", at, m.Name)
 		}
@@ -238,7 +242,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 				continue
 			}
 			for _, method := range value.Content {
-				if err := checkV2MappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
+				if err := checkV2MappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "internalRPC", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
 					return err
 				}
 				for j := 0; j+1 < len(method.Content); j += 2 {

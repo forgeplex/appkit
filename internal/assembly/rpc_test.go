@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -21,6 +22,11 @@ methods:
 `
 
 func TestPublishedRPC(t *testing.T) {
+	t.Run("v1", func(t *testing.T) { testPublishedRPC(t, false) })
+	t.Run("v2", func(t *testing.T) { testPublishedRPC(t, true) })
+}
+
+func testPublishedRPC(t *testing.T, v2 bool) {
 	d := t.TempDir()
 	files := typedFixture(t)
 	delete(files, "internal/module/settings/options.go")
@@ -86,6 +92,11 @@ func TestPublishedRPC(t *testing.T) {
   }
  }
  `
+	if v2 {
+		files[declaration] = strings.Replace(files[declaration], "type: Service", "type: ServiceV2", 1)
+		files["contract/greet/contract.yaml"] = strings.NewReplacer("version: 1", "version: 2", "{name:", "{kind: unary, name:").Replace(rpcSource)
+		files["internal/module/ports.go"] = strings.NewReplacer("ProvideGreetService", "ProvideGreetServiceV2", "greet.Service", "greet.ServiceV2").Replace(files["internal/module/ports.go"])
+	}
 	for name, data := range files {
 		write(t, d, name, []byte(data))
 	}
@@ -106,6 +117,12 @@ func TestPublishedRPC(t *testing.T) {
 	run(t, d, "test", "-mod=mod", "./...")
 }
 func TestPublishedRPCBindings(t *testing.T) {
+	for _, kind := range []string{"server_stream", "bidi_stream"} {
+		src := strings.NewReplacer("version: 1", "version: 2", "{name:", "{kind: "+kind+", name:").Replace(rpcSource)
+		if _, err := gen.RenderPublishedPackage("contract.yaml", []byte(src), "greet"); err == nil || !strings.Contains(err.Error(), "internalRPC") {
+			t.Errorf("kind=%s: %v", kind, err)
+		}
+	}
 	for _, tc := range []struct{ project, api, source string }{
 		{project, empty, rpcSource},
 		{rpcProject, empty, strings.Replace(rpcSource, "internalRPC: service", "internalRPC: public", 1)},

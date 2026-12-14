@@ -155,6 +155,7 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 // PublishedPackage describes both artifacts and the explicitly opted-in
 // internal methods from a single decoded package declaration.
 type PublishedPackage struct {
+	Version  int
 	Files    map[string][]byte
 	Internal []Binding
 }
@@ -174,10 +175,32 @@ func RenderPublishedPackage(sourceName string, data []byte, pkg string) (*Publis
 	return &result, nil
 }
 
+func (p *PublishedPackage) addInternal(path, access string) {
+	if p != nil && access != "" {
+		p.Internal = append(p.Internal, Binding{Pattern: "POST " + path, Internal: true, TenantRPC: access == "tenant"})
+	}
+}
+
+func validateRPC(at, name, access string, allowed bool) error {
+	if access == "" {
+		return nil
+	}
+	if !allowed {
+		return fmt.Errorf("%s: %s 只允许完整单次调用方法声明 internalRPC", at, name)
+	}
+	if access != "service" && access != "tenant" {
+		return fmt.Errorf("%s: %s 的 internalRPC 只允许 service 或 tenant", at, name)
+	}
+	return nil
+}
+
 func renderPackageSource(sourceName string, data []byte, pkg string, published *PublishedPackage) (map[string][]byte, error) {
 	version, err := contractSourceVersion(sourceName, data)
 	if err != nil {
 		return nil, err
+	}
+	if published != nil {
+		published.Version = version
 	}
 	if version == 2 {
 		doc, err := parseContractV2Source(sourceName, data)
@@ -186,6 +209,9 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		}
 		if pkg != "" && doc.Package != pkg {
 			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
+		}
+		for _, method := range doc.Methods {
+			published.addInternal(method.Path, method.InternalRPC)
 		}
 		files := renderContractV2(doc)
 		for _, name := range contractV2Filenames {
@@ -215,12 +241,8 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 			return nil, fmt.Errorf("%s: 普通操作和协议只能声明在 contract/contract.yaml", sourceName)
 		}
 	}
-	if published != nil {
-		for _, m := range doc.Methods {
-			if m.InternalRPC != "" {
-				published.Internal = append(published.Internal, Binding{Pattern: "POST " + m.Path, Internal: true, TenantRPC: m.InternalRPC == "tenant"})
-			}
-		}
+	for _, method := range doc.Methods {
+		published.addInternal(method.Path, method.InternalRPC)
 	}
 	return renderResolvedContract(sourceName, doc)
 }
@@ -467,11 +489,8 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 			return fmt.Errorf("%s: 方法名 %q 与 %s:%d 重复", at, m.Name, inPath, prev)
 		}
 		seenName[m.Name] = m.line
-		if m.InternalRPC != "" && m.InternalRPC != "service" && m.InternalRPC != "tenant" {
-			return fmt.Errorf("%s: %s 的 internalRPC 只允许 service 或 tenant", at, m.Name)
-		}
-		if m.InternalRPC != "" && doc.Mode == contractModeInProcess {
-			return fmt.Errorf("%s: %s 仅进程内调用，不能启用 internalRPC", at, m.Name)
+		if err := validateRPC(at, m.Name, m.InternalRPC, doc.Mode != contractModeInProcess); err != nil {
+			return err
 		}
 		if m.Path != "" || doc.Mode != contractModeInProcess {
 			if !rePath.MatchString(m.Path) {

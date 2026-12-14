@@ -55,11 +55,15 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 				return packageInputs{}, err
 			}
 			if len(files.Internal) > 0 {
-				alias := serviceAlias(p, pkg)
-				if alias == "" {
-					return packageInputs{}, fmt.Errorf("%s: internalRPC 需要本域提供无名 Service", rel)
+				suffix := ""
+				if files.Version == 2 {
+					suffix = "V2"
 				}
-				group := protocol{Name: "RPC" + gen.OperationField(pkg), RPC: alias, Routes: files.Internal}
+				alias := serviceAlias(p, pkg, "Service"+suffix)
+				if alias == "" {
+					return packageInputs{}, fmt.Errorf("%s: internalRPC 需要本域提供无名 Service%s", rel, suffix)
+				}
+				group := protocol{Name: "RPC" + gen.OperationField(pkg), RPC: alias, RPCSuffix: suffix, Routes: files.Internal}
 				if p.Embedded {
 					group.Unless = "Headless"
 				}
@@ -85,9 +89,9 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 
 // Match the alias used by the generated provider. A consumer, an imported
 // package with the same base name, or a named instance cannot satisfy it.
-func serviceAlias(p *manifest.Project, pkg string) string {
+func serviceAlias(p *manifest.Project, pkg, service string) string {
 	for i, decl := range p.Packages {
-		if decl.Path == p.Module+"/contract/"+pkg && slices.Contains(decl.Provides, manifest.Instance{Type: "Service"}) {
+		if decl.Path == p.Module+"/contract/"+pkg && slices.Contains(decl.Provides, manifest.Instance{Type: service}) {
 			return fmt.Sprintf("c%d", i)
 		}
 	}
