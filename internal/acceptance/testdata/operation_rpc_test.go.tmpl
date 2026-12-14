@@ -41,6 +41,7 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.CreateItemReply, error) {
 	c.calls.Add(1)
 	if in.Note!=nil{in.Title=*in.Note}
+ if len(in.Rows)>1 && in.Rows[1].Label!=nil {in.Title=*in.Rows[1].Label}
  return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
 }
 
@@ -104,10 +105,11 @@ func TestOperationBindings(t *testing.T) {
  }
  // Keep all sibling fields valid so a missing batch and a bad nested
  // value are distinguished by the actual generated server.
- const siblings = `"code":"ok","id":"x","pin":"do-not-echo","title":"new"`
+ const siblings = `"rows":[{"sku":"a"}],"code":"ok","id":"x","pin":"do-not-echo","title":"new"`
  for _,tc:=range []struct{name,body,field string}{
-    {"null id",`{"batch":{"lines":[{"cost":"2.34"}]},"code":"ok","id":null,"pin":"do-not-echo","title":"new"}`,"id"},
-    {"empty id",`{"batch":{"lines":[{"cost":"2.34"}]},"code":"ok","id":"","pin":"do-not-echo","title":"new"}`,"id"},
+    {"null id",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a"}],"code":"ok","id":null,"pin":"do-not-echo","title":"new"}`,"id"},
+    {"empty id",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a"}],"code":"ok","id":"","pin":"do-not-echo","title":"new"}`,"id"},
+    {"null label",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a","label":null}],"code":"ok","id":"x","pin":"do-not-echo","title":"new"}`,"rows[0].label"},
     {"missing batch",`{`+siblings+`}`,"batch"},
     {"null cost",`{"batch":{"lines":[{"cost":null}]},`+siblings+`}`,"batch.lines[0].cost"},
     {"excess precision",`{"batch":{"lines":[{"cost":"2.345"}]},`+siblings+`}`,"batch.lines[0].cost"},
@@ -157,6 +159,7 @@ func TestOperationBindings(t *testing.T) {
 				t.Fatalf("error mapping %v", err)
 			}
 			req:=api.CreateItemRequest{ID:"x",Title:"new",Code:"ok",Pin:"x"}
+            if err:=json.Unmarshal([]byte(`[{"sku":"a"},{"sku":"b"}]`),&req.Rows);err!=nil{t.Fatal(err)}
             if err:=json.Unmarshal([]byte(`{"lines":[{"cost":"2.345"}]}`),&req.Batch);err!=nil{t.Fatal(err)}
             _,nestedErr:=svc.CreateItem(ctx,req)
             if nestedErr==nil||provider.calls.Load()!=before+2{t.Fatal("invalid nested field reached provider")}
@@ -181,6 +184,11 @@ func TestOperationBindings(t *testing.T) {
  if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+3{t.Fatal("invalid optional input dispatched")}
  note="rush"
  if reply,err:=svc.CreateItem(ctx,req);err!=nil||reply.Title!="rush"||provider.calls.Load()!=before+4{t.Fatal("lost optional input",err)}
+ label:="other"
+ req.Rows[1].Label=&label
+ if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+4{t.Fatal("invalid row dispatched")}
+ label="gift"
+ if reply,err:=svc.CreateItem(ctx,req);err!=nil||reply.Title!="gift"||provider.calls.Load()!=before+5{t.Fatal("lost row label",err)}
  r,e:=svc.GetItem(ctx,api.GetItemRequest{ID:"review"})
 			if e!=nil||r.Review==nil||*r.Review!="accepted"{t.Fatal(r,e)}
 			r,e=svc.GetItem(ctx,api.GetItemRequest{ID:"bad"})
