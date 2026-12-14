@@ -133,7 +133,7 @@ func TestFileRecoveryAfterPrimaryCommit(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if e = files.Commit(ctx, saved); e != nil {
+		if e = files.Apply(ctx, saved); e != nil {
 			t.Fatal(e)
 		}
 	}

@@ -460,7 +460,7 @@ scripts/test-localstore.sh duckdb 独立验收驱动。
 
 工作区由宿主绑定专用目录。Files.Prepare 或 Files.Rename 产生文件计划，
 将 MarshalBinary 的结果写入主事务内的受信任任务记录。事务提交后再调用
-Files.Commit，成功后记录完成。重启后用 RestoreIntent 恢复并重放原计划。
+Files.Apply，成功后记录完成。重启后用 RestoreIntent 恢复并重放原计划。
 操作与绝对路径绑定，根目录及其上级必须由宿主控制。只对协作进程提供锁。
 文件内容上限 8 MiB，计划含原始内容，不得写日志。主事务和文件发布分两次完成。
 业务文件的授权、元数据、扫描及对象存储继续由文件域处理。

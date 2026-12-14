@@ -117,6 +117,15 @@ func typedFixture(t *testing.T) map[string]string {
 func TestTypedApplication(t *testing.T) {
 	dir := t.TempDir()
 	files := typedFixture(t)
+	const snapshot = "internal/module/snapshots/store.go"
+	files[snapshot] = `package snapshots
+import (
+ "context"
+ "github.com/forgeplex/appkit/localstore"
+)
+func save(ctx context.Context, f *localstore.Files, i localstore.FileIntent) error {
+ return f.Apply(ctx, i)
+}`
 	for name, data := range files {
 		write(t, dir, name, []byte(data))
 	}
@@ -127,6 +136,14 @@ func TestTypedApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, dir, "test", "-mod=mod", "./...")
+
+	// The adapter can apply a file intent, but must not commit a transaction.
+	write(t, dir, snapshot, []byte(`package snapshots
+func finish(tx interface{ Commit() error }) error { return tx.Commit() }`))
+	if err := Generate(t.Context(), dir, true); err == nil || !strings.Contains(err.Error(), "Commit") {
+		t.Fatalf("missing transaction diagnostic: %v", err)
+	}
+	write(t, dir, snapshot, []byte(files[snapshot]))
 
 	// An offline command has its own pool and never runs the server's Setup.
 	// Both entry points must enforce the same generated layout and current login.
