@@ -195,7 +195,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
-			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil
+			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || (o.Platform() && o.Write())
 			if extra := o.ScopePermission(); extra != "" {
 				m.Permissions[extra] = false
 			}
@@ -352,6 +352,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 
 func writeOperation(b *strings.Builder, o operation) {
 	access := o.Permission
+	if o.Platform() {
+		access += " (platform actor only, no tenant)"
+	}
 	if s := o.TenantFrom; s != nil {
 		access += fmt.Sprintf(" + %s when %s differs from caller tenant", s.Permission, s.Field)
 	}

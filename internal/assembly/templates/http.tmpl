@@ -4,7 +4,7 @@ import (
     "context"
     "log/slog"
     "net/http"
-    {{if and .Tenant (not .Op.Public)}}
+    {{if and .Tenant (not .Op.Public) (not .Op.Platform)}}
     "strings"
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/apperr"
@@ -22,7 +22,9 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-        {{if and $.Tenant (not .Public)}}
+        {{if .Platform}}
+        if err:=domain.Check{{.Name}}Scope(r.Context());err!=nil{httpserver.WriteError(log,w,err);return}
+        {{else if and $.Tenant (not .Public)}}
         actor,ok:=appkit.ActorFrom(r.Context())
         tenant:=callctx.From(r.Context()).TenantID
         if !ok || actor.UserID=="" || strings.TrimSpace(tenant)=="" || tenant!=actor.TenantID {

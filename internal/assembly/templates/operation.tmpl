@@ -5,10 +5,10 @@ import (
  {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if .Op.ScopePermission}}"strings"
+    {{if or .Op.Platform .Op.ScopePermission}}"strings"
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.ScopePermission .Op.InvalidateLocal}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or .Op.Platform .Op.ScopePermission .Op.InvalidateLocal}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct {
@@ -52,7 +52,17 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
 {{if .SharedWhen}}
 func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}}
 {{end}}
-{{if .ScopePermission}}
+{{if .Platform}}
+// Check{{.Name}}Scope requires an explicit permission and an unpartitioned actor.
+func Check{{.Name}}Scope(ctx context.Context)error{
+    actor,ok:=appkit.ActorFrom(ctx)
+    if !ok || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!="" || callctx.From(ctx).TenantID!="" ||
+        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){
+        return apperr.PermissionDenied("platform scope required")
+    }
+    return nil
+}
+{{else if .ScopePermission}}
 
 // Check{{.Name}}Scope runs before replay and again at the service boundary.
 func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
@@ -68,7 +78,8 @@ func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
 {{end}}
 // {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    if err=Validate{{.Name}}Input(in);err!=nil{return}
+    {{if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
+    {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if .ScopePermission}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}
     validate:=func(out {{.Name}}Output)error{
         {{if .Paginated}}
@@ -93,7 +104,7 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     {{if .Snapshot}}
     {{if not .InvalidateLocal}}if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}{{end}}
     {{end}}
-    {{if or .Snapshot .TenantFrom}}
+    {{if or .Platform .Snapshot .TenantFrom}}
     // Authorize before a request-specific read or a change of target tenant.
     {{.CopyInput "authInput"}}
     if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}
@@ -109,7 +120,7 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     ctx=callctx.With(ctx,meta)
     {{if .InvalidateLocal}}tenant=meta.TenantID{{end}}
     {{end}}
-    err=s.write(ctx,{{if $.SharedWrites}}{{if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
+    err=s.write(ctx,{{if $.SharedWrites}}{{if .Platform}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         var e error
         out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}
