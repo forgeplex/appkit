@@ -1,6 +1,8 @@
 package http_test
 import(
  "testing"
+ "example.test/catalog/contract/api"
+ "strings"
  "net/http/httptest"
  "log/slog"
  "example.test/catalog/internal/catalog"
@@ -23,5 +25,47 @@ func TestPages(t *testing.T){
  w:=httptest.NewRecorder()
  h.ServeHTTP(w,r)
  if w.Code!=tc.code||tc.code==200&&w.Body.String()!=tc.body{t.Fatalf("%v: %d %s",tc,w.Code,w.Body.String())}
+ }
+}
+
+func TestGeneratedHTTPPageDecoders(t *testing.T) {
+ svc:=new(catalog.Service)
+ read:=func(report bool)[]byte{
+  h:=adapter.NewListItemsHandler(slog.Default(),svc)
+  query:="?limit=1&cursor=abc"
+  if report{h=adapter.NewReportItemsHandler(slog.Default(),svc);query="?limit=1&page=3"}
+  w:=httptest.NewRecorder()
+  h.ServeHTTP(w,httptest.NewRequest("GET","/"+query,nil))
+  if w.Code!=200{t.Fatal(w.Code)}
+  return w.Body.Bytes()
+ }
+ list:=api.ListItemsRequest{Limit:"1",Cursor:"abc"}
+ raw:=read(false)
+ got,err:=api.DecodeListItemsPage(raw,list)
+ if err!=nil||len(got.Items)!=1||got.Items[0].ID!="1"||got.NextCursor!="abc"{t.Fatal(got,err)}
+ report:=api.ReportItemsRequest{Limit:"1",Page:"3"}
+ body:=read(true)
+ summary,err:=api.DecodeReportItemsPage(body,report)
+ if err!=nil||summary.Total!="3"||len(summary.Items)!=1{t.Fatal(summary,err)}
+ if _,err:=api.DecodeReportItemsPage([]byte(strings.Replace(string(body),`"total":"3"`,`"total":"0"`,1)),report);err==nil{t.Fatal("total smaller than row count")}
+ empty,err:=api.DecodeListItemsPage([]byte(`{"data":[],"pagination":{"limit":"1","next_cursor":""}}`),list)
+ if err!=nil||empty.Items==nil||len(empty.Items)!=0||empty.NextCursor!=""{t.Fatal("empty page",err)}
+ report.Page="2"
+ if _,err=api.DecodeReportItemsPage(body,report);err==nil{t.Fatal("wrong page")}
+ if _,err=api.DecodeReportItemsPage(raw,report);err==nil{t.Fatal("list as report")}
+ text:=string(raw)
+ for _,bad:=range []string{
+ string(body),
+ `{"items":[],"next_cursor":""}`,
+ `{"data":[],"pagination":{"limit":"1"}}`,
+ strings.Replace(text,`"limit":"1"`,`"limit":"2"`,1),
+ strings.Replace(text,`"limit":"1"`,`"limit":"1","limit":"1"`,1),
+ strings.Replace(text,`{"id":"1"}`,`{"id":"1"},{"id":"2"}`,1),
+ strings.Replace(text,`"id":"1"`,`"id":null`,1),
+ strings.Replace(text,`"id":"1"`,`"id":"1","extra":"x"`,1),
+ text+"{}",
+ }{
+ out,err:=api.DecodeListItemsPage([]byte(bad),list)
+ if err==nil||out.Items!=nil||out.NextCursor!=""{t.Fatalf("accepted partial or malformed page: %s",bad)}
  }
 }

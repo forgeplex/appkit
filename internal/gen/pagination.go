@@ -1,6 +1,7 @@
 package gen
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 
@@ -56,3 +57,39 @@ func (o *Operation) paginate() error {
 }
 
 func (o Operation) RowType() string { return goShape(*o.Rules["items"].Items) }
+
+// renderPageDecoder reuses the contract row and the request's page bounds.
+// RPC keeps its flat reply. Only an HTTP caller sees data and pagination.
+func renderPageDecoder(b *bytes.Buffer, o Operation) {
+	metadata := map[string]wire.Rule{"limit": o.Rules["limit"]}
+	if o.Action == "list" {
+		metadata["next_cursor"] = o.Rules["next_cursor"]
+	} else {
+		metadata["page"] = o.Rules["page"]
+		metadata["total"] = o.Rules["total"]
+	}
+	fmt.Fprintf(b, `
+// Decode%[1]sPage validates a successful HTTP response against the sent page request.
+func Decode%[1]sPage(data []byte, req %[1]sRequest)(%[1]sReply,error){
+    var zero, out %[1]sReply
+    if err:=req.validateInput();err!=nil{return zero,err}
+    invalid:=apperr.New("INVALID_OUTPUT",500,"分页响应不符合契约")
+    fields,err:=wire.DecodeReply(data,map[string]wire.Rule{"data":%[2]s,"pagination":%[3]s})
+    if err!=nil{return zero,invalid}
+    var meta map[string]string
+    if wire.Bind(fields["pagination"],&meta)!=nil||meta["limit"]!=req.Limit{return zero,invalid}
+    n,err:=strconv.Atoi(req.Limit)
+    if err!=nil||wire.Bind(fields["data"],&out.Items)!=nil||len(out.Items)>n{return zero,invalid}
+`, o.Name, ruleSource(o.Rules["items"]), ruleSource(wire.Rule{Fields: metadata}))
+	if o.Action == "list" {
+		b.WriteString("out.NextCursor=meta[\"next_cursor\"]\n")
+	} else {
+		b.WriteString(`
+    if meta["page"]!=req.Page{return zero,invalid}
+    out.Total=meta["total"]
+    total,err:=strconv.ParseInt(out.Total,10,64)
+    if err!=nil||total<int64(len(out.Items)){return zero,invalid}
+`)
+	}
+	b.WriteString("return out,nil\n}\n")
+}

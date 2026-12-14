@@ -451,6 +451,12 @@ RPC 请求显式提供这些字段，标量都是字符串。
 列表提供 NextCursor，空字符串表示已到末页。报表提供 Total。HTTP 成功响应中
 data 是行数组，pagination 包含 limit 和 next_cursor，或 limit、page 和 total。
 
+HTTP 消费者在检查成功状态和响应大小后，把原始响应字节和实际发送的请求传给
+契约包生成的 `Decode<操作名>Page`。例如 `api.DecodeListItemsPage(raw, req)`。
+请求显式填写生效的 Limit，报表还要填写 Page。解码器核对分页方式、页码、
+行数及每行字段，返回对应 Reply。解码失败时不返回部分数据。
+RPC 客户端仍直接返回 Reply。
+
 ### 宿主开放操作
 
 生成契约本身不会开放 HTTP 路由。单程序宿主在 .appkit.yml 的 exposure 下

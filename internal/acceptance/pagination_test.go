@@ -51,5 +51,6 @@ func TestNAME(t *testing.T){
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(dir, "internal/http/pages_test.go"), render(t, "pages_test.go.tmpl", nil))
+	w.link(t, dir, "catalog/contract", filepath.Join(dir, "contract"))
 	w.validate(t, dir)
 }

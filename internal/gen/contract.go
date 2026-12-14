@@ -703,6 +703,9 @@ func renderService(doc *contractDoc) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
 	fmt.Fprintf(&b, "package %s\n\n", doc.Package)
+	if slices.ContainsFunc(doc.Operations, Operation.Paginated) {
+		b.WriteString("import \"strconv\"\n")
+	}
 	if slices.ContainsFunc(doc.Operations, Operation.SensitiveInput) {
 		b.WriteString("import \"log/slog\"\n")
 	}
@@ -763,6 +766,11 @@ func renderService(doc *contractDoc) []byte {
 	}
 	b.WriteString("}\n")
 	if len(doc.Operations) > 0 {
+		for _, op := range doc.Operations {
+			if op.Paginated() {
+				renderPageDecoder(&b, op)
+			}
+		}
 		for _, m := range doc.Methods {
 			fmt.Fprintf(&b, "func(r *%sReply) UnmarshalJSON(data []byte)error{fields,err:=wire.DecodeReply(data,%s);if err!=nil{return apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")};var v %sReply\n", m.Name, fieldRules(m.Response), m.Name)
 			var bindings strings.Builder
