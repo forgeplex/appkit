@@ -76,7 +76,7 @@ func TestV2DeclarationParity(t *testing.T) {
 		}
 	}
 	data := v2base + packages + "    consumes: [{type: Service, field: Catalog, name: blue, optional: true}]\n"
-	dir := writeRepo(t, map[string]string{".appkit.yml": data, "go.mod": v2module + "require github.com/forgeplex/domain-bravo v1.0.0\n"})
+	dir := writeRepo(t, map[string]string{".appkit.yml": data, "contract/go.mod": "module github.com/forgeplex/domain-alpha/contract\n", "go.mod": v2module + "require github.com/forgeplex/domain-bravo v1.0.0\n"})
 	cfg, err := archcheck.LoadConfig(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestManagedPrefixParity(t *testing.T) {
 					t.Errorf("%s waived implementation %s", field, peer)
 				}
 			}
-			files := map[string]string{".appkit.yml": decl, "go.mod": "module " + root + "\nreplace example.com/foo v0.1.0 => " + peer + " v0.2.0\n"}
+			files := map[string]string{".appkit.yml": decl, "contract/go.mod": "module " + root + "/contract\n", "go.mod": "module " + root + "\nreplace example.com/foo v0.1.0 => " + peer + " v0.2.0\n"}
 			d := writeRepo(t, files)
 			cfg, err := archcheck.LoadConfig(d)
 			if err != nil {
@@ -299,5 +299,41 @@ func TestSystemExternalPackageNeedsExactDeclaration(t *testing.T) {
 		if err != nil || (len(vs) == 0) != (suffix == "") {
 			t.Fatalf("suffix %q: %v %v", suffix, vs, err)
 		}
+	}
+}
+
+func TestDomainRequiresIndependentContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest, root, nested string
+		reject                       bool
+	}{
+		{"missing", v2base, v2module, "", true},
+		{"empty", v2base, v2module, "\n", true},
+		{"wrong owner", v2base, v2module, "module github.com/forgeplex/domain-bravo/contract\n", true},
+		{"catalog only", v2base, v2module, "module github.com/forgeplex/domain-alpha/contract\n", false},
+		{"system", "version: 2\nkind: system\nsystem: shop\nmodule: example.org/shop\n", "module example.org/shop\n", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{".appkit.yml": tc.manifest, "go.mod": tc.root}
+			if tc.nested != "" {
+				files["contract/go.mod"] = tc.nested
+			}
+			dir := writeRepo(t, files)
+			cfg, err := archcheck.LoadConfig(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			violations, err := archcheck.CheckRequires(dir, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reject {
+				if len(violations) != 1 || violations[0].File != "contract/go.mod" || !strings.Contains(violations[0].Msg, "domain-alpha/contract") {
+					t.Fatal(violations)
+				}
+			} else if len(violations) > 0 {
+				t.Fatal(violations)
+			}
+		})
 	}
 }
