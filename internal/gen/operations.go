@@ -23,7 +23,8 @@ type SharedSelector struct {
 }
 
 type Operation struct {
-	SharedWhen *SharedSelector `yaml:"sharedWhen,omitempty"`
+	InvalidateLocal bool            `yaml:"invalidateLocal,omitempty"`
+	SharedWhen      *SharedSelector `yaml:"sharedWhen,omitempty"`
 	// Snapshot holds server-owned context reads, never transport fields.
 	Snapshot   map[string]string `yaml:"snapshot,omitempty"`
 	Resource   string            `yaml:"resource"`
@@ -104,6 +105,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, o := range doc.Operations {
+		if o.InvalidateLocal && (p.Kind != "domain" || !p.Tenant || !p.Postgres || len(doc.Protocols) == 0) {
+			return nil, nil, nil, fmt.Errorf("%s: invalidateLocal 需要带有受管适配器的 PostgreSQL 租户域", o.Name)
+		}
 		if o.SharedWhen != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(p.SharedTables) == 0 || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: sharedWhen 需要声明 sharedTables 和协议的非嵌入式租户域", o.Name)
 		}
@@ -291,6 +295,9 @@ func (o Operation) validateSnapshot() error {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.InvalidateLocal && (!o.Write() || o.Public || o.Inbox != "" || o.SharedWhen != nil || !slices.Contains(o.Output, "id") || o.Complex("id") || o.Rules["id"].Optional) {
+		return fmt.Errorf("invalidateLocal 只支持返回必填标量 id 的租户命令，不支持公开、共享或 Inbox 操作")
+	}
 	if s := o.SharedWhen; s != nil {
 		r := o.Rules[s.Field]
 		action, own := strings.CutPrefix(s.Permission, owner+":")
