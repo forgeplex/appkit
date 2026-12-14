@@ -384,6 +384,8 @@ func TestEmbeddedOperations(t *testing.T) {
 	}{
 		{"http", strings.Split(writeOp, "    inbox:")[0], `
  func TestHTTP(t *testing.T){
+   missing:=appkit.New([]appkit.Module{Module(Options{Pool:new(pgxpool.Pool),Headless:true,SkipCodec:true})},appkit.Headless(),appkit.SkipMigrations())
+   if err:=missing.BuildHandlers(t.Context());err==nil||!strings.Contains(err.Error(),"missing write codec"){t.Fatalf("missing postgres codec: %v",err)}
    for _,o := range []Options{{Embedded:true,Headless:true},{Pool:new(pgxpool.Pool),Headless:true}} {
     a:=appkit.New([]appkit.Module{Module(o)},appkit.Headless(),appkit.SkipMigrations())
     if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
@@ -425,6 +427,15 @@ func TestEmbeddedOperations(t *testing.T) {
 			dir := t.TempDir()
 			files := typedFixture(t)
 			files[declaration] += "embedded: true\n"
+			if tc.name == "http" {
+				addWriteCodec(files)
+				files["internal/catalog/embedded_test.go"] = `package catalog
+ import("testing";"github.com/forgeplex/appkit/apperr")
+ func TestUnboundWrite(t *testing.T){
+  _,err:=new(Service).CreateItem(t.Context(),CreateItemInput{ID:"x",Title:"x",Code:"ok"})
+  if !apperr.Is(err,apperr.CodeUnavailable){t.Fatalf("missing writer: %v",err)}
+ }`
+			}
 			files[APIFile] = ops + strings.Replace(readOp, "permission: catalog:read", "public: true", 1) + tc.command + protocol
 			files["catalog_test.go"] += tc.test
 			for name, data := range files {
@@ -624,19 +635,7 @@ func TestDefaultProbe(t *testing.T) {
 func TestManagedWriteCodec(t *testing.T) {
 	dir := t.TempDir()
 	files := typedFixture(t)
-	files[declaration] += "writeCodec: true\n"
-	files["internal/postgres/codec.go"] = `package postgres
- type WriteCodec struct { Version int }
- func (w *Writer) Version() int {return w.codec.Version}
- `
-	const ports = "internal/module/ports.go"
-	files[ports] = strings.NewReplacer(
-		`import ("context"`, `import ("example.org/catalog/internal/postgres";"context"`,
-		"type Options struct{", "type Options struct{SkipCodec bool;",
-		"type mod struct{", "type mod struct{writeCodec *postgres.WriteCodec;",
-		"appkit.Provide(r,", `if !m.opts.SkipCodec{m.writeCodec=&postgres.WriteCodec{Version:1}}
-  appkit.Provide(r,`,
-	).Replace(files[ports])
+	addWriteCodec(files)
 	files["catalog_test.go"] = strings.Replace(files["catalog_test.go"], "a,err:=build(Options{Pool:pool});", `
  if _,err:=build(Options{Pool:pool,SkipCodec:true});err==nil||!strings.Contains(err.Error(),"missing write codec"){t.Fatal(err)}
  a,err:=build(Options{Pool:pool});`, 1)
@@ -657,4 +656,20 @@ func TestManagedWriteCodec(t *testing.T) {
 			t.Fatalf("inapplicable codec: %v", err)
 		}
 	}
+}
+
+func addWriteCodec(files map[string]string) {
+	files[declaration] += "writeCodec: true\n"
+	files["internal/postgres/codec.go"] = `package postgres
+ type WriteCodec struct { Version int }
+ func (w *Writer) Version() int {return w.codec.Version}
+ `
+	const ports = "internal/module/ports.go"
+	files[ports] = strings.NewReplacer(
+		`import ("context"`, `import ("example.org/catalog/internal/postgres";"context"`,
+		"type Options struct{", "type Options struct{SkipCodec bool;",
+		"type mod struct{", "type mod struct{writeCodec *postgres.WriteCodec;",
+		"appkit.Provide(r,", `if !m.opts.SkipCodec&&!m.opts.Embedded{m.writeCodec=&postgres.WriteCodec{Version:1}}
+  appkit.Provide(r,`,
+	).Replace(files[ports])
 }

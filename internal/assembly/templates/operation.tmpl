@@ -61,6 +61,7 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
         return nil
     }
     {{if .Write}}
+    {{if $.Embedded}}if s.write==nil{return out,apperr.Unavailable(nil)}{{end}}
     {{if .Snapshot}}
     if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}
     snapshot,err:=s.load{{.Name}}Snapshot(ctx)

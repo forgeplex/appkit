@@ -146,6 +146,8 @@ func createSubscription(ctx context.Context, w CommandScope, in CreateSubscripti
 
 已使用协议装配的 PostgreSQL 域需要在存储适配器内对字段进行编码时，在 `.appkit.yml` 声明 `writeCodec: true`。在 `internal/postgres` 定义 `WriteCodec`，在 `internal/module/ports.go` 给 `mod` 增加 `writeCodec *postgres.WriteCodec`，并在 `compose` 中初始化。组装失败通过 `reg.RequireRuntime(err)` 记录。运行和构建处理器会在构造服务前检查，单独迁移无需加载编码器。
 
+同一域同时支持嵌入模式时，只在 PostgreSQL 模式初始化编码器。选择 `Embedded` 时不挂载写接口，也不绑定 PostgreSQL Writer。直接调用未绑定的生成命令会返回不可用错误。PostgreSQL 模式即使关闭 HTTP，启动和构建处理器仍要求编码器。Inbox 仍要求 PostgreSQL。
+
 生成的 `*postgres.Writer` 通过 `w.codec` 访问同一个编码器。编码器只能做本地计算，不得保存连接、事务、上下文或执行外部请求。编码失败返回错误。所有 SQL 和事件仍使用本次命令的 `w.db`。同时运行的命令会共享编码器，实现需要支持并发使用。
 
 ### 租户域的数据库验收
