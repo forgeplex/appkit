@@ -103,8 +103,17 @@ make test-rules
 它要求完整的 PostgreSQL 服务端工具、固定版本 sqlc 缓存和支持 race 的工具链。
 需要时设置 `APPKIT_POSTGRES_BIN`。每次创建并清理一次性数据库，忽略外部数据库 URL
 和 GOFLAGS 中的测试过滤条件。缺少必测场景、跳过测试或依赖缺失均导致失败。
-验收包的 16 个顶层场景通过后，另起两个独立模块运行 SQLite 和 DuckDB 消费者测试，
+验收包的 17 个顶层场景通过后，另起两个独立模块运行 SQLite 和 DuckDB 消费者测试，
 并检查测试依赖图不含 pgx。首次运行还需要两个驱动及其依赖可下载或已在缓存中。
+
+`TestWriteAndInboxLifecycle` 在一个新建域中新增写入和 Inbox、修改资源与消息主题、
+重命名用例、删除用例。每步检查生成漂移、编译并运行域包测试。删除后按相对路径与文件摘要
+核对整个工作目录。该场景只验证生成和命令分派。事务、消息投递与回放由
+`TestManagedSQLCAndDelivery` 在一次性 PostgreSQL 中单独验证。
+
+`TestEffectiveObjectPrivileges` 在 `make ci` 的 PostgreSQL 测试中验证实际登录角色、
+继承和列权限。对照事务切换角色后执行插入并回滚，序列仍前进一次。
+受管事务切换到同一角色后再次尝试相同插入，必须返回 `ErrWriterScope`，序列不能再次前进。
 
 `TestCompensationRestart` 用一次性 PostgreSQL 和三个依次启停的无 HTTP 宿主，
 验证持久等待取消信号、补偿生效后丢失确认、重新加载后按原业务标识查证。
