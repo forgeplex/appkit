@@ -74,7 +74,51 @@ func TestGeneratedSystemPrograms(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo)))
+	write(t, dir, "cmd/shop/target_test.go", []byte(`package main
+import (
+ "net/http"
+ "net/http/httptest"
+ "testing"
+
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/bootstrap"
+ "github.com/jackc/pgx/v5/pgxpool"
+)
+func TestGeneratedBindings(t *testing.T) {
+ m:=appkit.ModuleFunc("catalog",func(r *appkit.Registry)error{
+  r.Permissions(appkit.PermissionDecl{Code:"catalog:read",Name:"Read",Category:"catalog"})
+  r.MountOperation("ReadItem","GET /read","catalog:read",http.NotFoundHandler())
+  r.MountOperation("Hidden","GET /hidden","catalog:read",http.NotFoundHandler())
+  return nil
+ })
+ calls:=0
+ original:=bootstrap.Options{AppOptions:func(bootstrap.Deps)[]appkit.Option{
+  calls++
+  return []appkit.Option{appkit.Security(appkit.SecurityMixed)}
+ }}
+ for i:=1;i<=2;i++{
+  opts:=withTargetBindings(original)
+  extra:=opts.AppOptions(bootstrap.Deps{Pool:&pgxpool.Pool{}})
+  if calls!=i||len(extra)!=3{t.Fatal("expected host options, observer and exposure exactly once")}
+  a:=appkit.New([]appkit.Module{m},extra...)
+  if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+  for path,want:=range map[string]int{"/read":401,"/hidden":404}{
+   rec:=httptest.NewRecorder()
+   a.Handler().ServeHTTP(rec,httptest.NewRequest("GET",path,nil))
+   if rec.Code!=want{t.Fatal(path,rec.Code)}
+  }
+ }
+ minimal:=withTargetBindings(original).AppOptions(bootstrap.Deps{})
+ if calls!=3||len(minimal)!=2{t.Fatal("minimal must retain host options and observer only")}
+ a:=appkit.New(nil,minimal...)
+ if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+ rec:=httptest.NewRecorder()
+ a.Handler().ServeHTTP(rec,httptest.NewRequest("GET","/read",nil))
+ if rec.Code!=404{t.Fatal(rec.Code)}
+}
+`))
 	run(t, dir, "mod", "tidy")
+	run(t, dir, "test", "-count=1", "-mod=readonly", "./cmd/shop")
 	bin := filepath.Join(dir, "bin")
 	run(t, dir, "build", "-mod=readonly", "-o", bin+"/", "./cmd/...")
 	for _, tt := range []struct {
