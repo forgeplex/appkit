@@ -31,7 +31,7 @@ type {{.Command}}Snapshot struct{
     {{range $key,$typ:=.Snapshot}}{{field $key}} {{$typ}}
     {{end}}
 }
-var _ func(*Service,context.Context)({{.Command}}Snapshot,error)=(*Service).load{{.Name}}Snapshot
+var _ func(*Service,context.Context,{{.Name}}Input)({{.Command}}Snapshot,error)=(*Service).load{{.Name}}Snapshot
 {{end}}
 {{if .InvalidateLocal}}
 var _ func(*Service,string,string)=(*Service).invalidate{{.Name}}
@@ -92,12 +92,18 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     {{end}}
     {{if .Snapshot}}
     {{if not .InvalidateLocal}}if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}{{end}}
-    snapshot,err:=s.load{{.Name}}Snapshot(ctx)
+    {{end}}
+    {{if or .Snapshot .TenantFrom}}
+    // Authorize before a request-specific read or a change of target tenant.
+    {{.CopyInput "authInput"}}
+    if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}
+    {{end}}
+    {{if .Snapshot}}
+    {{.CopyInput "snapshotInput"}}
+    snapshot,err:=s.load{{.Name}}Snapshot(ctx,snapshotInput)
     if err!=nil{return out,err}
     {{end}}
     {{if .TenantFrom}}
-    // Authorize against the original identity before opening the target partition.
-    if err=s.Authorize{{.Name}}(ctx,in);err!=nil{return}
     meta:=callctx.From(ctx)
     meta.TenantID=in.{{field .TenantFrom.Field}}
     ctx=callctx.With(ctx,meta)
