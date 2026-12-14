@@ -448,11 +448,12 @@ appkit gen app -check
 ### 域内单次调用 RPC
 
 具备受管协议装配的 PostgreSQL 域在 .appkit.yml 的 packages 中提供本域契约包的无名
-Service。要开放其中一个方法，在该方法的 path 旁显式写 `internalRPC: service`。
+Service（version 2 使用 ServiceV2）。要开放其中一个方法，在该方法的 path 旁显式写 `internalRPC: service`。
 调用必须带已验证的服务身份。需要租户委托时写 `internalRPC: tenant`，签名租户必须非空、
 与当前调用上下文一致，查询里的每一个 tenant 或 tenant_id 也必须匹配。宿主负责服务签名验证和委托授权。
 
-省略该字段时，框架不会为这个方法挂载 HTTP 路由。只在 version 1 的完整契约中使用。
+省略该字段时，框架不会为这个方法挂载 HTTP 路由。只允许 version 1 的完整契约或 version 2 的 unary 方法使用。
+server_stream 与 bidi_stream 独立配置流控和连接生命周期，不能声明 internalRPC。
 支持嵌入的域启用 Headless 时关闭所有生成的内部 RPC 入口。
 运行 `appkit gen app` 后，框架挂载对应的精确 POST 路径，并从注册表取得已包装的 Service。
 删除旧 protocols 中的重复声明、前缀路由和 ports.go 中手写的服务端绑定。

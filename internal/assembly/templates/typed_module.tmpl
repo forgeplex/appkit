@@ -115,9 +115,9 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{if $g.RPC}}
  var rpc{{$g.RPC}} api.RPCHandler
  reg.Setup(func(context.Context)error{
-  svc,err:=appkit.Resolve[{{$g.RPC}}.Service](reg)
+  svc,err:=appkit.Resolve[{{$g.RPC}}.Service{{$g.RPCSuffix}}](reg)
   if err!=nil{return fmt.Errorf("{{$.Domain}}: {{$g.Name}}: %w",err)}
-  rpc{{$g.RPC}}.Bind({{$g.RPC}}.NewHTTPHandler(svc))
+  rpc{{$g.RPC}}.Bind({{$g.RPC}}.NewHTTPHandler{{$g.RPCSuffix}}(svc))
   return nil
  })
  {{end}}

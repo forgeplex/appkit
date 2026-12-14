@@ -319,7 +319,7 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 			if imp == p.Module+"/internal/postgres/sqlc" && x.Sel.Name == "New" && !allowedNew[x] {
 				report(x.Sel, "sqlc.New 只能绑定生成的 executor 或 readView")
 			}
-			if p.Kind == "domain" && p.ContractModule(imp) != "" && x.Sel.Name == "NewHTTPHandler" {
+			if p.Kind == "domain" && p.ContractModule(imp) != "" && (x.Sel.Name == "NewHTTPHandler" || x.Sel.Name == "NewHTTPHandlerV2") {
 				report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
 			}
 			if roles.ports && p.ContractModule(imp) != "" && strings.HasPrefix(x.Sel.Name, "WrapService") {
