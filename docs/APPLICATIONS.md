@@ -268,7 +268,7 @@ adapters:
 
 确实需要查看原始请求时，在回调内同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。此时内容未经业务验签，不得作为授权依据。准入阶段不得写业务数据、占用幂等键或重复下游校验。
 
-在 `postgres` 目标的命令包内做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留响应观察，不挂载数据面操作。
+在 `postgres` 目标的命令包内做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
 
 需要统计业务响应时，在对应的 `postgres` 目标声明 `observeResponse: true`，并在该命令包实现 `func observeResponse(ctx context.Context, e httpserver.Response)`。生成入口将回调放在宿主选项之后。回调在下游正常返回后执行一次，读取 `e.Method`、`e.Path`、`e.Status`。路径不含查询串，必须先归类再作为指标标签。回调应快速返回。外层拒绝、异常退出和接管连接不触发回调。
 

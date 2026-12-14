@@ -66,7 +66,11 @@ func options() bootstrap.Options {
             return []appkit.Module{domain0.Module(opts)},nil
             {{else}}return {{template "modules" .}},nil{{end}}
         },
-        {{if or .Remotes .Exposure}}AppOptions:func(bootstrap.Deps)[]appkit.Option{return {{template "appOptions" .}}},{{end}}
+        {{if or .Remotes .Exposure}}AppOptions:func(d bootstrap.Deps)[]appkit.Option{
+            // Minimal registers probes only, with no business operations or remote consumers.
+            if d.IsMinimal(){return nil}
+            return {{template "appOptions" .}}
+        },{{end}}
         Minimal:func(bootstrap.Deps)([]appkit.Module,error){
             {{if .Ping}}
             return []appkit.Module{appkit.ModuleFunc("{{.Ping}}",func(reg *appkit.Registry)error{
