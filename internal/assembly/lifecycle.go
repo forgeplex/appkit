@@ -53,8 +53,9 @@ func lifecycleFiles(dir string, p *manifest.Project, out map[string][]byte, befo
 			*changes = append(*changes, workspace.Change{Path: name, Operation: workspace.OperationAssert})
 		}
 		code, doc := folder+"lifecycle.gen.go", folder+"lifecycle.gen.md"
+		test := folder + "lifecycle.gen_test.go"
 		if !state.Exists {
-			for _, k := range []string{code, doc} {
+			for _, k := range []string{code, doc, test} {
 				b, s, err := workspace.ReadFile(dir, k, maxFile)
 				if err != nil {
 					return err
@@ -91,6 +92,11 @@ func lifecycleFiles(dir string, p *manifest.Project, out map[string][]byte, befo
 		if err != nil {
 			return err
 		}
+		tests, err := m.Tests(e.Name())
+		if err != nil {
+			return err
+		}
+		out[test] = mark(test, tests)
 		out[code], out[doc] = mark(code, src), mark(doc, graph)
 	}
 	return nil

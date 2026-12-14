@@ -46,3 +46,15 @@ func TestPureGuards(t *testing.T) {
 		t.Fatal("missing guard")
 	}
 }
+
+func TestSnapshotAxisOrder(t *testing.T) {
+	m, e := Parse([]byte(example))
+	if e != nil {
+		t.Fatal(e)
+	}
+	original := m.key(m.Steps[0].To)
+	m.Axes[0], m.Axes[1] = m.Axes[1], m.Axes[0]
+	if m.key([]string{"Sent", "Done"}) != original {
+		t.Fatal("axis order changed stored identity")
+	}
+}
