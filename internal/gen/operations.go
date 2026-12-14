@@ -247,8 +247,10 @@ func (o Operation) validate(owner string) error {
 			return fmt.Errorf("%s: %w", field, err)
 		}
 		if src, input := o.Input[field]; input && hasOptional(rule) {
-			if o.Write() || !strings.HasPrefix(src, "query.") || !rule.Optional || slices.Contains(o.Output, field) {
-				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询标量", field)
+			filter := !o.Write() && strings.HasPrefix(src, "query.")
+			body := o.Write() && strings.HasPrefix(src, "body.")
+			if !(filter || body) || !rule.Optional || slices.Contains(o.Output, field) {
+				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询或命令正文顶层标量", field)
 			}
 		}
 		if rule.Composite() {

@@ -29,6 +29,7 @@ func TestOperationContract(t *testing.T) {
 		}
 	}
 	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
+	command = strings.NewReplacer("input: {batch:", "input: {note: body.comment, batch:", "pin: {sensitive:", "note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
 	source := query + command + `  - name: ListReviews
     resource: catalog/v1/reviews
     action: list
@@ -81,6 +82,10 @@ events:
 	if err := yaml.Unmarshal(read(t, filepath.Join(out, "openapi.yaml")), &spec); err != nil {
 		t.Fatal(err)
 	}
+	create := spec["components"].(map[string]any)["schemas"].(map[string]any)["CreateItemRequest"].(map[string]any)
+	if slices.Contains(create["required"].([]any), any("note")) || create["properties"].(map[string]any)["note"] == nil {
+		t.Fatal(create)
+	}
 	request := spec["components"].(map[string]any)["schemas"].(map[string]any)["ListReviewsRequest"].(map[string]any)
 	if slices.Contains(request["required"].([]any), any("filter")) || request["properties"].(map[string]any)["filter"] == nil {
 		t.Fatal(request)
@@ -121,7 +126,7 @@ events:
 		strings.Replace(source, "action: list", "action: list\n    validate: 'func(in Input) bool { return in.Filter != \"bad\" }'", 1),
 		strings.Replace(withTag, "rules: {filter:", "rules: {tag: {distinct_from: filter}, filter:", 1),
 		strings.Replace(source, "rules: {batch:", "rules: {code: {optional: true}, batch:", 1),
-		strings.Replace(source, "pin: {sensitive: true, distinct_from: id}", "pin: {optional: true}", 1),
+		strings.Replace(source, "pin: {sensitive: true, distinct_from: id}", "pin: {optional: true, sensitive: true}", 1),
 		source + "methods: []\n", strings.Replace(source, "action: read", "action: create", 1), strings.Replace(source, "status: 404", "status: 201", 1)} {
 		if _, err := assembly.Render(p, []byte(bad)); err == nil {
 			t.Error("accepted invalid application")

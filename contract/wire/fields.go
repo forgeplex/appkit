@@ -16,7 +16,7 @@ import (
 
 const FieldLimit = 1 << 20
 
-// ReadFields decodes a bounded RPC request. Only declared top-level filters may be omitted.
+// ReadFields decodes a bounded RPC request. Only declared optional top-level fields may be omitted.
 // An operation without a request requires a completely empty body.
 func ReadFields(r io.Reader, fields map[string]Rule) (map[string]string, error) {
 	if r == nil {
@@ -32,7 +32,7 @@ func ReadFields(r io.Reader, fields map[string]Rule) (map[string]string, error) 
 	if len(fields) == 0 {
 		return nil, apperr.InvalidArgument("该操作不接受请求体")
 	}
-	return decode(data, fields, FieldLimit, rpcRequest)
+	return decode(data, fields, FieldLimit, request)
 }
 
 // ValidInput rejects empty, invalid UTF-8 and NUL-containing strings.
@@ -43,7 +43,7 @@ func ValidInput(v string) bool {
 // DecodeFields is also used by the generated Inbox adapter. The token stream
 // keeps duplicate keys observable, including differently escaped spellings.
 func DecodeFields(data []byte, fields map[string]Rule) (map[string]string, error) {
-	return decode(data, fields, FieldLimit, requiredRequest)
+	return decode(data, fields, FieldLimit, request)
 }
 
 // DecodeReply uses the unary RPC response budget rather than the request limit.
@@ -54,8 +54,7 @@ func DecodeReply(data []byte, fields map[string]Rule) (map[string]string, error)
 type messageKind uint8
 
 const (
-	requiredRequest messageKind = iota // Inbox and ordinary HTTP body
-	rpcRequest
+	request messageKind = iota // Inbox, HTTP and RPC
 	rpcReply
 )
 
@@ -100,7 +99,7 @@ func decode(data []byte, fields map[string]Rule, limit int, kind messageKind) (m
 		return nil, invalid
 	}
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		if _, ok := out[key]; !ok && !(kind != requiredRequest && fields[key].Optional) {
+		if _, ok := out[key]; !ok && !fields[key].Optional {
 			return nil, invalid.WithDetail("field", key)
 		}
 	}
