@@ -8,7 +8,7 @@ v0.22.0 统一了启动和事务写入，v0.23.0 移除了独立数据库快照�
 
 1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `contract/contract.yaml`、契约或事件文件的版本。
 2. 按下文迁移接口、服务和持久化代码，先对照现有测试保留业务约束。移走已完成迁移的同名手写入口，再运行 `appkit gen app`。生成器不会替你覆盖手写文件。域仓运行 `appkit sync`。数据库域按[迁移说明](GUIDE.md#数据库域升级)清理旧工具后，再生成代码。
-3. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions` 的调用。服务入口统一由 `entry.Main` 接管。PostgreSQL 宿主的安全配置来自 `bootstrap.Options.Security`。宿主集成测试使用 `bootstrap.Postgres(options)(ctx, entry.Flags{})`。
+3. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions` 的调用。服务入口统一由 `entry.Main` 接管。PostgreSQL 宿主的安全配置来自 `bootstrap.Options.Security`。宿主集成测试复用生成的 `withTargetBindings`，确保与命令入口挂载相同的操作。
 4. 删除 `pgtx.From` 调用。生成的命令通过 `Atomic` 获得 `*pgtx.Writer`，交给 sqlc、`outbox.Publish` 和 `audit.Record`。在持久化适配器需要从事务回调取执行器时，使用 `pgtx.Bound(tc, pool)` 并将同一个 `tc` 传给 SQL。失效或错误的事务返回 `ErrWriterScope`。独立查询经 `View` 在只读事务中完成。不要给远程请求包一层数据库事务。
 5. 运行 `make gen`、`GOWORK=off go mod tidy`、`make verify`，在一次性 PostgreSQL 上核对写入、回滚和事件数量。每个嵌套模块独立测试。用已发布版本从干净目录再跑一次，检查生成物无漂移。
 
@@ -267,6 +267,8 @@ adapters:
 在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。迁移命令不安装此回调。
 
 确实需要查看原始请求时，在回调内同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。此时内容未经业务验签，不得作为授权依据。准入阶段不得写业务数据、占用幂等键或重复下游校验。
+
+在 `postgres` 目标的命令包内做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留响应观察，不挂载数据面操作。
 
 需要统计业务响应时，在对应的 `postgres` 目标声明 `observeResponse: true`，并在该命令包实现 `func observeResponse(ctx context.Context, e httpserver.Response)`。生成入口将回调放在宿主选项之后。回调在下游正常返回后执行一次，读取 `e.Method`、`e.Path`、`e.Status`。路径不含查询串，必须先归类再作为指标标签。回调应快速返回。外层拒绝、异常退出和接管连接不触发回调。
 
