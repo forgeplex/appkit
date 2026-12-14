@@ -40,8 +40,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 7 {
-		t.Fatalf("expected API, protocol, domain, system, multi-program scalar rule and lifecycle YAML examples, got %d", len(snippets))
+	if len(snippets) != 8 {
+		t.Fatalf("expected API, platform, protocol, domain, system, multi-program scalar rule and lifecycle YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -50,29 +50,35 @@ func TestApplicationGuide(t *testing.T) {
 			t.Fatal("unterminated example")
 		}
 	}
-	if _, err := lifecycle.Parse([]byte(snippets[6])); err != nil {
+	if _, err := lifecycle.Parse([]byte(snippets[7])); err != nil {
 		t.Fatal(err)
 	}
 	if snippets[0] != readItem+createItem {
 		t.Fatal("GUIDE API and executable acceptance use different inputs")
 	}
 	for i, kind := range []string{"domain", "system", "system"} {
-		p, err := manifest.ParseV2([]byte(snippets[i+2]))
+		p, err := manifest.ParseV2([]byte(snippets[i+3]))
 		if err != nil || p == nil || p.Kind != kind {
 			t.Fatalf("%s declaration: %v", kind, err)
 		}
 		if (i == 2) != (len(p.Targets) > 0) {
-			t.Fatalf("unexpected targets in example %d: %v", i+2, p.Targets)
+			t.Fatalf("unexpected targets in example %d: %v", i+3, p.Targets)
 		}
 		var api []byte
 		if kind == "domain" {
 			api = []byte(snippets[0])
 			query := strings.Replace(readItem, "output: [id, title]", "output: [id, title, at, amount, sequence, phase]", 1)
-			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[5]), "\n", "\n    ") + "\n"
+			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[6]), "\n", "\n    ") + "\n"
 			if _, err := assembly.Render(p, []byte(query)); err != nil {
 				t.Fatalf("scalar rules: %v", err)
 			}
-			if _, err := assembly.Render(p, []byte(snippets[1])); err != nil {
+			tenant := *p
+			tenant.Tenant = true
+			platform := strings.Replace(snippets[2], "operations: []", "operations:\n"+snippets[1], 1)
+			if _, err := assembly.Render(&tenant, []byte(platform)); err != nil {
+				t.Fatalf("platform: %v", err)
+			}
+			if _, err := assembly.Render(p, []byte(snippets[2])); err != nil {
 				t.Fatalf("protocol: %v", err)
 			}
 		}
