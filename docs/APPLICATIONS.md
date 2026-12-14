@@ -383,3 +383,11 @@ UUIDv4（ID）和安全随机字节（Random）。后两者的错误须向上传
 同包单测在调用用例前用 `runtimeinput.Fixture(clock, reader)` 设置该字段，
 每个用例独占自己的 reader。重试时复用已持久化的业务 ID 和时间，
 不要依赖重新生成的值。此注入点本身无法阻止手写代码另取时间。
+
+### 聚合
+
+在 `internal/<domain>/aggregate/<name>/aggregate.go` 中声明
+`Aggregate` 接口，包含私有方法 `sealed()` 和领域行为。仅导出 New 和 Restore
+两个返回 `(Aggregate, error)` 的函数。New 校验创建条件，Restore 从存储快照
+恢复并核对不变量，不得再次产生创建事件。实现类型和字段均私有，不嵌入其他结构体。
+同一聚合的行为可拆到同包其他文件。此检查只覆盖聚合目录，接口嵌入与行为正确性仍需测试。
