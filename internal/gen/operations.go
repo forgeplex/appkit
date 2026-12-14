@@ -66,6 +66,11 @@ func (f fieldDef) literal() string {
 }
 
 func (o Operation) Write() bool { return o.Kind == "command" }
+
+func (o Operation) acceptsBody() bool {
+	return o.Method == "POST" || o.Method == "PUT" || o.Method == "PATCH"
+}
+
 func (o Operation) Idempotency() string {
 	if o.Write() {
 		return "required"
@@ -212,6 +217,10 @@ func (o *Operation) route(owner string) error {
 		o.Method = "GET"
 		o.Path += "/{id}"
 		o.Kind = "query"
+	case "search":
+		o.Method = "POST"
+		o.Path += "/search"
+		o.Kind = "query"
 	case "create":
 		o.Method = "POST"
 		o.Success = 201
@@ -220,7 +229,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "search", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -283,17 +292,17 @@ func (o Operation) validate(owner string) error {
 			return fmt.Errorf("%s: %w", field, err)
 		}
 		if rule.Optional && rule.Composite() {
-			if !o.Write() || !strings.HasPrefix(o.Input[field], "body.") || slices.Contains(o.Output, field) {
-				return fmt.Errorf("%s: 可选对象或数组仅用于独立的命令正文输入", field)
+			if !o.acceptsBody() || !strings.HasPrefix(o.Input[field], "body.") || slices.Contains(o.Output, field) {
+				return fmt.Errorf("%s: 可选对象或数组仅用于独立的正文输入", field)
 			}
 			if rule.Sensitive && rule.Items != nil && hasOptional(*rule.Items) {
 				return fmt.Errorf("%s: 敏感数组的元素不能包含可选字段", field)
 			}
 		} else if src, input := o.Input[field]; input && hasOptional(rule) {
 			filter := !o.Write() && strings.HasPrefix(src, "query.")
-			body := o.Write() && strings.HasPrefix(src, "body.")
+			body := o.acceptsBody() && strings.HasPrefix(src, "body.")
 			if !(filter || body) || rule.Sensitive && !rule.Optional || slices.Contains(o.Output, field) {
-				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询或命令正文中的标量字段，敏感输入仅允许顶层可选", field)
+				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询或请求正文中的标量字段，敏感输入仅允许顶层可选", field)
 			}
 		}
 		if rule.Composite() {
@@ -320,6 +329,9 @@ func (o Operation) validate(owner string) error {
 	}
 	keys, sources := map[string]bool{}, map[string]bool{}
 	sensitive := o.SensitiveInput()
+	if o.Action == "search" && (o.Public || !sensitive) {
+		return fmt.Errorf("search 需要本域 permission 和敏感正文输入")
+	}
 	for field, src := range o.Input {
 		if sensitive && (OperationField(field) == "String" || OperationField(field) == "GoString" || OperationField(field) == "LogValue") {
 			return fmt.Errorf("字段 %q 与脱敏方法冲突", field)
@@ -328,7 +340,10 @@ func (o Operation) validate(owner string) error {
 		if !fieldName.MatchString(field) || keys[OperationField(field)] || !fieldName.MatchString(key) || sources[src] {
 			return fmt.Errorf("无效或重复的输入映射 %q → %q", field, src)
 		}
-		if !(loc == "query" || src == "path.id" || o.Write() && o.Method != "DELETE" && loc == "body") {
+		if o.Action == "search" && loc != "body" {
+			return fmt.Errorf("search 只允许正文输入")
+		}
+		if !(loc == "query" || src == "path.id" || o.acceptsBody() && loc == "body") {
 			return fmt.Errorf("输入来源 %q 不可用", src)
 		}
 		keys[OperationField(field)], sources[src] = true, true
