@@ -444,3 +444,7 @@ Inbox 以事件标识去重。不同事件可能描述同一业务效果，领�
 已生效的事实返回 AlreadyApplied，不重做业务效果。Rejected 和主动判定的 Conflict 为终态。
 错误必须返回给事务执行器。迁移用 outbox.FactMigrationSQL 生成，租户域需先安装 TenantScopeSQL。
 事实记录独立于短期 Inbox 清理，当前不自动过期。恢复触发与证据有效性由领域负责。
+
+business_facts 是直接带 tenant_id 的表。主键以该列开头。即使同域存在
+tenantChildren，也只为实际依赖父表的子表配置间接归属，不能把该事实表加入
+共享豁免。启动时使用受限登录角色执行 VerifyTenantRLS，缺少强制行级隔离必须启动失败。
