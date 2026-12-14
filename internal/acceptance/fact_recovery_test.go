@@ -66,6 +66,14 @@ func TestFactRecovery(t *testing.T) {
 		}
 	}
 	const interrupted, unacknowledged, recovered = 71, 72, 73
+	// Require an explicit checkpoint as well as a distinct exit status. A
+	// timeout, panic or early return must never count as reaching the SQL cut.
+	stop := func(code int) {
+		if _, err := fmt.Fprintln(os.Stdout, "checkpoint", stage); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(code)
+	}
 	crash := errors.New("process interrupted")
 	submit := func(key, evidence string, interrupt bool) (outbox.FactStatus, error) {
 		var result outbox.FactStatus
@@ -100,7 +108,7 @@ func TestFactRecovery(t *testing.T) {
 					}
 					if stage == "uncommitted" {
 						// Leave without unwinding Atomic or running any Go cleanup.
-						os.Exit(interrupted)
+						stop(interrupted)
 					}
 					if interrupt {
 						return crash
@@ -144,13 +152,13 @@ func TestFactRecovery(t *testing.T) {
 		t.Fatal("missed interruption inside transaction")
 	case "committed":
 		expect("submission:p", "100", outbox.Applied)
-		os.Exit(unacknowledged)
+		stop(unacknowledged)
 	case "recover":
 		expect("submission:p", "100", outbox.AlreadyApplied)
 		expect("submission:p", "99", outbox.Conflict)
 		assert("succeeded", 900, 0, 0, 1)
 		expect("return:a", "", outbox.Applied)
-		os.Exit(recovered)
+		stop(recovered)
 	case "":
 	default:
 		t.Fatal("unknown recovery stage")
@@ -163,11 +171,12 @@ func TestFactRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(child, exe, "-test.run=^TestFactRecovery$", "-test.count=1")
-		cmd.Env = append(os.Environ(), worker+"="+name, "APPKIT_FACT_TEST_SCHEMA="+s)
+		cmd := exec.CommandContext(child, exe, "-test.run=^TestFactRecovery$", "-test.count=1", "-test.timeout=0")
+		// Only the parent controls the deadline. Pass the test DSN explicitly.
+		cmd.Env = []string{"TEST_DATABASE_URL=" + os.Getenv("TEST_DATABASE_URL"), worker + "=" + name, "APPKIT_FACT_TEST_SCHEMA=" + s}
 		output, err := cmd.CombinedOutput()
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != code {
+		if child.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != code || string(output) != "checkpoint "+name+"\n" {
 			t.Fatalf("worker %s expected exit %d, got %v: %s", name, code, err, output)
 		}
 	}
