@@ -156,6 +156,36 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 		}
 	}
 
+	// Per-project totals, never changed-line totals.
+	if opts.ChangedOnly && catFilter["declaration"] {
+		addIssue(UnifiedLintIssue{Category: "declaration", Rule: "declaration-scope", Severity: "error", Message: "declaration requires a full project scan without -changed"})
+	} else if !opts.ChangedOnly && allowCat("declaration") {
+		matched := map[string]bool{}
+		for _, r := range snap.Repos {
+			if len(repoFilter) > 0 && !repoFilter[r.Name] && !repoFilter[r.Domain] {
+				continue
+			}
+			if r.Declarations == nil {
+				continue
+			}
+			matched[r.Name] = true
+			matched[r.Domain] = true
+			rep.Declarations = append(rep.Declarations, *r.Declarations)
+			if r.Declarations.Error != "" {
+				addIssue(UnifiedLintIssue{Repo: r.Name, Domain: r.Domain, Category: "declaration", Rule: "declaration-invalid", Severity: "error", Message: r.Declarations.Error})
+			}
+		}
+		if catFilter["declaration"] {
+			if len(repoFilter) == 0 && len(rep.Declarations) == 0 {
+				addIssue(UnifiedLintIssue{Category: "declaration", Rule: "declaration-empty", Severity: "error", Message: "no local projects discovered"})
+			}
+			for name := range repoFilter {
+				if !matched[name] {
+					addIssue(UnifiedLintIssue{Repo: name, Category: "declaration", Rule: "declaration-empty", Severity: "error", Message: "requested project not found"})
+				}
+			}
+		}
+	}
 	// Build declared permission set (local + shared external domains)
 	allDeclared := map[string]bool{}
 	for _, r := range snap.Repos {
@@ -442,6 +472,11 @@ func FormatUnifiedLintText(rep UnifiedLintReport, showFix bool) string {
 	}
 	fmt.Fprintf(&buf, "\nappkit-viz lint summary (scope=%s): errors=%d, warnings=%d, advisory=%d, info=%d\n",
 		rep.Scope, rep.Summary.Errors, rep.Summary.Warnings, rep.Summary.Advisories, rep.Summary.Infos)
+	for _, row := range rep.Declarations {
+		if c := row.Counts; c != nil {
+			fmt.Fprintf(&buf, "%s declarations: reads=%d writes=%d inboxes=%d adapter-groups=%d adapter-bindings=%d liveness-bindings=%d\n", row.Repo, c.Reads, c.Writes, c.Inboxes, c.AdapterGroups, c.AdapterBindings, c.LivenessBindings)
+		}
+	}
 	if len(rep.Summary.ByRule) > 0 {
 		var rules []string
 		for k := range rep.Summary.ByRule {

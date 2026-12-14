@@ -29,7 +29,7 @@ func runViz(args []string) error {
 	lintRoutes := fs.Bool("lint-routes", false, "仅运行 @route 路由注释 Lint 并退出")
 	lintRepo := fs.String("repo", "", "配合 -lint：按仓库或域名过滤（逗号分隔，如 shop,catalog）")
 	lintChanged := fs.Bool("changed", false, "配合 -lint：增量模式（error 整文件检查，warning/advisory 按 git diff 行级 hunk 过滤）")
-	lintCategory := fs.String("category", "", "配合 -lint：按类别过滤（permission,rls,route-doc）")
+	lintCategory := fs.String("category", "", "配合 -lint：按类别过滤（permission,rls,route-doc,declaration）")
 	failOn := fs.String("fail-on", "", "配合 -lint：非零退出阈值（none|error|warning）")
 	includeInfo := fs.Bool("include-info", false, "配合 -lint：输出 info 级提示（如声明但未绑 HTTP 路由的权限）")
 	includeExternal := fs.Bool("include-external", false, "配合 -lint：输出上游共享域 ($GOMODCACHE) 的 advisory 告警")

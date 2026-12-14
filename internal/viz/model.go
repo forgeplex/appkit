@@ -1,6 +1,10 @@
 package viz
 
-import "time"
+import (
+	"time"
+
+	"github.com/forgeplex/appkit/internal/assembly"
+)
 
 // WorkspaceSnapshot is the complete read-only static analysis of an AppKit workspace.
 type WorkspaceSnapshot struct {
@@ -51,6 +55,8 @@ type WorkspaceSummary struct {
 }
 
 type RepoInfo struct {
+	Declarations *DeclarationReport `json:"declarations,omitempty"`
+
 	Lifecycles       []LifecycleInfo  `json:"lifecycles,omitempty"`
 	Name             string           `json:"name"`
 	RelPath          string           `json:"relPath"`
@@ -321,7 +327,15 @@ type UnifiedLintSummary struct {
 	ByRule     map[string]int `json:"byRule"`
 }
 
+type DeclarationReport struct {
+	Repo   string              `json:"repo"`
+	Counts *assembly.Inventory `json:"counts,omitempty"`
+	Error  string              `json:"error,omitempty"`
+}
+
 type UnifiedLintReport struct {
+	Declarations []DeclarationReport `json:"declarations,omitempty"`
+
 	WorkspaceRoot string             `json:"workspaceRoot"`
 	Scope         string             `json:"scope"`
 	ChangedFiles  int                `json:"changedFiles,omitempty"`
