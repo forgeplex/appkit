@@ -262,7 +262,7 @@ func (v *OIDCVerifier) CheckRequest(w http.ResponseWriter, r *http.Request) cont
 	if !ok {
 		return r.Context()
 	}
-	actor, err := v.Verify(r.Context(), raw)
+	actor, expiresAt, err := v.verifyAccess(r.Context(), raw)
 	if err != nil {
 		writeInvalid(w, err)
 		return nil
@@ -275,16 +275,23 @@ func (v *OIDCVerifier) CheckRequest(w http.ResponseWriter, r *http.Request) cont
 	meta := callctx.From(r.Context())
 	meta.TenantID = actor.TenantID
 	ctx := callctx.With(appkit.WithActor(r.Context(), actor), meta)
-	return ctx
+	return appkit.WithIdentityExpiry(ctx, expiresAt)
 }
 
 // Verify 独立校验一枚 SSO 访问令牌，返回重建后的 appkit.Actor。
 func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, error) {
+	actor, _, err := v.verifyAccess(ctx, raw)
+	return actor, err
+}
+
+// Keep the verified exp separate from the clock skew used for authentication.
+// An accepted token cannot delegate a call past its actual deadline.
+func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (appkit.Actor, time.Time, error) {
 	if err := v.Validate(); err != nil {
-		return appkit.Actor{}, err
+		return appkit.Actor{}, time.Time{}, err
 	}
 	if strings.TrimSpace(raw) == "" {
-		return appkit.Actor{}, errors.New("empty bearer token")
+		return appkit.Actor{}, time.Time{}, errors.New("empty bearer token")
 	}
 	var claims oidcAccessClaims
 	var matched *realmVerifier
@@ -332,25 +339,25 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, er
 		return entry.key, nil
 	}, parseOpts...)
 	if err != nil {
-		return appkit.Actor{}, err
+		return appkit.Actor{}, time.Time{}, err
 	}
 	if matched == nil {
-		return appkit.Actor{}, errUnknownOIDCRealm
+		return appkit.Actor{}, time.Time{}, errUnknownOIDCRealm
 	}
 	if !slices.Contains(claims.Audience, matched.audience) {
-		return appkit.Actor{}, fmt.Errorf("token audience does not include %q", matched.audience)
+		return appkit.Actor{}, time.Time{}, fmt.Errorf("token audience does not include %q", matched.audience)
 	}
 	if claims.Subject == "" {
-		return appkit.Actor{}, errEmptySubject
+		return appkit.Actor{}, time.Time{}, errEmptySubject
 	}
 	if claims.Purpose != "" && claims.Purpose != "access" {
-		return appkit.Actor{}, errors.New("wrong user access token purpose")
+		return appkit.Actor{}, time.Time{}, errors.New("wrong user access token purpose")
 	}
 	if isMachineGrant(claims.GrantType) {
-		return appkit.Actor{}, errors.New("machine client_credentials token cannot authenticate a user")
+		return appkit.Actor{}, time.Time{}, errors.New("machine client_credentials token cannot authenticate a user")
 	}
 	if matched.requireOrg && claims.OrgID == "" {
-		return appkit.Actor{}, errors.New("token missing required org_id claim")
+		return appkit.Actor{}, time.Time{}, errors.New("token missing required org_id claim")
 	}
 
 	actor := appkit.Actor{
@@ -361,11 +368,11 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, er
 	now := v.now()
 	if claims.AuthTime != nil {
 		if *claims.AuthTime <= 0 {
-			return appkit.Actor{}, errors.New("token auth_time must be positive")
+			return appkit.Actor{}, time.Time{}, errors.New("token auth_time must be positive")
 		}
 		authTime := time.Unix(*claims.AuthTime, 0)
 		if authTime.After(now.Add(v.skew)) {
-			return appkit.Actor{}, errors.New("token auth_time cannot be in the future")
+			return appkit.Actor{}, time.Time{}, errors.New("token auth_time cannot be in the future")
 		}
 		if v.isStepUp(claims.AMR, claims.ACR) {
 			if authTime.After(now) {
@@ -374,7 +381,7 @@ func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, er
 			actor.StepUpAt = authTime
 		}
 	}
-	return actor, nil
+	return actor, claims.ExpiresAt.Time, nil
 }
 
 func isLoopbackJWKSHost(host string) bool {
