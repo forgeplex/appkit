@@ -16,8 +16,10 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/authn"
 	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/httpserver"
 )
 
 func serviceSecurityFixture(t *testing.T) (SecurityOptions, ed25519.PrivateKey) {
@@ -145,6 +147,16 @@ func TestProgramWithSecurityServesVerifiedServiceRequests(t *testing.T) {
 			})
 			o := Options{
 				Service: "servicerun",
+				Admission: func(ctx context.Context, in httpserver.AdmissionRequest) (httpserver.Permit, error) {
+					if in.URL.RawQuery != "busy" {
+						return httpserver.Permit{}, nil
+					}
+					principal, ok := appkit.ServicePrincipalFrom(ctx)
+					if !ok || principal.Subject != "gateway" {
+						return httpserver.Permit{}, apperr.Unauthenticated("missing verified identity")
+					}
+					return httpserver.Permit{RetryAfterSeconds: 1}, apperr.New("BUSY", 429, "busy")
+				},
 				Modules: func(Deps) ([]appkit.Module, error) { return []appkit.Module{module}, nil },
 				Minimal: func(Deps) ([]appkit.Module, error) { return []appkit.Module{module}, nil },
 				AppOptions: func(Deps) []appkit.Option {
@@ -213,6 +225,8 @@ func TestProgramWithSecurityServesVerifiedServiceRequests(t *testing.T) {
 			}{
 				{"missing", "/internal", "", "", http.StatusUnauthorized},
 				{"valid", "/internal", valid, "", http.StatusNoContent},
+				{"admission after verification", "/internal?busy", valid, "", http.StatusTooManyRequests},
+				{"admission cannot use base identity", "/internal?busy", "", "", http.StatusUnauthorized},
 				{"bad audience", "/internal", signService("other"), "", http.StatusUnauthorized},
 				{"malformed", "/internal", "invalid", "", http.StatusUnauthorized},
 				{"forged tenant", "/internal", valid, "forged", http.StatusUnauthorized},
