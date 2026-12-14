@@ -22,7 +22,15 @@ type SharedSelector struct {
 	Permission string `yaml:"permission"`
 }
 
+// TenantSelector binds a single tenant partition to a validated body UUID.
+// The actor retains the original tenant, including during the transaction.
+type TenantSelector struct {
+	Field      string `yaml:"field"`
+	Permission string `yaml:"permission"`
+}
+
 type Operation struct {
+	TenantFrom      *TenantSelector `yaml:"tenantFrom,omitempty"`
 	InvalidateLocal bool            `yaml:"invalidateLocal,omitempty"`
 	SharedWhen      *SharedSelector `yaml:"sharedWhen,omitempty"`
 	// Snapshot holds server-owned context reads, never transport fields.
@@ -105,6 +113,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, o := range doc.Operations {
+		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(doc.Protocols) == 0) {
+			return nil, nil, nil, fmt.Errorf("%s: tenantFrom 需要带有受管 PostgreSQL 适配器的非嵌入式租户域", o.Name)
+		}
 		if o.InvalidateLocal && (p.Kind != "domain" || !p.Tenant || !p.Postgres || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: invalidateLocal 需要带有受管适配器的 PostgreSQL 租户域", o.Name)
 		}
@@ -180,11 +191,11 @@ func prepareOperations(api *contractDoc) error {
 			return fmt.Errorf("权限 %q 的 challenge 声明不一致", o.Permission)
 		}
 		permissions[o.Permission] = o.Challenge
-		if s := o.SharedWhen; s != nil {
-			if permissions[s.Permission] {
-				return fmt.Errorf("权限 %q 的 challenge 声明不一致", s.Permission)
+		if extra := o.ScopePermission(); extra != "" {
+			if permissions[extra] {
+				return fmt.Errorf("权限 %q 的 challenge 声明不一致", extra)
 			}
-			permissions[s.Permission] = false
+			permissions[extra] = false
 		}
 		slices.Sort(o.Output)
 	}
@@ -294,7 +305,27 @@ func (o Operation) validateSnapshot() error {
 	return nil
 }
 
+func (o Operation) ScopePermission() string {
+	if o.SharedWhen != nil {
+		return o.SharedWhen.Permission
+	}
+	if o.TenantFrom != nil {
+		return o.TenantFrom.Permission
+	}
+	return ""
+}
+
 func (o Operation) validate(owner string) error {
+	if s := o.TenantFrom; s != nil {
+		action, own := strings.CutPrefix(s.Permission, owner+":")
+		if !o.Write() || o.Public || o.Inbox != "" || o.Challenge || o.SharedWhen != nil || len(o.Snapshot) != 0 || !own || !sharedAction.MatchString(action) || s.Permission == o.Permission {
+			return fmt.Errorf("tenantFrom 仅支持无共享选择、Inbox、快照和 challenge 的受保护命令，须另设本域权限")
+		}
+		r := o.Rules[s.Field]
+		if !strings.HasPrefix(o.Input[s.Field], "body.") || r.Optional || r.Composite() || r.Format != "uuid" || r.Default != "" {
+			return fmt.Errorf("tenantFrom 需要正文中必填的 UUID 字段")
+		}
+	}
 	if o.InvalidateLocal && (!o.Write() || o.Public || o.Inbox != "" || o.SharedWhen != nil || !slices.Contains(o.Output, "id") || o.Complex("id") || o.Rules["id"].Optional) {
 		return fmt.Errorf("invalidateLocal 只支持返回必填标量 id 的租户命令，不支持公开、共享或 Inbox 操作")
 	}
