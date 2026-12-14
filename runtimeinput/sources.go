@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"math/big"
 	"time"
 )
 
@@ -53,4 +54,21 @@ func (s Sources) ID() (string, error) {
 	b[6] = b[6]&15 | 64
 	b[8] = b[8]&63 | 128
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), nil
+}
+
+// Index chooses uniformly in [0,n) without modulo bias. Entropy failures
+// are returned to the caller, including when a fixture runs out of bytes.
+func (s Sources) Index(n int) (int, error) {
+	if n <= 0 {
+		return 0, fmt.Errorf("runtimeinput: expected positive bound, got %d", n)
+	}
+	r := s.random
+	if r == nil {
+		r = rand.Reader
+	}
+	v, err := rand.Int(r, big.NewInt(int64(n)))
+	if err != nil {
+		return 0, err
+	}
+	return int(v.Int64()), nil
 }

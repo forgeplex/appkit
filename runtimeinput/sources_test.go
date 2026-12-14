@@ -27,3 +27,25 @@ func TestSources(t *testing.T) {
 		t.Fatal(id, err)
 	}
 }
+
+func TestIndex(t *testing.T) {
+	s := Fixture(time.Now, bytes.NewReader([]byte{3, 2}))
+	for _, bad := range []int{-1, 0} {
+		if _, err := s.Index(bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	if v, err := s.Index(1); err != nil || v != 0 {
+		t.Fatal(v, err)
+	}
+	if v, err := s.Index(3); err != nil || v != 2 {
+		t.Fatal(v, err)
+	}
+	if _, err := s.Index(3); err == nil {
+		t.Fatal("missing entropy")
+	}
+	var live Sources
+	if v, err := live.Index(17); err != nil || v < 0 || v >= 17 {
+		t.Fatal(v, err)
+	}
+}
