@@ -37,7 +37,7 @@ func TestComposite(t *testing.T) {
 	}
 }
 
-func TestOptionalReplyScalar(t *testing.T) {
+func TestOptionalScalar(t *testing.T) {
 	opt := Rule{Optional: true, Enum: []string{"ok"}}
 	row := Rule{Fields: map[string]Rule{"key": {}, "value": opt}}
 	rules := map[string]Rule{"row": row, "state": opt}
@@ -51,8 +51,8 @@ func TestOptionalReplyScalar(t *testing.T) {
 			t.Fatal(body)
 		}
 	}
-	if _, err := DecodeFields([]byte(`{"row":{"key":"x"}}`), rules); err == nil {
-		t.Fatal("request relaxed")
+	if _, err := DecodeFields([]byte(`{"row":{"key":"x"}}`), rules); err != nil {
+		t.Fatal(err)
 	}
 	if opt.Validate("", (*string)(nil)) != nil || opt.Validate("", nil) == nil || opt.Validate("", "ok") == nil {
 		t.Fatal("unexpected optional type")

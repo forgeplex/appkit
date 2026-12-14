@@ -84,7 +84,7 @@ func (r Rule) read(d *json.Decoder, path string, reply bool) (any, error) {
 		return nil, malformed(path)
 	}
 	for _, key := range slices.Sorted(maps.Keys(r.Fields)) {
-		if _, ok := obj[key]; !ok && !(reply && r.Fields[key].Optional) {
+		if _, ok := obj[key]; !ok && !r.Fields[key].Optional {
 			return nil, malformed(path + "." + key)
 		}
 	}
