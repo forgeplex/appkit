@@ -604,3 +604,41 @@ func TestDefaultProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedWriteCodec(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	files[declaration] += "writeCodec: true\n"
+	files["internal/postgres/codec.go"] = `package postgres
+ type WriteCodec struct { Version int }
+ func (w *Writer) Version() int {return w.codec.Version}
+ `
+	const ports = "internal/module/ports.go"
+	files[ports] = strings.NewReplacer(
+		`import ("context"`, `import ("example.org/catalog/internal/postgres";"context"`,
+		"type Options struct{", "type Options struct{SkipCodec bool;",
+		"type mod struct{", "type mod struct{writeCodec *postgres.WriteCodec;",
+		"appkit.Provide(r,", `if !m.opts.SkipCodec{m.writeCodec=&postgres.WriteCodec{Version:1}}
+  appkit.Provide(r,`,
+	).Replace(files[ports])
+	files["catalog_test.go"] = strings.Replace(files["catalog_test.go"], "a,err:=build(Options{Pool:pool});", `
+ if _,err:=build(Options{Pool:pool,SkipCodec:true});err==nil||!strings.Contains(err.Error(),"missing write codec"){t.Fatal(err)}
+ a,err:=build(Options{Pool:pool});`, 1)
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "test", "-mod=mod", "./...")
+	for _, spec := range []string{ops + readOp + typedRoutes, ops + readOp + writeOp} {
+		write(t, dir, APIFile, []byte(spec))
+		write(t, dir, declaration, []byte(project+"writeCodec: true\n"))
+		if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), "writeCodec") {
+			t.Fatalf("inapplicable codec: %v", err)
+		}
+	}
+}

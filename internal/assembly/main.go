@@ -201,6 +201,9 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			}
 		}
 	}
+	if p.WriteCodec && (!m.Writes || len(m.Protocols) == 0) {
+		return model{}, fmt.Errorf("writeCodec 需要受管持久化适配器和命令")
+	}
 	for _, d := range m.Modules {
 		m.Database = m.Database || d.Postgres
 	}

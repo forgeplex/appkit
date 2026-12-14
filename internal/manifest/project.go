@@ -41,6 +41,7 @@ type Project struct {
 	Targets           []Target                `yaml:"targets"`
 	Adapters          Adapters                `yaml:"adapters"`
 	Settings          bool                    `yaml:"settings"`
+	WriteCodec        bool                    `yaml:"writeCodec"`
 	TenantBatch       bool                    `yaml:"tenantBatch"`
 	Embedded          bool                    `yaml:"embedded"`
 	tenantplan.Layout `yaml:",inline"`
@@ -274,6 +275,9 @@ func (p Project) validate() error {
 	}
 	if err := p.validateTargets(); err != nil {
 		return err
+	}
+	if p.WriteCodec && (!p.Postgres || p.Embedded || p.Kind != "domain") {
+		return fmt.Errorf("writeCodec 仅用于 PostgreSQL 域")
 	}
 	if p.TenantBatch && (!p.Tenant || !p.Postgres || p.Embedded || p.Kind != "domain") {
 		return fmt.Errorf("tenantBatch 仅允许在独立租户域声明")
