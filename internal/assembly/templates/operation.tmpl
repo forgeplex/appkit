@@ -22,7 +22,7 @@ type {{.Name}}Output struct {
     {{end}}
 }
 {{if .Write}}
-var _ func(context.Context,Writes,{{.Name}}Input)({{.Name}}Output,error)={{.Command}}
+var _ func(context.Context,CommandScope,{{.Name}}Input)({{.Name}}Output,error)={{.Command}}
 
 {{end}}
 func Validate{{.Name}}Input(in {{.Name}}Input)error{
@@ -55,7 +55,7 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     {{if .Write}}
     err=s.write(ctx,func(tc context.Context,w Writes)error{
         var e error
-        out,e={{.Command}}(tc,w,in)
+        out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in)
         if e!=nil{return e}
         return validate(out)
     })

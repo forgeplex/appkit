@@ -7,6 +7,6 @@ import (
 func (s *Service) AuthorizeCreateBatch(ctx context.Context, in CreateBatchInput) error {
 	return nil
 }
-func createBatch(ctx context.Context, w Writes, in CreateBatchInput) (CreateBatchOutput, error) {
+func createBatch(ctx context.Context, w CommandScope, in CreateBatchInput) (CreateBatchOutput, error) {
 	return CreateBatchOutput{Batch: in.Batch}, nil
 }

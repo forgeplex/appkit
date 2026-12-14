@@ -2,6 +2,6 @@ package catalog
 
 import ("testing";"github.com/forgeplex/appkit/apperr")
 func TestCreateItem(t *testing.T){
- _,err:=createItem(t.Context(),nil,CreateItemInput{})
+ _,err:=createItem(t.Context(),CommandScope{},CreateItemInput{})
  if !apperr.Is(err,"MISSING_TX"){t.Fatalf("unmanaged command: %v",err)}
 }

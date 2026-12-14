@@ -106,7 +106,7 @@ func (s *Service) getItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 ```go
 func (s *Service) AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error
-func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOutput, error)
+func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (CreateItemOutput, error)
 ```
 
 1. `AuthorizeCreateItem` 在本次请求回放前执行，可读库。不能确认当前身份、租户和对象访问权时返回错误。写事务内仍需用约束或条件写保护并发变化中的业务前提。
@@ -391,3 +391,5 @@ UUIDv4（ID）和安全随机字节（Random）。后两者的错误须向上传
 两个返回 `(Aggregate, error)` 的函数。New 校验创建条件，Restore 从存储快照
 恢复并核对不变量，不得再次产生创建事件。实现类型和字段均私有，不嵌入其他结构体。
 同一聚合的行为可拆到同包其他文件。此检查只覆盖聚合目录，接口嵌入与行为正确性仍需测试。
+
+写操作是包内函数，通过生成的 `w CommandScope` 访问事务内写端口及 `w.Inputs`，无需持有整个 Service。迁移时把命令参数类型从 Writes 改为 CommandScope，持久化适配器继续实现 Writes。
