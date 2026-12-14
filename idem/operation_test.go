@@ -95,3 +95,49 @@ func TestNestedFingerprint(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestServiceOperationReplayScope(t *testing.T) {
+	_, store := testStore(t)
+	serve := Operation(store, slog.New(slog.DiscardHandler))
+	calls := 0
+	var principal appkit.ServicePrincipal
+	verify := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(appkit.WithServicePrincipal(r.Context(), principal)))
+		})
+	}
+	m := appkit.ModuleFunc("files", func(reg *appkit.Registry) error {
+		reg.Permissions(appkit.PermissionDecl{Code: "files:write", Name: "Write", Category: "files"})
+		reg.MountOperation("Create", "POST /items", "files:write", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			serve(w, r, map[string]string{"item": "x"}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(201) }))
+		}))
+		return nil
+	})
+	a := appkit.New([]appkit.Module{m}, appkit.Security(appkit.SecurityInternalService), appkit.Middleware(verify), appkit.ExposeOperations(appkit.OperationBinding{Operation: "files.Create", Audience: "service"}))
+	if err := a.BuildHandlers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		issuer, merchant, key string
+		allowed, replay       bool
+		want                  int
+	}{
+		{"one", "m", "k", true, false, 201}, {"one", "m", "k", false, false, 403}, {"one", "m", "rotated", true, true, 201},
+		{"two", "m", "k", true, false, 201}, {"one", "other", "k", true, false, 201},
+	} {
+		principal = appkit.ServicePrincipal{Subject: "worker", TenantID: "t", Issuer: tc.issuer, MerchantID: tc.merchant, KeyID: tc.key}
+		if tc.allowed {
+			principal.OperationPermissions = []string{"files:write"}
+		}
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/items", nil)
+		req.Header.Set(HeaderKey, "request")
+		w := httptest.NewRecorder()
+		a.Handler().ServeHTTP(w, req)
+		if w.Code != tc.want || (w.Header().Get(HeaderReplayed) == "true") != tc.replay {
+			t.Fatalf("%+v: %d %s", tc, w.Code, w.Body.String())
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("business calls %d", calls)
+	}
+}

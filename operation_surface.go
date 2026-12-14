@@ -1,6 +1,7 @@
 package appkit
 
 import (
+	"context"
 	"fmt"
 	"github.com/forgeplex/appkit/apperr"
 	"net/http"
@@ -112,17 +113,33 @@ func (a *App) validateOperations() error {
 	return nil
 }
 
-// Machine authentication must establish the actor and principal together.
-// A user from another authentication path cannot lend its permissions.
+type serviceOperationKey struct{}
+
+// ServiceOperationFrom returns the verified service identity only while
+// handling a generated service operation. A service credential accompanying
+// a user request does not change its replay scope.
+func ServiceOperationFrom(ctx context.Context) (ServicePrincipal, bool) {
+	if active, _ := ctx.Value(serviceOperationKey{}).(bool); !active {
+		return ServicePrincipal{}, false
+	}
+	return ServicePrincipalFrom(ctx)
+}
+
+// API authentication supplies its actor. A service operation gets a fresh
+// actor from the verified recipient grant, scoped to this handler only.
 func (b OperationBinding) bindActor(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := ActorFrom(r.Context())
 		if ok && b.Audience == "api" {
 			p, verified := AuthPrincipalFrom(r.Context())
 			ok = verified && p.Scheme == b.Scheme && p.Policy == b.Policy && p.SubjectID != "" && p.SubjectID == actor.UserID && p.TenantID == actor.TenantID
-		} else if ok {
+		} else if b.Audience == "service" {
 			p, verified := ServicePrincipalFrom(r.Context())
-			ok = verified && p.Subject == actor.UserID && p.TenantID == actor.TenantID
+			ok = verified && (!ok || (p.Subject == actor.UserID && p.TenantID == actor.TenantID))
+			if ok {
+				ctx := context.WithValue(r.Context(), serviceOperationKey{}, true)
+				r = r.WithContext(WithActor(ctx, Actor{UserID: p.Subject, TenantID: p.TenantID, Perms: p.OperationPermissions}))
+			}
 		}
 		if !ok {
 			apperr.WriteProblem(w, apperr.Unauthenticated("verified operation identity required"))
