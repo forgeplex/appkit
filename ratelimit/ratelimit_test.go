@@ -3,6 +3,7 @@ package ratelimit_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -412,6 +413,26 @@ func TestTokenBucketScriptUsesRedisTime(t *testing.T) {
 	for _, needle := range []string{"redis.call('TIME')", "HMGET", "HSET", "PEXPIRE"} {
 		if !strings.Contains(ratelimit.TokenBucketScript, needle) {
 			t.Errorf("TokenBucketScript missing %q", needle)
+		}
+	}
+}
+
+func TestMemoryRunnerEvictsExpiredBuckets(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	runner := ratelimit.NewMemoryRunnerWithClock(func() time.Time { return now })
+	l := ratelimit.New(runner, true)
+	rule := ratelimit.Rule{Capacity: 1, Window: time.Second}
+
+	for i := range 2048 {
+		if _, err := l.Allow(t.Context(), ratelimit.DimIP, fmt.Sprintf("ip-%d", i), rule); err != nil {
+			t.Fatalf("Allow(%d): %v", i, err)
+		}
+	}
+	now = now.Add(5 * time.Second)
+	for i := range 1024 {
+		if _, err := l.Allow(t.Context(), ratelimit.DimIP, fmt.Sprintf("fresh-%d", i), rule); err != nil {
+			t.Fatalf("Allow fresh(%d): %v", i, err)
 		}
 	}
 }

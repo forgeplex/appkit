@@ -299,6 +299,20 @@ func TestRequireSameOriginPOST(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("dns rebinding non-loopback host rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://evil.example:4317/api/plan/apply", strings.NewReader(`{"repo":"missing"}`))
+		req.Host = "evil.example:4317"
+		req.Header.Set("X-AppKit-Studio", "1")
+		req.Header.Set("Origin", "http://evil.example:4317")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("got status %d, want %d (body=%s)", rec.Code, http.StatusForbidden, rec.Body.String())
+		}
+	})
 }
 
 func TestChangedModeDetectsScannedRLSGap(t *testing.T) {

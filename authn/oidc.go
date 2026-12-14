@@ -137,7 +137,12 @@ func NewOIDCVerifier(o OIDCVerifierOptions) (*OIDCVerifier, error) {
 	}
 	httpClient := o.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultJWKSTimeout}
+		httpClient = &http.Client{
+			Timeout: defaultJWKSTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("authn: JWKS redirects are forbidden")
+			},
+		}
 	}
 	nowFn := o.now
 	if nowFn == nil {

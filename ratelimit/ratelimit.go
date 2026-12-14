@@ -275,13 +275,20 @@ type memBucket struct {
 	expiresAtMS int64
 }
 
+const (
+	defaultMaxMemoryBuckets = 65536
+	memorySweepInterval     = 1024
+)
+
 // MemoryRunner is a concurrency-safe in-memory ScriptRunner implementing the
 // exact same token-bucket algorithm and expiration semantics as
 // TokenBucketScript. Intended for unit tests and local development without Redis.
 type MemoryRunner struct {
-	mu      sync.Mutex
-	buckets map[string]memBucket
-	now     func() time.Time
+	mu         sync.Mutex
+	buckets    map[string]memBucket
+	now        func() time.Time
+	maxBuckets int
+	ops        uint64
 }
 
 // NewMemoryRunner creates a MemoryRunner using time.Now.
@@ -296,8 +303,9 @@ func NewMemoryRunnerWithClock(now func() time.Time) *MemoryRunner {
 		now = time.Now
 	}
 	return &MemoryRunner{
-		buckets: make(map[string]memBucket),
-		now:     now,
+		buckets:    make(map[string]memBucket),
+		now:        now,
+		maxBuckets: defaultMaxMemoryBuckets,
 	}
 }
 
@@ -325,7 +333,18 @@ func (m *MemoryRunner) EvalScript(ctx context.Context, _ string, keys []string, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.ops++
+	if m.ops%memorySweepInterval == 0 {
+		m.sweepExpiredLocked(nowMS)
+	}
+
 	b, ok := m.buckets[key]
+	if !ok && m.maxBuckets > 0 && len(m.buckets) >= m.maxBuckets {
+		m.sweepExpiredLocked(nowMS)
+		if len(m.buckets) >= m.maxBuckets {
+			m.evictOldestLocked()
+		}
+	}
 	var tokens float64
 	if !ok || nowMS >= b.expiresAtMS {
 		tokens = float64(capacity)
@@ -352,6 +371,30 @@ func (m *MemoryRunner) EvalScript(ctx context.Context, _ string, keys []string, 
 		expiresAtMS: nowMS + windowMS*2,
 	}
 	return []any{allowed, int64(math.Floor(tokens)), retryMS}, nil
+}
+
+func (m *MemoryRunner) sweepExpiredLocked(nowMS int64) {
+	for k, b := range m.buckets {
+		if nowMS >= b.expiresAtMS {
+			delete(m.buckets, k)
+		}
+	}
+}
+
+func (m *MemoryRunner) evictOldestLocked() {
+	var oldestKey string
+	var oldestExp int64
+	first := true
+	for k, b := range m.buckets {
+		if first || b.expiresAtMS < oldestExp {
+			oldestKey = k
+			oldestExp = b.expiresAtMS
+			first = false
+		}
+	}
+	if !first {
+		delete(m.buckets, oldestKey)
+	}
 }
 
 // Del removes the specified keys from the in-memory store.

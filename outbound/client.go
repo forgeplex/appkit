@@ -255,6 +255,15 @@ func newClientWithPolicy(p clientPolicy) (*Client, error) {
 				outboundstate.RefuseRedirect(request)
 				return err
 			}
+			if len(via) > 0 && via[0] != nil && via[0].URL != nil &&
+				(!strings.EqualFold(via[0].URL.Scheme, request.URL.Scheme) || !strings.EqualFold(via[0].URL.Host, request.URL.Host)) {
+				for name := range request.Header {
+					switch strings.ToLower(name) {
+					case "x-service-authorization", "x-api-key", "x-auth-token":
+						delete(request.Header, name)
+					}
+				}
+			}
 			return nil
 		},
 	}
