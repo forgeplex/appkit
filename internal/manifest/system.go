@@ -13,10 +13,11 @@ import (
 // Target names a generated cmd/<name>/main.go. Flags and adapter selection
 // belong to the executable, never to an individual domain or business route.
 type Target struct {
-	Exposure map[string]HTTPExposure `yaml:"exposure"`
-	Name     string                  `yaml:"name"`
-	Mode     string                  `yaml:"mode"`
-	Tasks    bool                    `yaml:"tasks"`
+	RequestGuard bool                    `yaml:"requestGuard"`
+	Exposure     map[string]HTTPExposure `yaml:"exposure"`
+	Name         string                  `yaml:"name"`
+	Mode         string                  `yaml:"mode"`
+	Tasks        bool                    `yaml:"tasks"`
 }
 
 // Adapters grants narrowly scoped capabilities to exact directories. Neither
@@ -55,6 +56,9 @@ func (p Project) validateTargets() error {
 			return fmt.Errorf("targets 中命令名称无效或重复 %q", v.Name)
 		}
 		seen[v.Name] = true
+		if v.RequestGuard && v.Mode != "embedded" {
+			return fmt.Errorf("requestGuard 仅允许 embedded HTTP 目标")
+		}
 		switch v.Mode {
 		case "postgres":
 		case "command", "embedded":

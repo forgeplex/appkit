@@ -173,6 +173,10 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		switch {
 		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open"):
 			report(x.Sel, "本地存储只能通过 localstore.Open 装配")
+		case target.RequestGuard && imp == manifest.Framework && sel == "New":
+			report(x.Sel, "声明 requestGuard 的目标必须使用生成的 newHTTPApp")
+		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
+			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
 		case sel == "MountOperation" || imp == manifest.Framework && (sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
 			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
