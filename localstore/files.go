@@ -139,9 +139,9 @@ func (f *Files) stage(ctx context.Context, name string, build func(workspace.Fil
 	return intent, err
 }
 
-// Commit is called after the primary transaction commits. Replay the exact
+// Apply is called after the primary transaction commits. Replay the exact
 // same saved intent if the process stopped before recording completion.
-func (f *Files) Commit(ctx context.Context, i FileIntent) error {
+func (f *Files) Apply(ctx context.Context, i FileIntent) error {
 	if err := f.check(); err != nil {
 		return err
 	}

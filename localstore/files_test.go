@@ -40,11 +40,11 @@ func TestWorkspaceRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := other.Commit(ctx, i); err == nil {
+	if err := other.Apply(ctx, i); err == nil {
 		t.Fatal("cross-workspace replay")
 	}
 	for range 2 {
-		if err := f.Commit(ctx, i); err != nil {
+		if err := f.Apply(ctx, i); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -58,7 +58,7 @@ func TestWorkspaceRecovery(t *testing.T) {
 	}
 	results := make(chan error, 2)
 	for _, plan := range []FileIntent{a, b} {
-		go func() { results <- f.Commit(ctx, plan) }()
+		go func() { results <- f.Apply(ctx, plan) }()
 	}
 	x, y := <-results, <-results
 	if (x == nil) == (y == nil) {

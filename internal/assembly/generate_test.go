@@ -470,3 +470,24 @@ func TestManagedContractOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSnapshotAdapterKeepsTransactionBoundary(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, declaration, []byte(typedProject))
+	write(t, dir, APIFile, []byte(ops+readOp+typedRoutes))
+	const file = "internal/module/snapshots/store.go"
+	write(t, dir, file, []byte(`package snapshots
+ import("context";"github.com/forgeplex/appkit/localstore")
+ func save(ctx context.Context, f *localstore.Files, i localstore.FileIntent)error{return f.Apply(ctx,i)}`))
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, file, []byte(`package snapshots
+ func finish(tx interface{Commit() error})error{return tx.Commit()}`))
+	if err := Generate(t.Context(), dir, true); err == nil || !strings.Contains(err.Error(), "Commit") {
+		t.Fatalf("missing transaction diagnostic: %v", err)
+	}
+}
