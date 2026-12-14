@@ -19,11 +19,9 @@ import (
 // never receives the writer, a continuation or a mutable request context.
 type Admission func(context.Context, AdmissionRequest) (Permit, error)
 
-// Permit transfers ownership of a concurrency slot to the framework.
-// Release runs once on normal return, rejection or panic downstream.
+// Permit carries response metadata for an admission decision.
 // RetryAfterSeconds is emitted only on rejection.
 type Permit struct {
-	Release           func()
 	RetryAfterSeconds int
 }
 
@@ -34,6 +32,11 @@ type AdmissionRequest struct {
 	Method   string
 	URL      url.URL
 	ReadBody func(limit int64) ([]byte, error)
+	// OnRelease must be called synchronously immediately after acquisition.
+	// Registered callbacks run in reverse order on return, rejection or panic
+	// in either admission or the downstream handler. A late registration
+	// releases immediately. The caller owns resources until registration.
+	OnRelease func(func())
 }
 
 // Admit is bound by bootstrap after identity verification. Tests can exercise
@@ -47,10 +50,13 @@ func Admit(log *slog.Logger, check Admission) func(http.Handler) http.Handler {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			permit, err := evaluateAdmission(w, r, check)
-			if permit.Release != nil {
-				defer permit.Release()
-			}
+			var releases []func()
+			defer func() {
+				for _, release := range releases {
+					defer release()
+				}
+			}()
+			permit, err := evaluateAdmission(w, r, check, &releases)
 			if err != nil {
 				if permit.RetryAfterSeconds > 0 {
 					w.Header().Set("Retry-After", strconv.Itoa(permit.RetryAfterSeconds))
@@ -63,7 +69,7 @@ func Admit(log *slog.Logger, check Admission) func(http.Handler) http.Handler {
 	}
 }
 
-func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission) (permit Permit, err error) {
+func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission, releases *[]func()) (permit Permit, err error) {
 	var mu sync.Mutex
 	var readErr error
 	var used, closed bool
@@ -75,6 +81,19 @@ func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission) 
 			err = readErr
 		}
 	}()
+	register := func(release func()) {
+		if release == nil {
+			return
+		}
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			release()
+			return
+		}
+		*releases = append(*releases, release)
+		mu.Unlock()
+	}
 	read := func(limit int64) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -109,5 +128,5 @@ func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission) 
 		}{bytes.NewReader(data), r.Body}
 		return bytes.Clone(data), nil
 	}
-	return check(r.Context(), AdmissionRequest{Method: r.Method, URL: *r.URL, ReadBody: read})
+	return check(r.Context(), AdmissionRequest{Method: r.Method, URL: *r.URL, ReadBody: read, OnRelease: register})
 }

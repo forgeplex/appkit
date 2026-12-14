@@ -247,7 +247,7 @@ adapters:
 
 服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
-在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。并发额度的 `Release` 在请求结束时由框架调用。迁移命令不安装此回调。
+在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。迁移命令不安装此回调。
 
 确实需要查看原始请求时，在回调内同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。此时内容未经业务验签，不得作为授权依据。准入阶段不得写业务数据、占用幂等键或重复下游校验。
 

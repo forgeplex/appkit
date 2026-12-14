@@ -40,7 +40,8 @@ func TestAdmissionPreservesRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		b[0] = 'x'
-		return Permit{Release: func() { releases++ }}, nil
+		in.OnRelease(func() { releases++ })
+		return Permit{}, nil
 	}
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -70,7 +71,8 @@ func TestAdmissionStopsDispatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			releases := 0
 			check := func(_ context.Context, in AdmissionRequest) (Permit, error) {
-				p := Permit{Release: func() { releases++ }, RetryAfterSeconds: 3}
+				in.OnRelease(func() { releases++ })
+				p := Permit{RetryAfterSeconds: 3}
 				if tt.limit == 0 {
 					return p, apperr.New("BUSY", 429, "busy")
 				}
@@ -89,8 +91,9 @@ func TestAdmissionStopsDispatch(t *testing.T) {
 }
 func TestAdmissionReleasesOnPanic(t *testing.T) {
 	releases := 0
-	check := func(context.Context, AdmissionRequest) (Permit, error) {
-		return Permit{Release: func() { releases++ }}, nil
+	check := func(_ context.Context, in AdmissionRequest) (Permit, error) {
+		in.OnRelease(func() { releases++ })
+		return Permit{}, nil
 	}
 	e := errors.New("test")
 	defer func() {
@@ -99,4 +102,27 @@ func TestAdmissionReleasesOnPanic(t *testing.T) {
 		}
 	}()
 	Admit(slog.Default(), check)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(e) })).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+}
+
+func TestAdmissionReleasesWhenCheckPanics(t *testing.T) {
+	var order string
+	var late func(func())
+	check := func(_ context.Context, in AdmissionRequest) (Permit, error) {
+		late = in.OnRelease
+		in.OnRelease(func() { order += "a" })
+		in.OnRelease(func() { order += "b" })
+		panic("after registration")
+	}
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })
+	log := slog.New(slog.DiscardHandler)
+	h := Recover(log)(Admit(log, check)(next))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 500 || order != "ba" {
+		t.Fatal(w.Code, order)
+	}
+	late(func() { order += "c" })
+	if order != "bac" {
+		t.Fatal(order)
+	}
 }
