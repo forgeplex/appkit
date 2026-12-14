@@ -313,7 +313,7 @@ func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
 			b.WriteString("import \"github.com/forgeplex/appkit/refs\"\n")
 		}
 		for _, t := range doc.Types {
-			renderStruct(&b, t.Name, t.Doc, t.Fields, nil)
+			renderStruct(&b, t.Name, t.Doc, t.Fields, nil, false)
 		}
 		formatted, err := format.Source(b.Bytes())
 		if err != nil {
@@ -642,7 +642,7 @@ func (d *contractDoc) fieldsUseRefs(fields []fieldDef) bool {
 }
 
 // renderStruct 写出一个 DTO struct。doc 为 GoDoc 首行，可为空。
-func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool) {
+func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool, unaryInput bool) {
 	if doc != "" {
 		fmt.Fprintf(b, "// %s %s\n", name, doc)
 	}
@@ -659,7 +659,12 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 		if f.Required {
 			fmt.Fprintf(b, "\t// %s 必填。\n", goName)
 		}
-		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, jsonField(f.Name, f.rule))
+		key := jsonField(f.Name, f.rule)
+		// Preserve nil versus present-empty collections without emitting JSON null.
+		if unaryInput && f.rule == nil && strings.HasPrefix(goType, "[]") {
+			key += ",omitzero"
+		}
+		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, key)
 	}
 	b.WriteString("}\n\n")
 }
@@ -691,15 +696,21 @@ func renderService(doc *contractDoc) []byte {
 	for _, t := range doc.Types {
 		named[t.Name] = true
 	}
+	inputs := map[string]bool{}
+	for _, m := range doc.Methods {
+		for _, f := range m.Request {
+			inputs[scalarType(f.Type)] = true
+		}
+	}
 	for _, t := range doc.Types {
-		renderStruct(&b, t.Name, t.Doc, t.Fields, nil)
+		renderStruct(&b, t.Name, t.Doc, t.Fields, nil, inputs[t.Name])
 	}
 	for _, m := range doc.Methods {
 		if len(m.Request) > 0 {
-			renderStruct(&b, m.Name+"Request", "是 "+m.Name+" 的请求 DTO：契约边界传值、可序列化。", m.Request, named)
+			renderStruct(&b, m.Name+"Request", "是 "+m.Name+" 的请求 DTO：契约边界传值、可序列化。", m.Request, named, true)
 		}
 		if len(m.Response) > 0 {
-			renderStruct(&b, m.Name+"Reply", "是 "+m.Name+" 的响应 DTO。", m.Response, named)
+			renderStruct(&b, m.Name+"Reply", "是 "+m.Name+" 的响应 DTO。", m.Response, named, false)
 		}
 	}
 

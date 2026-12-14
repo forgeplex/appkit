@@ -12,7 +12,7 @@ func renderClientV2(doc *contractDocV2) []byte {
 	b.WriteString("import (\n\t\"context\"\n")
 	if hasV2Unary(doc) {
 		if hasV2UnaryRequest(doc) {
-			b.WriteString("\t\"bytes\"\n\t\"encoding/json\"\n")
+			b.WriteString("\t\"bytes\"\n\t\"encoding/json/v2\"\n")
 		}
 		b.WriteString("\t\"net/http\"\n\t\"strings\"\n\t\"time\"\n")
 	}

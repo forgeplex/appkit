@@ -378,20 +378,28 @@ func renderServiceV2(doc *contractDocV2) []byte {
 	for _, typ := range legacy.Types {
 		named[typ.Name] = true
 	}
+	inputs := map[string]bool{}
+	for _, m := range doc.Methods {
+		if m.Kind == "unary" {
+			for _, f := range m.Request {
+				inputs[scalarType(f.Type)] = true
+			}
+		}
+	}
 	for _, typ := range legacy.Types {
-		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named)
+		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named, inputs[typ.Name])
 	}
 	for i, method := range doc.Methods {
 		legacyMethod := legacy.Methods[i]
 		if len(method.Request) > 0 {
-			renderStruct(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named)
+			renderStruct(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named, method.Kind == "unary")
 		}
 		if len(method.Response) > 0 {
 			docText := method.Name + " V2 response DTO."
 			if method.Kind == "server_stream" || method.Kind == "bidi_stream" {
 				docText = method.Name + " V2 response message DTO."
 			}
-			renderStruct(&b, method.Name+"ResponseV2", docText, legacyMethod.Response, named)
+			renderStruct(&b, method.Name+"ResponseV2", docText, legacyMethod.Response, named, false)
 		}
 	}
 
