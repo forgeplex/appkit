@@ -30,6 +30,7 @@ type TenantSelector struct {
 }
 
 type Operation struct {
+	Scope           string          `yaml:"scope,omitempty"`
 	TenantFrom      *TenantSelector `yaml:"tenantFrom,omitempty"`
 	InvalidateLocal bool            `yaml:"invalidateLocal,omitempty"`
 	SharedWhen      *SharedSelector `yaml:"sharedWhen,omitempty"`
@@ -97,6 +98,8 @@ func (o Operation) Idempotency() string {
 	return "none"
 }
 func (o Operation) Pattern() string { return o.Method + " " + o.Path }
+func (o Operation) Platform() bool  { return o.Scope == "platform" }
+
 func (o Operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Name[1:] }
 
 // ParseOperations validates the same contract as the standalone SDK generator
@@ -113,6 +116,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, o := range doc.Operations {
+		if o.Platform() && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 || o.Write() && len(p.SharedTables) == 0) {
+			return nil, nil, nil, fmt.Errorf("%s: scope: platform 仅适用于带受管适配器的非嵌入式 PostgreSQL 租户域，写入还须声明 sharedTables", o.Name)
+		}
 		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: tenantFrom 需要带有受管 PostgreSQL 适配器的非嵌入式租户域", o.Name)
 		}
@@ -316,6 +322,9 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.Scope != "" && (!o.Platform() || o.Public || o.Permission == "" || o.Challenge || o.Inbox != "" || o.SharedWhen != nil || o.TenantFrom != nil || o.InvalidateLocal) {
+		return fmt.Errorf("scope 只支持 platform，不能与公开入口、challenge、Inbox、动态作用域或租户缓存失效组合")
+	}
 	if s := o.TenantFrom; s != nil {
 		action, own := strings.CutPrefix(s.Permission, owner+":")
 		if !o.Write() || o.Public || o.Inbox != "" || o.Challenge || o.SharedWhen != nil || len(o.Snapshot) != 0 || !own || !sharedAction.MatchString(action) || s.Permission == o.Permission {

@@ -183,6 +183,29 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 使用 `invalidateLocal` 时，提交成功后按目标租户清理缓存。
 数据库角色、行策略和对象授权须在消费方分别验证。
 
+### 平台操作
+
+非嵌入式 PostgreSQL 租户域使用受管适配器时，可以在平台专属操作声明
+`scope: platform`。例如查看全局任务进度的查询由平台管理员发起。
+
+```yaml
+- name: ReadPipeline
+  resource: catalog/v1/pipelines
+  action: read
+  scope: platform
+  permission: catalog:inspect_pipeline
+  input: {id: path.id}
+  output: [status]
+```
+
+只有携带该权限、用户标识非空、Actor 和 callctx 都没有租户的请求可以进入。
+身份提供方必须保留真实租户，不能为访问平台操作清空租户字段。
+入口拒绝继承事务或跨租户读取标记。平台查询仍须在业务端口内显式选择只读视图，
+声明本身不会开启跨租户读取。平台命令要求声明 `sharedTables`，写入固定使用
+共享表事务。生成器在 HTTP 重放前检查当次权限，Service 再次执行作用域和命令授权。
+不能组合公开入口、challenge、Inbox、`sharedWhen`、`tenantFrom` 或租户缓存失效。
+普通租户操作省略 `scope`，作用域不能由请求指定。
+
 ### 提交后清理本进程缓存
 
 对返回必填标量 `id` 的受保护租户命令，声明 `invalidateLocal: true` 后实现私有方法
