@@ -289,6 +289,9 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
 			}
+			if imp == manifest.Framework+"/audit" && (x.Sel.Name == "Advance" || x.Sel.Name == "Transition") {
+				report(x.Sel, "状态持久化必须使用生成的 Writer 方法")
+			}
 			if domain && ((imp == "time" && (x.Sel.Name == "Now" || x.Sel.Name == "Since" || x.Sel.Name == "Until")) ||
 				imp == "crypto/rand" || imp == "math/rand" || imp == "math/rand/v2" ||
 				(imp == manifest.Framework+"/runtimeinput" && x.Sel.Name == "Fixture")) {

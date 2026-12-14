@@ -119,7 +119,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
-	if err := lifecycleFiles(dir, p, out, nil, nil); err != nil {
+	if err := lifecycleFiles(dir, m, out, nil, nil); err != nil {
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
@@ -271,7 +271,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 			return workspace.Plan{}, err
 		}
 	}
-	if err := lifecycleFiles(dir, p, out, before, &changes); err != nil {
+	if err := lifecycleFiles(dir, m, out, before, &changes); err != nil {
 		return workspace.Plan{}, err
 	}
 	// Only former per-operation paths can disappear when editing the domain API.
