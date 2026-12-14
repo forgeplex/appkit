@@ -48,14 +48,18 @@ func hasOptional(r wire.Rule) bool {
 
 func jsonField(key string, r *wire.Rule) string {
 	if r != nil && r.Optional {
+		if r.Items != nil {
+			return key + ",omitzero"
+		}
 		return key + ",omitempty"
 	}
 	return key
 }
 
 func goShape(r wire.Rule) string {
-	if r.Optional {
-		return "*string"
+	if r.Optional && r.Items == nil {
+		r.Optional = false
+		return "*" + goShape(r)
 	}
 	if r.Items != nil {
 		return "[]" + goShape(*r.Items)
@@ -88,10 +92,18 @@ func ruleSource(r wire.Rule) string {
 		return b.String()
 	}
 	if r.Items != nil {
-		return fmt.Sprintf("wire.Rule{Items:&%s,MinItems:%d,MaxItems:%d,Sensitive:%t}", ruleSource(*r.Items), r.MinItems, r.MaxItems, r.Sensitive)
+		extra := ""
+		if r.Optional {
+			extra = ",Optional:true"
+		}
+		return fmt.Sprintf("wire.Rule{Items:&%s,MinItems:%d,MaxItems:%d,Sensitive:%t%s}", ruleSource(*r.Items), r.MinItems, r.MaxItems, r.Sensitive, extra)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "wire.Rule{Sensitive:%t,Fields:map[string]wire.Rule{", r.Sensitive)
+	b.WriteString("wire.Rule{")
+	if r.Optional {
+		b.WriteString("Optional:true,")
+	}
+	fmt.Fprintf(&b, "Sensitive:%t,Fields:map[string]wire.Rule{", r.Sensitive)
 	for _, k := range slices.Sorted(maps.Keys(r.Fields)) {
 		fmt.Fprintf(&b, "%q:%s,", k, ruleSource(r.Fields[k]))
 	}
@@ -111,7 +123,9 @@ func fieldRules(fields []fieldDef) string {
 
 func bindFields(b *strings.Builder, fields []fieldDef, target, onError string) {
 	for _, f := range fields {
-		if f.rule.Optional {
+		if f.rule.Optional && f.rule.Composite() {
+			fmt.Fprintf(b, "if value,ok:=fields[%q];ok{if err:=wire.Bind(value,&%s.%s);err!=nil{%s}}\n", f.Name, target, camel(f.Name), onError)
+		} else if f.rule.Optional {
 			fmt.Fprintf(b, "if value,ok:=fields[%q];ok{%s.%s=&value}\n", f.Name, target, camel(f.Name))
 		} else if f.rule.Composite() {
 			fmt.Fprintf(b, "if err:=wire.Bind(fields[%q],&%s.%s);err!=nil{%s}\n", f.Name, target, camel(f.Name), onError)

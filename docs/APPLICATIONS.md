@@ -93,7 +93,7 @@ operations:
 `name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入和输出类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
 
 - 声明 `resource: <domain>/v<非零主版本>/<资源>` 与 `action`。由框架决定路径、方法、读写种类和成功状态码。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
-- 输入默认必填，只读查询可声明可选筛选项，命令正文可声明可选标量字段。路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或支持正文的操作的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失必填字段均拒绝。
+- 输入默认必填，只读查询可声明可选筛选项，命令正文可声明可选标量字段和顶层可选对象或数组。路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或支持正文的操作的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失必填字段均拒绝。
 - 普通操作只投影声明的字符串、数组和对象。私有数据不会因结构体增加字段而自动公开。
 - 查询声明 `action: read`，GET 固定 200。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。写入要求数据库和 `Idempotency-Key`。create 生成 POST 集合路径，返回 201。read、replace、patch、delete 依次生成 GET、PUT、PATCH、DELETE，路径追加 /{id}。action.approve 生成 POST /{id}/actions/approve，其他业务动作遵循相同格式。除 create 外均返回 200。DELETE 不接收正文。成功响应通过 data 包裹，失败响应保持 RFC 9457。框架按操作种类确定幂等策略。
 - 受保护请求经身份清洗、请求 ID、恢复、日志、追踪、身份验证及路由授权后进入生成的输入解析。业务错误用 `apperr` 返回，框架统一输出 RFC 9457。缺身份、缺权限或解析失败不会进入用例。
@@ -315,11 +315,17 @@ adapters:
 - `make verify` 忽略外层工作区，域仓分别验证根模块与存在的 `contract/`。只在消费方真的改动依赖时扩测。候选契约单独验证，不能替代正式版本。独立批准见[架构边界](BOUNDARY.md)。
 逐仓验证 URL、鉴权、业务结果、重复投递、错误和事务回滚。已应用的 SQL 保持不变，数据结构变更另加迁移。
 
+### 更新命令里的可选对象和数组
+
+在命令正文声明 `details: {optional: true, fields: {label: {}}}` 时，SDK 和用例使用结构体指针。字段缺失对应 nil，出现时校验对象内的字段。显式 `null` 和缺少必填字段的 `{}` 都无效。
+
+在命令正文声明 `tags: {optional: true, items: {}, max_items: 20}`。字段缺失对应 Go 的 `nil` 切片，表示不改动。显式传入 `[]` 对应非 nil 的空切片，可用于清空，`min_items` 大于零时会拒绝。两者的请求指纹不同。显式 `null` 始终无效。Go SDK 使用 `omitzero` 保留区别。敏感数组在数组根声明 `sensitive: true`，元素内字段须全部必填。可选数组只用于命令正文顶层，不能投影到响应。
+
 ### 普通操作的字符串输入
 
 迁移时将 `httpserver.DecodeFields` 替换为 `wire.DecodeFields`（导入
 `github.com/forgeplex/appkit/contract/wire`），字段列表改成字段名到 `wire.Rule` 的映射，`httpserver.JSONFields` 第三个参数也使用此映射。重新生成应用和 SDK。
-声明的 JSON 字段必须恰好各出现一次，叶节点为非空白字符串，允许字符串 "0"。
+必填 JSON 字段必须恰好各出现一次，叶节点为非空白字符串，允许字符串 "0"。
 拒绝 null、数字、额外字段、重复键、尾随对象和超过 1 MiB 的正文。
 没有请求参数的 RPC 必须使用空正文。旧的手写协议不自动获得这些检查。
 

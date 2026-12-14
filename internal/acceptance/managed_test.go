@@ -352,7 +352,7 @@ func testDelivery(t *testing.T, tenant bool) {
 
 func populateManaged(t *testing.T, dir string, wrong, tenant bool) {
 	t.Helper()
-	withNote := strings.Replace(createItem, "input: {id:", "rules: {note: {optional: true, enum: [rush]}, rows: {min_items: 1, max_items: 3, items: {fields: {label: {optional: true, enum: [gift]}}}}}\n    input: {rows: body.lines, note: body.comment, id:", 1)
+	withNote := strings.Replace(createItem, "input: {id:", "rules: {details: {optional: true, fields: {label: {}}}, tags: {optional: true, items: {}, max_items: 3}, note: {optional: true, enum: [rush]}, rows: {min_items: 1, max_items: 3, items: {fields: {label: {optional: true, enum: [gift]}}}}}\n    input: {details: body.details, tags: body.tags, rows: body.lines, note: body.comment, id:", 1)
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem+withNote))
 	ddl := `CREATE SEQUENCE catalog.attempts;
 CREATE TABLE catalog.items (id text PRIMARY KEY, title text NOT NULL, attempt bigint DEFAULT nextval('catalog.attempts'));

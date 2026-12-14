@@ -40,7 +40,8 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
         if err!=nil{httpserver.WriteError(log,w,err);return}
         var in domain.{{.Name}}Input
     {{range $key,$src:=.Input}}
-    {{if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{field $key}});err!=nil{httpserver.WriteError(log,w,err);return}
+    {{if and ($op.Complex $key) (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{if err:=wire.Bind(v,&in.{{field $key}});err!=nil{httpserver.WriteError(log,w,err);return}}
+    {{else if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{field $key}});err!=nil{httpserver.WriteError(log,w,err);return}
     {{else if (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{in.{{field $key}}=&v}
     {{else}}in.{{field $key}}=fields["{{$key}}"]{{end}}
     {{end}}
