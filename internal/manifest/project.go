@@ -276,7 +276,7 @@ func (p Project) validate() error {
 	if err := p.validateTargets(); err != nil {
 		return err
 	}
-	if p.WriteCodec && (!p.Postgres || p.Embedded || p.Kind != "domain") {
+	if p.WriteCodec && (!p.Postgres || p.Kind != "domain") {
 		return fmt.Errorf("writeCodec 仅用于 PostgreSQL 域")
 	}
 	if p.TenantBatch && (!p.Tenant || !p.Postgres || p.Embedded || p.Kind != "domain") {
