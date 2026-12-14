@@ -28,3 +28,5 @@ func NewService(deps Dependencies{{if .Postgres}},store Store,write func(context
 func (s *Service) Ping(ctx context.Context) error {
     {{if .Postgres}}return s.store.Ping(ctx){{else}}return ctx.Err(){{end}}
 }
+
+{{if .Postgres}}type CommandScope struct { Writes; Inputs runtimeinput.Sources }{{end}}

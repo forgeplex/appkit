@@ -62,7 +62,7 @@ func typedFixture(t *testing.T) map[string]string {
  func protocolPermissions()[]appkit.PermissionDecl{return nil}
  func(*Service)getItem(_ context.Context,in GetItemInput)(GetItemOutput,error){return GetItemOutput{in.ID,"read"},nil}
  func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}
- func createItem(_ context.Context,_ Writes,in CreateItemInput)(CreateItemOutput,error){return CreateItemOutput{in.ID,in.Title},nil}
+ func createItem(_ context.Context,_ CommandScope,in CreateItemInput)(CreateItemOutput,error){return CreateItemOutput{in.ID,in.Title},nil}
  `,
 		"internal/module/ports.go": `package module
  import ("context";"io/fs";"net/http";"log/slog";"time"

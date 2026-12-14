@@ -22,7 +22,7 @@ func(s *Service) AuthorizeCreateItem(ctx context.Context,in CreateItemInput)erro
  return s.store.Ping(ctx)
 }
 
-func createItem(ctx context.Context,w Writes,in CreateItemInput)(CreateItemOutput,error){
+func createItem(ctx context.Context,w CommandScope,in CreateItemInput)(CreateItemOutput,error){
  Commands.Add(1)
  var result CreateItemOutput
  if !tx.HasTx(ctx){return result,apperr.New("MISSING_TX",500,"missing transaction")}

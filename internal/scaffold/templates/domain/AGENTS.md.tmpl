@@ -23,7 +23,7 @@ func (s *Service) getItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
   SQL 查询和应用声明统一运行 `make gen`。提交生成的代码及 `internal/postgres/sqlc.gen.sha256`。生成记录或文件有冲突时先核对原始输入，禁止手改生成物或删掉记录重试。
 - 写入使用 create、replace、patch、delete 或 action.<动作> 和本域 permission。除 delete 外可用 body.<name>。成功响应统一包裹 data。
   例如 CreateItem 实现 `(*Service).AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error`
-  和包内函数 `createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOutput, error)`。
+  和包内函数 `createItem(ctx context.Context, w CommandScope, in CreateItemInput) (CreateItemOutput, error)`。
   生成的 `(*Service).CreateItem` 包住一次原子写。用 `Writer` 实现 Writes，经 `sqlc.New(w.db)` 和 `w.Publish(ctx, event)` 传递同一个 ctx。
   禁止回退到连接池。失败要返回错误，交给框架整体回滚。
 - 每次请求先通过路由授权和输入解析，再按当前身份执行 Authorize。幂等键由 `Idempotency-Key` 提供，作用域包含当前用户与租户。

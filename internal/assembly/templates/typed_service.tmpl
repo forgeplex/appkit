@@ -17,3 +17,5 @@ func(s *Service)BindWrites(fn func(context.Context,func(context.Context,Writes)e
  s.write=fn
 }
 {{end}}
+
+{{if .Writes}}type CommandScope struct { Writes; Inputs runtimeinput.Sources }{{end}}
