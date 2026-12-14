@@ -161,6 +161,9 @@ func checkQueries(dir string, advice *[]Violation) ([]Violation, error) {
 			if advice != nil && hasSelectOffset(stmt.cleaned) {
 				*advice = append(*advice, Violation{File: rel, Line: stmt.line, Msg: "[offset-pagination] SELECT 使用 OFFSET；若是业务列表，考虑 page 与稳定排序键的游标分页"})
 			}
+			if lifecycleAssignment(stmt.cleaned) {
+				vs = append(vs, Violation{File: rel, Line: stmt.line, Msg: "生命周期列只能通过生成的 Writer 更新"})
+			}
 			if stmt.cleaned == "" || stmt.allowUnsafe {
 				continue
 			}

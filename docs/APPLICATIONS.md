@@ -427,3 +427,7 @@ PostgreSQL 写入以聚合包名为业务表名。例如 item 聚合在消费方
 和非负 bigint lifecycle_version。无租户时使用空租户键。
 运行时要求 Actor、租户一致性和请求 ID。历史写入 audit_log，
 继承审计保留策略，不自动发布跨域事件。新记录需在创建时保存初始快照与版本。
+
+有状态聚合使用私有字段 `state lifecycle`，仅在 New 和 Restore 的结构体初始化时赋值。
+查询可以读取 lifecycle_state 和 lifecycle_version。db/queries 的 SET 目标禁止使用这两列，
+普通 SQL 的风险豁免标记不适用于状态更新。生成的适配器由事务内的 Writes 端口调用。

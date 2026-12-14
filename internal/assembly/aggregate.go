@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"go/ast"
+	"go/token"
 	"path"
 	"strings"
 )
@@ -76,3 +77,50 @@ func inspectAggregate(rel, domain string, f *ast.File, report func(ast.Node, str
 	}
 }
 func identNamed(e ast.Expr, name string) bool { id, ok := e.(*ast.Ident); return ok && id.Name == name }
+
+// Restrict generated storage names only inside stateful aggregate packages.
+// This is a source check, not alias or pointer-flow analysis.
+func inspectLifecycle(f *ast.File, report func(ast.Node, string)) {
+	managed := func(x ast.Expr) bool {
+		for {
+			switch v := x.(type) {
+			case *ast.ParenExpr:
+				x = v.X
+			case *ast.SelectorExpr:
+				if v.Sel.Name == "state" {
+					return true
+				}
+				x = v.X
+			default:
+				return false
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Field:
+			if identNamed(x.Type, "lifecycle") && (len(x.Names) != 1 || x.Names[0].Name != "state") {
+				report(x, "聚合状态字段必须为 state lifecycle")
+			}
+		case *ast.CompositeLit:
+			if identNamed(x.Type, "Transition") || identNamed(x.Type, "lifecycle") {
+				report(x, "禁止手写状态或转换字面量")
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				if managed(lhs) {
+					report(lhs, "禁止直接修改聚合状态")
+				}
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND && managed(x.X) {
+				report(x, "禁止导出聚合状态地址")
+			}
+		case *ast.SelectorExpr:
+			if strings.HasPrefix(x.Sel.Name, "state") && len(x.Sel.Name) > 5 && ast.IsExported(x.Sel.Name[5:]) {
+				report(x, "禁止直接访问状态维度")
+			}
+		}
+		return true
+	})
+}
