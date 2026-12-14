@@ -1,6 +1,8 @@
 package module
 
 import (
+ {{if .Jobs}}"time"
+ "github.com/forgeplex/appkit/job"{{end}}
     "context"
     "io/fs"
     "log/slog"
@@ -76,6 +78,7 @@ func New(opts Options,migrations fs.FS)appkit.Module{
         })
         reg.Permissions(domain.PermissionCatalog()...)
         {{if or (not .Composition) .Operations}}var svc *domain.Service{{end}}
+ {{template "registerJobs" .}}
         {{if not .Composition}}var ping http.Handler
         reg.MountPublic(api.PingPattern,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ping.ServeHTTP(w,r)}))
        {{end}}{{template "mountOperations" .}}

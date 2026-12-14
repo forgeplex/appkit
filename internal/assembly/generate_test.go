@@ -296,6 +296,8 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 		{"internal/catalog/aggregate/item/aggregate.go", "package item; func Bypass(){}", "构造入口只允许"},
 		{"internal/postgres/state.go", `package postgres;import a "github.com/forgeplex/appkit/audit";var f=a.Advance`, "状态持久化"},
 		{"internal/catalog/file.go", `package catalog;import o "os";var f=o.WriteFile`, "存储端口"},
+		{"internal/catalog/loop.go", `package catalog;func run(){go run()}`, "宿主调度"},
+		{"internal/catalog/loop.go", `package catalog;import t "time";var f=t.NewTicker`, "宿主调度"},
 		{"internal/catalog/clock.go", `package catalog;import t "time";var f=t.Now`, "s.inputs"},
 		{"internal/catalog/random.go", `package catalog;import r "crypto/rand";var f=r.Read`, "s.inputs"},
 		{"internal/catalog/fixture.go", `package catalog;import r "github.com/forgeplex/appkit/runtimeinput";var f=r.Fixture`, "s.inputs"},

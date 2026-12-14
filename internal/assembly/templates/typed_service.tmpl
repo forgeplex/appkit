@@ -1,5 +1,6 @@
 package {{.Domain}}
 import (
+ {{if .Jobs}}"github.com/forgeplex/appkit/job"{{end}}
  "github.com/forgeplex/appkit/runtimeinput"
 {{if .Writes}}"context"{{end}}
 )
@@ -19,3 +20,16 @@ func(s *Service)BindWrites(fn func(context.Context,func(context.Context,Writes)e
 {{end}}
 
 {{if .Writes}}type CommandScope struct { Writes; Inputs runtimeinput.Sources }{{end}}
+
+{{if .Jobs}}
+type JobWork = job.Work
+type JobExecution = job.Execution
+type JobVerdict = job.Verdict
+const (
+ JobUnknown=job.Unknown
+ JobSucceeded=job.Succeeded
+ JobSafeToRetry=job.SafeToRetry
+ JobPermanentFailure=job.PermanentFailure
+ JobReady=job.Ready
+)
+{{end}}

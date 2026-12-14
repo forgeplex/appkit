@@ -1,6 +1,7 @@
 package {{.Domain}}
 
 import (
+ {{if .Jobs}}"github.com/forgeplex/appkit/job"{{end}}
  "github.com/forgeplex/appkit/runtimeinput"
     "context"
     {{range $i,$pkg:=.Packages}}{{if $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
@@ -30,3 +31,16 @@ func (s *Service) Ping(ctx context.Context) error {
 }
 
 {{if .Postgres}}type CommandScope struct { Writes; Inputs runtimeinput.Sources }{{end}}
+
+{{if .Jobs}}
+type JobWork = job.Work
+type JobExecution = job.Execution
+type JobVerdict = job.Verdict
+const (
+ JobUnknown=job.Unknown
+ JobSucceeded=job.Succeeded
+ JobSafeToRetry=job.SafeToRetry
+ JobPermanentFailure=job.PermanentFailure
+ JobReady=job.Ready
+)
+{{end}}

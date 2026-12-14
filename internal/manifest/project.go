@@ -27,7 +27,15 @@ type HTTPExposure struct {
 	Policy   string `yaml:"policy"`
 }
 
+type Job struct {
+	Name     string `yaml:"name"`
+	Interval int    `yaml:"intervalSeconds"`
+	Timeout  int    `yaml:"timeoutSeconds"`
+	Backoff  int    `yaml:"backoffSeconds"`
+	Attempts int    `yaml:"maxAttempts"`
+}
 type Project struct {
+	Jobs              []Job                   `yaml:"jobs"`
 	Exposure          map[string]HTTPExposure `yaml:"exposure"`
 	ManagedPrefix     string                  `yaml:"managedPrefix"`
 	Targets           []Target                `yaml:"targets"`
@@ -214,6 +222,17 @@ func (p Project) ContractModule(path string) string {
 }
 
 func (p Project) validate() error {
+	if len(p.Jobs) > 0 && (p.Kind != "domain" || !p.Postgres || p.Embedded) {
+		return fmt.Errorf("jobs 需要 PostgreSQL 域宿主")
+	}
+	names := map[string]bool{}
+	for _, j := range p.Jobs {
+		if !token.IsIdentifier(j.Name) || !token.IsExported(j.Name) || names[j.Name] || j.Interval < 1 || j.Interval > 86400 || j.Timeout < 1 || j.Timeout > 86400 || j.Backoff < 1 || j.Backoff > 3600 || j.Attempts < 1 || j.Attempts > 100 {
+			return fmt.Errorf("jobs: 无效或重复的任务 %q", j.Name)
+		}
+		names[j.Name] = true
+	}
+
 	if len(p.Targets) > 0 && len(p.Exposure) > 0 {
 		return fmt.Errorf("多程序宿主不能共享 HTTP 暴露清单")
 	}

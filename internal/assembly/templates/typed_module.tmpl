@@ -1,6 +1,8 @@
 package module
 
 import (
+ {{if .Jobs}}"time"
+ "github.com/forgeplex/appkit/job"{{end}}
  "io/fs"
  "fmt"
  "log/slog"
@@ -128,10 +130,11 @@ func(m *mod)Register(reg *appkit.Registry)error{
  handlers=bindings
  return nil
  })
- {{if .Operations}}
+ {{if or .Operations .Jobs}}
  opts:=m.opts
  {{if .Writes}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
  var svc *domain.Service
+ {{template "registerJobs" .}}
  {{template "mountOperations" .}}
  reg.Setup(func(ctx context.Context)error{
   svc=appkit.MustResolve[*domain.Service](reg)

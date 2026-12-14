@@ -464,3 +464,13 @@ Files.Commit，成功后记录完成。重启后用 RestoreIntent 恢复并重�
 操作与绝对路径绑定，根目录及其上级必须由宿主控制。只对协作进程提供锁。
 文件内容上限 8 MiB，计划含原始内容，不得写日志。主事务和文件发布分两次完成。
 业务文件的授权、元数据、扫描及对象存储继续由文件域处理。
+
+### 受管任务
+
+PostgreSQL 域在 .appkit.yml 的 jobs 列表声明任务，例如
+`{name: Reconcile, intervalSeconds: 10, timeoutSeconds: 3, backoffSeconds: 5, maxAttempts: 4}`。
+生成后实现 Service.NextReconcile(ctx) (*JobWork, error)，没有到期任务返回 nil。
+宿主通过 Registry.Worker 和数据库锁调度，连接池至少两条连接。执行回调必须遵守上下文取消。
+Save 按旧 Revision 条件更新并独立提交，在网络调用前持久化 Checking。
+Dispatch 和 Verify 均使用原标识。结果未知只能查证，确认可重试才进入指数退避。
+超过次数上限转入 Dead。恢复从查证开始，不允许直接重发。
