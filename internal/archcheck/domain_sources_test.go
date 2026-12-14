@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 func TestDomainSourceRules(t *testing.T) {
@@ -114,5 +116,44 @@ SELECT id FROM pay.item LIMIT 3; -- OFFSET 9`
 	issues, err := checkQueries(dir, &advice)
 	if err != nil || len(issues) != 0 || len(advice) != 2 || advice[0].Line != 1 || advice[1].Line != 4 {
 		t.Fatalf("issues=%v advice=%v err=%v", issues, advice, err)
+	}
+}
+
+func TestProtocolManifestDoesNotSupplyRPCBinding(t *testing.T) {
+	const protocol = "version: 1\noperations: []\nprotocols:\n  - name: Export\n    routes: [{pattern: 'GET /pay/export', public: true}]\n"
+	const local = "version: 1\nmode: inprocess\npackage: payv1\n"
+	const remote = "version: 1\npackage: payv2\n"
+	for _, tc := range []struct {
+		name, root, first, second string
+		want                      bool
+	}{
+		{"local with HTTP adapter", protocol, local, "", false},
+		{"remote with HTTP adapter", protocol, remote, "", true},
+		{"mixed", protocol, local, remote, true},
+		{"missing RPC declaration", protocol, "", "", true},
+		{"invalid protocol", strings.Replace(protocol, "GET /pay/export", "bad", 1), local, "", true},
+		{"unreadable YAML", "operations: [", local, "", true},
+		{"unclassified root", remote, local, "", true},
+		{"mode cannot hide root manifest", local, local, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for path, body := range map[string]string{"contract": tc.root, "contract/payv1": tc.first, "contract/payv2": tc.second} {
+				if body == "" {
+					continue
+				}
+				d := filepath.Join(dir, path)
+				if err := os.MkdirAll(d, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(d, "contract.yaml"), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			project := &manifest.Project{Domain: "pay", Postgres: true}
+			if got := hasTransportContract(dir, project); got != tc.want {
+				t.Fatalf("requires conformance = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
