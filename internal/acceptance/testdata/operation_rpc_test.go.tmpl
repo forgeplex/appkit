@@ -40,7 +40,8 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 }
 func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.CreateItemReply, error) {
 	c.calls.Add(1)
-	if in.Note!=nil{in.Title=*in.Note}
+	if in.Memo!=nil{in.Title="present"}
+ if in.Note!=nil{in.Title=*in.Note}
  if in.Tags!=nil && in.Details!=nil {in.Title=fmt.Sprintf("%s-%d",in.Details.Label,len(in.Tags))}
  if len(in.Rows)>1 && in.Rows[1].Label!=nil {in.Title=*in.Rows[1].Label}
  return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
@@ -111,6 +112,7 @@ func TestOperationBindings(t *testing.T) {
     {"null id",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a"}],"code":"ok","id":null,"pin":"do-not-echo","title":"new"}`,"id"},
     {"empty id",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a"}],"code":"ok","id":"","pin":"do-not-echo","title":"new"}`,"id"},
     {"null details",`{"details":null,"batch":{"lines":[{"cost":"2.34"}]},`+siblings+`}`,"details"},
+    {"null memo",`{"memo":null,"batch":{"lines":[{"cost":"2.34"}]},`+siblings+`}`,"memo"},
     {"null tags",`{"tags":null,"batch":{"lines":[{"cost":"2.34"}]},`+siblings+`}`,"tags"},
     {"null label",`{"batch":{"lines":[{"cost":"2.34"}]},"rows":[{"sku":"a","label":null}],"code":"ok","id":"x","pin":"do-not-echo","title":"new"}`,"rows[0].label"},
     {"missing batch",`{`+siblings+`}`,"batch"},
@@ -185,6 +187,16 @@ func TestOperationBindings(t *testing.T) {
   if strings.Contains(fmt.Sprintf("%+v %#v",probe,probe),"sensitive-tag"){t.Fatal("tags logged")}
  }
  before+=2
+ probe:=req
+ val:="private-value"
+ probe.Memo=&val
+ if got,err:=svc.CreateItem(ctx,probe);err!=nil||got.Title!="present"{t.Fatal("missing optional sensitive input",err)}
+ before++
+ var buf strings.Builder
+ slog.New(slog.NewJSONHandler(&buf,nil)).Info("request","input",probe)
+ if strings.Contains(buf.String()+fmt.Sprintf("%+v %#v",probe,probe),val){t.Fatal("optional input logged")}
+ val=""
+ if _,err:=svc.CreateItem(ctx,probe);!apperr.Is(err,apperr.CodeInvalidArgument){t.Fatal("accepted empty optional input")}
  var logs strings.Builder
  slog.New(slog.NewJSONHandler(&logs,nil)).Info("request","input",req)
  if strings.Contains(logs.String()+fmt.Sprintf("%+v %#v",req,req),req.Pin){t.Fatal("sensitive field leaked")}

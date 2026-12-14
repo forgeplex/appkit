@@ -59,7 +59,7 @@ func (r Rule) Check() error { return r.check(0) }
 func (r Rule) check(depth int) error {
 	invalid := errors.New("字段规则无效")
 	// Only top-level inputs can omit an entire object or array.
-	if r.Optional && (r.Composite() && depth != 0 || r.Sensitive && r.Items == nil || r.DistinctFrom != "" || r.Cursor || r.Default != "") {
+	if r.Optional && (r.Composite() && depth != 0 || r.Sensitive && r.Fields != nil || r.DistinctFrom != "" || r.Cursor || r.Default != "") {
 		return invalid
 	}
 	if depth > 6 || depth > 0 && (r.Sensitive || r.DistinctFrom != "") {
