@@ -87,8 +87,13 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, g := range doc.Protocols {
-		if g.Liveness() && (p.Kind != "domain" || g.Routes[0].Pattern != "GET /"+p.Domain+"/ping") {
-			return nil, nil, nil, fmt.Errorf("Liveness 只允许域的 GET /%s/ping", p.Domain)
+		for _, route := range g.Routes {
+			if !g.Probe() && p.Kind == "domain" && route.Pattern == "GET /"+p.Domain+"/ping" {
+				return nil, nil, nil, fmt.Errorf("域探针必须选择 Liveness 或 Readiness")
+			}
+		}
+		if g.Probe() && (p.Kind != "domain" || g.Routes[0].Pattern != "GET /"+p.Domain+"/ping") {
+			return nil, nil, nil, fmt.Errorf("%s 只允许域的 GET /%s/ping", g.Name, p.Domain)
 		}
 	}
 	if !p.Postgres && (len(doc.Protocols) > 0 || slices.ContainsFunc(doc.Operations, Operation.Write)) {

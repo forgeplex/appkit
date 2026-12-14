@@ -26,6 +26,10 @@ type Protocol struct {
 // Liveness is reserved for the framework-owned, dependency-free 204 probe.
 func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
 
+// Readiness checks the domain service before reporting a healthy probe.
+func (p Protocol) Readiness() bool { return p.Name == "Readiness" }
+func (p Protocol) Probe() bool     { return p.Liveness() || p.Readiness() }
+
 type Binding struct {
 	TenantRPC  bool   `yaml:"-"`
 	Pattern    string `yaml:"pattern"`
@@ -96,12 +100,15 @@ func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error
 			return fmt.Errorf("invalid or duplicate protocol %q", group.Name)
 		}
 		names[name] = true
-		if group.Liveness() {
+		if group.Name == "Ping" {
+			return fmt.Errorf("Ping 不能绑定手写处理器，请按实际依赖声明 Liveness 或 Readiness")
+		}
+		if group.Probe() {
 			b := group.Routes[0]
 			if len(group.Routes) != 1 || !probePattern.MatchString(b.Pattern) || !b.Public ||
 				(owner != "" && b.Pattern != "GET /"+owner+"/ping") || group.When != "" ||
 				(group.Unless != "" && group.Unless != "Headless") {
-				return fmt.Errorf("Liveness 只允许公开的 GET /<domain>/ping，可由 Headless 关闭")
+				return fmt.Errorf("%s 只允许公开的 GET /<domain>/ping，可由 Headless 关闭", group.Name)
 			}
 		}
 		if group.Unless != "" && (group.When != "" || !token.IsExported(group.Unless) || !opName.MatchString(group.Unless)) {

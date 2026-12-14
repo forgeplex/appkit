@@ -76,7 +76,7 @@ func render(which string, m model) ([]byte, error) {
 	var source bytes.Buffer
 	if len(m.Protocols) > 0 {
 		switch which {
-		case "module", "ping", "postgres", "permission", "service":
+		case "module", "postgres", "permission", "service":
 			which = "typed_" + which
 		}
 	}
@@ -219,10 +219,17 @@ func (m model) HasTenantRPC() bool {
 	return false
 }
 
+func (m model) DefaultProbe() bool { return m.Kind == "domain" && len(m.Protocols) == 0 }
+func (m model) HasLiveness() bool {
+	return m.DefaultProbe() && !m.Postgres || slices.ContainsFunc(m.Protocols, protocol.Liveness)
+}
+func (m model) HasReadiness() bool {
+	return m.DefaultProbe() && m.Postgres || slices.ContainsFunc(m.Protocols, protocol.Readiness)
+}
 func (m model) HasRPC() bool { return len(m.packages.rpc) > 0 }
 
 func (m model) HasProtocolAdapters() bool {
-	return slices.ContainsFunc(m.Protocols, func(p protocol) bool { return p.RPC == "" && !p.Liveness() })
+	return slices.ContainsFunc(m.Protocols, func(p protocol) bool { return p.RPC == "" && !p.Probe() })
 }
 
 func (m model) renderFiles() (map[string][]byte, error) {

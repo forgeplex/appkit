@@ -1,19 +1,100 @@
 package http
 
+{{if or .HasRPC .HasReadiness}}
 import (
-    "log/slog"
-    "net/http"
-    "github.com/forgeplex/appkit/httpserver"
-    domain "{{.Module}}/internal/{{.Domain}}"
+ "net/http"
+ "sync/atomic"
+ "github.com/forgeplex/appkit/apperr"
+ {{if .HasReadiness}}domain "{{.Module}}/internal/{{.Domain}}"{{end}}
+ {{if .HasTenantRPC}}
+ "net/url"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/callctx"
+ {{end}}
 )
-const PingPattern = "GET /{{.Domain}}/ping"
 
-func NewPingHandler(log *slog.Logger, svc *domain.Service) http.Handler {
-    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        if err:=svc.Ping(r.Context());err!=nil{
-            httpserver.WriteError(log,w,err)
-            return
-        }
-        w.WriteHeader(http.StatusNoContent)
-    })
+// ServiceHandler publishes a fully resolved handler once, during Setup.
+type ServiceHandler struct{ target atomic.Pointer[http.Handler] }
+func(h *ServiceHandler)Bind(next http.Handler){
+ if next==nil||!h.target.CompareAndSwap(nil,&next){panic("invalid service binding")}
 }
+func(h *ServiceHandler)ServeHTTP(w http.ResponseWriter,r *http.Request){
+ target:=h.target.Load()
+ if target==nil{apperr.WriteProblem(w,apperr.Unavailable(nil));return}
+ (*target).ServeHTTP(w,r)
+}
+{{else}}
+import "net/http"
+{{end}}
+
+{{if .Protocols}}
+// Endpoints is filled by the typed adapters. The generated module fixes
+// every pattern and policy and rejects missing bindings before serving.
+type Endpoints struct {
+ {{range .Protocols}}{{if or .Probe .RPC}}{{continue}}{{end}}{{.Name}} http.Handler
+ {{end}}
+}
+
+// Protocol is the declared transport metadata, including the policy shared
+// by registration and adapter tests. Handler is nil for an unbound adapter.
+type Protocol struct{
+ Pattern,Permission,AuthScheme,AuthPolicy string
+ Public,Internal bool
+ Handler http.Handler
+}
+
+func(e Endpoints)Protocols()[]Protocol{
+ return []Protocol{
+ {{range $g:=.Protocols}}{{range $b:=$g.Routes}}
+ {Pattern:{{printf "%q" $b.Pattern}},Permission:{{printf "%q" $b.Permission}},AuthScheme:{{printf "%q" $b.Scheme}},AuthPolicy:{{printf "%q" $b.Policy}},Public:{{$b.Public}},Internal:{{$b.Internal}},Handler:{{if or $g.Readiness $g.RPC}}nil{{else if $g.Liveness}}NewLivenessHandler(){{else}}e.{{$g.Name}}{{end}}},
+ {{end}}{{end}}
+ }
+}
+
+{{end}}
+{{define "liveHandler"}}http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){w.WriteHeader(http.StatusNoContent)}){{end}}
+{{if .HasLiveness}}
+const LivenessPattern="GET /{{.Domain}}/ping"
+
+// NewLivenessHandler reports process liveness only. Readiness checks run separately.
+func NewLivenessHandler()http.Handler{
+ return {{template "liveHandler" .}}
+}
+{{end}}
+{{if .HasTenantRPC}}
+// Only a verified, nonempty delegation may select a tenant for these calls.
+func ServiceTenant(next http.Handler)http.Handler {
+ return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  principal,ok:=appkit.ServicePrincipalFrom(r.Context())
+  tenant:=callctx.From(r.Context()).TenantID
+  query,err:=url.ParseQuery(r.URL.RawQuery)
+  if !ok{apperr.WriteProblem(w,apperr.Unauthenticated("service authentication required"));return}
+  if tenant==""||principal.TenantID!=tenant||err!=nil{
+   apperr.WriteProblem(w,apperr.PermissionDenied("signed tenant delegation required"))
+   return
+  }
+  for _,key:=range []string{"tenant_id","tenant"}{
+   for _,value:=range query[key]{
+    if value!=tenant{
+     apperr.WriteProblem(w,apperr.PermissionDenied("tenant does not match signed delegation"))
+     return
+    }
+   }
+  }
+  next.ServeHTTP(w,r)
+ })
+}
+{{end}}
+
+{{if .HasReadiness}}
+const ReadinessPattern="GET /{{.Domain}}/ping"
+
+// NewReadinessHandler never exposes the dependency error to the caller.
+func NewReadinessHandler(svc *domain.Service)http.Handler{
+ return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if svc==nil{apperr.WriteProblem(w,apperr.Unavailable(nil));return}
+  if err:=svc.Ping(r.Context());err!=nil{apperr.WriteProblem(w,apperr.Unavailable(err));return}
+  w.WriteHeader(http.StatusNoContent)
+ })
+}
+{{end}}

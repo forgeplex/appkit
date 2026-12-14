@@ -5,13 +5,14 @@ import "github.com/forgeplex/appkit/internal/manifest"
 // Inventory counts declarations before target selection. A protocol group
 // can have several bindings. Framework probes have no user adapter.
 type Inventory struct {
-	RPCBindings      int `json:"rpcBindings,omitempty"`
-	Reads            int `json:"reads"`
-	Writes           int `json:"writes"`
-	Inboxes          int `json:"inboxes"`
-	AdapterGroups    int `json:"adapterGroups"`
-	AdapterBindings  int `json:"adapterBindings"`
-	LivenessBindings int `json:"livenessBindings"`
+	ReadinessBindings int `json:"readinessBindings,omitempty"`
+	RPCBindings       int `json:"rpcBindings,omitempty"`
+	Reads             int `json:"reads"`
+	Writes            int `json:"writes"`
+	Inboxes           int `json:"inboxes"`
+	AdapterGroups     int `json:"adapterGroups"`
+	AdapterBindings   int `json:"adapterBindings"`
+	LivenessBindings  int `json:"livenessBindings"`
 }
 
 // CountDeclarations uses the generator's input resolution without rendering
@@ -26,6 +27,13 @@ func CountDeclarations(dir string, p *manifest.Project) (Inventory, error) {
 		return Inventory{}, err
 	}
 	var counts Inventory
+	if m.DefaultProbe() {
+		if m.Postgres {
+			counts.ReadinessBindings++
+		} else {
+			counts.LivenessBindings++
+		}
+	}
 	for _, op := range m.Operations {
 		if op.Write() {
 			counts.Writes++
@@ -39,6 +47,10 @@ func CountDeclarations(dir string, p *manifest.Project) (Inventory, error) {
 	for _, g := range m.Protocols {
 		if g.RPC != "" {
 			counts.RPCBindings += len(g.Routes)
+			continue
+		}
+		if g.Readiness() {
+			counts.ReadinessBindings += len(g.Routes)
 			continue
 		}
 		if g.Liveness() {

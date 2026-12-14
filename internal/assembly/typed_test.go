@@ -503,7 +503,9 @@ func TestLivenessIsFixed(t *testing.T) {
 	}
 }
 
-func TestLivenessOnly(t *testing.T) {
+func TestLivenessOnly(t *testing.T)  { testProbe(t, false) }
+func TestReadinessOnly(t *testing.T) { testProbe(t, true) }
+func testProbe(t *testing.T, ready bool) {
 	d := t.TempDir()
 	files := typedFixture(t)
 	files[declaration] = project
@@ -540,6 +542,30 @@ func TestLivenessOnly(t *testing.T) {
   }
  }
  `
+	if ready {
+		files[APIFile] = strings.Replace(files[APIFile], "Liveness", "Readiness", 1)
+		files["internal/catalog/check.go"] = `package catalog
+ import("context";"errors";"sync/atomic")
+ var Down atomic.Bool
+ func(*Service)Ping(context.Context)error{
+  if Down.Load(){return errors.New("private store details")}
+  return nil
+ }`
+		files["readiness_test.go"] = `package catalog
+ import("testing";"strings";"net/http/httptest";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool";domain "example.org/catalog/internal/catalog")
+ func TestReadiness(t *testing.T){
+  a:=appkit.New([]appkit.Module{Module(Options{Pool:new(pgxpool.Pool)})},appkit.SkipMigrations(),appkit.Security(appkit.SecurityMixed))
+  if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+  defer domain.Down.Store(false)
+  for _,want:=range []int{204,503,204}{
+   domain.Down.Store(want==503)
+   w:=httptest.NewRecorder()
+   a.Handler().ServeHTTP(w,httptest.NewRequest("GET","/catalog/ping",nil))
+   if w.Code!=want||strings.Contains(w.Body.String(),"private store details"){t.Fatal(w.Code,w.Body.String())}
+   if want==503&&w.Header().Get("Content-Type")!="application/problem+json"{t.Fatal(w.Header())}
+  }
+ }`
+	}
 	for name, data := range files {
 		write(t, d, name, []byte(data))
 	}
@@ -547,4 +573,34 @@ func TestLivenessOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, d, "test", "-mod=mod", "./...")
+}
+
+func TestNoHandwrittenProbe(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Ping", "Other"} {
+		if _, err := Render(p, []byte(empty+"protocols:\n  - name: "+name+"\n    routes: [{pattern: 'GET /catalog/ping', public: true}]\n")); err == nil {
+			t.Fatal(name)
+		}
+	}
+}
+
+func TestDefaultProbe(t *testing.T) {
+	for _, pg := range []bool{true, false} {
+		p, err := manifest.ParseV2([]byte(strings.Replace(project, "postgres: true", fmt.Sprintf("postgres: %t", pg), 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := Render(p, []byte(empty))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod := string(files["internal/module/module.go"])
+		handler := string(files["internal/http/handler.go"])
+		if strings.Contains(mod, "api.ReadinessPattern") != pg || strings.Contains(mod, "api.LivenessPattern") == pg || strings.Contains(handler, "svc.Ping(") != pg || strings.Contains(handler, "type Endpoints") {
+			t.Fatal(mod, handler)
+		}
+	}
 }
