@@ -134,11 +134,11 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 例如，新建订阅只处理创建时刻之后的事件。为创建命令声明 `snapshot: {head_seq: int64}`。框架生成私有的 `createSubscriptionSnapshot`，用例文件补齐以下签名。
 
 ```go
-func (s *Service) loadCreateSubscriptionSnapshot(ctx context.Context) (createSubscriptionSnapshot, error)
+func (s *Service) loadCreateSubscriptionSnapshot(ctx context.Context, in CreateSubscriptionInput) (createSubscriptionSnapshot, error)
 func createSubscription(ctx context.Context, w CommandScope, in CreateSubscriptionInput, snapshot createSubscriptionSnapshot) (CreateSubscriptionOutput, error)
 ```
 
-`loadCreateSubscriptionSnapshot` 从已验证的上下文取租户，通过消费方只读端口取事件游标。只允许无副作用、可以重试的读取。由生成的 Service 在校验输入后、进入写事务前调用。HTTP 请求先执行本次授权和回放判断。命中缓存时不重读游标。继承了事务时拒绝读取，读取失败时不进入写事务。
+`loadCreateSubscriptionSnapshot` 从已验证的上下文取租户，通过消费方只读端口取事件游标。只允许无副作用、可以重试的读取。生成的 Service 在校验和授权后、进入写事务前传入请求副本。授权和快照各自拿到独立副本，包括可选字段和嵌套数组。只读取该操作需要的字段，禁止记录或转发完整输入。升级时为原有快照方法补上相应的输入参数，未使用时可命名为 `_`。HTTP 请求先执行本次授权和回放判断。命中缓存时不重读游标。继承了事务时拒绝读取，读取失败时不进入写事务。
 
 快照只接受 `int64`、`bool` 和 `string` 字段。禁止与输入名、传输字段名或输出名重名。调用方不能提交快照，SDK 不包含它。读到的值可能随时过期，不能用于替代权限校验、唯一约束或条件写。Inbox 已有自己的事务边界，生成器拒绝给这类命令声明快照。
 
