@@ -21,11 +21,14 @@ export APPKIT_POSTGRES_BIN=/path/to/postgresql/bin
 bash scripts/test-db-local.sh go test -count=1 -race -v ./internal/acceptance -run '^TestExternalResultRecovery$'
 bash scripts/test-db-local.sh go test -count=1 -race -v ./internal/acceptance -run '^TestManagedSQLCAndDelivery$'
 go test -race -count=1 ./internal/gen/genfixture -run '^TestSecureGeneratedClient'
+bash scripts/test-db-local.sh go test -count=1 -race -v ./internal/acceptance -run '^TestFactRecovery$'
 ```
 
 第一条命令启动本地替身。子进程在外部确认后退出，六个并发调用争取接管，仅一个调用获得处理权。首次查询超时，第二次查询后本地提交被中断，第三次恢复成功。预期外部执行一次，查询三次。前两次失败后分别看到一条待确认记录，业务、审计、事件均为零。最终待确认为零，业务、审计、事件各一条。迟到的旧持有者不能覆盖新结果。
 
 第二条命令用生成的普通域与租户域，检查丢响应、重放、错传事务上下文、投递失败、重复投递及撤权。用真实低权限连接统计业务 SQL 尝试及最终行数，单独检查拒绝请求没有进入授权用例、幂等存储或业务事务。第三条核对本地与 HTTPS 的身份、授权和重试边界。
+
+第四条用一次性 PostgreSQL 和三个独立子进程演练匿名业务事实恢复。第一进程写入账本后在提交前退出，冻结额仍为 100，账本、审计和事件均为零。第二进程重新处理同一成功通知，在提交后丢失确认，扣款只发生一次。第三进程核对重复与冲突通知，从数据库恢复先到的 40 单位退回。随后拒绝超额退回 61，接受剩余 60。最终可用余额回到 1000，冻结额为零，只有一次提交记录，账本、审计和事件各三条。样例验证本地提交和持久化恢复，外部渠道及实际消息投递需另验。
 
 ## 升级存量入口
 

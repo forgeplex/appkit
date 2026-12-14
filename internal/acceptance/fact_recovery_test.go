@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/audit"
@@ -17,29 +21,36 @@ import (
 // Anonymous fixture. No external requests, real balances or provider SDKs.
 func TestFactRecovery(t *testing.T) {
 	pool := dbtest.Pool(t)
-	s := dbtest.Schema(t, pool, "recovery", func(name string) string {
-		return outbox.FactMigrationSQL(name, false) + outbox.MigrationSQL(name) + audit.MigrationSQL(name)
-	})
 	ctx := t.Context()
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+	const worker = "APPKIT_FACT_TEST_STAGE"
+	stage := os.Getenv(worker)
+	s := os.Getenv("APPKIT_FACT_TEST_SCHEMA")
+	if stage == "" {
+		s = dbtest.Schema(t, pool, "recovery", func(name string) string {
+			return outbox.FactMigrationSQL(name, false) + outbox.MigrationSQL(name) + audit.MigrationSQL(name)
+		})
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`
  CREATE TABLE %[1]s.orders(id text PRIMARY KEY, status text, available int, frozen int, returned int);
  CREATE TABLE %[1]s.submissions(id text PRIMARY KEY, original_id text UNIQUE);
  CREATE TABLE %[1]s.ledger(effect text PRIMARY KEY, amount int);
  INSERT INTO %[1]s.orders VALUES('p','approved',1000,0,0);`, s)); err != nil {
-		t.Fatal(err)
-	}
-	// Persist the original submission before simulating a timeout.
-	if err := pgtx.New(pool).Atomic(ctx, func(c context.Context, w *pgtx.Writer) error {
-		if _, e := w.Exec(c, "UPDATE "+s+".orders SET status='submitted',available=available-100,frozen=100 WHERE id='p' AND status='approved'"); e != nil {
-			return e
+			t.Fatal(err)
 		}
-		_, e := w.Exec(c, "INSERT INTO "+s+".submissions VALUES ('attempt','p')")
-		return e
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, "UPDATE "+s+".orders SET status='submission_unknown' WHERE id='p'"); err != nil {
-		t.Fatal(err)
+		// Persist the original submission before simulating a timeout.
+		if err := pgtx.New(pool).Atomic(ctx, func(c context.Context, w *pgtx.Writer) error {
+			if _, e := w.Exec(c, "UPDATE "+s+".orders SET status='submitted',available=available-100,frozen=100 WHERE id='p' AND status='approved'"); e != nil {
+				return e
+			}
+			_, e := w.Exec(c, "INSERT INTO "+s+".submissions VALUES ('attempt','p')")
+			return e
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE "+s+".orders SET status='submission_unknown' WHERE id='p'"); err != nil {
+			t.Fatal(err)
+		}
+	} else if !regexp.MustCompile(`^recovery_[0-9]+_[0-9]+$`).MatchString(s) {
+		t.Fatal("invalid fixture schema")
 	}
 	assert := func(status string, available, frozen, returned, effects int) {
 		t.Helper()
@@ -54,7 +65,7 @@ func TestFactRecovery(t *testing.T) {
 			t.Fatalf("status=%s expected %d/%d/%d and %d effects: %v", status, available, frozen, returned, effects, err)
 		}
 	}
-	assert("submission_unknown", 900, 100, 0, 0)
+	const interrupted, unacknowledged, recovered = 71, 72, 73
 	crash := errors.New("process interrupted")
 	submit := func(key, evidence string, interrupt bool) (outbox.FactStatus, error) {
 		var result outbox.FactStatus
@@ -86,6 +97,10 @@ func TestFactRecovery(t *testing.T) {
 				return outbox.FactDecision{Status: outbox.Applied, Effect: func(c context.Context, db *pgtx.Writer) error {
 					if _, e := db.Exec(c, "INSERT INTO "+s+".ledger VALUES ($1,$2)", f.Key, amount); e != nil {
 						return e
+					}
+					if stage == "uncommitted" {
+						// Leave without unwinding Atomic or running any Go cleanup.
+						os.Exit(interrupted)
 					}
 					if interrupt {
 						return crash
@@ -121,16 +136,52 @@ func TestFactRecovery(t *testing.T) {
 			t.Fatalf("%s: %s %v", key, got, err)
 		}
 	}
+	// Workers inherit the disposable DSN and open their own pools.
+	// Only the parent owns schema teardown.
+	switch stage {
+	case "uncommitted":
+		expect("submission:p", "100", outbox.Applied)
+		t.Fatal("missed interruption inside transaction")
+	case "committed":
+		expect("submission:p", "100", outbox.Applied)
+		os.Exit(unacknowledged)
+	case "recover":
+		expect("submission:p", "100", outbox.AlreadyApplied)
+		expect("submission:p", "99", outbox.Conflict)
+		assert("succeeded", 900, 0, 0, 1)
+		expect("return:a", "", outbox.Applied)
+		os.Exit(recovered)
+	case "":
+	default:
+		t.Fatal("unknown recovery stage")
+	}
+	run := func(name string, code int) {
+		t.Helper()
+		child, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(child, exe, "-test.run=^TestFactRecovery$", "-test.count=1")
+		cmd.Env = append(os.Environ(), worker+"="+name, "APPKIT_FACT_TEST_SCHEMA="+s)
+		output, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != code {
+			t.Fatalf("worker %s expected exit %d, got %v: %s", name, code, err, output)
+		}
+	}
+	assert("submission_unknown", 900, 100, 0, 0)
 	expect("return:a", "40", outbox.Waiting)
 	if _, err := submit("submission:p", "100", true); !errors.Is(err, crash) {
 		t.Fatal(err)
 	}
 	assert("submission_unknown", 900, 100, 0, 0)
-	expect("submission:p", "100", outbox.Applied)
-	expect("submission:p", "100", outbox.AlreadyApplied)
-	expect("submission:p", "99", outbox.Conflict)
+	run("uncommitted", interrupted)
+	assert("submission_unknown", 900, 100, 0, 0)
+	run("committed", unacknowledged)
 	assert("succeeded", 900, 0, 0, 1)
-	expect("return:a", "", outbox.Applied)
+	run("recover", recovered)
 	expect("return:a", "40", outbox.AlreadyApplied)
 	assert("succeeded", 940, 0, 40, 2)
 	expect("return:b", "61", outbox.Rejected)
