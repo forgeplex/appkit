@@ -166,7 +166,10 @@ HTTP 在重放前校验当前身份和权限，Service 在快照和事务前复�
 
 在受管 PostgreSQL 租户域中，只有确实需要代办的命令才声明
 `tenantFrom: {field: owner_id, permission: catalog:delegate}`。
-将 `owner_id` 绑定为 `body.owner_id`，使用必填的 `{format: uuid}`。
+将 `owner_id` 绑定为 `body.owner_id`，格式由租户主键类型固定。
+UUID 主键必须使用 `{format: uuid}`。使用规范文本主键的域声明
+`{format: tenant_key}`，只接受 2 至 63 个小写 ASCII 字母、数字或连字符，首尾必须为字母或数字。
+两种主键均为必填，保持原值传给数据库。禁止把展示名称或需要查表解析的别名作为租户键。
 空值和全零 UUID 均被拒绝。普通命令继续沿用当前租户。此声明不能与
 `sharedWhen`、快照、Inbox、公开入口、challenge 或嵌入模式组合。
 

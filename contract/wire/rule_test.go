@@ -6,6 +6,26 @@ import (
 	"testing"
 )
 
+func TestTenantKey(t *testing.T) {
+	r := Rule{Format: "tenant_key"}
+	if err := r.Check(); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"ab", "team-123", strings.Repeat("a", 63)} {
+		if err := r.Validate("target", v); err != nil {
+			t.Fatal(v, err)
+		}
+	}
+	for _, v := range []string{"", "a", " Team", "team ", "TEAM", "team/one", "team.one", "-team", "team-", "项", strings.Repeat("a", 64), "00000000-0000-0000-0000-000000000000"} {
+		if err := r.Validate("target", v); err == nil {
+			t.Fatal("invalid tenant key accepted", v)
+		}
+	}
+	if (Rule{Format: "uuid"}).Validate("target", "team-123") == nil {
+		t.Fatal("UUID selector widened")
+	}
+}
+
 func TestScalarRules(t *testing.T) {
 	for _, tt := range []struct {
 		rule Rule
