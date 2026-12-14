@@ -73,20 +73,24 @@ type ServiceIssuer struct {
 // MaxTTL defaults to five minutes and may only reduce that limit. ClockSkew is
 // optional, capped at 30 seconds, and never increases the allowed exp-iat span.
 type ServiceVerifierOptions struct {
-	Audience            string
-	Issuers             map[string]ServiceIssuer
-	MaxTTL              time.Duration
-	ClockSkew           time.Duration
-	AuthorizeDelegation ServiceDelegationPolicy
+	// OperationPermissions resolves the recipient's exact business grants after
+	// verification. A nil resolver grants no generated service operations.
+	OperationPermissions func(appkit.ServicePrincipal) []string
+	Audience             string
+	Issuers              map[string]ServiceIssuer
+	MaxTTL               time.Duration
+	ClockSkew            time.Duration
+	AuthorizeDelegation  ServiceDelegationPolicy
 }
 
 // ServiceVerifier is immutable after construction; its zero value is invalid.
 type ServiceVerifier struct {
-	audience string
-	issuers  map[string]ServiceIssuer
-	maxTTL   time.Duration
-	skew     time.Duration
-	policy   ServiceDelegationPolicy
+	operationPermissions func(appkit.ServicePrincipal) []string
+	audience             string
+	issuers              map[string]ServiceIssuer
+	maxTTL               time.Duration
+	skew                 time.Duration
+	policy               ServiceDelegationPolicy
 }
 
 // NewServiceVerifier validates configuration without panicking and snapshots all
@@ -101,7 +105,7 @@ func NewServiceVerifier(o ServiceVerifierOptions) (*ServiceVerifier, error) {
 	if o.MaxTTL < time.Second || o.MaxTTL > maxServiceTTL || o.ClockSkew < 0 || o.ClockSkew > 30*time.Second {
 		return nil, errors.New("authn: service MaxTTL must be 1s..5m and ClockSkew 0..30s")
 	}
-	v := &ServiceVerifier{audience: o.Audience, issuers: make(map[string]ServiceIssuer, len(o.Issuers)), maxTTL: o.MaxTTL, skew: o.ClockSkew, policy: o.AuthorizeDelegation}
+	v := &ServiceVerifier{operationPermissions: o.OperationPermissions, audience: o.Audience, issuers: make(map[string]ServiceIssuer, len(o.Issuers)), maxTTL: o.MaxTTL, skew: o.ClockSkew, policy: o.AuthorizeDelegation}
 	for name, is := range o.Issuers {
 		if !serviceIdentifier(name) || len(is.Keys) == 0 || len(is.Subjects) == 0 {
 			return nil, errors.New("authn: every service issuer requires a valid name, keys and subjects")
@@ -186,6 +190,9 @@ func (v *ServiceVerifier) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		meta.Caller, meta.TenantID = principal.Subject, scope.TenantID
+		if v.operationPermissions != nil {
+			principal.OperationPermissions = v.operationPermissions(principal)
+		}
 		ctx := callctx.With(appkit.WithServicePrincipal(r.Context(), principal), meta)
 		ctx = context.WithValue(ctx, serviceScopeKey{}, scope)
 		next.ServeHTTP(w, r.WithContext(ctx))

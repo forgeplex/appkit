@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestHostOperationBinding(t *testing.T) {
@@ -80,5 +81,26 @@ func TestMachineOperationActor(t *testing.T) {
 				t.Fatal(audience, tc, w.Code)
 			}
 		}
+	}
+}
+
+func TestServiceOperationCannotBorrowUserGrants(t *testing.T) {
+	b := OperationBinding{Audience: "service"}
+	p := ServicePrincipal{Subject: "svc", TenantID: "t", OperationPermissions: []string{"files:read"}}
+	ctx := WithServicePrincipal(t.Context(), p)
+	p.OperationPermissions[0] = "files:write"
+	copyOfPrincipal, _ := ServicePrincipalFrom(ctx)
+	copyOfPrincipal.OperationPermissions[0] = "files:write"
+	ctx = WithActor(ctx, Actor{UserID: "svc", TenantID: "t", Perms: []string{"files:write"}, StepUpAt: time.Now()})
+	w := httptest.NewRecorder()
+	b.bindActor(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := ActorFrom(r.Context())
+		if !ok || len(actor.Perms) != 1 || actor.Perms[0] != "files:read" || !actor.StepUpAt.IsZero() {
+			t.Fatal("borrowed actor grants")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", "/read", nil))
+	if w.Code != 204 {
+		t.Fatal(w.Code)
 	}
 }

@@ -41,10 +41,11 @@ type ServiceKeyConfig struct {
 }
 
 type ServiceDelegationRule struct {
-	Issuer     string `koanf:"issuer"`
-	Subject    string `koanf:"subject"`
-	TenantID   string `koanf:"tenant_id"`
-	MerchantID string `koanf:"merchant_id"`
+	Permissions []string `koanf:"permissions"`
+	Issuer      string   `koanf:"issuer"`
+	Subject     string   `koanf:"subject"`
+	TenantID    string   `koanf:"tenant_id"`
+	MerchantID  string   `koanf:"merchant_id"`
 }
 
 func validDelegationScopeIdent(id string) error {
@@ -88,7 +89,8 @@ func (c ServiceVerifierConfig) VerifierWithPolicy(overridePolicy authn.ServiceDe
 			Audience: c.Audience, Issuers: issuers, MaxTTL: c.MaxTTL, ClockSkew: c.ClockSkew, AuthorizeDelegation: overridePolicy,
 		})
 	}
-	allowed := make(map[ServiceDelegationRule]struct{}, len(c.Delegations))
+	type scopeKey struct{ issuer, subject, tenant, merchant string }
+	allowed := make(map[scopeKey][]string, len(c.Delegations))
 	for _, rule := range c.Delegations {
 		issuer, ok := issuers[rule.Issuer]
 		if !ok || !slices.Contains(issuer.Subjects, rule.Subject) {
@@ -102,10 +104,16 @@ func (c ServiceVerifierConfig) VerifierWithPolicy(overridePolicy authn.ServiceDe
 		if rule.TenantID == "" && rule.MerchantID == "" {
 			return nil, errors.New("empty delegation rule is unnecessary; subjects already allow unscoped identity")
 		}
-		if _, exists := allowed[rule]; exists {
+		key := scopeKey{rule.Issuer, rule.Subject, rule.TenantID, rule.MerchantID}
+		if _, exists := allowed[key]; exists {
 			return nil, errors.New("duplicate delegation rule")
 		}
-		allowed[rule] = struct{}{}
+		for i, code := range rule.Permissions {
+			if code == "" || validDelegationScopeIdent(code) != nil || slices.Contains(rule.Permissions[:i], code) {
+				return nil, errors.New("delegation permissions must be unique exact codes")
+			}
+		}
+		allowed[key] = slices.Clone(rule.Permissions)
 	}
 	policy := func(ctx context.Context, p appkit.ServicePrincipal, scope authn.ServiceDelegation) error {
 		if err := ctx.Err(); err != nil {
@@ -114,13 +122,16 @@ func (c ServiceVerifierConfig) VerifierWithPolicy(overridePolicy authn.ServiceDe
 		if scope == (authn.ServiceDelegation{}) {
 			return nil
 		}
-		if _, ok := allowed[ServiceDelegationRule{Issuer: p.Issuer, Subject: p.Subject, TenantID: scope.TenantID, MerchantID: scope.MerchantID}]; ok {
+		if _, ok := allowed[scopeKey{p.Issuer, p.Subject, scope.TenantID, scope.MerchantID}]; ok {
 			return nil
 		}
 		return errors.New("service delegation is not in the recipient allowlist")
 	}
 	return authn.NewServiceVerifier(authn.ServiceVerifierOptions{
 		Audience: c.Audience, Issuers: issuers, MaxTTL: c.MaxTTL, ClockSkew: c.ClockSkew, AuthorizeDelegation: policy,
+		OperationPermissions: func(p appkit.ServicePrincipal) []string {
+			return allowed[scopeKey{p.Issuer, p.Subject, p.TenantID, p.MerchantID}]
+		},
 	})
 }
 
