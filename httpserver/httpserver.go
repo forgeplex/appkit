@@ -70,6 +70,9 @@ func RequestIDFrom(ctx context.Context) string {
 // 写出 500。http.ErrAbortHandler 是 net/http 认可的中止方式，原样上抛。
 // 若响应头已发出，这里的 WriteHeader 无效但无害（net/http 忽略并告警）。
 func Recover(log *slog.Logger) func(http.Handler) http.Handler {
+	if log == nil {
+		log = slog.Default()
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
@@ -403,6 +406,9 @@ func containsAddr(prefixes []netip.Prefix, ip netip.Addr) bool {
 func WriteError(log *slog.Logger, w http.ResponseWriter, err error) {
 	e := apperr.From(err)
 	if e.Status() >= 500 {
+		if log == nil {
+			log = slog.Default()
+		}
 		log.LogAttrs(context.Background(), slog.LevelError, "request failed",
 			slog.String("code", e.Code()),
 			slog.Int("status", e.Status()),

@@ -833,3 +833,25 @@ func TestClientIPWithOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestNilLoggerInternalErrors(t *testing.T) {
+	for name, handler := range map[string]http.Handler{
+		"handler": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			WriteError(nil, w, fmt.Errorf("private detail"))
+		}),
+		"recovery": Recover(nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			panic("private detail")
+		})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "private detail") {
+				t.Fatalf("unexpected problem response: %d %s", rec.Code, rec.Body)
+			}
+			if p := decodeProblem(t, rec); p.Code != apperr.CodeInternal {
+				t.Fatalf("problem code = %q, want %q", p.Code, apperr.CodeInternal)
+			}
+		})
+	}
+}
