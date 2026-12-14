@@ -556,7 +556,7 @@ Files.Apply，成功后记录完成。重启后用 RestoreIntent 恢复并重放
 PostgreSQL 域在 .appkit.yml 的 jobs 列表声明任务，例如
 `{name: Reconcile, intervalSeconds: 10, timeoutSeconds: 3, backoffSeconds: 5, maxAttempts: 4}`。
 生成后实现 Service.NextReconcile(ctx) (*JobWork, error)，没有到期任务返回 nil。
-宿主通过 Registry.Worker 和数据库锁调度，连接池至少两条连接。执行回调必须遵守上下文取消。
+宿主通过 Registry.Worker 和数据库锁调度。声明 jobs 的域使用 `Options.DisableWorkers` 控制本模块的生成任务，关闭时不注册调度器。独立的 Outbox relay 和自定义 Worker 有各自的启停条件。锁默认使用业务池，也可由宿主提供 `Options.LockPool`。锁池必须指向所有副本共享的同一数据库，至少允许两条连接。业务读写继续使用 `Options.Pool`。协议装配域在自己的 Options 中提供 `DisableWorkers bool` 和 `LockPool *pgxpool.Pool`。启动与构建处理器会预检任务配置，独立迁移不启动任务。执行回调必须遵守上下文取消。
 Save 按旧 Revision 条件更新并独立提交，在网络调用前持久化 Checking。
 Dispatch 和 Verify 均使用原标识。结果未知只能查证，确认可重试才进入指数退避。
 超过次数上限转入 Dead。恢复从查证开始，不允许直接重发。

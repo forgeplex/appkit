@@ -471,10 +471,26 @@ func TestGeneratedJob(t *testing.T) {
 	}
 	files := typedFixture(t)
 	files[declaration] += tasks
+	const ports = "internal/module/ports.go"
+	files[ports] = strings.Replace(files[ports], "type Options struct{", "type Options struct{DisableWorkers bool;LockPool *pgxpool.Pool;", 1)
+	const fixture = "catalog_test.go"
+	files[fixture] = strings.Replace(files[fixture], "a,err:=build(Options{Pool:pool});", `
+ small,err:=pgxpool.New(t.Context(),"postgres://localhost/example?pool_max_conns=1&pool_min_conns=0")
+ if err!=nil{t.Fatal(err)}
+ defer small.Close()
+ if _,err=build(Options{Pool:pool,LockPool:small});err==nil||!strings.Contains(err.Error(),"invalid managed task configuration"){t.Fatalf("invalid lock pool ignored: %v",err)}
+ if _,err=build(Options{Pool:small,LockPool:pool});err!=nil{t.Fatalf("dedicated lock pool: %v",err)}
+ if _,err=build(Options{Pool:small});err==nil{t.Fatal("shared pool capacity not checked")}
+ if _,err=build(Options{Pool:small,DisableWorkers:true});err!=nil{t.Fatalf("disabled scheduler: %v",err)}
+ a,err:=build(Options{Pool:pool});`, 1)
 	files["catalog_test.go"] = strings.Replace(files["catalog_test.go"], "pool:=new(pgxpool.Pool)", `pool,err:=pgxpool.New(t.Context(),"postgres://localhost/example?pool_max_conns=2&pool_min_conns=0");if err!=nil{t.Fatal(err)};defer pool.Close()`, 1)
 	files["internal/catalog/reconcile.go"] = `package catalog
  import "context"
- func(s *Service)NextReconcile(ctx context.Context)(*JobWork,error){return nil,ctx.Err()}`
+ func(s *Service)NextReconcile(ctx context.Context)(*JobWork,error){
+  phases:=[]JobPhase{JobReady,JobChecking,JobComplete,JobDead}
+  _=JobExecution{Phase:phases[0]}
+  return nil,ctx.Err()
+ }`
 	d := t.TempDir()
 	for name, data := range files {
 		write(t, d, name, []byte(data))

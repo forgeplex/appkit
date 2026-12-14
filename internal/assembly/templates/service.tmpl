@@ -35,6 +35,7 @@ func (s *Service) Ping(ctx context.Context) error {
 {{if .Jobs}}
 type JobWork = job.Work
 type JobExecution = job.Execution
+type JobPhase = job.Phase
 type JobVerdict = job.Verdict
 const (
  JobUnknown=job.Unknown
@@ -42,5 +43,8 @@ const (
  JobSafeToRetry=job.SafeToRetry
  JobPermanentFailure=job.PermanentFailure
  JobReady=job.Ready
+ JobChecking=job.Checking
+ JobComplete=job.Complete
+ JobDead=job.Dead
 )
 {{end}}
