@@ -135,6 +135,8 @@ func (s *Store) Atomic(ctx context.Context, fn func(Executor) error) error {
 type Executor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	// Scan the returned row inside the Atomic callback. Missing rows yield sql.ErrNoRows.
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 type bound struct{ tx *sql.Tx }
 
@@ -143,4 +145,8 @@ func (b bound) ExecContext(ctx context.Context, q string, args ...any) (sql.Resu
 }
 func (b bound) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
 	return b.tx.QueryContext(ctx, q, args...)
+}
+
+func (b bound) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row {
+	return b.tx.QueryRowContext(ctx, q, args...)
 }
