@@ -73,6 +73,7 @@ func TestGeneratedDelegation(t *testing.T) {
  p:=new(provider)
  svc:=WrapService%[1]s(p,%[2]s)
  ctx:=callctx.With(t.Context(), callctx.Meta{TenantID:"tenant"})
+ if err:=svc.Remove(ctx); !apperr.Is(err,apperr.CodePermissionDenied)||p.calls!=0{t.Fatal("caller only",err,p.calls)}
  principal:=appkit.ServicePrincipal{Issuer:"issuer", Subject:"subject", TenantID:"tenant", Audience:[]string{"catalog"}, ExpiresAt:time.Now().Add(time.Minute), OperationPermissions:[]string{"catalog:manage"}}
  if err:=svc.Remove(appkit.WithServicePrincipal(ctx,principal)); !apperr.Is(err,apperr.CodePermissionDenied) || p.calls!=0 {t.Fatal("wrong permission",err,p.calls)}
  principal.OperationPermissions=append(principal.OperationPermissions,"catalog:remove")
@@ -81,6 +82,43 @@ func TestGeneratedDelegation(t *testing.T) {
 `, suffix, limits)
 		if err := os.WriteFile(filepath.Join(out, "permission_test.go"), []byte(exercise), 0600); err != nil {
 			t.Fatal(err)
+		}
+		if version == 1 {
+			local := strings.Replace(source, "version: 1", "version: 1\nmode: inprocess", 1)
+			if _, err := RenderContractSource("bad.yaml", []byte(local)); err == nil {
+				t.Fatal("inprocess must reject internalRPC")
+			}
+			local = strings.ReplaceAll(local, "    internalRPC: tenant\n", "")
+			pkg, err := RenderPublishedPackage("local.yaml", []byte(local), "catalog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pkg.Internal) != 0 {
+				t.Fatal("inprocess exported bindings", pkg.Internal)
+			}
+			for _, name := range []string{"client.gen.go", "server.gen.go", "openapi.yaml"} {
+				if _, ok := pkg.Files[name]; ok {
+					t.Fatal("inprocess exported", name)
+				}
+			}
+			if _, err := RenderContractSource("bad.yaml", []byte(strings.Replace(local, "catalog:manage", "other:manage", 1))); err == nil {
+				t.Fatal("foreign permission")
+			}
+			if err := CheckContractCompatibilitySources("old", []byte(local), "new", []byte(strings.Replace(local, "    permission: catalog:manage\n", "", 1))); !errors.Is(err, ErrContractIncompatible) || !strings.Contains(err.Error(), "rpc_permission_changed") {
+				t.Fatal("local permission removal", err)
+			}
+			localDir := filepath.Join(dir, "local")
+			if err := os.Mkdir(localDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, content := range pkg.Files {
+				if err := os.WriteFile(filepath.Join(localDir, name), content, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(localDir, "permission_test.go"), []byte(exercise), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		code := string(files[file])
 		if strings.Count(code, "delegation.Call(") != 2 || !strings.Contains(code, `"Create", "catalog:manage"`) || !strings.Contains(code, `"Remove", "catalog:remove"`) {
