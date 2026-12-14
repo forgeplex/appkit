@@ -89,7 +89,9 @@ func JSONFields(r *http.Request, binding map[string]string, rules map[string]wir
 		}
 		for field, src := range binding {
 			if name, ok := strings.CutPrefix(src, "body."); ok {
-				result[field] = body[name]
+				if value, present := body[name]; present {
+					result[field] = value
+				}
 			}
 		}
 	}

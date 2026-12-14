@@ -154,6 +154,8 @@ func TestDelivery(t *testing.T){
  }
  // The public JSON key is an alias. Only the contract name belongs in details.
  for _,tc:=range []struct{body,field string}{
+   {`{"key":"a","title":"Hello","comment":null}`,"note"},
+   {`{"key":"a","title":"Hello","comment":"invalid"}`,"note"},
    {`{"key":"a","title":"Hello","private":"do-not-echo"}`,""},
    {`{"key":"a","key":"a","title":"do-not-echo"}`,"id"},
    {`{"key":null,"title":null}`,"id"},
@@ -205,6 +207,7 @@ func TestDelivery(t *testing.T){
  {{if not .Tenant}}check(200,request("GET",base+"/a","","","u","",perms)){{end}}
  replay:=check(201,post("ok",`{"title":"Hello", "key":"a"}`,"a"))
  if replay.Header().Get(idem.HeaderReplayed)!="true"||replay.Body.String()!=public{t.Fatal("replay missing")}
+ check(422,post("ok",`{"key":"a","title":"Hello","comment":"rush"}`,"a"))
  check(422,post("different",data,"a"))
  check(422,post("ok",`{"key":"a","title":"Different"}`,"a"))
  check(403,request("POST",create,data,"a","u","t","catalog:read"))
@@ -221,7 +224,7 @@ func TestDelivery(t *testing.T){
  if domain.Commands.Load()!=rejected+4{t.Fatal("identity separation failed")}
  // Stop response delivery after commit, before Complete. Expire the claim
  // instead of sleeping for its lease. Business uniqueness owns this retry.
- const second=`{"key":"b","title":"Bye"}`
+ const second=`{"key":"b","title":"Bye","comment":"rush"}`
  func(){
    defer func(){if got:=recover();got!="lost response after commit"{t.Fatalf("wrong panic %v",got)}}()
    app.Handler().ServeHTTP(lost{httptest.NewRecorder()},post("ok",second,"lost"))
@@ -256,12 +259,18 @@ func TestDelivery(t *testing.T){
  {{end}}
  // Reuse the same event ID below. Rejected inputs must not claim it.
  deliveryBegins:=trace.begins.Load()
- for _,payload:=range []string{`{"id":null,"title":null,"code":"ok"}`,`{"id":"","title":"do-not-echo","code":"ok"}`,`{"id":"a","id":"b","title":"do-not-echo","code":"ok"}`}{
+ for _,tc:=range []struct{payload,field string}{
+    {`{"id":"c","title":"hi","code":"ok","note":null}`,"note"},
+    {`{"id":"c","title":"hi","code":"ok","note":"invalid"}`,"note"},
+    {`{"id":null,"title":null,"code":"ok"}`,"id"},
+    {`{"id":"","title":"do-not-echo","code":"ok"}`,"id"},
+    {`{"id":"a","id":"b","title":"do-not-echo","code":"ok"}`,"id"},
+ }{
     bad:=evt
-    bad.Payload=[]byte(payload)
+    bad.Payload=[]byte(tc.payload)
     err:=bus.Publish(ctx,bad)
     if err==nil||strings.Contains(err.Error(),"do-not-echo"){t.Fatal("expected redacted validation error")}
-    invalid(apperr.From(err).Problem(),"id")
+    invalid(apperr.From(err).Problem(),tc.field)
     checkEvent(0,0,0)
  }
  if trace.begins.Load()!=deliveryBegins{t.Fatal("invalid delivery began a transaction")}

@@ -41,17 +41,20 @@ func TestUnicodeEscapes(t *testing.T) {
 	}
 }
 
-func TestOnlyRPCMayOmitDeclaredFilter(t *testing.T) {
+func TestOmitOnlyDeclaredOptionalScalar(t *testing.T) {
 	rules := map[string]Rule{"filter": {Optional: true}, "limit": {}}
 	raw := `{"limit":"1"}`
 	fields, err := ReadFields(strings.NewReader(raw), rules)
 	if _, ok := fields["filter"]; err != nil || ok || fields["limit"] != "1" {
 		t.Fatal(fields, err)
 	}
-	if _, err := DecodeFields([]byte(raw), rules); err == nil {
-		t.Fatal("missing HTTP or Inbox field")
+	if body, err := DecodeFields([]byte(raw), rules); err != nil || len(body) != 1 || body["limit"] != "1" {
+		t.Fatal(body, err)
 	}
 	for _, input := range []string{`{}`, `{"limit":"1","filter":null}`, `{"limit":"1","filter":""}`, `{"limit":"1","filter":"a","filter":"b"}`} {
+		if _, err := DecodeFields([]byte(input), rules); err == nil {
+			t.Fatal(input)
+		}
 		if _, err := ReadFields(strings.NewReader(input), rules); err == nil {
 			t.Fatal(input)
 		}

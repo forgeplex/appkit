@@ -93,7 +93,7 @@ operations:
 `name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入和输出类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
 
 - 声明 `resource: <domain>/v<非零主版本>/<资源>` 与 `action`。由框架决定路径、方法、读写种类和成功状态码。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
-- 输入默认必填，只读查询可声明可选筛选项。路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或支持正文的操作的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失必填字段均拒绝。
+- 输入默认必填，只读查询可声明可选筛选项，命令正文可声明可选顶层标量。路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或支持正文的操作的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失必填字段均拒绝。
 - 普通操作只投影声明的字符串、数组和对象。私有数据不会因结构体增加字段而自动公开。
 - 查询声明 `action: read`，GET 固定 200。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。写入要求数据库和 `Idempotency-Key`。create 生成 POST 集合路径，返回 201。read、replace、patch、delete 依次生成 GET、PUT、PATCH、DELETE，路径追加 /{id}。action.approve 生成 POST /{id}/actions/approve，其他业务动作遵循相同格式。除 create 外均返回 200。DELETE 不接收正文。成功响应通过 data 包裹，失败响应保持 RFC 9457。框架按操作种类确定幂等策略。
 - 受保护请求经身份清洗、请求 ID、恢复、日志、追踪、身份验证及路由授权后进入生成的输入解析。业务错误用 `apperr` 返回，框架统一输出 RFC 9457。缺身份、缺权限或解析失败不会进入用例。
@@ -365,8 +365,18 @@ rules:
 在 `read`、`list` 或 `report` 上用 `input: {filter: query.state}` 绑定查询参数，
 在 `rules` 中声明 `filter: {optional: true, enum: [pending, approved]}`。未传时 Go 字段
 为 `nil`，传入时为 `*string`。显式空值、重复参数、非法枚举和 RPC 中的 `null` 都会被拒绝。
-筛选项不得与输出同名，也不能参与 `distinct_from` 或自定义表达式。路径、正文和写操作输入仍必填。
+筛选项不得与输出同名，也不能参与 `distinct_from` 或自定义表达式。路径和写操作的查询参数仍必填。
 分页元数据沿用框架默认值。
+
+### 可省略的命令输入
+
+在 POST、PUT 或 PATCH 操作中声明 `input: {note: body.comment}` 和
+`rules: {note: {optional: true, enum: [rush]}}`。HTTP 使用字段 `comment`，
+RPC 和 Inbox 使用 `note`。请求体仍须是 JSON 对象。省略字段时用例收到 nil，
+提供合法值时收到字符串指针。缺失和提供值参与幂等指纹计算，复用同一键更改该字段会被拒绝。
+空串、null、重复字段与非法值均在业务执行前拒绝。只有独立的顶层标量可以省略，
+不能用于路径、嵌套输入、敏感字段、与输出同名的字段、跨字段比较或自定义表达式。
+更新操作由用例决定省略字段时如何处理已有值。
 
 ### 可省略的输出字段
 

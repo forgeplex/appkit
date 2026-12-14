@@ -40,7 +40,8 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 }
 func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.CreateItemReply, error) {
 	c.calls.Add(1)
-	return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
+	if in.Note!=nil{in.Title=*in.Note}
+ return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
 }
 
 func (*catalog) ListReviews(_ context.Context, in api.ListReviewsRequest) (api.ListReviewsReply, error) {
@@ -176,7 +177,11 @@ func TestOperationBindings(t *testing.T) {
 			if err != nil || out.ID != "x" || len(out.Batch.Lines)!=1||out.Batch.Lines[0].Cost!="2.34"||out.Title != "new" || provider.calls.Load() != before+3 {
 				t.Fatalf("command %+v %v", out, err)
 			}
-			r,e:=svc.GetItem(ctx,api.GetItemRequest{ID:"review"})
+			note:="invalid";req.Note=&note
+ if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+3{t.Fatal("invalid optional input dispatched")}
+ note="rush"
+ if reply,err:=svc.CreateItem(ctx,req);err!=nil||reply.Title!="rush"||provider.calls.Load()!=before+4{t.Fatal("lost optional input",err)}
+ r,e:=svc.GetItem(ctx,api.GetItemRequest{ID:"review"})
 			if e!=nil||r.Review==nil||*r.Review!="accepted"{t.Fatal(r,e)}
 			r,e=svc.GetItem(ctx,api.GetItemRequest{ID:"bad"})
 			if e==nil||apperr.From(e).Status()!=500||r!=(api.GetItemReply{}){t.Fatal(r,e)}

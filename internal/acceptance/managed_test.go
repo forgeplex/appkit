@@ -352,7 +352,8 @@ func testDelivery(t *testing.T, tenant bool) {
 
 func populateManaged(t *testing.T, dir string, wrong, tenant bool) {
 	t.Helper()
-	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem+createItem))
+	withNote := strings.Replace(createItem, "input: {id:", "rules: {note: {optional: true, enum: [rush]}}\n    input: {note: body.comment, id:", 1)
+	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem+withNote))
 	ddl := `CREATE SEQUENCE catalog.attempts;
 CREATE TABLE catalog.items (id text PRIMARY KEY, title text NOT NULL, attempt bigint DEFAULT nextval('catalog.attempts'));
 COMMENT ON TABLE catalog.items IS 'Synthetic items';
