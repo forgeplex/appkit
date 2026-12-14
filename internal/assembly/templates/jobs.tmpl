@@ -1,9 +1,13 @@
 {{define "registerJobs"}}
-{{range .Jobs}}
-if opts.Pool!=nil{
- if err:=job.Register(reg,opts.Pool,"{{$.Domain}}.{{.Name}}",{{.Interval}}*time.Second,{{.Timeout}}*time.Second,{{.Backoff}}*time.Second,{{.Attempts}},func(ctx context.Context)(*job.Work,error){
+{{if .Jobs}}
+if opts.Pool!=nil && !opts.DisableWorkers{
+ lockPool:=opts.LockPool
+ if lockPool==nil{lockPool=opts.Pool}
+ {{range .Jobs}}
+ if err:=job.Register(reg,lockPool,"{{$.Domain}}.{{.Name}}",{{.Interval}}*time.Second,{{.Timeout}}*time.Second,{{.Backoff}}*time.Second,{{.Attempts}},func(ctx context.Context)(*job.Work,error){
  return svc.Next{{.Name}}(ctx)
- });err!=nil{return err}
+ });err!=nil{reg.RequireRuntime(err)}
+ {{end}}
 }
 {{end}}
 {{end}}
