@@ -36,11 +36,14 @@ steps:
 	write(t, d, base+"state_test.go", []byte(`package item
  import "testing"
  func TestFinish(t *testing.T){
+ if _,ok:=restoreLifecycle("Order=Done/Shipment=Held");ok{t.Fatal("unreachable tuple")}
+ v,ok:=restoreLifecycle("Order=Done/Shipment=Sent")
+ if !ok||v.applyFinish(guardFacts{true}){t.Fatal("terminal restore")}
  x,_:=New()
  if x.Finish(false)||!x.Finish(true)||x.Finish(true){t.Fatal("invalid guard or transition")}
  }
  `))
-	cmd := exec.Command("go", "test", "aggregate.go", "lifecycle.gen.go", "state_test.go")
+	cmd := exec.Command("go", "test", "aggregate.go", "lifecycle.gen.go", "lifecycle.gen_test.go", "state_test.go")
 	cmd.Dir = filepath.Join(d, base)
 	if b, e := cmd.CombinedOutput(); e != nil {
 		t.Fatal(e, string(b))
@@ -51,7 +54,7 @@ steps:
 	if err := Generate(t.Context(), d, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"lifecycle.gen.go", "lifecycle.gen.md"} {
+	for _, file := range []string{"lifecycle.gen.go", "lifecycle.gen_test.go", "lifecycle.gen.md"} {
 		if _, err := os.Stat(filepath.Join(d, base, file)); !os.IsNotExist(err) {
 			t.Fatal(file, err)
 		}

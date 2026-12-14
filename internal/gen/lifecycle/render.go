@@ -40,6 +40,7 @@ func (m Model) Render(pkg string) ([]byte, []byte, error) {
 		return "lifecycle{" + strings.Join(parts, ",") + "}"
 	}
 	fmt.Fprintf(&src, "func initialLifecycle()lifecycle{return %s}\n", tuple(init))
+	m.snapshots(&src, tuple)
 	nodes := map[string]int{}
 	node := func(c []string) int {
 		k := strings.Join(c, " / ")
