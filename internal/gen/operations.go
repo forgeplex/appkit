@@ -51,7 +51,7 @@ func (o Operation) RuleLiteral(field string) string {
 
 func (o Operation) scalar(name string) fieldDef {
 	rule := o.Rules[name]
-	return fieldDef{Name: name, Type: "string", Required: true, rule: &rule}
+	return fieldDef{Name: name, Type: "string", Required: !rule.Optional, rule: &rule}
 }
 
 func (f fieldDef) literal() string {
@@ -171,6 +171,10 @@ func prepareOperations(api *contractDoc) error {
 	return nil
 }
 
+func (o Operation) HasOptionalOutput() bool {
+	return slices.ContainsFunc(o.Output, func(name string) bool { return o.Rules[name].Optional })
+}
+
 func (o Operation) SensitiveInput() bool {
 	for _, rule := range o.Rules {
 		if rule.Sensitive {
@@ -234,6 +238,9 @@ func (o Operation) validate(owner string) error {
 		}
 		if err := o.Rules[field].Check(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
+		}
+		if _, input := o.Input[field]; input && hasOptional(rule) {
+			return fmt.Errorf("%s: optional 只能标注输出标量", field)
 		}
 		if rule.Composite() {
 			if src, ok := o.Input[field]; ok && !strings.HasPrefix(src, "body.") {

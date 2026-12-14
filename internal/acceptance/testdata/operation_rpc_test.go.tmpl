@@ -27,6 +27,11 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 	if _, ok := ctx.Deadline(); !ok || ctx.Value(privateKey{}) != nil {
 		return api.GetItemReply{}, apperr.PermissionDenied("invalid boundary")
 	}
+	if in.ID=="review"||in.ID=="bad"{
+		value:="accepted"
+		if in.ID=="bad"{value="invalid"}
+		return api.GetItemReply{ID:in.ID,Title:"item",Review:&value},nil
+	}
 	if in.ID=="invalid"{return api.GetItemReply{ID:"partial",Title:"other"},nil}
  if in.ID == "absent" {
 		return api.GetItemReply{}, api.ErrItemMissing
@@ -86,7 +91,7 @@ func TestOperationBindings(t *testing.T) {
 				t.Fatalf("transaction reached provider: %v", err)
 			}
 			got, err := svc.GetItem(ctx, api.GetItemRequest{ID: "x"})
-			if err != nil || got.ID != "x" || got.Title != "item" {
+			if err != nil || got.ID != "x" || got.Title != "item" || got.Review != nil {
 				t.Fatalf("read %+v %v", got, err)
 			}
 			_, err = svc.GetItem(ctx, api.GetItemRequest{ID: "absent"})
@@ -106,6 +111,10 @@ func TestOperationBindings(t *testing.T) {
 			if err != nil || out.ID != "x" || len(out.Batch.Lines)!=1||out.Batch.Lines[0].Cost!="2.34"||out.Title != "new" || provider.calls.Load() != before+3 {
 				t.Fatalf("command %+v %v", out, err)
 			}
+			r,e:=svc.GetItem(ctx,api.GetItemRequest{ID:"review"})
+			if e!=nil||r.Review==nil||*r.Review!="accepted"{t.Fatal(r,e)}
+			r,e=svc.GetItem(ctx,api.GetItemRequest{ID:"bad"})
+			if e==nil||apperr.From(e).Status()!=500||r!=(api.GetItemReply{}){t.Fatal(r,e)}
             invalid,badErr:=svc.GetItem(ctx,api.GetItemRequest{ID:"invalid"})
             if badErr==nil||apperr.From(badErr).Status()!=500||invalid!=(api.GetItemReply{}){t.Fatalf("partial output %v %v",invalid,badErr)}
 		})

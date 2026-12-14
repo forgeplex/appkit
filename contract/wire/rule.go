@@ -12,8 +12,9 @@ import (
 	"github.com/forgeplex/appkit/apperr"
 )
 
-// Rule describes a required string. Numeric bounds are exact decimal strings.
+// Rule describes a wire field. Numeric bounds are exact decimal strings.
 type Rule struct {
+	Optional     bool            `yaml:"optional"` // Output scalar field only. Zero means required.
 	Default      string          `yaml:"-"`
 	Cursor       bool            `yaml:"-"`
 	Fields       map[string]Rule `yaml:"fields"`
@@ -57,6 +58,9 @@ func (r Rule) number(v string) *big.Rat {
 func (r Rule) Check() error { return r.check(0) }
 func (r Rule) check(depth int) error {
 	invalid := errors.New("字段规则无效")
+	if r.Optional && (r.Composite() || r.Sensitive || r.DistinctFrom != "" || r.Cursor || r.Default != "") {
+		return invalid
+	}
 	if depth > 6 || depth > 0 && (r.Sensitive || r.DistinctFrom != "") {
 		return invalid
 	}
@@ -65,7 +69,7 @@ func (r Rule) check(depth int) error {
 			return invalid
 		}
 		if r.Items != nil {
-			if r.Fields != nil || r.MinItems < 0 || r.MaxItems < 1 || r.MaxItems > 1000 || r.MinItems > r.MaxItems {
+			if r.Items.Optional || r.Fields != nil || r.MinItems < 0 || r.MaxItems < 1 || r.MaxItems > 1000 || r.MinItems > r.MaxItems {
 				return invalid
 			}
 			return r.Items.check(depth + 1)

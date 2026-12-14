@@ -34,7 +34,29 @@ func validateNames(r wire.Rule) error {
 func (o Operation) FieldType(field string) string { return goShape(o.Rules[field]) }
 func (o Operation) Complex(field string) bool     { return o.Rules[field].Composite() }
 
+func hasOptional(r wire.Rule) bool {
+	if r.Optional || r.Items != nil && hasOptional(*r.Items) {
+		return true
+	}
+	for _, child := range r.Fields {
+		if hasOptional(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonField(key string, r *wire.Rule) string {
+	if r != nil && r.Optional {
+		return key + ",omitempty"
+	}
+	return key
+}
+
 func goShape(r wire.Rule) string {
+	if r.Optional {
+		return "*string"
+	}
 	if r.Items != nil {
 		return "[]" + goShape(*r.Items)
 	}
@@ -44,7 +66,8 @@ func goShape(r wire.Rule) string {
 	var b strings.Builder
 	b.WriteString("struct{")
 	for _, key := range slices.Sorted(maps.Keys(r.Fields)) {
-		fmt.Fprintf(&b, "%s %s %q;", OperationField(key), goShape(r.Fields[key]), "json:\""+key+"\"")
+		child := r.Fields[key]
+		fmt.Fprintf(&b, "%s %s %q;", OperationField(key), goShape(child), "json:\""+jsonField(key, &child)+"\"")
 	}
 	b.WriteString("}")
 	return b.String()
@@ -88,7 +111,9 @@ func fieldRules(fields []fieldDef) string {
 
 func bindFields(b *strings.Builder, fields []fieldDef, target, onError string) {
 	for _, f := range fields {
-		if f.rule.Composite() {
+		if f.rule.Optional {
+			fmt.Fprintf(b, "if value,ok:=fields[%q];ok{%s.%s=&value}\n", f.Name, target, camel(f.Name))
+		} else if f.rule.Composite() {
 			fmt.Fprintf(b, "if err:=wire.Bind(fields[%q],&%s.%s);err!=nil{%s}\n", f.Name, target, camel(f.Name), onError)
 		} else {
 			fmt.Fprintf(b, "%s.%s=fields[%q]\n", target, camel(f.Name), f.Name)

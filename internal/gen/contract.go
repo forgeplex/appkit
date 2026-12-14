@@ -589,7 +589,7 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 		if f.Required {
 			fmt.Fprintf(b, "\t// %s 必填。\n", goName)
 		}
-		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, f.Name)
+		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, jsonField(f.Name, f.rule))
 	}
 	b.WriteString("}\n\n")
 }

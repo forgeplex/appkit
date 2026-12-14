@@ -24,10 +24,13 @@ func malformed(path string) *apperr.Error {
 	return e
 }
 
-func (r Rule) read(d *json.Decoder, path string) (any, error) {
+func (r Rule) read(d *json.Decoder, path string, reply bool) (any, error) {
 	if !r.Composite() {
 		var s *string
 		if err := d.Decode(&s); err != nil || s == nil || !ValidInput(*s) && !(r.Cursor && *s == "") {
+			return nil, malformed(path)
+		}
+		if reply && r.validateString(path, *s) != nil {
 			return nil, malformed(path)
 		}
 		return *s, nil
@@ -45,7 +48,7 @@ func (r Rule) read(d *json.Decoder, path string) (any, error) {
 			if len(a) >= r.MaxItems {
 				return nil, malformed(path)
 			}
-			v, err := r.Items.read(d, path+"["+strconv.Itoa(len(a))+"]")
+			v, err := r.Items.read(d, path+"["+strconv.Itoa(len(a))+"]", reply)
 			if err != nil {
 				return nil, err
 			}
@@ -71,7 +74,7 @@ func (r Rule) read(d *json.Decoder, path string) (any, error) {
 		if _, dup := obj[name]; dup {
 			return nil, malformed(child)
 		}
-		v, e := f.read(d, child)
+		v, e := f.read(d, child, reply)
 		if e != nil {
 			return nil, e
 		}
@@ -81,7 +84,7 @@ func (r Rule) read(d *json.Decoder, path string) (any, error) {
 		return nil, malformed(path)
 	}
 	for _, key := range slices.Sorted(maps.Keys(r.Fields)) {
-		if _, ok := obj[key]; !ok {
+		if _, ok := obj[key]; !ok && !(reply && r.Fields[key].Optional) {
 			return nil, malformed(path + "." + key)
 		}
 	}
@@ -103,6 +106,15 @@ func (r Rule) Validate(path string, value any) error {
 	return r.validate(path, reflect.ValueOf(value))
 }
 func (r Rule) validate(path string, v reflect.Value) error {
+	if r.Optional {
+		if !v.IsValid() || v.Type() != reflect.TypeFor[*string]() {
+			return malformed(path)
+		}
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
 	if r.Items != nil {
 		if v.Kind() != reflect.Slice || v.IsNil() || v.Len() < r.MinItems || v.Len() > r.MaxItems {
 			return malformed(path)

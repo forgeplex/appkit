@@ -36,3 +36,30 @@ func TestComposite(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalReplyScalar(t *testing.T) {
+	opt := Rule{Optional: true, Enum: []string{"ok"}}
+	row := Rule{Fields: map[string]Rule{"key": {}, "value": opt}}
+	rules := map[string]Rule{"row": row, "state": opt}
+	for _, body := range []string{`{"row":{"key":"x"}}`, `{"state":"ok","row":{"key":"x","value":"ok"}}`} {
+		if _, err := DecodeReply([]byte(body), rules); err != nil {
+			t.Fatal(body, err)
+		}
+	}
+	for _, body := range []string{`{}`, `{"row":{}}`, `{"row":{"key":"x","value":null}}`, `{"row":{"key":"x","value":"bad"}}`, `{"row":{"key":"x"},"state":null}`, `{"row":{"key":"x"},"state":""}`, `{"row":{"key":"x"},"state":"ok","state":"ok"}`} {
+		if _, err := DecodeReply([]byte(body), rules); err == nil {
+			t.Fatal(body)
+		}
+	}
+	if _, err := DecodeFields([]byte(`{"row":{"key":"x"}}`), rules); err == nil {
+		t.Fatal("request relaxed")
+	}
+	if opt.Validate("", (*string)(nil)) != nil || opt.Validate("", nil) == nil || opt.Validate("", "ok") == nil {
+		t.Fatal("unexpected optional type")
+	}
+	for _, r := range []Rule{{Optional: true, Fields: map[string]Rule{"x": {}}}, {Items: &opt, MaxItems: 1}} {
+		if r.Check() == nil {
+			t.Fatal(r)
+		}
+	}
+}
