@@ -122,11 +122,48 @@ func testPublishedRPC(t *testing.T, v2 bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	report, err := Inspect(d, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, policy := range map[string]string{"ping": "internal", "scoped": "internal tenant"} {
+		key := "POST /internal/greet/" + path
+		if got := report.Access[key].Policy; got != policy+" unless=Headless target=RPCMux|Registry generated=rpc" {
+			t.Fatalf("%s access: %q", key, got)
+		}
+	}
+	docs := string(report.Files["api/http.gen.md"])
+	if !strings.Contains(docs, "host `RPCMux`") || !strings.Contains(docs, "does not disable the host listener") {
+		t.Fatal(docs)
+	}
 	c, err := CountDeclarations(d, p)
 	if err != nil || c.RPCBindings != 2 || c.AdapterBindings != 0 {
 		t.Fatal(c, err)
 	}
 	run(t, d, "test", "-mod=mod", "./...")
+
+	// An RPC-only target must not inherit unrelated HTTP bindings.
+	write(t, d, APIFile, []byte(ops+strings.Replace(readOp, "permission: catalog:read", "public: true", 1)+`protocols:
+  - name: Liveness
+    unless: Headless
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`))
+	mixed, err := Inspect(d, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"GET /catalog/v1/items/{id}": "public unless=Headless unless=RPCMux",
+		"GET /catalog/ping":          "public unless=Headless unless=RPCMux generated=liveness",
+	} {
+		if got := mixed.Access[key].Policy; got != want {
+			t.Fatal(key, got)
+		}
+	}
+	docs = string(mixed.Files["api/http.gen.md"])
+	if !strings.Contains(docs, "HTTP disabled by `Headless` or `RPCMux`") || !strings.Contains(docs, "Disabled by `RPCMux`") {
+		t.Fatal(docs)
+	}
 }
 func TestPublishedRPCBindings(t *testing.T) {
 	for _, kind := range []string{"server_stream", "bidi_stream"} {
