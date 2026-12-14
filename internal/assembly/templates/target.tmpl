@@ -36,10 +36,12 @@ func withTargetBindings(opts bootstrap.Options) bootstrap.Options {
            if previous!=nil{extra=previous(d)}
            {{if .Target.ObserveResponse}}extra=append(extra, appkit.Middleware(httpserver.ObserveResponse(observeResponse))){{end}}
            {{if .Target.Exposure}}// Minimal has its own modules and no data plane.
-           if d.IsMinimal() { return extra }
-           return append(extra,appkit.ExposeOperations(
+           if !d.IsMinimal() {
+           extra=append(extra,appkit.ExposeOperations(
            {{range $name,$b:=.Target.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
-           {{end}})){{else}}return extra{{end}}
+           {{end}}))
+           }{{end}}
+           return extra
         }
         {{end}}
  return opts

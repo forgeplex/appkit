@@ -61,14 +61,39 @@ func execute(ctx context.Context,args []string)error{fmt.Println(args);return ct
 
 func TestGeneratedSystemPrograms(t *testing.T) {
 	dir := systemFixture(t)
-	write(t, dir, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, observeResponse: true, exposure: {catalog.ReadItem: {audience: user}}", 1)))
-	if err := Generate(t.Context(), dir, false); err != nil {
-		t.Fatal(err)
+	targets := strings.Replace(fleet, "  - {name: shop, mode: postgres, tasks: true}", `  - {name: shop, mode: postgres, tasks: true, observeResponse: true, exposure: {catalog.ReadItem: {audience: user}}}
+  - {name: observer, mode: postgres, observeResponse: true}
+  - {name: reader, mode: postgres, exposure: {catalog.ReadItem: {audience: user}}}
+  - {name: plain, mode: postgres}`, 1)
+	write(t, dir, declaration, []byte(targets))
+	for _, name := range []string{"observer", "reader", "plain"} {
+		write(t, dir, "cmd/"+name+"/program.go", []byte(`package main
+import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
+func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}
+`))
 	}
-	write(t, dir, "cmd/shop/observer.go", []byte(`package main
+	for _, name := range []string{"shop", "observer"} {
+		write(t, dir, "cmd/"+name+"/observer.go", []byte(`package main
  import ("context"; "github.com/forgeplex/appkit/httpserver")
  func observeResponse(context.Context,httpserver.Response){}
  `))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "cmd/observer/target_test.go", []byte(`package main
+import (
+ "testing"
+ "github.com/forgeplex/appkit/bootstrap"
+ "github.com/jackc/pgx/v5/pgxpool"
+)
+func TestObserverOnly(t *testing.T){
+ opts:=withTargetBindings(bootstrap.Options{})
+ for _,deps:=range []bootstrap.Deps{{},{Pool:&pgxpool.Pool{}}}{
+  if got:=opts.AppOptions(deps);len(got)!=1{t.Fatalf("observer options = %d",len(got))}
+ }
+}
+`))
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +143,7 @@ func TestGeneratedBindings(t *testing.T) {
 }
 `))
 	run(t, dir, "mod", "tidy")
-	run(t, dir, "test", "-count=1", "-mod=readonly", "./cmd/shop")
+	run(t, dir, "test", "-count=1", "-mod=readonly", "./cmd/...")
 	bin := filepath.Join(dir, "bin")
 	run(t, dir, "build", "-mod=readonly", "-o", bin+"/", "./cmd/...")
 	for _, tt := range []struct {
