@@ -234,15 +234,17 @@ func (o Operation) validate(owner string) error {
 			}
 		}
 		if other := rule.DistinctFrom; other != "" {
-			if o.Complex(other) || other == field || o.Input[field] == "" || o.Input[other] == "" || slices.Contains(o.Output, field) {
+			if o.Complex(other) || o.Rules[other].Optional || other == field || o.Input[field] == "" || o.Input[other] == "" || slices.Contains(o.Output, field) {
 				return fmt.Errorf("%s: distinct_from 需要另一个输入字段且不可用于输出", field)
 			}
 		}
 		if err := o.Rules[field].Check(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
 		}
-		if _, input := o.Input[field]; input && hasOptional(rule) {
-			return fmt.Errorf("%s: optional 只能标注输出标量", field)
+		if src, input := o.Input[field]; input && hasOptional(rule) {
+			if o.Write() || !strings.HasPrefix(src, "query.") || !rule.Optional || slices.Contains(o.Output, field) {
+				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询标量", field)
+			}
 		}
 		if rule.Composite() {
 			if src, ok := o.Input[field]; ok && !strings.HasPrefix(src, "body.") {

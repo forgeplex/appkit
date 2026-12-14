@@ -43,14 +43,14 @@ func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.C
 	return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
 }
 
-func (*catalog) ListReviews(context.Context, api.ListReviewsRequest) (api.ListReviewsReply, error) {
+func (*catalog) ListReviews(_ context.Context, in api.ListReviewsRequest) (api.ListReviewsReply, error) {
 	type row = struct {
 		ID string `json:"id"`
 		Outcome *string `json:"outcome,omitempty"`
 	}
 	value := "accepted"
 	return api.ListReviewsReply{Items: []row{
-		{ID: "one"},
+		{ID: "one", Outcome:in.Filter},
 		{ID: "two", Outcome: &value},
 	}}, nil
 }
@@ -99,7 +99,13 @@ func TestOperationBindings(t *testing.T) {
 			ctx := context.WithValue(context.Background(), privateKey{}, "private")
 			list,err:=svc.ListReviews(ctx,api.ListReviewsRequest{Limit:"2"})
 			if err!=nil||len(list.Items)!=2||list.Items[0].Outcome!=nil||list.Items[1].Outcome==nil||*list.Items[1].Outcome!="accepted"{t.Fatal("list rows",list,err)}
-			report,err:=svc.ReportReviews(ctx,api.ReportReviewsRequest{Limit:"2",Page:"1"})
+			filter:="accepted"
+            filtered,err:=svc.ListReviews(ctx,api.ListReviewsRequest{Limit:"2",Filter:&filter})
+            if err!=nil||len(filtered.Items)!=2||filtered.Items[0].Outcome==nil||*filtered.Items[0].Outcome!=filter{t.Fatal("filter",filtered,err)}
+            for _,bad:=range []string{"","unknown"}{
+             if _,e:=svc.ListReviews(ctx,api.ListReviewsRequest{Limit:"2",Filter:&bad});e==nil{t.Fatal("invalid filter accepted")}
+            }
+            report,err:=svc.ReportReviews(ctx,api.ReportReviewsRequest{Limit:"2",Page:"1"})
 			if err!=nil||len(report.Items)!=2||report.Items[0].Outcome!=nil||report.Items[1].Outcome==nil||*report.Items[1].Outcome!="accepted"{t.Fatal("report rows",report,err)}
 			for _,page:=range []any{list,report}{
 				body,err:=json.Marshal(page)

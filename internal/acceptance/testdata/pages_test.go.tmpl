@@ -12,6 +12,9 @@ func TestPages(t *testing.T){
  {false,"",200,`{"data":[{"id":"50"}],"pagination":{"limit":"50","next_cursor":""}}`},
  {false,"?limit=2&cursor=abc",200,`{"data":[{"id":"2"}],"pagination":{"limit":"2","next_cursor":"abc"}}`},
  {true,"?limit=5&page=3",200,`{"data":[{"id":"5"}],"pagination":{"limit":"5","page":"3","total":"3"}}`},
+ {false,"?state=accepted",200,`{"data":[{"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","next_cursor":""}}`},
+ {true,"?state=accepted",200,`{"data":[{"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","page":"1","total":"1"}}`},
+ {true,"?state=",422,""},{false,"?state=wrong",422,""},{true,"?state=accepted&state=accepted",422,""},{false,"?filter=accepted",422,""},
  {true,"?cursor=a",422,""},{false,"?page=2",422,""},{true,"?page=0",422,""},{false,"?limit=201",422,""},{false,"?limit=5&limit=1",422,""},
  }{
  h:=adapter.NewListItemsHandler(slog.Default(),svc)

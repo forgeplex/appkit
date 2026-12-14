@@ -16,7 +16,7 @@ import (
 
 const FieldLimit = 1 << 20
 
-// ReadFields accepts exactly the required operation fields in one bounded object.
+// ReadFields decodes a bounded RPC request. Only declared top-level filters may be omitted.
 // An operation without a request requires a completely empty body.
 func ReadFields(r io.Reader, fields map[string]Rule) (map[string]string, error) {
 	if r == nil {
@@ -32,7 +32,7 @@ func ReadFields(r io.Reader, fields map[string]Rule) (map[string]string, error) 
 	if len(fields) == 0 {
 		return nil, apperr.InvalidArgument("该操作不接受请求体")
 	}
-	return DecodeFields(data, fields)
+	return decode(data, fields, FieldLimit, rpcRequest)
 }
 
 // ValidInput rejects empty, invalid UTF-8 and NUL-containing strings.
@@ -43,15 +43,23 @@ func ValidInput(v string) bool {
 // DecodeFields is also used by the generated Inbox adapter. The token stream
 // keeps duplicate keys observable, including differently escaped spellings.
 func DecodeFields(data []byte, fields map[string]Rule) (map[string]string, error) {
-	return decode(data, fields, FieldLimit, false)
+	return decode(data, fields, FieldLimit, requiredRequest)
 }
 
 // DecodeReply uses the unary RPC response budget rather than the request limit.
 func DecodeReply(data []byte, fields map[string]Rule) (map[string]string, error) {
-	return decode(data, fields, 4<<20, true)
+	return decode(data, fields, 4<<20, rpcReply)
 }
 
-func decode(data []byte, fields map[string]Rule, limit int, reply bool) (map[string]string, error) {
+type messageKind uint8
+
+const (
+	requiredRequest messageKind = iota // Inbox and ordinary HTTP body
+	rpcRequest
+	rpcReply
+)
+
+func decode(data []byte, fields map[string]Rule, limit int, kind messageKind) (map[string]string, error) {
 	invalid := apperr.InvalidArgument("需要完整、字段唯一且无额外内容的 JSON 字符串对象")
 	if len(data) > limit || !utf8.Valid(data) || !pairedEscapes(data) {
 		return nil, invalid
@@ -71,7 +79,7 @@ func decode(data []byte, fields map[string]Rule, limit int, reply bool) (map[str
 		if _, exists := out[key]; exists {
 			return nil, invalid.WithDetail("field", key)
 		}
-		v, err := rule.read(dec, key, reply)
+		v, err := rule.read(dec, key, kind == rpcReply)
 		if err != nil {
 			return nil, err
 		}
@@ -92,7 +100,7 @@ func decode(data []byte, fields map[string]Rule, limit int, reply bool) (map[str
 		return nil, invalid
 	}
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		if _, ok := out[key]; !ok && !(reply && fields[key].Optional) {
+		if _, ok := out[key]; !ok && !(kind != requiredRequest && fields[key].Optional) {
 			return nil, invalid.WithDetail("field", key)
 		}
 	}

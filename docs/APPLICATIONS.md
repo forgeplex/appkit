@@ -83,7 +83,7 @@ operations:
 `name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入和输出类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
 
 - 声明 `resource: <domain>/v<非零主版本>/<资源>` 与 `action`。由框架决定路径、方法、读写种类和成功状态码。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
-- 输入均为必填，路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或支持正文的操作的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失字段均拒绝。
+- 输入默认必填，只读查询可声明可选筛选项。路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或支持正文的操作的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失必填字段均拒绝。
 - 普通操作只投影声明的字符串、数组和对象。私有数据不会因结构体增加字段而自动公开。
 - 查询声明 `action: read`，GET 固定 200。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。写入要求数据库和 `Idempotency-Key`。create 生成 POST 集合路径，返回 201。read、replace、patch、delete 依次生成 GET、PUT、PATCH、DELETE，路径追加 /{id}。action.approve 生成 POST /{id}/actions/approve，其他业务动作遵循相同格式。除 create 外均返回 200。DELETE 不接收正文。成功响应通过 data 包裹，失败响应保持 RFC 9457。框架按操作种类确定幂等策略。
 - 受保护请求经身份清洗、请求 ID、恢复、日志、追踪、身份验证及路由授权后进入生成的输入解析。业务错误用 `apperr` 返回，框架统一输出 RFC 9457。缺身份、缺权限或解析失败不会进入用例。
@@ -337,9 +337,17 @@ rules:
 其他语言客户端以服务端校验为准。更新契约并重新生成即可，不需要发新版框架。
 
 
+### 可省略的查询筛选项
+
+在 `read`、`list` 或 `report` 上用 `input: {filter: query.state}` 绑定查询参数，
+在 `rules` 中声明 `filter: {optional: true, enum: [pending, approved]}`。未传时 Go 字段
+为 `nil`，传入时为 `*string`。显式空值、重复参数、非法枚举和 RPC 中的 `null` 都会被拒绝。
+筛选项不得与输出同名，也不能参与 `distinct_from` 或自定义表达式。路径、正文和写操作输入仍必填。
+分页元数据沿用框架默认值。
+
 ### 可省略的输出字段
 
-在 `output` 中显式选择字段，再在 `rules` 里声明可选。例如 `reviewed_at: {format: utc, optional: true}` 表示尚未审核时省略审核时间。生成的 Go 字段类型为 `*string`，`nil` 表示缺失。返回值存在时仍按 UTC 规则验证。HTTP 和 RPC 响应省略缺失的字段，显式 `null` 和空字符串都不合法。嵌套对象和分页行中的标量字段遵循相同规则。输入字段、数组元素、对象或数组本身不能声明为可选。输入输出共用的字段始终必填。
+在 `output` 中显式选择字段，再在 `rules` 里声明可选。例如 `reviewed_at: {format: utc, optional: true}` 表示尚未审核时省略审核时间。生成的 Go 字段类型为 `*string`，`nil` 表示缺失。返回值存在时仍按 UTC 规则验证。HTTP 和 RPC 响应省略缺失的字段，显式 `null` 和空字符串都不合法。嵌套对象和分页行中的标量字段遵循相同规则。数组元素、对象或数组本身不能声明为可选。输入输出共用的字段始终必填。
 
 ### 数组和嵌套对象
 
