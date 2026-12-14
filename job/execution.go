@@ -58,6 +58,15 @@ func (p Policy) save(ctx context.Context, e Execution) error {
 	return p.Save(ctx, e, expected)
 }
 
+// delay uses a separate counter for each dispatch and its verification series.
+func (p Policy) delay(doublings int) time.Duration {
+	delay := p.Backoff
+	for i := 0; i < doublings && delay < time.Hour; i++ {
+		delay = min(2*delay, time.Hour)
+	}
+	return delay
+}
+
 // Advance performs at most one dispatch or verification. It never sleeps
 // inside the transaction or keeps database locks over an external call.
 func (p Policy) Advance(ctx context.Context, e Execution, now time.Time) error {
@@ -75,6 +84,9 @@ func (p Policy) Advance(ctx context.Context, e Execution, now time.Time) error {
 			return errors.New("job: exhausted execution")
 		}
 	case Checking:
+		if e.Checks >= p.MaxAttempts {
+			return errors.New("job: exhausted verification")
+		}
 		if e.Attempts == 0 {
 			return errors.New("job: missing prior attempt")
 		}
@@ -127,11 +139,7 @@ func (p Policy) Advance(ctx context.Context, e Execution, now time.Time) error {
 			e.Phase = Dead
 		} else {
 			e.Phase = Ready
-			delay := p.Backoff
-			for i := 1; i < e.Attempts && delay < time.Hour; i++ {
-				delay = min(2*delay, time.Hour)
-			}
-			e.Next = now.Add(delay)
+			e.Next = now.Add(p.delay(e.Attempts - 1))
 		}
 	default:
 		e.Phase = Checking
@@ -141,7 +149,12 @@ func (p Policy) Advance(ctx context.Context, e Execution, now time.Time) error {
 		if e.Checks >= p.MaxAttempts {
 			e.Phase = Dead
 		} else {
-			e.Next = now.Add(p.Backoff)
+			// Recovery verifies immediately, without consuming the first delay.
+			doublings := e.Checks
+			if e.Recovery && !dispatch {
+				doublings--
+			}
+			e.Next = now.Add(p.delay(doublings))
 		}
 	}
 	return p.save(ctx, e)

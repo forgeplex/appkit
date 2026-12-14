@@ -181,3 +181,72 @@ func TestExecutionRecoveryPostgres(t *testing.T) {
 		t.Fatal(attempts, load())
 	}
 }
+
+func TestVerificationBackoffAcrossRestarts(t *testing.T) {
+	now := time.Unix(100, 0)
+	state := Execution{Key: "pending", Phase: Ready}
+	sends, checks := 0, 0
+	p := Policy{Timeout: time.Second, Backoff: 15 * time.Minute, MaxAttempts: 5,
+		Dispatch: func(context.Context, string) Verdict { sends++; return Unknown },
+		Verify:   func(context.Context, string) Verdict { checks++; return Unknown },
+		Save: func(_ context.Context, e Execution, prev int64) error {
+			if e.Revision != prev+1 || prev != state.Revision {
+				t.Fatalf("unexpected revision: %+v after %+v", e, state)
+			}
+			state = e
+			return nil
+		},
+	}
+	tick := func(at time.Time) {
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored Execution
+		if err := json.Unmarshal(raw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Advance(t.Context(), restored, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, minutes := range []int{15, 30, 60, 60, 60} {
+		tick(now)
+		want := now.Add(time.Duration(minutes) * time.Minute)
+		if !state.Next.Equal(want) || state.Phase != Checking || state.Checks != i || checks != i || sends != 1 {
+			t.Fatalf("step %d: %+v sends=%d checks=%d", i, state, sends, checks)
+		}
+		revision := state.Revision
+		tick(want.Add(-time.Nanosecond))
+		if state.Revision != revision || checks != i || sends != 1 {
+			t.Fatal("early verification")
+		}
+		now = want
+	}
+	tick(now)
+	if state.Phase != Dead || checks != 5 || !state.Next.IsZero() || sends != 1 {
+		t.Fatal(state)
+	}
+	invalid := state
+	invalid.Phase = Checking
+	if err := p.Advance(t.Context(), invalid, now); err == nil || checks != 5 {
+		t.Fatal("exhausted checking state executed")
+	}
+	if err := p.Recover(t.Context(), state); err != nil {
+		t.Fatal(err)
+	}
+	if !state.Next.IsZero() || state.Checks != 0 {
+		t.Fatal("recovery must be immediately eligible")
+	}
+	for i, minutes := range []int{15, 30, 60, 60} {
+		tick(now)
+		if state.Phase != Checking || sends != 1 || checks != 6+i || state.Checks != 1+i || !state.Next.Equal(now.Add(time.Duration(minutes)*time.Minute)) {
+			t.Fatal(state)
+		}
+		now = state.Next
+	}
+	tick(now)
+	if state.Phase != Dead || sends != 1 || checks != 10 || state.Checks != 5 {
+		t.Fatal(state)
+	}
+}
