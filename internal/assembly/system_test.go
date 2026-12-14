@@ -61,10 +61,14 @@ func execute(ctx context.Context,args []string)error{fmt.Println(args);return ct
 
 func TestGeneratedSystemPrograms(t *testing.T) {
 	dir := systemFixture(t)
-	write(t, dir, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, exposure: {catalog.ReadItem: {audience: user}}", 1)))
+	write(t, dir, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, observeResponse: true, exposure: {catalog.ReadItem: {audience: user}}", 1)))
 	if err := Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
 	}
+	write(t, dir, "cmd/shop/observer.go", []byte(`package main
+ import ("context"; "github.com/forgeplex/appkit/httpserver")
+ func observeResponse(context.Context,httpserver.Response){}
+ `))
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +202,16 @@ func TestRequestGuardOnlyForEmbeddedTarget(t *testing.T) {
 		dir := systemFixture(t)
 		write(t, dir, declaration, []byte(strings.Replace(fleet, "mode: embedded", "mode: "+mode, 1)))
 		if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), "requestGuard") {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}
+
+func TestResponseObservationOnlyForPostgres(t *testing.T) {
+	for _, mode := range []string{"embedded", "command"} {
+		dir := systemFixture(t)
+		write(t, dir, declaration, []byte(strings.Replace(fleet, "mode: "+mode, "mode: "+mode+", observeResponse: true", 1)))
+		if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), "observeResponse") {
 			t.Fatalf("%s: %v", mode, err)
 		}
 	}
