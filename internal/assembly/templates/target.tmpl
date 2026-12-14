@@ -2,8 +2,7 @@ package main
 
 import (
  {{if or .Target.Exposure .Target.RequestGuard .Target.ObserveResponse}}"github.com/forgeplex/appkit"{{end}}
- {{if .Target.RequestGuard}}"log/slog"{{end}}
- {{if or .Target.RequestGuard .Target.ObserveResponse}}
+ {{if .Target.RequestGuard}}"log/slog"{{end}}{{if or .Target.RequestGuard .Target.ObserveResponse}}
  "github.com/forgeplex/appkit/httpserver"{{end}}
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if eq .Target.Mode "postgres"}}
