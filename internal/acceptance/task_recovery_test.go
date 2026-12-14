@@ -37,10 +37,14 @@ func TestCompensationRestart(t *testing.T) {
 	load := func(ctx context.Context) (job.Execution, bool, error) {
 		var raw []byte
 		var due bool
-		err := db.QueryRow(ctx, "SELECT task,cancelled FROM "+schema+".reservations WHERE id=$1", key).Scan(&raw, &due)
+		var revision int64
+		err := db.QueryRow(ctx, "SELECT task,cancelled,revision FROM "+schema+".reservations WHERE id=$1", key).Scan(&raw, &due, &revision)
 		var e job.Execution
 		if err == nil {
 			err = json.Unmarshal(raw, &e)
+			if err == nil && (e.Revision != revision || e.Key != key) {
+				return job.Execution{}, false, errors.New("task does not match stored revision or key")
+			}
 		}
 		return e, due, err
 	}
@@ -80,6 +84,15 @@ func TestCompensationRestart(t *testing.T) {
 					return nil
 				},
 				Dispatch: func(ctx context.Context, id string) job.Verdict {
+					// Advance saves Ready -> Checking before calling Dispatch.
+					// Read the committed row via the pool before recording any effect.
+					// Cancelling below deliberately prevents the second (result) save.
+					claim, cancelled, err := load(ctx)
+					if err != nil || !cancelled || claim.Phase != job.Checking || claim.Revision != 1 || claim.Attempts != 1 || claim.Next.IsZero() {
+						t.Errorf("claim before effect: %+v, cancelled=%t err=%v", claim, cancelled, err)
+						signal()
+						return job.Unknown
+					}
 					// Deliberately no uniqueness constraint. A duplicate effect must
 					// remain observable even if the task is eventually completed.
 					if _, err := db.Exec(ctx, "INSERT INTO "+schema+".releases VALUES($1)", id); err != nil {
@@ -110,7 +123,7 @@ func TestCompensationRestart(t *testing.T) {
 			}, nil
 		}
 		m := appkit.ModuleFunc("reservations", func(reg *appkit.Registry) error {
-			return job.Register(reg, db, schema, 25*time.Millisecond, time.Second, time.Second, 2, next)
+			return job.Register(reg, db, schema, 50*time.Millisecond, 2*time.Second, time.Second, 2, next)
 		})
 		h, err := appkit.New([]appkit.Module{m}, appkit.Headless(), appkit.SkipMigrations()).Start(ctx)
 		if err != nil {
