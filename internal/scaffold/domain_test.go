@@ -80,7 +80,7 @@ func TestDomainScaffold(t *testing.T) {
 		// 总线/迁移器/遥测的装配已收进 bootstrap（生成物里不再出现，
 		// 也就改不坏）；main 只声明最小模式装什么。
 		mustContain(t, "main.go", readFile(t, dir, "cmd/ledgerd/main.go"),
-			"appkit.ModuleFunc(", "最小模式", "Minimal: func(bootstrap.Deps)", "reg.MountPublic(")
+			"appkit.ModuleFunc(", "w.WriteHeader(http.StatusNoContent)", "Minimal: func(bootstrap.Deps)", `reg.MountPublic("GET /ledger/ping"`)
 		mustContain(t, "Makefile", readFile(t, dir, "Makefile"),
 			"run-minimal:", "-minimal", "正常启动必须有 database.url")
 		mustContain(t, "module.go", readFile(t, dir, "internal/module/module.go"),
