@@ -148,6 +148,19 @@ func RenderContract(inPath string) (map[string][]byte, error) {
 // it need not name an existing file. This lets a workspace plan render the same
 // input snapshot whose digest it records, without reopening a mutable path.
 func RenderContractSource(sourceName string, data []byte) (map[string][]byte, error) {
+	return renderPackageSource(sourceName, data, "")
+}
+
+// RenderPublishedPackage renders a domain's named RPC, stream or value package.
+// Only the root application declaration may define ordinary operations.
+func RenderPublishedPackage(sourceName string, data []byte, pkg string) (map[string][]byte, error) {
+	if !rePackage.MatchString(pkg) {
+		return nil, fmt.Errorf("%s: 非法契约包名 %q", sourceName, pkg)
+	}
+	return renderPackageSource(sourceName, data, pkg)
+}
+
+func renderPackageSource(sourceName string, data []byte, pkg string) (map[string][]byte, error) {
 	version, err := contractSourceVersion(sourceName, data)
 	if err != nil {
 		return nil, err
@@ -156,6 +169,9 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 		doc, err := parseContractV2Source(sourceName, data)
 		if err != nil {
 			return nil, err
+		}
+		if pkg != "" && doc.Package != pkg {
+			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
 		}
 		files := renderContractV2(doc)
 		for _, name := range contractV2Filenames {
@@ -176,6 +192,14 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 	doc, err := parseContractSource(sourceName, data)
 	if err != nil {
 		return nil, err
+	}
+	if pkg != "" {
+		if doc.Package != pkg {
+			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
+		}
+		if doc.Operations != nil || doc.Protocols != nil {
+			return nil, fmt.Errorf("%s: 普通操作和协议只能声明在 contract/contract.yaml", sourceName)
+		}
 	}
 	return renderResolvedContract(sourceName, doc)
 }

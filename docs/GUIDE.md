@@ -389,45 +389,35 @@ mkdir sso-contracts && cd sso-contracts && go mod init github.com/forgeplex/sso-
 mkdir identityv1
 ```
 
-**契约、错误码与事件都用 yaml 声明、生成代码**（不手写，杜绝双源漂移）：
+**域的每个发布包只维护一份声明。** 普通业务操作与协议在 `contract/contract.yaml` 声明。
+独立 RPC、流和纯类型包使用 `contract/<包名>/contract.yaml`，包名与目录一致。
+`api` 和 `catalog` 由框架保留。域根目录执行 `appkit gen app` 即可生成所有包，
+`appkit gen app -check` 和 `appkit check` 核对受管产物。独立模块仍需单独运行测试。
 
-```yaml
-# identityv1/codes.yaml
-version: 1
-package: identityv1
-codes:
-  - { code: IDENTITY_USER_NOT_FOUND,     status: 404, message: user not found }
-  - { code: IDENTITY_INVALID_CREDENTIAL, status: 401, message: invalid credential }
-```
+从旧目录升级时，先备份并核对旧生成物，把同包 codes.yaml 的 codes 列表改名为 errors，
+把 events.yaml 的 events 列表一并放入 version 1 的 contract.yaml。移出旧声明及旧生成物，
+保留手写辅助代码。新工具按文件路径与内容摘要保护修改，拒绝直接覆盖旧文件。
+移除 Makefile 中逐包生成和比对的命令。
 
-```yaml
-# identityv1/events.yaml
-version: 1
-package: identityv1
-events:
-  - name: UserCreated
-    topic: identity.user.created.v1
-    fields:
-      - { name: user_id, type: string, required: true }
-      - { name: email,   type: string, required: true }
-```
-
-```sh
-appkit gen errors -in identityv1/codes.yaml  -out identityv1/codes.gen.go
-appkit gen events -in identityv1/events.yaml -out identityv1/events.gen.go
-```
-
-**契约接口同样由 yaml 声明、全量生成**。事实源是 `contract.yaml`（与 events.yaml
-同风格），`appkit gen contract` 一次产出五份文件——`service.gen.go`（Service
+完整的单次调用契约生成五份基础文件——`service.gen.go`（Service
 接口 + 传值 DTO）、`wrap.gen.go`（进程内 wrapper）、`client.gen.go`（HTTP
 client，实现同一接口）、`server.gen.go`（`NewHTTPHandler`）、`openapi.yaml`
 （派生导出，用于文档和调用核验）：
 
 ```yaml
-# identityv1/contract.yaml
+# contract/identityv1/contract.yaml
 version: 1
 package: identityv1
 system: identity
+errors:
+  - { code: IDENTITY_USER_NOT_FOUND, status: 404, message: user not found }
+  - { code: IDENTITY_INVALID_CREDENTIAL, status: 401, message: invalid credential }
+events:
+  - name: UserCreated
+    topic: identity.user.created.v1
+    fields:
+      - { name: user_id, type: string, required: true }
+      - { name: email, type: string, required: true }
 methods:
   - name: VerifyCredential
     path: /verify-credential
@@ -442,7 +432,8 @@ methods:
 ```
 
 ```sh
-appkit gen contract -in identityv1/contract.yaml -dir identityv1
+appkit gen app
+appkit gen app -check
 ```
 
 方法形态被钉死在"ctx + 至多一个请求 DTO → 至多一个响应 + error"的粗粒度上
@@ -452,14 +443,14 @@ appkit gen contract -in identityv1/contract.yaml -dir identityv1
 
 在 version 1 的 contract.yaml 顶层声明 errors 和 events，生成同包的 contract_errors.gen.go 与 contract_events.gen.go。错误状态码限定在 400 至 599，事件名称和主题分别唯一。没有服务方法时仅生成声明对应的文件。删除声明后再次生成会清理相应受管文件，缺少生成标记时拒绝删除。不要在同一个包中重复生成相同符号。
 
-纯类型契约只需在 contract.yaml 中声明 version 1、package 和非空 types。省略 methods、mode 与 system，生成器只输出 types.gen.go。消费者直接引用该包，无需绑定 Service。生成和检查仍使用同一套 gen contract 命令。
+纯类型契约只需在 contract.yaml 中声明 version 1、package 和非空 types。省略 methods、mode 与 system，生成器只输出 types.gen.go。消费者直接引用该包，无需绑定 Service。生成和检查仍使用 gen app。
 
 ### Streaming Contract v2
 
 V1 永远表示 Unary。需要描述流时使用 `version: 2`，每个方法必须显式声明
 `kind: unary|server_stream|bidi_stream`。Streaming 接口单独生成为
 `StreamingServiceV2`，不会向 V1 `Service` 增加方法。V2 产物使用独立文件名，
-可与同包中的 V1 生成物并存：
+需要同时发布两种协议时分别声明在两个包中。原包切换版本会清理旧产物。
 
 ```yaml
 version: 2
@@ -495,8 +486,8 @@ methods:
 Stream 方法不能声明 `idempotent`，框架不会自动重试流。
 
 ```sh
-appkit gen contract -in feedv2/contract.yaml -dir feedv2
-appkit gen contract -check -in feedv2/contract.yaml -dir feedv2
+appkit gen app
+appkit gen app -check
 ```
 
 V2 会生成 `service_v2.gen.go`、`client_v2.gen.go`、`server_v2.gen.go` 和
@@ -1170,7 +1161,7 @@ bootstrap 的 `internal_service` / `mixed` 需要有效服务验签器。上述 
 - 契约调用（进程内）：防火墙剥值后把它放回（自动）；
 - 事件：outbox 发布时快照进 `Event.Meta`，relay 投递前还原进 ctx——异步链路上也连得起来（自动）。
 
-跨进程调用使用 `appkit gen contract` 生成的 `NewSecureClient` 或 `NewSecureClientV2`。
+跨进程调用使用 `appkit gen app` 生成的 `NewSecureClient` 或 `NewSecureClientV2`。
 客户端通过显式凭证提供器按请求取得短期服务 JWT。只有 request id 明文传播。
 接收端的 ServiceVerifier 校验授权后，从签名声明重建 caller 和租户。
 配置示例与限制见 [服务认证](SERVICE_AUTH.md)。
@@ -1180,8 +1171,8 @@ bootstrap 的 `internal_service` / `mixed` 需要有效服务验签器。上述 
 超过上限时返回 `CONTRACT_RESPONSE_TOO_LARGE`，幂等调用也不自动重试。
 结果未知的写入应先按业务唯一标识查询。大结果使用分页，流式协议使用各自的消息上限。
 
-升级时先更新工具和运行库，再从原始契约执行 `appkit gen contract` 并提交生成物。
-删除本地改写生成客户端的脚本，使用 `appkit gen contract -check` 验证原始生成结果。
+升级时先更新工具和运行库，再从原始契约执行 `appkit gen app` 并提交生成物。
+删除本地改写生成客户端的脚本，使用 `appkit gen app -check` 验证原始生成结果。
 
 非契约型的 HTTP 出站调用可使用 `outbound` 包复用连接、TLS 校验、取消、脱敏
 trace 和低基数请求指标；它只负责通用传输，不提供服务身份凭证，不替代契约
@@ -1795,7 +1786,7 @@ sqlc 的结构输入固定为 `db/migrations`。业务查询放在 `db/queries`�
 审查后 `appkit apply -plan <file>`；存在输入/输出漂移就拒绝应用。
 schema 文档使用 `appkit plan schema -allow-temp-db`：临时库执行需显式授权，
 不写目标文件；计划还绑定迁移/输出目录成员，apply 无需数据库。
-`appkit gen contract -check` 可独立检查契约产物，无需先覆盖生成文件。
+`appkit gen app -check` 可检查域内契约产物，无需先覆盖生成文件。
 `appkit contract-check -base <yaml> -candidate <yaml>` 仅供手动查看历史差异，不参与验收。
 真实跨项目复用/升级与 PostgreSQL 验收入口见 [FRAMEWORK_ACCEPTANCE.md](FRAMEWORK_ACCEPTANCE.md)。
 同一契约需要多份实现时使用 `ProvideContractNamed` / `ResolveNamed` / `RemoteNamed`，
