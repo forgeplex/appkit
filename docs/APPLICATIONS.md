@@ -12,6 +12,16 @@ v0.22.0 统一了启动和事务写入，v0.23.0 移除了独立数据库快照�
 4. 删除 `pgtx.From` 调用。生成的命令通过 `Atomic` 获得 `*pgtx.Writer`，交给 sqlc、`outbox.Publish` 和 `audit.Record`。在持久化适配器需要从事务回调取执行器时，使用 `pgtx.Bound(tc, pool)` 并将同一个 `tc` 传给 SQL。失效或错误的事务返回 `ErrWriterScope`。独立查询经 `View` 在只读事务中完成。不要给远程请求包一层数据库事务。
 5. 运行 `make gen`、`GOWORK=off go mod tidy`、`make verify`，在一次性 PostgreSQL 上核对写入、回滚和事件数量。每个嵌套模块独立测试。用已发布版本从干净目录再跑一次，检查生成物无漂移。
 
+### 域的独立契约模块
+
+每个域在 `contract/go.mod` 声明独立模块，路径为根模块路径加 `/contract`。
+仅有权限目录或尚无普通接口的域也遵守此规则。System 不需要为组合查询额外拆分模块。
+已有域迁移时，在 `contract` 目录执行 `go mod init <根模块路径>/contract`，将
+AppKit 依赖固定为根模块使用的版本。在该目录执行 `GOWORK=off go mod tidy` 和
+`GOWORK=off go test -mod=readonly ./...`。已存在的契约模块沿用原路径。
+发布契约后按依赖关系更新提供方与消费方，再分别验证根模块。根目录的
+`go test ./...` 不包含嵌套模块。
+
 ## 一个 Agent 接手一个仓库
 
 先读 `.appkit.yml`、`contract/contract.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。

@@ -28,7 +28,7 @@ func isNestedContractModule(mp string) bool {
 // CheckRequires 检查 go.mod 的 require 清单：github.com/forgeplex/* 中
 // 只放行 appkit、appkit/lint、.appkit.yml 的 contracts、任意 */contract 嵌套契约子模块与 allowRequires，
 // 其余一律违规（域仓库互不依赖铁律，跨域调用只依赖 contracts 生成的类型）。
-// 若仓库含 contract/go.mod，同步校验嵌套契约子模块的 module 声明与依赖隔离约束。
+// V2 域必须独立声明 contract/go.mod。系统只在拥有该模块时校验它。
 func CheckRequires(dir string, cfg *Config) ([]Violation, error) {
 	p := filepath.Join(dir, "go.mod")
 	data, err := os.ReadFile(p)
@@ -98,6 +98,9 @@ func checkNestedContractRequires(dir string, cfg *Config, allowed map[string]boo
 	p := filepath.Join(dir, rel)
 	data, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
+		if cfg.Version == 2 && cfg.Kind == KindDomain {
+			return []Violation{{File: rel, Line: 1, Msg: fmt.Sprintf("域必须提供独立契约模块 %s/contract，请创建 contract/go.mod 并在该目录运行 GOWORK=off go mod tidy", cfg.Module)}}, nil
+		}
 		return nil, nil
 	}
 	if err != nil {

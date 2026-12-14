@@ -31,6 +31,7 @@ func checkout(t *testing.T) string {
 	dir := t.TempDir()
 	write(t, dir, ".appkit.yml", decl)
 	write(t, dir, "go.mod", mod)
+	write(t, dir, "contract/go.mod", strings.Replace(mod, "domain-alpha", "domain-alpha/contract", 1))
 	write(t, dir, assembly.APIFile, "version: 1\noperations: []\n")
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
@@ -116,6 +117,17 @@ func TestChanges(t *testing.T) {
 		})
 	}
 }
+func TestDroppingContractModuleIsNotAnOrdinaryChange(t *testing.T) {
+	base, candidate := checkout(t), checkout(t)
+	if err := os.Remove(filepath.Join(candidate, "contract", "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Compare(ctx, base, candidate)
+	if err != nil || r.Require("") == nil || !strings.Contains(strings.Join(r.Changes, "\n"), "contract/go.mod") {
+		t.Fatal(r, err)
+	}
+}
+
 func TestExceptionRetirement(t *testing.T) {
 	a, b := checkout(t), checkout(t)
 	const src = "package alpha\n//nolint:unused // legacy\nvar old=1\n"
