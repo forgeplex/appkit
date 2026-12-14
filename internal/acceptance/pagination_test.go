@@ -17,16 +17,16 @@ operations:
     resource: catalog/v1/items
     action: list
     permission: catalog:read
-    input: {}
+    input: {filter: query.state}
     output: [id, outcome]
-    rules: {outcome: {optional: true}}
+    rules: {filter: {optional: true, enum: [accepted]}, outcome: {optional: true}}
   - name: ReportItems
     resource: catalog/v1/items
     action: report
     permission: catalog:read
-    input: {}
+    input: {filter: query.state}
     output: [id, outcome]
-    rules: {outcome: {optional: true}}
+    rules: {filter: {optional: true, enum: [accepted]}, outcome: {optional: true}}
 `
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(source))
 	for _, name := range []string{"ListItems", "ReportItems"} {
@@ -39,7 +39,7 @@ operations:
 		write(t, base+".go", []byte(strings.NewReplacer("NAME", name, "METHOD", method, "EXTRA", extra).Replace(`package catalog
 import "context"
 func(s *Service)METHOD(ctx context.Context,in NAMEInput)(NAMEOutput,error){
- return NAMEOutput{Items:[]NAMERow{{ID:in.Limit}},EXTRA},nil
+ return NAMEOutput{Items:[]NAMERow{{ID:in.Limit,Outcome:in.Filter}},EXTRA},nil
 }`)))
 		write(t, base+"_test.go", []byte(strings.ReplaceAll(`package catalog
 import "testing"

@@ -33,9 +33,9 @@ func TestOperationContract(t *testing.T) {
     resource: catalog/v1/reviews
     action: list
     permission: catalog:read
-    input: {}
+    input: {filter: query.state}
     output: [id, outcome]
-    rules: {outcome: {optional: true, enum: [accepted]}}
+    rules: {filter: {optional: true, enum: [accepted]}, outcome: {optional: true, enum: [accepted]}}
   - name: ReportReviews
     resource: catalog/v1/reviews
     action: report
@@ -81,6 +81,10 @@ events:
 	if err := yaml.Unmarshal(read(t, filepath.Join(out, "openapi.yaml")), &spec); err != nil {
 		t.Fatal(err)
 	}
+	request := spec["components"].(map[string]any)["schemas"].(map[string]any)["ListReviewsRequest"].(map[string]any)
+	if slices.Contains(request["required"].([]any), any("filter")) || request["properties"].(map[string]any)["filter"] == nil {
+		t.Fatal(request)
+	}
 	reply := spec["components"].(map[string]any)["schemas"].(map[string]any)["GetItemReply"].(map[string]any)
 	if !slices.Equal(reply["required"].([]any), []any{"id", "title"}) || reply["properties"].(map[string]any)["review"] == nil {
 		t.Fatal(reply)
@@ -112,7 +116,13 @@ events:
 			t.Fatalf("missing %s execution: %s", binding, logs)
 		}
 	}
-	for _, bad := range []string{source + "methods: []\n", strings.Replace(source, "action: read", "action: create", 1), strings.Replace(source, "status: 404", "status: 201", 1)} {
+	withTag := strings.Replace(source, "input: {filter: query.state}", "input: {filter: query.state, tag: query.tag}", 1)
+	for _, bad := range []string{
+		strings.Replace(source, "action: list", "action: list\n    validate: 'func(in Input) bool { return in.Filter != \"bad\" }'", 1),
+		strings.Replace(withTag, "rules: {filter:", "rules: {tag: {distinct_from: filter}, filter:", 1),
+		strings.Replace(source, "rules: {batch:", "rules: {code: {optional: true}, batch:", 1),
+		strings.Replace(source, "pin: {sensitive: true, distinct_from: id}", "pin: {optional: true}", 1),
+		source + "methods: []\n", strings.Replace(source, "action: read", "action: create", 1), strings.Replace(source, "status: 404", "status: 201", 1)} {
 		if _, err := assembly.Render(p, []byte(bad)); err == nil {
 			t.Error("accepted invalid application")
 		}

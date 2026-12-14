@@ -14,7 +14,7 @@ import (
 
 // Rule describes a wire field. Numeric bounds are exact decimal strings.
 type Rule struct {
-	Optional     bool            `yaml:"optional"` // Output scalar field only. Zero means required.
+	Optional     bool            `yaml:"optional"` // Output scalar or read-only query filter. Zero means required.
 	Default      string          `yaml:"-"`
 	Cursor       bool            `yaml:"-"`
 	Fields       map[string]Rule `yaml:"fields"`

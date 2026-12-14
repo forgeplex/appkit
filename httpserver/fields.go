@@ -16,8 +16,7 @@ import (
 )
 
 // JSONFields reads the generated binding exactly once. The ordinary JSON
-// protocol accepts required string fields. Everything else needs an explicit
-// protocol extension, never a fallback to decoding an arbitrary Go object.
+// protocol distinguishes an omitted filter from a present empty value.
 func JSONFields(r *http.Request, binding map[string]string, rules map[string]wire.Rule) (map[string]string, error) {
 	if len(r.URL.RawQuery) > 8192 {
 		return nil, apperr.InvalidArgument("query 过长")
@@ -35,6 +34,9 @@ func JSONFields(r *http.Request, binding map[string]string, rules map[string]wir
 		case "path":
 			result[field] = r.PathValue(name)
 		case "query":
+			if rules[field].Optional && len(q[name]) == 0 {
+				continue
+			}
 			if len(q[name]) == 0 && (rules[field].Default != "" || rules[field].Cursor) {
 				result[field] = rules[field].Default
 				continue
