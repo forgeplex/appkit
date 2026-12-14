@@ -18,13 +18,15 @@ operations:
     action: list
     permission: catalog:read
     input: {}
-    output: [id]
+    output: [id, outcome]
+    rules: {outcome: {optional: true}}
   - name: ReportItems
     resource: catalog/v1/items
     action: report
     permission: catalog:read
     input: {}
-    output: [id]
+    output: [id, outcome]
+    rules: {outcome: {optional: true}}
 `
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(source))
 	for _, name := range []string{"ListItems", "ReportItems"} {

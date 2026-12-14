@@ -46,10 +46,12 @@ func ValidOperationName(name string) bool { return opName.MatchString(name) }
 func (o Operation) Predicate() string { return o.checked }
 
 func (o Operation) RuleLiteral(field string) string {
-	return o.scalar(field).literal()
+	return o.contractField(field).literal()
 }
 
-func (o Operation) scalar(name string) fieldDef {
+// contractField keeps the entire rule tree. After pagination, items itself
+// is required and each row retains its own per-field presence rules.
+func (o Operation) contractField(name string) fieldDef {
 	rule := o.Rules[name]
 	return fieldDef{Name: name, Type: "string", Required: !rule.Optional, rule: &rule}
 }
@@ -161,10 +163,10 @@ func prepareOperations(api *contractDoc) error {
 	for _, o := range api.Operations {
 		m := methodDef{predicate: o.checked, Name: o.Name, Path: "/rpc/" + api.System + "/" + o.Name, Doc: o.Name + " " + o.Kind}
 		for _, name := range slices.Sorted(maps.Keys(o.Input)) {
-			m.Request = append(m.Request, o.scalar(name))
+			m.Request = append(m.Request, o.contractField(name))
 		}
 		for _, name := range o.Output {
-			m.Response = append(m.Response, o.scalar(name))
+			m.Response = append(m.Response, o.contractField(name))
 		}
 		api.Methods = append(api.Methods, m)
 	}

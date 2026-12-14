@@ -29,7 +29,21 @@ func TestOperationContract(t *testing.T) {
 		}
 	}
 	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
-	source := query + command + `errors:
+	source := query + command + `  - name: ListReviews
+    resource: catalog/v1/reviews
+    action: list
+    permission: catalog:read
+    input: {}
+    output: [id, outcome]
+    rules: {outcome: {optional: true, enum: [accepted]}}
+  - name: ReportReviews
+    resource: catalog/v1/reviews
+    action: report
+    permission: catalog:read
+    input: {}
+    output: [id, outcome]
+    rules: {outcome: {optional: true, enum: [accepted]}}
+errors:
   - {code: ITEM_MISSING, status: 404, message: missing}
 events:
   - name: ItemAdded
@@ -70,6 +84,13 @@ events:
 	reply := spec["components"].(map[string]any)["schemas"].(map[string]any)["GetItemReply"].(map[string]any)
 	if !slices.Equal(reply["required"].([]any), []any{"id", "title"}) || reply["properties"].(map[string]any)["review"] == nil {
 		t.Fatal(reply)
+	}
+	for _, name := range []string{"ListReviewsReply", "ReportReviewsReply"} {
+		page := spec["components"].(map[string]any)["schemas"].(map[string]any)[name].(map[string]any)
+		row := page["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
+		if !slices.Contains(page["required"].([]any), any("items")) || !slices.Equal(row["required"].([]any), []any{"id"}) || row["properties"].(map[string]any)["outcome"] == nil {
+			t.Fatalf("%s: %v", name, page)
+		}
 	}
 	for _, name := range []string{"CreateItemRequest", "CreateItemReply"} {
 		node := spec

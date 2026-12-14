@@ -49,6 +49,7 @@ func TestOptionalProjection(t *testing.T) {
    w:=httptest.NewRecorder()
    a.Handler().ServeHTTP(w,httptest.NewRequest("GET","/catalog/v1/reviews"+tc.path,nil))
    body:=w.Body.String()
+   if tc.path=="" && !strings.Contains(body,"\"data\":[{\"id\":\"one\"},{\"id\":\"two\",\"outcome\":\"accepted\"}]"){t.Fatalf("unexpected rows: %s",body)}
    if w.Code!=tc.status||strings.Count(body,"\"outcome\"")!=tc.count||strings.Count(body,"\"accepted\"")<tc.count{t.Fatalf("%s: %d %s",tc.path,w.Code,body)}
   }
  }
