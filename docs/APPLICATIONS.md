@@ -180,7 +180,12 @@ protocols:
 | `Embedded: true`，使用本地存储 | 挂载 | 不挂载 |
 | `Headless: true`，只使用契约或事件 | 不挂载 | 不挂载 |
 
-仅在显式选择本地存储时省去数据库。漏配连接池仍会报错。`Headless` 保留权限目录、契约和事件。声明了 `inbox` 的命令必须使用 PostgreSQL，启动时还要提供总线。框架将读取和写入的挂载条件写入 `api/http.gen.md` 和边界检查结果。宿主的 `appkit.Headless()` 仍会拒绝任何残留的 HTTP 路由。
+仅在显式选择本地存储时省去数据库。漏配连接池仍会报错。`Headless` 保留权限目录、契约和事件。声明了 `inbox` 的命令必须使用 PostgreSQL，启动时还要提供总线。框架将读取和写入的挂载条件写入 `api/http.gen.md` 和边界检查结果。宿主的 `appkit.Headless()` 会拒绝框架监听面上残留的 HTTP 路由。
+
+对已声明内部 RPC 的嵌入域，报告中 `target=RPCMux|Registry` 表示传入 `RPCMux` 时
+由宿主监听，否则走框架 Registry。`unless=RPCMux` 表示选择宿主内部入口时不挂载该操作或协议。
+域级 `Headless` 与 `RPCMux` 同时设置会导致装配失败。应用级 `appkit.Headless()`
+只关闭框架监听，宿主仍需对其独立监听负责。
 
 源码检查能拦住直接绕过生成入口、手写导出契约包装、裸连接池和常见别名。它不替代真实权限检查。协议适配器需用请求回放、拒绝用例和实际数据库事务证明业务行为，尤其要覆盖开关关闭和事务回滚。
 

@@ -309,6 +309,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 		writeOperation(&docs, o)
 		if m.Embedded {
 			docs.WriteString("HTTP disabled by `Headless`")
+			if m.HasRPC() {
+				docs.WriteString(" or `RPCMux`")
+			}
 			if o.Write() {
 				docs.WriteString(" or `Embedded`")
 			}
@@ -317,6 +320,13 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	}
 	for _, group := range m.Protocols {
 		fmt.Fprintf(&docs, "## %s\n\n", group.Name)
+		if m.Embedded && m.HasRPC() {
+			if group.RPC != "" {
+				docs.WriteString("Target: host `RPCMux` when supplied, otherwise the application Registry. Domain `Headless` and `RPCMux` are mutually exclusive. Application `appkit.Headless()` does not disable the host listener.\n\n")
+			} else {
+				docs.WriteString("Disabled by `RPCMux`\n\n")
+			}
+		}
 		if group.Unless != "" {
 			fmt.Fprintf(&docs, "Disabled by `%s`\n\n", group.Unless)
 		}

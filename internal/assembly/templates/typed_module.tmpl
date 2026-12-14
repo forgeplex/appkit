@@ -69,6 +69,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  // Only this generated registration step sees the host mux. Do not pass
  // it to adapters or expose public domain routes on the internal listener.
  rpcMux:=m.opts.RPCMux
+ rpcEnabled:=!m.opts.Headless
  var rpcTarget interface{MountInternalService(string,http.Handler)}=reg
  if rpcMux!=nil {
    if m.opts.Headless{return fmt.Errorf("{{.Domain}}: RPCMux cannot be combined with Headless")}
@@ -126,7 +127,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{end}}
  {{range $g:=.Protocols}}
  {{if and $.Embedded $.HasRPC (not $g.RPC)}}if rpcMux==nil{ {{end}}
- {{if and $.Embedded $g.RPC}}if rpcMux!=nil || !m.opts.Headless { {{else if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
+ {{if and $.Embedded $g.RPC}}if rpcEnabled { {{else if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
  {{if $g.Readiness}}
  var readiness api.ServiceHandler
  reg.Setup(func(context.Context)error{
