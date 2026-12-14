@@ -6,9 +6,9 @@ import (
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
     {{if .Op.SharedWhen}}"strings"
-    "github.com/forgeplex/appkit"
-    "github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.Snapshot .Op.SharedWhen}}"github.com/forgeplex/appkit/tx"{{end}}
+    "github.com/forgeplex/appkit"{{end}}
+    {{if or .Op.SharedWhen .Op.InvalidateLocal}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Snapshot .Op.SharedWhen .Op.InvalidateLocal}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct {
@@ -32,6 +32,9 @@ type {{.Command}}Snapshot struct{
     {{end}}
 }
 var _ func(*Service,context.Context)({{.Command}}Snapshot,error)=(*Service).load{{.Name}}Snapshot
+{{end}}
+{{if .InvalidateLocal}}
+var _ func(*Service,string,string)=(*Service).invalidate{{.Name}}
 {{end}}
 var _ func(context.Context,CommandScope,{{.Name}}Input{{if .Snapshot}},{{.Command}}Snapshot{{end}})({{.Name}}Output,error)={{.Command}}
 
@@ -80,8 +83,12 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     }
     {{if .Write}}
     {{if $.Embedded}}if s.write==nil{return out,apperr.Unavailable(nil)}{{end}}
+    {{if .InvalidateLocal}}
+    tenant:=callctx.From(ctx).TenantID
+    if tenant==""||tx.ReadsAllTenants(ctx)||tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"缓存失效需要独立租户事务")}
+    {{end}}
     {{if .Snapshot}}
-    if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}
+    {{if not .InvalidateLocal}}if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}{{end}}
     snapshot,err:=s.load{{.Name}}Snapshot(ctx)
     if err!=nil{return out,err}
     {{end}}
@@ -91,6 +98,9 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
         if e!=nil{return e}
         return validate(out)
     })
+    {{if .InvalidateLocal}}
+    if err==nil{s.invalidate{{.Name}}(tenant,out.ID)}
+    {{end}}
     {{else}}
     out,err=s.{{.Command}}(ctx,in)
     if err==nil{err=validate(out)}
