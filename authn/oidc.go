@@ -232,39 +232,45 @@ func (v *OIDCVerifier) Realms() int {
 //     缺 sub、缺必需 org_id、与服务委托冲突）一律返回 401，不降级匿名。
 func (v *OIDCVerifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := v.Validate(); err != nil {
-			writeInvalid(w, err)
-			return
+		if ctx := v.CheckRequest(w, r); ctx != nil {
+			next.ServeHTTP(w, r.WithContext(ctx))
 		}
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		values := headerValues(r.Header, "Authorization")
-		if len(values) > 1 {
-			writeInvalid(w, errors.New("multiple user authorization headers"))
-			return
-		}
-		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok {
-			next.ServeHTTP(w, r)
-			return
-		}
-		actor, err := v.Verify(r.Context(), raw)
-		if err != nil {
-			writeInvalid(w, err)
-			return
-		}
-		if scope, ok := r.Context().Value(serviceScopeKey{}).(ServiceDelegation); ok &&
-			scope.TenantID != actor.TenantID {
-			writeInvalid(w, errors.New("user and service identity scopes conflict"))
-			return
-		}
-		meta := callctx.From(r.Context())
-		meta.TenantID = actor.TenantID
-		ctx := callctx.With(appkit.WithActor(r.Context(), actor), meta)
-		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// CheckRequest provides the embedded request guard stage. Public routes may
+// proceed without a bearer token. Invalid credentials end the request.
+func (v *OIDCVerifier) CheckRequest(w http.ResponseWriter, r *http.Request) context.Context {
+	if err := v.Validate(); err != nil {
+		writeInvalid(w, err)
+		return nil
+	}
+	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		return r.Context()
+	}
+	values := headerValues(r.Header, "Authorization")
+	if len(values) > 1 {
+		writeInvalid(w, errors.New("multiple user authorization headers"))
+		return nil
+	}
+	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return r.Context()
+	}
+	actor, err := v.Verify(r.Context(), raw)
+	if err != nil {
+		writeInvalid(w, err)
+		return nil
+	}
+	if scope, ok := r.Context().Value(serviceScopeKey{}).(ServiceDelegation); ok &&
+		scope.TenantID != actor.TenantID {
+		writeInvalid(w, errors.New("user and service identity scopes conflict"))
+		return nil
+	}
+	meta := callctx.From(r.Context())
+	meta.TenantID = actor.TenantID
+	ctx := callctx.With(appkit.WithActor(r.Context(), actor), meta)
+	return ctx
 }
 
 // Verify 独立校验一枚 SSO 访问令牌，返回重建后的 appkit.Actor。

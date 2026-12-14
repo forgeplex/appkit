@@ -192,3 +192,13 @@ func TestSystemTargetShapeAndRetirement(t *testing.T) {
 		t.Fatal("overwrote an unowned file")
 	}
 }
+
+func TestRequestGuardOnlyForEmbeddedTarget(t *testing.T) {
+	for _, mode := range []string{"postgres", "command"} {
+		dir := systemFixture(t)
+		write(t, dir, declaration, []byte(strings.Replace(fleet, "mode: embedded", "mode: "+mode, 1)))
+		if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), "requestGuard") {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}
