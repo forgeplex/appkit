@@ -2,6 +2,7 @@ package main_test
 
 import (
  "context"
+ "encoding/json"
  "fmt"
  "log/slog"
  "net/http"
@@ -143,10 +144,27 @@ func TestDelivery(t *testing.T){
  check(204,request("GET","/catalog/ping","","","","",""))
  check(401,request("POST",create,data,"a","","",""))
  check(403,request("POST",create,data,"a","u","t","catalog:read"))
- check(422,post("ok",`{"key":"a","title":"Hello","private":"p"}`,"a"))
- check(422,post("ok",`{"key":"a","key":"a","title":"Hello"}`,"a"))
- if domain.Authorized.Load()!=0||domain.Commands.Load()!=0{t.Fatal("unauthorized or malformed input was dispatched")}
  beforeBegin,beforeClaim:=trace.begins.Load(),trace.claims.Load()
+ invalid:=func(p apperr.Problem,field string){
+   t.Helper()
+   if p.Status!=422||p.Code!=apperr.CodeInvalidArgument||p.Title!=http.StatusText(422)||
+      len(p.Details)>1||field!=""&&p.Details["field"]!=field||field==""&&len(p.Details)!=0{
+      t.Fatalf("unexpected validation problem for field %q: %+v",field,p)
+   }
+ }
+ // The public JSON key is an alias. Only the contract name belongs in details.
+ for _,tc:=range []struct{body,field string}{
+   {`{"key":"a","title":"Hello","private":"do-not-echo"}`,""},
+   {`{"key":"a","key":"a","title":"do-not-echo"}`,"id"},
+   {`{"key":null,"title":null}`,"id"},
+   {`{"key":"","title":"do-not-echo"}`,"id"},
+ }{
+    rec:=check(422,post("ok",tc.body,"a"))
+    var problem apperr.Problem
+    if json.Unmarshal(rec.Body.Bytes(),&problem)!=nil||strings.Contains(rec.Body.String(),"do-not-echo"){t.Fatal("invalid problem body")}
+    invalid(problem,tc.field)
+ }
+ if domain.Authorized.Load()!=0||domain.Commands.Load()!=0{t.Fatal("unauthorized or malformed input was dispatched")}
  check(400,post("ok",data,""))
  duplicate:=post("ok",data,"dup")
  duplicate.Header.Add(idem.HeaderKey,"dup")
@@ -236,6 +254,18 @@ func TestDelivery(t *testing.T){
  if err:=bus.Publish(ctx,other);!apperr.Is(err,apperr.CodePermissionDenied){t.Fatalf("conflicting delivery tenant: %v",err)}
  checkEvent(0,0,0)
  {{end}}
+ // Reuse the same event ID below. Rejected inputs must not claim it.
+ deliveryBegins:=trace.begins.Load()
+ for _,payload:=range []string{`{"id":null,"title":null,"code":"ok"}`,`{"id":"","title":"do-not-echo","code":"ok"}`,`{"id":"a","id":"b","title":"do-not-echo","code":"ok"}`}{
+    bad:=evt
+    bad.Payload=[]byte(payload)
+    err:=bus.Publish(ctx,bad)
+    if err==nil||strings.Contains(err.Error(),"do-not-echo"){t.Fatal("expected redacted validation error")}
+    invalid(apperr.From(err).Problem(),"id")
+    checkEvent(0,0,0)
+ }
+ if trace.begins.Load()!=deliveryBegins{t.Fatal("invalid delivery began a transaction")}
+ counts(6,2,2,0)
  domain.Denied.Store(true)
  if err:=bus.Publish(ctx,evt);err==nil||!strings.Contains(err.Error(),"object access revoked"){t.Fatalf("unexpected event denial: %v",err)}
  checkEvent(1,0,0)

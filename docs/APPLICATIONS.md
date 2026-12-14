@@ -295,6 +295,10 @@ adapters:
 拒绝 null、数字、额外字段、重复键、尾随对象和超过 1 MiB 的正文。
 没有请求参数的 RPC 必须使用空正文。旧的手写协议不自动获得这些检查。
 
+普通操作在首次发现输入错误时停止。每次至多报告一个字段路径，多个错误的报告顺序取决于解码和校验顺序。HTTP 和 RPC 的字段校验失败返回 `application/problem+json`，状态为 422，错误码为 `INVALID_ARGUMENT`。本地调用和 Inbox 返回可由 `apperr.From(err).Problem()` 读取的同类错误。请求体过大、认证失败和业务拒绝另有状态码。
+
+路径使用契约名。例如 `id: body.key` 的错误位置是 `details.field = "id"`，数组下标从零开始，如 `batch.lines[0].cost`。无法定位到已声明字段时允许省略路径，禁止回显未知键和值。客户端按错误码和可选的字段路径处理，不解析错误文案。OpenAPI 中的 `x-appkit-validation: server-authoritative` 表示非 Go 客户端仍须处理服务端校验失败，包括跨字段约束和自定义谓词。
+
 查询实现随操作名首字母小写，例如将原来的 `(*Service).GetItem` 改为
 `(*Service).getItem`。公开方法由框架生成，负责调用前的必填字段检查、
 返回前的输出检查。命令在事务回调内检查输出，失败时业务写入和事件一起回滚。

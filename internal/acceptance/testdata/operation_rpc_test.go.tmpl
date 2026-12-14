@@ -94,7 +94,34 @@ func TestOperationBindings(t *testing.T) {
 			t.Fatalf("bad payload reached service: %d", rec.Code)
 		}
 	}
-	for name, svc := range map[string]api.Service{"local": local, "https": remote} {
+	// Exercise the RPC decoder without client validation, then compare both clients below.
+ invalid:=func(p apperr.Problem,field string){
+    t.Helper()
+    if p.Status!=422||p.Code!=apperr.CodeInvalidArgument||p.Title!="Unprocessable Entity"||len(p.Details)!=1||p.Details["field"]!=field{
+       t.Fatalf("unexpected validation problem for field %q: %+v",field,p)
+    }
+ }
+ // Keep all sibling fields valid so a missing batch and a bad nested
+ // value are distinguished by the actual generated server.
+ const siblings = `"code":"ok","id":"x","pin":"do-not-echo","title":"new"`
+ for _,tc:=range []struct{name,body,field string}{
+    {"null id",`{"batch":{"lines":[{"cost":"2.34"}]},"code":"ok","id":null,"pin":"do-not-echo","title":"new"}`,"id"},
+    {"empty id",`{"batch":{"lines":[{"cost":"2.34"}]},"code":"ok","id":"","pin":"do-not-echo","title":"new"}`,"id"},
+    {"missing batch",`{`+siblings+`}`,"batch"},
+    {"null cost",`{"batch":{"lines":[{"cost":null}]},`+siblings+`}`,"batch.lines[0].cost"},
+    {"excess precision",`{"batch":{"lines":[{"cost":"2.345"}]},`+siblings+`}`,"batch.lines[0].cost"},
+ }{
+    t.Run(tc.name,func(t *testing.T){
+       rec:=httptest.NewRecorder()
+       api.NewHTTPHandler(local).ServeHTTP(rec,httptest.NewRequest("POST","/rpc/catalog/CreateItem",strings.NewReader(tc.body)))
+       var problem apperr.Problem
+       if rec.Code!=422||rec.Header().Get("Content-Type")!="application/problem+json"||json.Unmarshal(rec.Body.Bytes(),&problem)!=nil||strings.Contains(rec.Body.String(),"do-not-echo")||provider.calls.Load()!=0{
+          t.Fatal("invalid RPC problem or dispatch")
+       }
+       invalid(problem,tc.field)
+    })
+ }
+ for name, svc := range map[string]api.Service{"local": local, "https": remote} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.WithValue(context.Background(), privateKey{}, "private")
 			list,err:=svc.ListReviews(ctx,api.ListReviewsRequest{Limit:"2"})
@@ -130,8 +157,16 @@ func TestOperationBindings(t *testing.T) {
 			}
 			req:=api.CreateItemRequest{ID:"x",Title:"new",Code:"ok",Pin:"x"}
             if err:=json.Unmarshal([]byte(`{"lines":[{"cost":"2.345"}]}`),&req.Batch);err!=nil{t.Fatal(err)}
-            if _,e:=svc.CreateItem(ctx,req);e==nil||apperr.From(e).Details()["field"]!="batch.lines[0].cost"||provider.calls.Load()!=before+2{t.Fatalf("nested check: %v",e)}
+            _,nestedErr:=svc.CreateItem(ctx,req)
+            if nestedErr==nil||provider.calls.Load()!=before+2{t.Fatal("invalid nested field reached provider")}
+            invalid(apperr.From(nestedErr).Problem(),"batch.lines[0].cost")
             req.Batch.Lines[0].Cost="2.34"
+            bad:=req
+            bad.ID=""
+            bad.Pin="do-not-echo"
+            _,idErr:=svc.CreateItem(ctx,bad)
+            if idErr==nil||strings.Contains(idErr.Error(),bad.Pin)||provider.calls.Load()!=before+2{t.Fatal("invalid id reached provider or leaked")}
+            invalid(apperr.From(idErr).Problem(),"id")
  if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+2{t.Fatalf("distinct: %v",err)}
  req.Pin="secret-value"
  var logs strings.Builder
