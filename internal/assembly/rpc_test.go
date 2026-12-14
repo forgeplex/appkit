@@ -24,7 +24,7 @@ func TestPublishedRPC(t *testing.T) {
 	d := t.TempDir()
 	files := typedFixture(t)
 	delete(files, "internal/module/settings/options.go")
-	files[declaration] = rpcProject
+	files[declaration] = rpcProject + "embedded: true\n"
 	files[APIFile] = empty
 	files["contract/greet/contract.yaml"] = rpcSource
 	files["internal/catalog/logic.go"] = `package catalog
@@ -35,7 +35,7 @@ func TestPublishedRPC(t *testing.T) {
 	files["internal/module/ports.go"] = `package module
  import ("io/fs";"log/slog";"context";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool"
  "example.org/catalog/internal/catalog";"example.org/catalog/contract/greet";api "example.org/catalog/internal/http")
- type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Missing bool}
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Missing,Embedded,Headless bool}
  type mod struct{opts Options;migrations fs.FS}
  type server struct{}
  func(server)Ping(context.Context)error{return nil}
@@ -57,6 +57,10 @@ func TestPublishedRPC(t *testing.T) {
   if err!=nil{t.Fatal(err)}
   s,err:=authn.NewServiceSigner(authn.ServiceSignerOptions{AuthorizeDelegation:allow,Issuer:"services",Subject:"caller",KeyID:"k1",Key:priv})
   if err!=nil{t.Fatal(err)}
+  for _,o:=range []Options{{Headless:true,Embedded:true},{Headless:true,Pool:new(pgxpool.Pool)}}{
+   headless:=appkit.New([]appkit.Module{Module(o)},appkit.Headless(),appkit.SkipMigrations())
+   if err:=headless.BuildHandlers(t.Context());err!=nil{t.Fatal("internal RPC exposed in Headless mode",err)}
+  }
   build:=func(missing bool)(*appkit.App,error){
    a:=appkit.New([]appkit.Module{Module(Options{Pool:new(pgxpool.Pool),Missing:missing})},appkit.SkipMigrations(),appkit.Security(appkit.SecurityInternalService),appkit.Middleware(v.Middleware))
    return a,a.BuildHandlers(t.Context())
@@ -91,7 +95,7 @@ func TestPublishedRPC(t *testing.T) {
 	if err := Generate(t.Context(), d, true); err != nil {
 		t.Fatal(err)
 	}
-	p, err := manifest.ParseV2([]byte(rpcProject))
+	p, err := manifest.ParseV2([]byte(files[declaration]))
 	if err != nil {
 		t.Fatal(err)
 	}

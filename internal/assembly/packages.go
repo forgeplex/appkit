@@ -59,7 +59,11 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 				if alias == "" {
 					return packageInputs{}, fmt.Errorf("%s: internalRPC 需要本域提供无名 Service", rel)
 				}
-				inputs.rpc = append(inputs.rpc, protocol{Name: "RPC" + gen.OperationField(pkg), RPC: alias, Routes: files.Internal})
+				group := protocol{Name: "RPC" + gen.OperationField(pkg), RPC: alias, Routes: files.Internal}
+				if p.Embedded {
+					group.Unless = "Headless"
+				}
+				inputs.rpc = append(inputs.rpc, group)
 			}
 			for file, body := range files.Files {
 				target := "contract/" + pkg + "/" + file

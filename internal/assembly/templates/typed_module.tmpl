@@ -111,6 +111,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{end}}
  {{end}}
  {{range $g:=.Protocols}}
+ {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
  {{if $g.RPC}}
  var rpc{{$g.RPC}} api.RPCHandler
  reg.Setup(func(context.Context)error{
@@ -120,7 +121,6 @@ func(m *mod)Register(reg *appkit.Registry)error{
   return nil
  })
  {{end}}
- {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
 
  {{range $b:=$g.Routes}}
  // @route {{$g.Name}}
