@@ -69,7 +69,7 @@ func TestSharedCommand(t *testing.T) {
 	files["internal/module/scope_test.go"] = `package module
  import(
  "context";"net/http";"net/http/httptest";"os";"strings";"testing"
- "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest/pgtest"
+ "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apperr";"github.com/forgeplex/appkit/apptest/pgtest"
  "github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx";"github.com/forgeplex/appkit/idem"
  "example.org/catalog/internal/postgres";"example.org/catalog/internal/catalog";api "example.org/catalog/internal/http"
  )
@@ -78,6 +78,12 @@ func TestSharedCommand(t *testing.T) {
  }
  const base="catalog:create"
  const extra="catalog:manage-global"
+ func TestUnboundSharedCommand(t *testing.T){
+ svc:=&catalog.Service{}
+ in:=catalog.CreateItemInput{ID:"1",Title:"test",Code:"global"}
+ out,err:=svc.CreateItem(actor(t.Context(),base,extra),in)
+ if !apperr.Is(err,apperr.CodeUnavailable)||out.Title!=""{t.Fatal(out,err)}
+ }
  func TestBeforeReplay(t *testing.T){
  svc:=&catalog.Service{}
  calls:=0
