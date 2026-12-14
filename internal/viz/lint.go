@@ -474,7 +474,7 @@ func FormatUnifiedLintText(rep UnifiedLintReport, showFix bool) string {
 		rep.Scope, rep.Summary.Errors, rep.Summary.Warnings, rep.Summary.Advisories, rep.Summary.Infos)
 	for _, row := range rep.Declarations {
 		if c := row.Counts; c != nil {
-			fmt.Fprintf(&buf, "%s declarations: reads=%d writes=%d inboxes=%d adapter-groups=%d adapter-bindings=%d liveness-bindings=%d rpc-bindings=%d\n", row.Repo, c.Reads, c.Writes, c.Inboxes, c.AdapterGroups, c.AdapterBindings, c.LivenessBindings, c.RPCBindings)
+			fmt.Fprintf(&buf, "%s declarations: reads=%d writes=%d inboxes=%d adapter-groups=%d adapter-bindings=%d liveness-bindings=%d rpc-bindings=%d readiness-bindings=%d\n", row.Repo, c.Reads, c.Writes, c.Inboxes, c.AdapterGroups, c.AdapterBindings, c.LivenessBindings, c.RPCBindings, c.ReadinessBindings)
 		}
 	}
 	if len(rep.Summary.ByRule) > 0 {

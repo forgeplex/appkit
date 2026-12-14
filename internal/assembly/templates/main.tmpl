@@ -74,7 +74,7 @@ func options() bootstrap.Options {
         Minimal:func(bootstrap.Deps)([]appkit.Module,error){
             {{if .Ping}}
             return []appkit.Module{appkit.ModuleFunc("{{.Ping}}",func(reg *appkit.Registry)error{
-                reg.MountPublic("GET /{{.Ping}}/ping",http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){_,_=w.Write([]byte("pong (最小模式)\n"))}))
+                reg.MountPublic("GET /{{.Ping}}/ping",{{template "liveHandler" .}})
                 return nil
             })},nil
             {{else}}return nil,nil{{end}}

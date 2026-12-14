@@ -445,6 +445,15 @@ appkit gen app -check
 
 纯类型契约只需在 contract.yaml 中声明 version 1、package 和非空 types。省略 methods、mode 与 system，生成器只输出 types.gen.go。消费者直接引用该包，无需绑定 Service。生成和检查仍使用 gen app。
 
+### 域探针
+
+公开的 GET /<domain>/ping 只能绑定生成的探针。原有 Ping 适配器需要迁移。
+仅检查进程存活的入口声明 Liveness，固定返回 204。需要检查依赖的入口声明 Readiness，
+域的 *Service 实现 `Ping(context.Context) error`。生成代码从注册表取得该服务，
+每次请求调用 Ping。成功返回 204，依赖失败返回 503 和不含内部细节的 problem+json。
+未声明协议及内部 RPC 的独立域由框架自动选择探针，有 PostgreSQL 时检查依赖，无库时只判断存活。最小模式只报告存活。
+显式声明时，两者都可用 `unless: Headless` 关闭，同一路径只能声明一次。
+
 ### 域内单次调用 RPC
 
 具备受管协议装配的 PostgreSQL 域在 .appkit.yml 的 packages 中提供本域契约包的无名
@@ -1014,7 +1023,7 @@ signal 必须能解析出 endpoint，否则启动 fail-fast。地址优先级为
 
 ```sh
 make run-minimal # 显式最小模式：零依赖，仅允许 env=dev
-curl localhost:8080/identity/ping          # → pong (最小模式)
+curl -i localhost:8080/identity/ping          # → 204（最小模式）
 
 make run-db     # 完整模式：自动起一次性 Postgres + 迁移 + relay
 curl localhost:8080/readyz                 # → {"status":"ready"}

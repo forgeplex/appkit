@@ -186,3 +186,29 @@ func TestGeneratedMinimalExposure(t *testing.T) {
 	serveBinary(t, dir, "shop", []string{"-minimal"}, "unused-invalid", "/healthz", 200)
 	serveBinary(t, dir, "shop", []string{"-minimal"}, "unused-invalid", "/sample/items/1", 404)
 }
+
+func TestGeneratedDomainMinimalProbe(t *testing.T) {
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p, err := manifest.ParseV2([]byte(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render(p, []byte(empty))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "go.mod", []byte(fmt.Sprintf("module %s\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", p.Module, repo)))
+	write(t, dir, "cmd/catalogd/main.go", files["cmd/catalogd/main.go"])
+	write(t, dir, "catalog.go", []byte(`package catalog
+ import ("log/slog";"github.com/jackc/pgx/v5/pgxpool";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit")
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus}
+ func Module(Options)appkit.Module{panic("minimal opened the data plane")}
+`))
+	run(t, dir, "mod", "tidy")
+	run(t, dir, "build", "-mod=readonly", "-o", "catalogd", "./cmd/catalogd")
+	serveBinary(t, dir, "catalogd", []string{"-minimal"}, "unused-invalid", "/catalog/ping", http.StatusNoContent)
+}

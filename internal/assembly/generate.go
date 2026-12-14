@@ -168,6 +168,8 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			}
 			if group.RPC != "" {
 				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=rpc"}
+			} else if group.Readiness() {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=readiness"}
 			} else if group.Liveness() {
 				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=liveness"}
 			} else {
