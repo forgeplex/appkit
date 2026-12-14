@@ -18,7 +18,7 @@ module: example.org/shop
 targets:
   - {name: shop, mode: postgres, tasks: true}
   - {name: inventory-cli, mode: command}
-  - {name: editor, mode: embedded}
+  - {name: editor, mode: embedded, requestGuard: true}
 adapters:
   transport: [internal/web]
   storage: [internal/store, internal/localstore]
@@ -128,6 +128,8 @@ func TestSystemCapabilityBoundaries(t *testing.T) {
 		{"internal/localstore/x.go", `package localstore; import x "database/sql";func run(){x.Open("pgx","app")}`},
 		{"internal/web/x.go", `package web;import "github.com/jackc/pgx/v5/pgxpool";var _ *pgxpool.Pool`},
 		{"internal/web/x.go", `package web;func reply(){pool.Returning(ctx,"delete from t returning k")}`},
+		{"cmd/editor/bypass.go", `package main;import kit "github.com/forgeplex/appkit";var create=kit.New`},
+		{"cmd/editor/custom.go", `package main;import h "github.com/forgeplex/appkit/httpserver";var wrap=h.Guarded`},
 		{"docs/a/main.go", "package main\nfunc main(){}"},
 	} {
 		write(t, d, tc.file, []byte(tc.source))

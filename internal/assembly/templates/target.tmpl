@@ -1,7 +1,9 @@
 package main
 
 import (
- {{if .Target.Exposure}}"github.com/forgeplex/appkit"{{end}}
+ {{if or .Target.Exposure .Target.RequestGuard}}"github.com/forgeplex/appkit"{{end}}
+ {{if .Target.RequestGuard}}"log/slog"
+ "github.com/forgeplex/appkit/httpserver"{{end}}
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if eq .Target.Mode "postgres"}}
     "context"
@@ -33,3 +35,8 @@ func main() {
     entry.Main(entry.Command(execute))
     {{end}}
 }
+{{if .Target.RequestGuard}}
+func newHTTPApp(modules []appkit.Module, log *slog.Logger, guard httpserver.RequestGuard, opts ...appkit.Option) *appkit.App {
+    return appkit.New(modules, append([]appkit.Option{appkit.Middleware(httpserver.Guarded(log, guard)...)}, opts...)...)
+}
+{{end}}
