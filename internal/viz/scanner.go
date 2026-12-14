@@ -646,6 +646,7 @@ func analyzeRepo(
 		repo.Category = "entry"
 	} else {
 		repo.Category = "domain"
+		repo.Lifecycles = scanLifecycles(dir, repo.Domain)
 	}
 
 	parseGoMod(filepath.Join(dir, "go.mod"), &repo, localModuleSet, externalMap)

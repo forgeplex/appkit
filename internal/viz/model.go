@@ -51,6 +51,7 @@ type WorkspaceSummary struct {
 }
 
 type RepoInfo struct {
+	Lifecycles       []LifecycleInfo  `json:"lifecycles,omitempty"`
 	Name             string           `json:"name"`
 	RelPath          string           `json:"relPath"`
 	AbsPath          string           `json:"absPath"`
