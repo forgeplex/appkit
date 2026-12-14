@@ -110,6 +110,22 @@ func hasTransportContract(dir string, project *manifest.Project) bool {
 		return true
 	}
 	requires, found := false, false
+	// Only generated local Service declarations can prove the absence of a
+	// remote counterpart. A dependency outside this tree cannot supply proof.
+	pending := map[string]bool{}
+	if project != nil {
+		for _, pkg := range project.Packages {
+			for _, provider := range pkg.Provides {
+				if provider.Type != "Service" || !strings.HasPrefix(pkg.Path, project.Module+"/contract/") {
+					return true
+				}
+				pending[pkg.Path] = true
+			}
+		}
+		if len(pending) == 0 {
+			return true
+		}
+	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -137,10 +153,22 @@ func hasTransportContract(dir string, project *manifest.Project) bool {
 		}
 		if yaml.Unmarshal(data, &decl) != nil || decl.Mode != "inprocess" {
 			requires = true
+		} else if project != nil {
+			rel, err := filepath.Rel(dir, filepath.Dir(path))
+			if err != nil {
+				return err
+			}
+			pkg := project.Module + "/" + filepath.ToSlash(rel)
+			if pending[pkg] {
+				if _, err := gen.RenderContractSource(path, data); err != nil {
+					return err
+				}
+				delete(pending, pkg)
+			}
 		}
 		return nil
 	})
-	if walkErr != nil || !found {
+	if walkErr != nil || !found || len(pending) != 0 {
 		return true
 	}
 	return requires

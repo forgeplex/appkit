@@ -121,7 +121,7 @@ SELECT id FROM pay.item LIMIT 3; -- OFFSET 9`
 
 func TestProtocolManifestDoesNotSupplyRPCBinding(t *testing.T) {
 	const protocol = "version: 1\noperations: []\nprotocols:\n  - name: Export\n    routes: [{pattern: 'GET /pay/export', public: true}]\n"
-	const local = "version: 1\nmode: inprocess\npackage: payv1\n"
+	const local = "version: 1\nmode: inprocess\npackage: payv1\nsystem: pay\nmethods: [{name: Get, doc: Read payment, idempotent: true}]\n"
 	const remote = "version: 1\npackage: payv2\n"
 	for _, tc := range []struct {
 		name, root, first, second string
@@ -150,7 +150,21 @@ func TestProtocolManifestDoesNotSupplyRPCBinding(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			project := &manifest.Project{Domain: "pay", Postgres: true}
+			project := &manifest.Project{Domain: "pay", Postgres: true, Module: "example.org/pay", Packages: []manifest.Package{{Path: "example.org/pay/contract/payv1", Provides: []manifest.Instance{{Type: "Service"}}}}}
+			if !tc.want {
+				for _, extra := range []manifest.Package{
+					{Path: "example.org/other/contract/payv1", Provides: []manifest.Instance{{Type: "Service", Name: "outside"}}},
+					{Path: "example.org/pay/contract/missing", Provides: []manifest.Instance{{Type: "Service"}}},
+					{Path: "example.org/pay/contract/payv1", Provides: []manifest.Instance{{Type: "Other"}}},
+				} {
+					mixed := *project
+					mixed.Packages = append(mixed.Packages, extra)
+					if !hasTransportContract(dir, &mixed) {
+						t.Errorf("unproven provider accepted: %v", extra)
+					}
+				}
+				project.Packages = append(project.Packages, manifest.Package{Path: "example.org/contracts/importonly"})
+			}
 			if got := hasTransportContract(dir, project); got != tc.want {
 				t.Fatalf("requires conformance = %v, want %v", got, tc.want)
 			}
