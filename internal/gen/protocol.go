@@ -31,19 +31,22 @@ func (p Protocol) Readiness() bool { return p.Name == "Readiness" }
 func (p Protocol) Probe() bool     { return p.Liveness() || p.Readiness() }
 
 type Binding struct {
-	TenantRPC  bool   `yaml:"-"`
-	Pattern    string `yaml:"pattern"`
-	Public     bool   `yaml:"public"`
-	Permission string `yaml:"permission"`
-	Internal   bool   `yaml:"internal"`
-	Scheme     string `yaml:"scheme"`
-	Policy     string `yaml:"policy"`
+	RPCPermission string `yaml:"-"`
+	TenantRPC     bool   `yaml:"-"`
+	Pattern       string `yaml:"pattern"`
+	Public        bool   `yaml:"public"`
+	Permission    string `yaml:"permission"`
+	Internal      bool   `yaml:"internal"`
+	Scheme        string `yaml:"scheme"`
+	Policy        string `yaml:"policy"`
 }
 
 func (b Binding) Access() string {
 	switch {
 	case b.Public:
 		return "public"
+	case b.TenantRPC && b.RPCPermission != "":
+		return "internal tenant permission=" + b.RPCPermission
 	case b.TenantRPC:
 		return "internal tenant"
 	case b.Internal:

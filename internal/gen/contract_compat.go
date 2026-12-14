@@ -124,6 +124,9 @@ func CheckContractCompatibilitySources(baseName string, base []byte, candidateNa
 		if oldMode != contractModeInProcess && method.Path != other.Path {
 			add(at+".path", "path_changed")
 		}
+		if method.Permission != other.Permission {
+			add(at+".permission", "rpc_permission_changed")
+		}
 		if method.Idempotent != other.Idempotent {
 			add(at+".idempotent", "retry_contract_changed")
 		}
@@ -201,6 +204,9 @@ func checkContractV2Compatibility(old, next *contractDocV2) error {
 		}
 		if method.Path != other.Path {
 			add(at+".path", "path_changed")
+		}
+		if method.Permission != other.Permission {
+			add(at+".permission", "rpc_permission_changed")
 		}
 		if method.Idempotent != other.Idempotent {
 			add(at+".idempotent", "retry_contract_changed")

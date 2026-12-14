@@ -17,6 +17,12 @@ func renderClientV2(doc *contractDocV2) []byte {
 		b.WriteString("\t\"net/http\"\n\t\"strings\"\n\t\"time\"\n")
 	}
 	b.WriteString("\n\t\"github.com/forgeplex/appkit/contract\"\n")
+	for _, m := range doc.Methods {
+		if m.Permission != "" {
+			b.WriteString("\t\"github.com/forgeplex/appkit/contract/delegation\"\n")
+			break
+		}
+	}
 	if hasV2Streaming(doc) {
 		b.WriteString("\t\"github.com/forgeplex/appkit/httpserver\"\n")
 	}
@@ -112,10 +118,10 @@ func renderV2UnaryWrapper(b *bytes.Buffer, doc *contractDocV2) {
 		if len(m.Response) > 0 {
 			resp := v2ResponseType(m)
 			fmt.Fprintf(b, "func (w wrappedServiceV2) %s(ctx context.Context%s) (%s, error) {\n", m.Name, request, resp)
-			fmt.Fprintf(b, "\treturn contract.Call(ctx, %q, %q, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (%s, error) { return w.inner.%s(ctx%s) })\n}\n\n", doc.System, m.Name, m.Name, resp, m.Name, callArg)
+			fmt.Fprintf(b, "\treturn %s, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (%s, error) { return w.inner.%s(ctx%s) })\n}\n\n", unaryCall(doc.System, m.Name, m.Permission), m.Name, resp, m.Name, callArg)
 		} else {
 			fmt.Fprintf(b, "func (w wrappedServiceV2) %s(ctx context.Context%s) error {\n", m.Name, request)
-			fmt.Fprintf(b, "\t_, err := contract.Call(ctx, %q, %q, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (struct{}, error) { return struct{}{}, w.inner.%s(ctx%s) })\n\treturn err\n}\n\n", doc.System, m.Name, m.Name, m.Name, callArg)
+			fmt.Fprintf(b, "\t_, err := %s, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (struct{}, error) { return struct{}{}, w.inner.%s(ctx%s) })\n\treturn err\n}\n\n", unaryCall(doc.System, m.Name, m.Permission), m.Name, m.Name, callArg)
 		}
 	}
 }

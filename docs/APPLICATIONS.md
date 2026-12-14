@@ -508,10 +508,10 @@ RPC 客户端仍直接返回 Reply。
 未绑定的普通操作不挂载。public 还需要契约明确允许公开读取。服务调用使用
 `service`。接收方在 `security.service.delegations` 的精确委托项上增加
 `permissions: [catalog:read]`，按 issuer、subject、tenant_id、merchant_id 完整匹配。
-未配置权限的委托仍可用于已有内部协议，无法访问受权的普通操作。编程式验签器通过
+未配置权限的委托仍可用于未声明权限的内部协议，无法访问受权的普通操作和声明权限的租户 RPC。编程式验签器通过
 `ServiceVerifierOptions.OperationPermissions` 提供接收方的权限快照。
 
-只有生成的服务入口使用该权限快照构造操作 Actor，服务身份和委托范围仍经独立验证。
+生成的服务入口和声明权限的租户 RPC 使用该权限快照构造操作 Actor，服务身份和委托范围仍经独立验证。
 同主体的用户权限与二次验证证明不参与授权。写操作重放范围还包含签发方和商户，
 更新签名密钥不会改变范围。用户路由附带服务凭证时仍按用户处理。
 `api` 要求宿主注册匹配的 scheme 和 policy，身份提供方设置同主体、同租户的 Actor。

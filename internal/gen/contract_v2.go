@@ -18,6 +18,7 @@ type contractDocV2 struct {
 }
 
 type methodDefV2 struct {
+	Permission    string     `yaml:"permission,omitempty"`
 	InternalRPC   string     `yaml:"internalRPC"`
 	Name          string     `yaml:"name"`
 	Path          string     `yaml:"path"`
@@ -35,6 +36,13 @@ func (m *methodDefV2) UnmarshalYAML(n *yaml.Node) error {
 	type plain methodDefV2
 	if err := n.Decode((*plain)(m)); err != nil {
 		return err
+	}
+	if m.Permission == "" {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "permission" {
+				return fmt.Errorf("line %d: permission must not be empty", n.Line)
+			}
+		}
 	}
 	m.line = n.Line
 	return nil
@@ -143,7 +151,7 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		default:
 			return nil, fmt.Errorf("%s: 方法 %s 的 kind %q 非法（须为 unary|server_stream|bidi_stream）", at, m.Name, m.Kind)
 		}
-		if err := validateRPC(at, m.Name, m.InternalRPC, m.Kind == "unary"); err != nil {
+		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, m.Kind == "unary"); err != nil {
 			return nil, err
 		}
 		if m.Kind != "unary" && m.Idempotent {
@@ -212,7 +220,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		root = *root.Content[0]
 	}
-	if err := checkV2MappingKeys(sourceName, root, "contract", "version", "package", "system", "types", "methods"); err != nil {
+	if err := checkMappingKeys(sourceName, root, "contract", "version", "package", "system", "types", "methods"); err != nil {
 		return err
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
@@ -223,7 +231,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 				continue
 			}
 			for _, typ := range value.Content {
-				if err := checkV2MappingKeys(sourceName, *typ, "type", "name", "doc", "fields"); err != nil {
+				if err := checkMappingKeys(sourceName, *typ, "type", "name", "doc", "fields"); err != nil {
 					return err
 				}
 				for j := 0; j+1 < len(typ.Content); j += 2 {
@@ -231,7 +239,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 						continue
 					}
 					for _, field := range typ.Content[j+1].Content {
-						if err := checkV2MappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
+						if err := checkMappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
 							return err
 						}
 					}
@@ -242,7 +250,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 				continue
 			}
 			for _, method := range value.Content {
-				if err := checkV2MappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "internalRPC", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
+				if err := checkMappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "internalRPC", "permission", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
 					return err
 				}
 				for j := 0; j+1 < len(method.Content); j += 2 {
@@ -251,7 +259,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 						continue
 					}
 					for _, field := range method.Content[j+1].Content {
-						if err := checkV2MappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
+						if err := checkMappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
 							return err
 						}
 					}
@@ -262,7 +270,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 	return nil
 }
 
-func checkV2MappingKeys(sourceName string, node yaml.Node, owner string, allowed ...string) error {
+func checkMappingKeys(sourceName string, node yaml.Node, owner string, allowed ...string) error {
 	if node.Kind != yaml.MappingNode {
 		return nil
 	}
