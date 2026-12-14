@@ -3,11 +3,14 @@ package gen
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestRPCPermission(t *testing.T) {
+	dir := newTransportFixture(t)
 	for _, version := range []int{1, 2} {
 		kind := ""
 		file := "wrap.gen.go"
@@ -35,6 +38,50 @@ methods:
 		if err != nil {
 			t.Fatal(err)
 		}
+		out := filepath.Join(dir, fmt.Sprintf("v%d", version))
+		if err := os.Mkdir(out, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(out, name), content, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		suffix, limits := "", "0"
+		if version == 2 {
+			suffix, limits = "V2", "TimeoutsV2{}"
+		}
+		exercise := fmt.Sprintf(`package catalog
+import (
+ "context"
+ "testing"
+ "time"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/apperr"
+ "github.com/forgeplex/appkit/callctx"
+)
+type provider struct {
+ Service%[1]s
+ calls int
+}
+func (p *provider) Remove(ctx context.Context) error {
+ p.calls++
+ if !appkit.Check(ctx, "catalog:remove") || appkit.Check(ctx, "catalog:manage") { return apperr.PermissionDenied("unexpected grant") }
+ return nil
+}
+func TestGeneratedDelegation(t *testing.T) {
+ p:=new(provider)
+ svc:=WrapService%[1]s(p,%[2]s)
+ ctx:=callctx.With(t.Context(), callctx.Meta{TenantID:"tenant"})
+ principal:=appkit.ServicePrincipal{Issuer:"issuer", Subject:"subject", TenantID:"tenant", Audience:[]string{"catalog"}, ExpiresAt:time.Now().Add(time.Minute), OperationPermissions:[]string{"catalog:manage"}}
+ if err:=svc.Remove(appkit.WithServicePrincipal(ctx,principal)); !apperr.Is(err,apperr.CodePermissionDenied) || p.calls!=0 {t.Fatal("wrong permission",err,p.calls)}
+ principal.OperationPermissions=append(principal.OperationPermissions,"catalog:remove")
+ if err:=svc.Remove(appkit.WithServicePrincipal(ctx,principal)); err!=nil || p.calls!=1 {t.Fatal("remove",err,p.calls)}
+}
+`, suffix, limits)
+		if err := os.WriteFile(filepath.Join(out, "permission_test.go"), []byte(exercise), 0600); err != nil {
+			t.Fatal(err)
+		}
 		code := string(files[file])
 		if strings.Count(code, "delegation.Call(") != 2 || !strings.Contains(code, `"Create", "catalog:manage"`) || !strings.Contains(code, `"Remove", "catalog:remove"`) {
 			t.Fatalf("missing grants v%d: %s", version, code)
@@ -56,4 +103,5 @@ methods:
 			t.Fatal("permission change", version, err)
 		}
 	}
+	runTransportFixture(t, dir)
 }

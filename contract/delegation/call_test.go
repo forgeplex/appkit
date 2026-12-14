@@ -21,7 +21,8 @@ func TestDelegatedBoundary(t *testing.T) {
 	api := appkit.AuthPrincipal{SubjectID: "subject", TenantID: "tenant", Scheme: "management", Policy: "write", Scopes: []string{"write"}}
 	a := appkit.Actor{TenantID: "tenant", UserID: "subject", StepUpAt: time.Now(), Perms: []string{perm, "catalog:other"}}
 	verified := appkit.WithServicePrincipal(base, subject)
-	mapped := appkit.WithIdentityExpiry(appkit.WithActor(appkit.WithAuthPrincipal(base, api), a), expires)
+	withoutExpiry := appkit.WithActor(appkit.WithAuthPrincipal(base, api), a)
+	mapped := appkit.WithIdentityExpiry(withoutExpiry, expires)
 	calls := 0
 	invoke := func(ctx context.Context, permission string) error {
 		_, err := delegation.Call(ctx, "catalog", "Create", permission, 2*time.Minute, func(bound context.Context) (int, error) {
@@ -60,7 +61,7 @@ func TestDelegatedBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, ctx := range []context.Context{base, appkit.WithActor(base, a), appkit.WithAuthPrincipal(base, api), callctx.With(verified, callctx.Meta{TenantID: "elsewhere"}), appkit.WithIdentityExpiry(mapped, time.Now().Add(-time.Second))} {
+	for _, ctx := range []context.Context{withoutExpiry, appkit.WithIdentityExpiry(mapped, time.Time{}), base, appkit.WithActor(base, a), appkit.WithAuthPrincipal(base, api), callctx.With(verified, callctx.Meta{TenantID: "elsewhere"}), appkit.WithIdentityExpiry(mapped, time.Now().Add(-time.Second))} {
 		deny(ctx)
 	}
 	for _, change := range []func(*appkit.ServicePrincipal){

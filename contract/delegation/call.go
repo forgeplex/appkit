@@ -21,14 +21,11 @@ func Call[T any](ctx context.Context, system, method, permission string, timeout
 	actor, until, ok := grant(ctx, system, permission)
 	return contract.Call(ctx, system, method, timeout, func(bound context.Context) (T, error) {
 		var zero T
-		if !ok || callctx.From(bound).TenantID != actor.TenantID || (!until.IsZero() && !time.Now().Before(until)) {
+		if !ok || callctx.From(bound).TenantID != actor.TenantID || !time.Now().Before(until) {
 			return zero, apperr.PermissionDenied("RPC delegation required")
 		}
-		if !until.IsZero() {
-			var cancel context.CancelFunc
-			bound, cancel = context.WithDeadline(bound, until)
-			defer cancel()
-		}
+		bound, cancel := context.WithDeadline(bound, until)
+		defer cancel()
 		return fn(appkit.WithActor(bound, actor))
 	})
 }
@@ -51,10 +48,10 @@ func grant(ctx context.Context, system, permission string) (appkit.Actor, time.T
 	}
 	p, verified := appkit.AuthPrincipalFrom(ctx)
 	a, mapped := appkit.ActorFrom(ctx)
-	if !verified || !mapped || p.Policy == "" || !slices.Contains(p.Scopes, p.Policy) || strings.TrimSpace(p.SubjectID) == "" || p.SubjectID != a.UserID || p.TenantID != tenant || a.TenantID != tenant || !slices.Contains(a.Perms, permission) {
+	if !verified || !mapped || p.Scheme == "" || p.Policy == "" || !slices.Contains(p.Scopes, p.Policy) || strings.TrimSpace(p.SubjectID) == "" || p.SubjectID != a.UserID || p.TenantID != tenant || a.TenantID != tenant || !slices.Contains(a.Perms, permission) {
 		return denied, time.Time{}, false
 	}
 	actor.UserID = p.SubjectID
-	expiry, _ := appkit.IdentityExpiryFrom(ctx)
-	return actor, expiry, true
+	expiry, valid := appkit.IdentityExpiryFrom(ctx)
+	return actor, expiry, valid
 }
