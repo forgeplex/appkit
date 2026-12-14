@@ -15,9 +15,11 @@ import (
 )
 
 type Operation struct {
-	Resource   string `yaml:"resource"`
-	Action     string `yaml:"action"`
-	Validate   string `yaml:"validate,omitempty"`
+	// Snapshot holds server-owned context reads, never transport fields.
+	Snapshot   map[string]string `yaml:"snapshot,omitempty"`
+	Resource   string            `yaml:"resource"`
+	Action     string            `yaml:"action"`
+	Validate   string            `yaml:"validate,omitempty"`
 	checked    string
 	Rules      map[string]wire.Rule `yaml:"rules,omitempty"`
 	Name       string               `yaml:"name"`
@@ -227,7 +229,41 @@ func (o *Operation) route(owner string) error {
 	return nil
 }
 
+func (o Operation) validateSnapshot() error {
+	if o.Snapshot == nil {
+		return nil
+	}
+	if !o.Write() || o.Inbox != "" || len(o.Snapshot) == 0 {
+		return fmt.Errorf("snapshot 只适用于无 Inbox 的命令，且必须声明字段")
+	}
+	seen := map[string]bool{}
+	for field, source := range o.Input {
+		_, key, _ := strings.Cut(source, ".")
+		seen[OperationField(key)] = true
+		seen[OperationField(field)] = true
+	}
+	for _, field := range o.Output {
+		seen[OperationField(field)] = true
+	}
+	for _, field := range slices.Sorted(maps.Keys(o.Snapshot)) {
+		name := OperationField(field)
+		if !fieldName.MatchString(field) || seen[name] {
+			return fmt.Errorf("snapshot 字段无效或与操作字段重名 %q", field)
+		}
+		seen[name] = true
+		switch o.Snapshot[field] {
+		case "int64", "string", "bool":
+		default:
+			return fmt.Errorf("snapshot 字段 %q 只支持 int64、string、bool", field)
+		}
+	}
+	return nil
+}
+
 func (o Operation) validate(owner string) error {
+	if err := o.validateSnapshot(); err != nil {
+		return err
+	}
 	for _, field := range slices.Sorted(maps.Keys(o.Rules)) {
 		if _, ok := o.Input[field]; !ok && !slices.Contains(o.Output, field) {
 			return fmt.Errorf("未声明的规则字段 %q", field)

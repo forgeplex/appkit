@@ -5,6 +5,7 @@ import (
  {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
+    {{if .Op.Snapshot}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct {
@@ -22,7 +23,14 @@ type {{.Name}}Output struct {
     {{end}}
 }
 {{if .Write}}
-var _ func(context.Context,CommandScope,{{.Name}}Input)({{.Name}}Output,error)={{.Command}}
+{{if .Snapshot}}
+type {{.Command}}Snapshot struct{
+    {{range $key,$typ:=.Snapshot}}{{field $key}} {{$typ}}
+    {{end}}
+}
+var _ func(*Service,context.Context)({{.Command}}Snapshot,error)=(*Service).load{{.Name}}Snapshot
+{{end}}
+var _ func(context.Context,CommandScope,{{.Name}}Input{{if .Snapshot}},{{.Command}}Snapshot{{end}})({{.Name}}Output,error)={{.Command}}
 
 {{end}}
 func Validate{{.Name}}Input(in {{.Name}}Input)error{
@@ -53,9 +61,14 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
         return nil
     }
     {{if .Write}}
+    {{if .Snapshot}}
+    if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}
+    snapshot,err:=s.load{{.Name}}Snapshot(ctx)
+    if err!=nil{return out,err}
+    {{end}}
     err=s.write(ctx,func(tc context.Context,w Writes)error{
         var e error
-        out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in)
+        out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}
         return validate(out)
     })

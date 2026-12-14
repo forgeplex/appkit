@@ -129,6 +129,19 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 
 完整样例见[领域用例](../internal/acceptance/testdata/managed_item.go.tmpl)、[消费方接口](../internal/acceptance/testdata/managed_store.go.tmpl)、[持久化实现](../internal/acceptance/testdata/managed_postgres.go.tmpl)和[请求、丢失响应与投递测试](../internal/acceptance/testdata/managed_delivery_test.go.tmpl)。其中计数器、模拟身份和故障开关只用于验收。
 
+### 命令需要先读外部进度时
+
+例如，新建订阅只处理创建时刻之后的事件。为创建命令声明 `snapshot: {head_seq: int64}`。框架生成私有的 `createSubscriptionSnapshot`，用例文件补齐以下签名。
+
+```go
+func (s *Service) loadCreateSubscriptionSnapshot(ctx context.Context) (createSubscriptionSnapshot, error)
+func createSubscription(ctx context.Context, w CommandScope, in CreateSubscriptionInput, snapshot createSubscriptionSnapshot) (CreateSubscriptionOutput, error)
+```
+
+`loadCreateSubscriptionSnapshot` 从已验证的上下文取租户，通过消费方只读端口取事件游标。只允许无副作用、可以重试的读取。由生成的 Service 在校验输入后、进入写事务前调用。HTTP 请求先执行本次授权和回放判断。命中缓存时不重读游标。继承了事务时拒绝读取，读取失败时不进入写事务。
+
+快照只接受 `int64`、`bool` 和 `string` 字段。禁止与输入名、传输字段名或输出名重名。调用方不能提交快照，SDK 不包含它。读到的值可能随时过期，不能用于替代权限校验、唯一约束或条件写。Inbox 已有自己的事务边界，生成器拒绝给这类命令声明快照。
+
 ### 租户域的数据库验收
 
 在项目声明启用 `tenant` 后，业务表使用 `tenant_id text NOT NULL` 和以它为首列的完整 B-tree 索引。复合主键也可满足要求。分区父表和子表归同一 schema，每张表都要应用租户策略。用追加迁移修复存量表，先做回填和锁预算评估，保留原迁移及校验和。

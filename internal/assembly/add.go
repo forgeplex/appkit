@@ -29,7 +29,12 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n", domain)
 	if o.Write() {
 		fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
-		fmt.Fprintf(&src, "func %s(ctx context.Context,w CommandScope,in %sInput)", o.Command(), o.Name)
+		extra := ""
+		if len(o.Snapshot) > 0 {
+			fmt.Fprintf(&src, "func(s *Service) load%[1]sSnapshot(ctx context.Context)(%[2]sSnapshot,error){return %[2]sSnapshot{},errors.New(\"implement %[1]s snapshot\")}\n", o.Name, o.Command())
+			extra = ",snapshot " + o.Command() + "Snapshot"
+		}
+		fmt.Fprintf(&src, "func %s(ctx context.Context,w CommandScope,in %sInput%s)", o.Command(), o.Name, extra)
 	} else {
 		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Command(), o.Name)
 	}

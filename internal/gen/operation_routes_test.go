@@ -43,3 +43,30 @@ func TestResourceRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandSnapshotFields(t *testing.T) {
+	command := Operation{Name: "CreateItem", Action: "create", Resource: "catalog/v1/items", Input: map[string]string{"title": "body.label"}, Output: []string{"id"}, Permission: "catalog:create"}
+	for _, tc := range []struct{ key, typ string }{
+		{"title", "string"}, {"label", "string"}, {"id", "string"}, {"bad-name", "string"}, {"head", "int64; var injected string"}, {"db", "*Writer"},
+	} {
+		o := command
+		o.Snapshot = map[string]string{tc.key: tc.typ}
+		if err := prepareOperations(&contractDoc{Operations: []Operation{o}}); err == nil || !strings.Contains(err.Error(), "snapshot") {
+			t.Fatalf("%v: %v", tc, err)
+		}
+	}
+	command.Snapshot = map[string]string{"head_seq": "int64", "provider": "string", "active": "bool"}
+	if err := prepareOperations(&contractDoc{Operations: []Operation{command}}); err != nil {
+		t.Fatal(err)
+	}
+	command.Inbox = "catalog.item.create.v1"
+	if err := prepareOperations(&contractDoc{Operations: []Operation{command}}); err == nil || !strings.Contains(err.Error(), "snapshot") {
+		t.Fatal(err)
+	}
+	command.Inbox = ""
+	command.Action = "read"
+	command.Input = map[string]string{"id": "path.id"}
+	if err := prepareOperations(&contractDoc{Operations: []Operation{command}}); err == nil || !strings.Contains(err.Error(), "snapshot") {
+		t.Fatal(err)
+	}
+}
