@@ -1,6 +1,7 @@
 package {{.Domain}}
 
 import (
+ "github.com/forgeplex/appkit/runtimeinput"
     "context"
     {{range $i,$pkg:=.Packages}}{{if $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
     {{end}}{{end}}
@@ -12,6 +13,7 @@ type Dependencies struct {
 }
 
 type Service struct {
+ inputs runtimeinput.Sources
     deps Dependencies
     {{if .Postgres}}
     store Store

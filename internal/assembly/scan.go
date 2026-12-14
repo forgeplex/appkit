@@ -273,6 +273,11 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
 			}
+			if domain && ((imp == "time" && (x.Sel.Name == "Now" || x.Sel.Name == "Since" || x.Sel.Name == "Until")) ||
+				imp == "crypto/rand" || imp == "math/rand" || imp == "math/rand/v2" ||
+				(imp == manifest.Framework+"/runtimeinput" && x.Sel.Name == "Fixture")) {
+				report(x.Sel, "业务时间和随机值必须由 Service 的 s.inputs 提供，Fixture 仅供测试")
+			}
 			if roles.settings && imp == p.Module+"/internal/module" && !optionTypes[x] {
 				report(x.Sel, "配置读取只能引用装配选项的字段类型和结构体字面量")
 			}
