@@ -123,6 +123,15 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
+	if p.Kind == "domain" {
+		packages, err := publishedPackages(dir, out)
+		if err != nil {
+			return Report{}, err
+		}
+		for _, name := range packages.retired {
+			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
+		}
+	}
 	for _, o := range m.Operations {
 		report.UseCases = append(report.UseCases, UseCase{Name: o.Name, Write: o.Write()})
 		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
@@ -278,6 +287,21 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 	if err := lifecycleFiles(dir, m, out, before, &changes); err != nil {
 		return workspace.Plan{}, err
 	}
+	var guards []workspace.DirectorySnapshot
+	if p.Kind == "domain" {
+		packages, err := publishedPackages(dir, out)
+		if err != nil {
+			return workspace.Plan{}, err
+		}
+		guards = append(guards, packages.tree)
+		for _, f := range packages.sources {
+			before[f.Path] = f
+			changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
+		}
+		for _, name := range packages.retired {
+			out[name] = nil
+		}
+	}
 	// Only former per-operation paths can disappear when editing the domain API.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
@@ -375,7 +399,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 			return workspace.Plan{}, fmt.Errorf("未声明普通操作 %q", add)
 		}
 	}
-	plan, err := workspace.BuildPlan(dir, changes)
+	plan, err := workspace.BuildPlanWithGuards(dir, changes, guards)
 	if err != nil {
 		return workspace.Plan{}, err
 	}

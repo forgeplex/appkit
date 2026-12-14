@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -23,6 +24,13 @@ func RetiredContractFiles(files map[string][]byte) []string {
 		}
 	}
 	return retired
+}
+
+// PublishedOutput reports whether a file is reserved by the package generator.
+// Each domain package has one source, so switching schema versions also retires
+// the previous transport files.
+func PublishedOutput(name string) bool {
+	return slices.Contains(contractV2Filenames, name) || slices.Contains(RetiredContractFiles(nil), name)
 }
 
 // PlanContractOutputs binds every output read to the resulting plan. Source
