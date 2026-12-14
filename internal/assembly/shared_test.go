@@ -114,3 +114,25 @@ func TestSharedCommand(t *testing.T) {
 	}
 	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/module")
 }
+
+// The selector belongs only to CreateItem. An unrelated Inbox command in
+// the same module must keep its tenant transactor and normal write binding.
+func TestSharedCommandWithSiblingInbox(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	files[declaration] = sharedProject
+	sibling := strings.NewReplacer("CreateItem", "ImportOrder", "catalog/v1/items", "catalog/v1/orders", "catalog.item.create.v1", "catalog.order.import.v1").Replace(writeOp)
+	files[APIFile] = strings.Replace(sharedAPI(), typedRoutes, sibling+typedRoutes, 1)
+	files["internal/catalog/logic.go"] += `
+ func(*Service)AuthorizeImportOrder(context.Context,ImportOrderInput)error{return nil}
+ func importOrder(_ context.Context,_ CommandScope,in ImportOrderInput)(ImportOrderOutput,error){return ImportOrderOutput{in.ID,in.Title},nil}
+ `
+	files["db/migrations/0002_currencies.sql"] = "CREATE TABLE catalog.currencies (code text PRIMARY KEY);\n"
+	for path, data := range files {
+		write(t, dir, path, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "test", "-mod=mod", "-run", "^$", "./internal/module")
+}

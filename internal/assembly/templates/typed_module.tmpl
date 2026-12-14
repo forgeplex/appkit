@@ -172,7 +172,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  }){{end}}
  {{if or .Operations .Jobs}}
  opts:=m.opts
- {{if and .Writes (not .SharedWrites)}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
+ {{if and .Writes (or .Inbox (not .SharedWrites))}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
  var svc *domain.Service
  {{template "registerJobs" .}}
  {{template "mountOperations" .}}
