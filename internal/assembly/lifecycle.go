@@ -69,7 +69,9 @@ func lifecycleFiles(dir string, p *manifest.Project, out map[string][]byte, befo
 			}
 			continue
 		}
-		if _, s, err := workspace.ReadFile(dir, folder+"aggregate.go", maxFile); err != nil {
+		file := folder + "aggregate.go"
+		aggregate, s, err := workspace.ReadFile(dir, file, maxFile)
+		if err != nil {
 			return err
 		} else if !s.Exists {
 			return fmt.Errorf("%s: missing aggregate.go", name)
@@ -77,6 +79,13 @@ func lifecycleFiles(dir string, p *manifest.Project, out map[string][]byte, befo
 		m, err := lifecycle.Parse(data)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
+		}
+		if err := m.CheckGuards(aggregate); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if changes != nil {
+			before[file] = s
+			*changes = append(*changes, workspace.Change{Path: file, Operation: workspace.OperationAssert})
 		}
 		src, graph, err := m.Render(filepath.Base(e.Name()))
 		if err != nil {

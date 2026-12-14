@@ -31,3 +31,18 @@ func TestLifecycle(t *testing.T) {
 		}
 	}
 }
+func TestPureGuards(t *testing.T) {
+	m, e := Parse([]byte(example))
+	if e != nil {
+		t.Fatal(e)
+	}
+	const prefix = "package item;func guardPaid(f guardFacts)bool{"
+	for _, body := range []string{"return f.paid && f.total > 0", "return check(f)", "return f.paid && enabled", "publish();return f.paid", "return f.check()", "return true", "return <-f.ready"} {
+		if err := m.CheckGuards([]byte(prefix + body + "}")); (err == nil) != (body == "return f.paid && f.total > 0") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	if m.CheckGuards([]byte("package item")) == nil {
+		t.Fatal("missing guard")
+	}
+}
