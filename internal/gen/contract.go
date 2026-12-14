@@ -313,7 +313,7 @@ func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
 			b.WriteString("import \"github.com/forgeplex/appkit/refs\"\n")
 		}
 		for _, t := range doc.Types {
-			renderStruct(&b, t.Name, t.Doc, t.Fields, nil)
+			renderStruct(&b, t.Name, t.Doc, t.Fields, nil, false)
 		}
 		formatted, err := format.Source(b.Bytes())
 		if err != nil {
@@ -642,7 +642,7 @@ func (d *contractDoc) fieldsUseRefs(fields []fieldDef) bool {
 }
 
 // renderStruct 写出一个 DTO struct。doc 为 GoDoc 首行，可为空。
-func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool) {
+func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool, unaryInput bool) {
 	if doc != "" {
 		fmt.Fprintf(b, "// %s %s\n", name, doc)
 	}
@@ -659,9 +659,44 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 		if f.Required {
 			fmt.Fprintf(b, "\t// %s 必填。\n", goName)
 		}
-		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, jsonField(f.Name, f.rule))
+		key := jsonField(f.Name, f.rule)
+		// Preserve nil versus present-empty collections without emitting JSON null.
+		if unaryInput && f.rule == nil && strings.HasPrefix(goType, "[]") {
+			key += ",omitzero"
+		}
+		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, key)
 	}
 	b.WriteString("}\n\n")
+}
+
+// Named DTOs are one level deep. A private wire view keeps nil slices
+// absent on request encoding without changing the shared response type.
+// The compiler checks the conversion, including field order and types.
+func unaryViews(types []typeDef, requests [][]fieldDef) []typeDef {
+	used := map[string]bool{}
+	for _, fields := range requests {
+		for _, f := range fields {
+			used[scalarType(f.Type)] = true
+		}
+	}
+	var views []typeDef
+	for _, t := range types {
+		if used[t.Name] && slices.ContainsFunc(t.Fields, func(f fieldDef) bool { return strings.HasPrefix(f.Type, "[]") }) {
+			views = append(views, t)
+		}
+	}
+	return views
+}
+
+func (d *contractDoc) unaryViews() []typeDef {
+	if d.Mode == contractModeInProcess {
+		return nil
+	}
+	var requests [][]fieldDef
+	for _, m := range d.Methods {
+		requests = append(requests, m.Request)
+	}
+	return unaryViews(d.Types, requests)
 }
 
 func renderService(doc *contractDoc) []byte {
@@ -691,15 +726,19 @@ func renderService(doc *contractDoc) []byte {
 	for _, t := range doc.Types {
 		named[t.Name] = true
 	}
+	// Shared DTOs also appear in responses. Keep request-only tags off them.
 	for _, t := range doc.Types {
-		renderStruct(&b, t.Name, t.Doc, t.Fields, nil)
+		renderStruct(&b, t.Name, t.Doc, t.Fields, nil, false)
+	}
+	for _, t := range doc.unaryViews() {
+		renderStruct(&b, "unaryInput"+t.Name, "", t.Fields, nil, true)
 	}
 	for _, m := range doc.Methods {
 		if len(m.Request) > 0 {
-			renderStruct(&b, m.Name+"Request", "是 "+m.Name+" 的请求 DTO：契约边界传值、可序列化。", m.Request, named)
+			renderStruct(&b, m.Name+"Request", "是 "+m.Name+" 的请求 DTO：契约边界传值、可序列化。", m.Request, named, true)
 		}
 		if len(m.Response) > 0 {
-			renderStruct(&b, m.Name+"Reply", "是 "+m.Name+" 的响应 DTO。", m.Response, named)
+			renderStruct(&b, m.Name+"Reply", "是 "+m.Name+" 的响应 DTO。", m.Response, named, false)
 		}
 	}
 

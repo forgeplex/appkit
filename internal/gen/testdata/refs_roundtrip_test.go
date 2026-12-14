@@ -15,6 +15,7 @@ import (
 
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/contract"
+	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/refs"
 	"github.com/forgeplex/appkit/tx"
 )
@@ -76,11 +77,14 @@ func TestReferencesRoundTrip(t *testing.T) {
 	server := httptest.NewTLSServer(NewHTTPHandler(wrapped))
 	defer server.Close()
 	client := newTestSecureClient(t, server)
-	req := ExchangeRequest{Refs: values, Batches: [][]refs.Values{{values, {}}}, Entry: Entry{Refs: values, History: []refs.Values{values}}, Entries: []Entry{{Refs: values}}}
+	req := ExchangeRequest{Refs: values, Batches: [][]refs.Values{{values, {}}}, Entry: Entry{Refs: values, History: []refs.Values{values}}, Entries: []Entry{{Refs: values}, {Refs: values, History: []refs.Values{}}}}
 	want := ExchangeReply{Refs: req.Refs, Batches: req.Batches, Entry: req.Entry, Entries: req.Entries}
 	wantJSON, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(wantJSON), `"history":null`) || !strings.Contains(string(wantJSON), `"history":[]`) {
+		t.Fatal("response lost nil or present-empty history")
 	}
 	for _, binding := range []Service{wrapped, client} {
 		reply, err := binding.Exchange(context.Background(), req)
@@ -139,7 +143,8 @@ func TestReferencesRejectAmbiguousRequests(t *testing.T) {
 		"nested_dto":           `{"entry":{"refs":null}}`,
 		"nested_dto_array":     `{"entries":[{"refs":{"merchant_id":"m1","merchant_id":"m2"}}]}`,
 		"nested_array":         `{"batches":[[null]]}`,
-		"too_deep":             `{"refs":{},"unknown":` + strings.Repeat("[", maxRefsRequestDepth+1) + `0` + strings.Repeat("]", maxRefsRequestDepth+1) + `}`,
+		"unknown_field":        `{"refs":{},"future_field":true}`,
+		"too_deep":             `{"refs":{},"unknown":` + strings.Repeat("[", 65) + `0` + strings.Repeat("]", 65) + `}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := stub.calls.Load()
@@ -163,33 +168,20 @@ func TestReferencesRejectAmbiguousRequests(t *testing.T) {
 
 func TestReferencesEnvelopeBoundaries(t *testing.T) {
 	handler := NewHTTPHandler(WrapService(&echoService{}, 0))
-	for _, depth := range []int{maxRefsRequestDepth, maxRefsRequestDepth + 1} {
-		// The root object counts as one JSON container level.
-		body := `{"refs":{},"unknown":` + strings.Repeat("[", depth-1) + `0` + strings.Repeat("]", depth-1) + `}`
+	for _, size := range []int{wire.FieldLimit, wire.FieldLimit + 1} {
+		prefix, suffix := `{"refs":{}`, `}`
+		body := prefix + strings.Repeat(" ", size-len(prefix)-len(suffix)) + suffix
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/exchange", strings.NewReader(body)))
 		want := http.StatusOK
-		if depth > maxRefsRequestDepth {
-			want = http.StatusUnprocessableEntity
-		}
-		if res.Code != want {
-			t.Fatalf("request of %d nesting levels = %d, want %d", depth, res.Code, want)
-		}
-	}
-	for _, size := range []int{maxRefsRequestBytes, maxRefsRequestBytes + 1} {
-		prefix, suffix := `{"refs":{},"padding":"`, `"}`
-		body := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
-		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/exchange", strings.NewReader(body)))
-		want := http.StatusOK
-		if size > maxRefsRequestBytes {
+		if size > wire.FieldLimit {
 			want = http.StatusUnprocessableEntity
 		}
 		if res.Code != want {
 			t.Fatalf("request of %d bytes = %d, want %d", size, res.Code, want)
 		}
 	}
-	for _, body := range []string{`{}`, `{"refs":{}}`, `{"refs":{"unregistered_key":"opaque1"},"future_field":true}`} {
+	for _, body := range []string{`{}`, `{"refs":{}}`, `{"refs":{"unregistered_key":"opaque1"}}`} {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/exchange", strings.NewReader(body)))
 		if res.Code != http.StatusOK {
@@ -200,8 +192,8 @@ func TestReferencesEnvelopeBoundaries(t *testing.T) {
 	// structurally valid here; the domain must separately validate its rules.
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/legacy", strings.NewReader(`{"scope":"first","scope":"second"} {}`)))
-	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "second") {
-		t.Fatalf("non-refs decoding behavior changed: %d %s", res.Code, res.Body.String())
+	if res.Code != http.StatusUnprocessableEntity || strings.Contains(res.Body.String(), "second") {
+		t.Fatalf("ambiguous non-refs request: %d %s", res.Code, res.Body.String())
 	}
 }
 

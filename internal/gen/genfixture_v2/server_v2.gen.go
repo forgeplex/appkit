@@ -5,6 +5,7 @@ package fixturev2
 import (
 	"context"
 	"encoding/json"
+	"github.com/forgeplex/appkit/contract/wire"
 	"net/http"
 
 	"github.com/forgeplex/appkit"
@@ -19,8 +20,8 @@ func NewHTTPHandlerV2(svc ServiceV2) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v2/ping", func(w http.ResponseWriter, r *http.Request) {
 		var req PingRequestV2
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			apperr.WriteProblem(w, apperr.InvalidArgument("请求体不是合法 JSON"))
+		if err := wire.ReadUnary(r.Body, &req); err != nil {
+			apperr.WriteProblem(w, err)
 			return
 		}
 		reply, err := svc.Ping(r.Context(), req)

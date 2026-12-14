@@ -4,26 +4,21 @@ package genfixture
 
 import (
 	"encoding/json"
+	"github.com/forgeplex/appkit/contract/wire"
 	"net/http"
 
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/callctx"
 )
 
-// NewHTTPHandler 把 Service 暴露为 HTTP：每方法一条 POST 路由，请求体
-// JSON decode，错误经 apperr.WriteProblem，成功 200 JSON。与 client.gen.go
-// 由同一份 contract.yaml 生成，编解码约定只有一份。装配形态：
-//
-//	reg.MountInternalService("/", genfixture.NewHTTPHandler(genfixture.WrapService(impl, 0)))
-//
-// 生产必须配置严格 App 服务认证链并分类挂载；本 handler 只做编解码，
-// 不验凭证。裸 handler 的 unsigned tenant/caller 头不构成授权。
+// NewHTTPHandler decodes published method requests. Generated domain modules mount only
+// methods marked internalRPC. The host authenticates service identities before dispatch.
 func NewHTTPHandler(svc Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /greet", func(w http.ResponseWriter, r *http.Request) {
 		var req GreetRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			apperr.WriteProblem(w, apperr.InvalidArgument("请求体不是合法 JSON"))
+		if err := wire.ReadUnary(r.Body, &req); err != nil {
+			apperr.WriteProblem(w, err)
 			return
 		}
 		reply, err := svc.Greet(r.Context(), req)
@@ -34,6 +29,10 @@ func NewHTTPHandler(svc Service) http.Handler {
 		writeJSON(w, reply)
 	})
 	mux.HandleFunc("POST /stats", func(w http.ResponseWriter, r *http.Request) {
+		if err := wire.ReadUnary(r.Body, nil); err != nil {
+			apperr.WriteProblem(w, err)
+			return
+		}
 		reply, err := svc.Stats(r.Context())
 		if err != nil {
 			apperr.WriteProblem(w, err)
@@ -43,8 +42,8 @@ func NewHTTPHandler(svc Service) http.Handler {
 	})
 	mux.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
 		var req ResetRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			apperr.WriteProblem(w, apperr.InvalidArgument("请求体不是合法 JSON"))
+		if err := wire.ReadUnary(r.Body, &req); err != nil {
+			apperr.WriteProblem(w, err)
 			return
 		}
 		if err := svc.Reset(r.Context(), req); err != nil {
@@ -54,6 +53,10 @@ func NewHTTPHandler(svc Service) http.Handler {
 		writeJSON(w, struct{}{})
 	})
 	mux.HandleFunc("POST /ping", func(w http.ResponseWriter, r *http.Request) {
+		if err := wire.ReadUnary(r.Body, nil); err != nil {
+			apperr.WriteProblem(w, err)
+			return
+		}
 		if err := svc.Ping(r.Context()); err != nil {
 			apperr.WriteProblem(w, err)
 			return
@@ -62,8 +65,8 @@ func NewHTTPHandler(svc Service) http.Handler {
 	})
 	mux.HandleFunc("POST /search", func(w http.ResponseWriter, r *http.Request) {
 		var req SearchRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			apperr.WriteProblem(w, apperr.InvalidArgument("请求体不是合法 JSON"))
+		if err := wire.ReadUnary(r.Body, &req); err != nil {
+			apperr.WriteProblem(w, err)
 			return
 		}
 		reply, err := svc.Search(r.Context(), req)

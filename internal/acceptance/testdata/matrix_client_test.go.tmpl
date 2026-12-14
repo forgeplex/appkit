@@ -98,11 +98,30 @@ func TestVersions(t *testing.T){
   if tc.code==""{c.Idempotent=true;c.Want=expected}
   cases=append(cases,c)
  }
- apptest.ConformWithMeta(t,[]apptest.Binding[invoke]{
+ // MVS can select the newer DTO in one process. The older remote
+ // provider has never declared Tag and must reject it before dispatch.
+ const incompatible={{and .ClientNew (not .ServerNew)}}
+ bindings:=[]apptest.Binding[invoke]{
    {Name:"local",Service:localCall,SeenMeta:inner.Meta},{Name:"https",Service:wireCall,SeenMeta:remote.Meta},
- },cases,meta)
- if inner.Coded.Load()!=1 || remote.Coded.Load()!=1{t.Fatal("deterministic error retried")}
- if inner.Exhausted.Load()!=1 || remote.Exhausted.Load()!=3{t.Fatalf("retry cap: %d/%d",inner.Exhausted.Load(),remote.Exhausted.Load())}
+ }
+ if incompatible{
+  t.Run("https_unknown_field",func(t *testing.T){
+   before:=issued.Load()
+   _,err:=wireCall(callctx.With(t.Context(),meta),"ok")
+   if !apperr.Is(err,apperr.CodeInvalidArgument)||apperr.From(err).Status()!=422||remote.Calls.Load()!=0||issued.Load()!=before+1{t.Fatalf("unknown field reached provider or retried: %v",err)}
+   t.Log("matrix https rejected unknown field")
+  })
+  for _,tc:=range cases{
+   t.Run(tc.Name+"/local",func(t *testing.T){
+    got,err:=tc.Do(callctx.With(t.Context(),meta),localCall)
+    if tc.WantCode==""{
+     if err!=nil||got!=tc.Want{t.Fatalf("MVS local: %v, %v",got,err)}
+    }else if !apperr.Is(err,tc.WantCode){t.Fatalf("expected %s: %v",tc.WantCode,err)}
+   })
+  }
+ }else{apptest.ConformWithMeta(t,bindings,cases,meta)}
+ if inner.Coded.Load()!=1 || !incompatible&&remote.Coded.Load()!=1{t.Fatal("deterministic error retried")}
+ if inner.Exhausted.Load()!=1 || !incompatible&&remote.Exhausted.Load()!=3{t.Fatalf("retry cap: %d/%d",inner.Exhausted.Load(),remote.Exhausted.Load())}
  for _,b:=range []struct{
   name string
   call invoke
@@ -114,6 +133,7 @@ func TestVersions(t *testing.T){
   {"local",localCall,direct.Ping,&inner.Attempts,&inner.Effects,&inner.Unsafe,&inner.Calls,&inner.Revoked,inner.Started,inner.Finished},
   {"https",wireCall,wire.Ping,&remote.Attempts,&remote.Effects,&remote.Unsafe,&remote.Calls,&remote.Revoked,remote.Started,remote.Finished},
  }{
+  if incompatible&&b.name=="https"{continue}
   t.Run("effects_"+b.name,func(t *testing.T){
    ctx:=callctx.With(t.Context(),meta)
    before:=b.calls.Load()

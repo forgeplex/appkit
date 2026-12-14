@@ -41,8 +41,8 @@ func TestContractRefsTypePositions(t *testing.T) {
 			if !strings.Contains(service, "refs.Values") || strings.Count(service, `"github.com/forgeplex/appkit/refs"`) != 1 {
 				t.Fatalf("refs type/import missing or duplicated:\n%s", service)
 			}
-			strict := tc.direction == "request" && tc.name != "unused_dto"
-			if got := strings.Contains(string(files["server.gen.go"]), "decodeRefsRequest(r.Body, &req)"); got != strict {
+			strict := tc.direction == "request"
+			if got := strings.Contains(string(files["server.gen.go"]), "wire.ReadUnary(r.Body, &req)"); got != strict {
 				t.Fatalf("strict request decoding = %v, want %v", got, strict)
 			}
 			for _, name := range []string{"client.gen.go", "server.gen.go", "wrap.gen.go"} {

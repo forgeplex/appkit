@@ -357,6 +357,17 @@ func renderContractV2(doc *contractDocV2) map[string][]byte {
 	}
 }
 
+func (d *contractDocV2) unaryViews() []typeDef {
+	legacy := d.legacyDoc()
+	var requests [][]fieldDef
+	for i, m := range d.Methods {
+		if m.Kind == "unary" {
+			requests = append(requests, legacy.Methods[i].Request)
+		}
+	}
+	return unaryViews(legacy.Types, requests)
+}
+
 func renderServiceV2(doc *contractDocV2) []byte {
 	legacy := doc.legacyDoc()
 	var b bytes.Buffer
@@ -378,20 +389,24 @@ func renderServiceV2(doc *contractDocV2) []byte {
 	for _, typ := range legacy.Types {
 		named[typ.Name] = true
 	}
+	// Shared DTOs also appear in responses. Keep request-only tags off them.
 	for _, typ := range legacy.Types {
-		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named)
+		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named, false)
+	}
+	for _, t := range doc.unaryViews() {
+		renderStruct(&b, "unaryInput"+t.Name, "", t.Fields, named, true)
 	}
 	for i, method := range doc.Methods {
 		legacyMethod := legacy.Methods[i]
 		if len(method.Request) > 0 {
-			renderStruct(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named)
+			renderStruct(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named, method.Kind == "unary")
 		}
 		if len(method.Response) > 0 {
 			docText := method.Name + " V2 response DTO."
 			if method.Kind == "server_stream" || method.Kind == "bidi_stream" {
 				docText = method.Name + " V2 response message DTO."
 			}
-			renderStruct(&b, method.Name+"ResponseV2", docText, legacyMethod.Response, named)
+			renderStruct(&b, method.Name+"ResponseV2", docText, legacyMethod.Response, named, false)
 		}
 	}
 
