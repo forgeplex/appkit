@@ -407,7 +407,9 @@ steps:
 ```
 
 按维度声明顺序填写完整状态组合。运行 `appkit gen app` 后，将私有字段
-`state lifecycle` 初始化为 `initialLifecycle()`。聚合定义私有值类型
+`state lifecycle` 初始化为 `initialLifecycle()`。在 aggregate.go 定义私有值类型
 `guardFacts` 和 `func guardPaid(f guardFacts) bool`，由领域行为调用
 `state.applyFinish(f)`。不匹配或守卫拒绝时返回 false，全部维度保持不变。
 图与矩阵在 lifecycle.gen.md。当前生成器只处理内存转换，不能代替并发版本控制和持久化历史。
+
+Guard 只能返回一个基于事实字段的表达式，支持布尔逻辑、整数和字符串比较。禁止调用其他函数、读取包变量、接收通道或赋值。
