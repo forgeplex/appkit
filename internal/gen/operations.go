@@ -292,8 +292,8 @@ func (o Operation) validate(owner string) error {
 		} else if src, input := o.Input[field]; input && hasOptional(rule) {
 			filter := !o.Write() && strings.HasPrefix(src, "query.")
 			body := o.Write() && strings.HasPrefix(src, "body.")
-			if !(filter || body) || rule.Sensitive || slices.Contains(o.Output, field) {
-				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询或非敏感命令正文中的标量字段", field)
+			if !(filter || body) || rule.Sensitive && !rule.Optional || slices.Contains(o.Output, field) {
+				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询或命令正文中的标量字段，敏感输入仅允许顶层可选", field)
 			}
 		}
 		if rule.Composite() {

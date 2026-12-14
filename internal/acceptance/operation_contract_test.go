@@ -29,7 +29,7 @@ func TestOperationContract(t *testing.T) {
 		}
 	}
 	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
-	command = strings.NewReplacer("input: {batch:", "input: {details: body.details, tags: body.tags, rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "details: {optional: true, fields: {label: {}}}, tags: {optional: true, sensitive: true, max_items: 2, items: {}}, rows: {max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
+	command = strings.NewReplacer("input: {batch:", "input: {memo: body.private_note, details: body.details, tags: body.tags, rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "memo: {optional: true, sensitive: true, max_length: 16}, details: {optional: true, fields: {label: {}}}, tags: {optional: true, sensitive: true, max_items: 2, items: {}}, rows: {max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
 	source := query + command + `  - name: ListReviews
     resource: catalog/v1/reviews
     action: list
@@ -86,6 +86,10 @@ events:
 	if slices.Contains(create["required"].([]any), any("note")) || create["properties"].(map[string]any)["note"] == nil {
 		t.Fatal(create)
 	}
+	memo := create["properties"].(map[string]any)["memo"].(map[string]any)
+	if slices.Contains(create["required"].([]any), any("memo")) || memo["writeOnly"] != true {
+		t.Fatal(memo)
+	}
 	rowShape := create["properties"].(map[string]any)["rows"].(map[string]any)["items"].(map[string]any)
 	if !slices.Equal(rowShape["required"].([]any), []any{"sku"}) || rowShape["properties"].(map[string]any)["label"] == nil {
 		t.Fatal(rowShape)
@@ -134,7 +138,10 @@ events:
 		strings.Replace(withTag, "rules: {filter:", "rules: {tag: {distinct_from: filter}, filter:", 1),
 		strings.Replace(source, "rules: {batch:", "rules: {code: {optional: true}, batch:", 1),
 		strings.Replace(source, "cost: {format: decimal", "cost: {optional: true, format: decimal", 1),
-		strings.Replace(source, "pin: {sensitive: true, distinct_from: id}", "pin: {optional: true, sensitive: true}", 1),
+		strings.Replace(source, "pin: {sensitive: true, distinct_from: id}", "pin: {optional: true, sensitive: true, distinct_from: id}", 1),
+		strings.Replace(source, "memo: body.private_note", "memo: query.memo", 1),
+		strings.Replace(source, "output: [id, title, batch]", "output: [id, title, batch, memo]", 1),
+		strings.Replace(source, "memo: {optional: true, sensitive: true, max_length: 16}", "memo: {optional: true, sensitive: true, fields: {value: {}}}", 1),
 		source + "methods: []\n", strings.Replace(source, "action: read", "action: create", 1), strings.Replace(source, "status: 404", "status: 201", 1)} {
 		if _, err := assembly.Render(p, []byte(bad)); err == nil {
 			t.Error("accepted invalid application")

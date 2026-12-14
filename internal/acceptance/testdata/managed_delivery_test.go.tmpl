@@ -158,6 +158,8 @@ func TestDelivery(t *testing.T){
    {`{"lines":[{"label":""}],"key":"a","title":"Hello"}`,"rows[0].label"},
    {`{"lines":[{"label":"bad"}],"key":"a","title":"Hello"}`,"rows[0].label"},
    {`{"lines":[{"label":"gift","label":"gift"}],"key":"a","title":"Hello"}`,"rows[0].label"},
+   {`{"lines":[{}],"key":"a","title":"Hello","private_note":null}`,"memo"},
+   {`{"lines":[{}],"key":"a","title":"Hello","private_note":""}`,"memo"},
    {`{"lines":[{}],"key":"a","title":"Hello","tags":null}`,"tags"},
    {`{"lines":[{}],"key":"a","title":"Hello","details":null}`,"details"},
    {`{"lines":[{}],"key":"a","title":"Hello","comment":null}`,"note"},
@@ -215,6 +217,7 @@ func TestDelivery(t *testing.T){
  if replay.Header().Get(idem.HeaderReplayed)!="true"||replay.Body.String()!=public{t.Fatal("replay missing")}
  check(422,post("ok",`{"lines":[{"label":"gift"}],"key":"a","title":"Hello"}`,"a"))
  check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","comment":"rush"}`,"a"))
+ check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","private_note":"private-value"}`,"a"))
  check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","tags":[]}`,"a"))
  check(422,post("different",data,"a"))
  check(422,post("ok",`{"lines":[{}],"key":"a","title":"Different"}`,"a"))
@@ -232,7 +235,7 @@ func TestDelivery(t *testing.T){
  if domain.Commands.Load()!=rejected+4{t.Fatal("identity separation failed")}
  // Stop response delivery after commit, before Complete. Expire the claim
  // instead of sleeping for its lease. Business uniqueness owns this retry.
- const second=`{"lines":[{"label":"gift"}],"key":"b","title":"Bye","comment":"rush"}`
+ const second=`{"lines":[{"label":"gift"}],"key":"b","title":"Bye","private_note":"private-value","comment":"rush"}`
  func(){
    defer func(){if got:=recover();got!="lost response after commit"{t.Fatalf("wrong panic %v",got)}}()
    app.Handler().ServeHTTP(lost{httptest.NewRecorder()},post("ok",second,"lost"))
@@ -244,7 +247,7 @@ func TestDelivery(t *testing.T){
  check(201,post("ok",second,"lost"))
  check(201,post("ok",second,"lost"))
  counts(6,2,2,0)
- evt:=appkit.Event{ID:uuid.NewString(),Topic:"catalog.item.create.v1",Payload:[]byte(`{"rows":[{"label":"gift"}],"id":"c","title":"Event","code":"ok"}`)}
+ evt:=appkit.Event{ID:uuid.NewString(),Topic:"catalog.item.create.v1",Payload:[]byte(`{"rows":[{"label":"gift"}],"id":"c","title":"Event","memo":"private-value","code":"ok"}`)}
  authBefore,commandsBefore:=domain.Authorized.Load(),domain.Commands.Load()
  checkEvent:=func(auth,attempts,commands int64){
    t.Helper()
@@ -272,6 +275,7 @@ func TestDelivery(t *testing.T){
    {`{"rows":[{"label":""}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
    {`{"rows":[{"label":"bad"}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
    {`{"rows":[{"label":"gift","label":"gift"}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
+   {`{"rows":[{}],"id":"c","title":"hi","code":"ok","memo":null}`,"memo"},
    {`{"rows":[{}],"id":"c","title":"hi","code":"ok","tags":null}`,"tags"},
    {`{"rows":[{}],"id":"c","title":"hi","code":"ok","details":null}`,"details"},
    {`{"rows":[{}],"id":"c","title":"hi","code":"ok","note":null}`,"note"},

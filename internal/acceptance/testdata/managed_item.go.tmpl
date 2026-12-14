@@ -27,6 +27,8 @@ func createItem(ctx context.Context,w CommandScope,in CreateItemInput)(CreateIte
  var result CreateItemOutput
  if !tx.HasTx(ctx){return result,apperr.New("MISSING_TX",500,"missing transaction")}
  if (in.ID=="b"||in.ID=="c")&&(in.Rows[0].Label==nil||*in.Rows[0].Label!="gift"){return result,apperr.New("MISSING_LABEL",500,"missing label")}
+ if (in.ID=="b"||in.ID=="c")&&(in.Memo==nil||*in.Memo!="private-value"){return result,apperr.New("MISSING_MEMO",500,"missing memo")}
+ if in.ID=="a"&&in.Memo!=nil{return result,apperr.New("EXTRA_MEMO",500,"unexpected memo")}
  writeCtx:=ctx
  {{if .WrongContext}}if in.Code=="wrong"{writeCtx=ctx.Value(OuterContext{}).(context.Context)}{{end}}
  created,err:=w.Add(writeCtx,in.ID,in.Title)
