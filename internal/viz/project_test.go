@@ -79,10 +79,15 @@ operations:
     permission: catalog:create
     inbox: catalog.item.create.v1
 protocols:
+  - name: Signed
+    when: EnableCallback
+    routes:
+      - {pattern: "POST /catalog/callback", scheme: gateway, policy: callback}
   - name: Export
+    unless: Headless
     routes:
       - {pattern: "GET /catalog/export", public: true}
-      - {pattern: "GET /catalog/download", public: true}
+      - {pattern: "GET /catalog/download", permission: catalog:read}
   - name: Liveness
     routes: [{pattern: "GET /catalog/ping", public: true}]
 `)
@@ -104,10 +109,16 @@ protocols:
 		t.Fatalf("filter %+v", filtered)
 	}
 	c := filtered.Declarations[0].Counts
-	if c == nil || c.Reads != 1 || c.Writes != 1 || c.Inboxes != 1 || c.LivenessBindings != 1 || c.AdapterBindings != 2 || c.AdapterGroups != 1 {
+	if c == nil || c.Reads != 1 || c.Writes != 1 || c.Inboxes != 1 || c.LivenessBindings != 1 || c.AdapterBindings != 3 || c.AdapterGroups != 2 {
 		t.Fatalf("counts %+v", c)
 	}
-	if !strings.Contains(FormatUnifiedLintText(filtered, false), "adapter-bindings=2") {
+	a := filtered.Declarations[0].Adapters
+	if len(a) != 3 || a[0].Group != "Export" || a[0].Pattern != "GET /catalog/download" || a[0].Permission != "catalog:read" || a[0].Unless != "Headless" || a[0].Public ||
+		a[1].Pattern != "GET /catalog/export" || !a[1].Public ||
+		a[2].Group != "Signed" || a[2].Scheme != "gateway" || a[2].Policy != "callback" || a[2].When != "EnableCallback" {
+		t.Fatalf("unexpected adapter inventory: %+v", a)
+	}
+	if !strings.Contains(FormatUnifiedLintText(filtered, false), "adapter-bindings=3") {
 		t.Fatal("missing inventory")
 	}
 	for _, opts := range []LintOptions{{ChangedOnly: true}, {Categories: []string{"rls"}}} {
@@ -128,7 +139,7 @@ protocols:
 	}
 	write("items", "contract/contract.yaml", "version: 1\noperations: invalid\n")
 	rep = BuildUnifiedLintReport(scan(), LintOptions{Repos: []string{"items"}})
-	if !ShouldFailLint(rep, "error") || rep.Summary.ByRule["declaration-invalid"] != 1 || len(rep.Declarations) != 1 || rep.Declarations[0].Counts != nil || rep.Declarations[0].Error == "" {
+	if !ShouldFailLint(rep, "error") || rep.Summary.ByRule["declaration-invalid"] != 1 || len(rep.Declarations) != 1 || rep.Declarations[0].Counts != nil || len(rep.Declarations[0].Adapters) != 0 || rep.Declarations[0].Error == "" {
 		t.Fatalf("missing failure %+v", rep)
 	}
 }

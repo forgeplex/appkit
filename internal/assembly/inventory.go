@@ -15,18 +15,33 @@ type Inventory struct {
 	LivenessBindings  int `json:"livenessBindings"`
 }
 
-// CountDeclarations uses the generator's input resolution without rendering
+// AdapterBinding identifies a single user-supplied handler binding before
+// target selection. Generated probes and RPCs never require an adapter.
+type AdapterBinding struct {
+	Group      string `json:"group"`
+	Pattern    string `json:"pattern"`
+	Permission string `json:"permission,omitempty"`
+	Internal   bool   `json:"internal,omitempty"`
+	Public     bool   `json:"public,omitempty"`
+	Scheme     string `json:"scheme,omitempty"`
+	Policy     string `json:"policy,omitempty"`
+	When       string `json:"when,omitempty"`
+	Unless     string `json:"unless,omitempty"`
+}
+
+// InspectDeclarations uses the generator's input resolution without rendering
 // code, loading application packages or inferring exposure from HTTP paths.
-func CountDeclarations(dir string, p *manifest.Project) (Inventory, error) {
+func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterBinding, error) {
 	api, _, err := applicationInput(dir, p)
 	if err != nil {
-		return Inventory{}, err
+		return Inventory{}, nil, err
 	}
 	m, _, err := resolveWorkspace(dir, p, api)
 	if err != nil {
-		return Inventory{}, err
+		return Inventory{}, nil, err
 	}
 	var counts Inventory
+	var adapters []AdapterBinding
 	if m.DefaultProbe() {
 		if m.Postgres {
 			counts.ReadinessBindings++
@@ -58,7 +73,14 @@ func CountDeclarations(dir string, p *manifest.Project) (Inventory, error) {
 			continue
 		}
 		counts.AdapterGroups++
-		counts.AdapterBindings += len(g.Routes)
+		for _, b := range g.Routes {
+			adapters = append(adapters, AdapterBinding{
+				Group: g.Name, Pattern: b.Pattern, Permission: b.Permission,
+				Internal: b.Internal, Public: b.Public, Scheme: b.Scheme, Policy: b.Policy,
+				When: g.When, Unless: g.Unless,
+			})
+		}
 	}
-	return counts, nil
+	counts.AdapterBindings = len(adapters)
+	return counts, adapters, nil
 }
