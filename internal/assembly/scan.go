@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 // claiming to be generated. It is a source policy, not a Go execution sandbox.
 func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 	p := m.Project
+	aggregates := make(map[string]string)
 	issues, err := checkPrograms(dir, p)
 	if err != nil {
 		return nil, err
@@ -87,9 +89,20 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 		if err != nil {
 			return err
 		}
+		if p.Kind == "domain" && strings.HasPrefix(rel, "internal/"+p.Domain+"/aggregate/") {
+			key := path.Dir(rel) + "/aggregate.go"
+			if aggregates[key] == "" || rel == key {
+				aggregates[key] = rel
+			}
+		}
 		issues = append(issues, inspectSource(m, rel, src)...)
 		return nil
 	})
+	for _, key := range slices.Sorted(maps.Keys(aggregates)) {
+		if aggregates[key] != key {
+			issues = append(issues, Problem{aggregates[key], 1, "缺少聚合构造入口 aggregate.go"})
+		}
+	}
 	return issues, err
 }
 
@@ -140,6 +153,9 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 		report(f.Name, "禁止第二个 main，服务入口由 appkit gen app 唯一生成")
 	}
 	domain := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
+	if domain && p.Kind == "domain" {
+		inspectAggregate(rel, p.Domain, f, report)
+	}
 	pg := p.Postgres && strings.HasPrefix(rel, "internal/postgres/")
 	sqlc := pg && strings.HasPrefix(rel, "internal/postgres/sqlc/")
 	contract := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "contract/")
