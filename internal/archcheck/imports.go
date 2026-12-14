@@ -199,7 +199,7 @@ func parseErrViolation(rel string, err error) Violation {
 func checkTechnicalImport(imp string, loc fileLoc, p *manifest.Project) string {
 	if loc.inDomain {
 		for _, driver := range []string{"database/sql", "net", "os/exec", manifest.Framework + "/pgtx", manifest.Framework + "/pgmigrate", manifest.Framework + "/cache/redis", "github.com/redis/go-redis"} {
-			if underPkg(imp, driver) && imp != "net/url" && imp != "net/netip" {
+			if underPkg(imp, driver) && imp != "net/url" && imp != "net/netip" && imp != "net/mail" {
 				return fmt.Sprintf("业务包禁止直接依赖 %s，请通过受管适配器调用", imp)
 			}
 		}
