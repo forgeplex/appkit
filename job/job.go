@@ -110,7 +110,7 @@ func runOnce(ctx context.Context, pool *pgxpool.Pool, t Task, log *slog.Logger) 
 		return
 	case err != nil:
 		log.Error("job: 执行失败，等下一轮重试", "job", t.Name,
-			"interval", t.Interval, "err", err)
+			"interval", t.Interval, "error_type", fmt.Sprintf("%T", err))
 	default:
 		outcome = metrics.OutcomeOK
 		log.Info("job: 执行完成", "job", t.Name, "duration", time.Since(start))

@@ -428,3 +428,30 @@ func TestEmbeddedOperations(t *testing.T) {
 		})
 	}
 }
+
+func TestGeneratedJob(t *testing.T) {
+	const tasks = `jobs:
+ - {name: Reconcile, intervalSeconds: 10, timeoutSeconds: 3, backoffSeconds: 5, maxAttempts: 4}
+`
+	for _, bad := range []string{strings.Replace(tasks, "10", "0", 1), strings.Replace(tasks, "Reconcile", "invalid", 1), strings.Replace(tasks, "maxAttempts: 4", "maxAttempts: 0", 1), tasks + strings.TrimPrefix(tasks, "jobs:\n")} {
+		if _, err := manifest.ParseV2([]byte(project + bad)); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	files := typedFixture(t)
+	files[declaration] += tasks
+	files["catalog_test.go"] = strings.Replace(files["catalog_test.go"], "pool:=new(pgxpool.Pool)", `pool,err:=pgxpool.New(t.Context(),"postgres://localhost/example?pool_max_conns=2&pool_min_conns=0");if err!=nil{t.Fatal(err)};defer pool.Close()`, 1)
+	files["internal/catalog/reconcile.go"] = `package catalog
+ import "context"
+ func(s *Service)NextReconcile(ctx context.Context)(*JobWork,error){return nil,ctx.Err()}`
+	d := t.TempDir()
+	for name, data := range files {
+		write(t, d, name, []byte(data))
+	}
+	for _, check := range []bool{false, true} {
+		if err := Generate(t.Context(), d, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, d, "test", "-mod=mod", "./...")
+}

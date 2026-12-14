@@ -271,6 +271,10 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.GoStmt:
+			if domain {
+				report(x, "领域后台任务必须由宿主调度")
+			}
 		case *ast.Field:
 			if roles.settings {
 				optionTypes[x.Type] = true
@@ -297,6 +301,9 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 			imp := ""
 			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
+			}
+			if domain && imp == "time" && (x.Sel.Name == "Tick" || x.Sel.Name == "NewTicker" || x.Sel.Name == "AfterFunc" || x.Sel.Name == "NewTimer" || x.Sel.Name == "After" || x.Sel.Name == "Sleep") {
+				report(x, "领域后台任务必须由宿主调度")
 			}
 			if imp == manifest.Framework+"/audit" && (x.Sel.Name == "Advance" || x.Sel.Name == "Transition") {
 				report(x.Sel, "状态持久化必须使用生成的 Writer 方法")
