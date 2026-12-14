@@ -85,7 +85,15 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 			return model{}, workspace.File{}, fmt.Errorf("%s/%s: 已移除独立快照工具，请核对并删除旧工具，使用 db/migrations", retired, snap.Entries[0].Path)
 		}
 	}
-	m, err := resolve(p, api)
+	var packages packageInputs
+	if p.Kind == "domain" {
+		var err error
+		packages, err = publishedPackages(dir, p)
+		if err != nil {
+			return model{}, workspace.File{}, err
+		}
+	}
+	m, err := resolveWithPackages(p, api, packages)
 	if err != nil || !p.Tenant {
 		return m, workspace.File{}, err
 	}
@@ -124,10 +132,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
 	if p.Kind == "domain" {
-		packages, err := publishedPackages(dir, out)
-		if err != nil {
-			return Report{}, err
-		}
+		packages := m.packages
 		for _, name := range packages.retired {
 			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
 		}
@@ -161,7 +166,9 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			if group.Unless != "" {
 				access += " unless=" + group.Unless
 			}
-			if group.Liveness() {
+			if group.RPC != "" {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=rpc"}
+			} else if group.Liveness() {
 				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=liveness"}
 			} else {
 				report.Access[b.Pattern] = RouteAccess{Policy: access + " adapter=" + group.Name}
@@ -289,10 +296,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 	}
 	var guards []workspace.DirectorySnapshot
 	if p.Kind == "domain" {
-		packages, err := publishedPackages(dir, out)
-		if err != nil {
-			return workspace.Plan{}, err
-		}
+		packages := m.packages
 		guards = append(guards, packages.tree)
 		for _, f := range packages.sources {
 			before[f.Path] = f

@@ -1,0 +1,120 @@
+package assembly
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+)
+
+const rpcProject = project + `packages:
+  - path: example.org/catalog/contract/greet
+    provides: [{type: Service}]
+`
+const rpcSource = `version: 1
+package: greet
+system: catalog
+methods:
+  - {name: Ping, path: /internal/greet/ping, internalRPC: service, doc: Ping}
+  - {name: Scoped, path: /internal/greet/scoped, internalRPC: tenant, doc: Scoped}
+  - {name: Local, path: /internal/greet/local, doc: Local}
+`
+
+func TestPublishedRPC(t *testing.T) {
+	d := t.TempDir()
+	files := typedFixture(t)
+	delete(files, "internal/module/settings/options.go")
+	files[declaration] = rpcProject
+	files[APIFile] = empty
+	files["contract/greet/contract.yaml"] = rpcSource
+	files["internal/catalog/logic.go"] = `package catalog
+ import "github.com/forgeplex/appkit"
+ type state struct{}
+ func protocolPermissions()[]appkit.PermissionDecl{return nil}
+ `
+	files["internal/module/ports.go"] = `package module
+ import ("io/fs";"log/slog";"context";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool"
+ "example.org/catalog/internal/catalog";"example.org/catalog/contract/greet";api "example.org/catalog/internal/http")
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Missing bool}
+ type mod struct{opts Options;migrations fs.FS}
+ type server struct{}
+ func(server)Ping(context.Context)error{return nil}
+ func(server)Scoped(context.Context)error{return nil}
+ func(server)Local(context.Context)error{panic("unexpected dispatch")}
+ func(m *mod)compose(r *appkit.Registry,e *api.Endpoints,b *providers)error{
+  appkit.Provide(r,func(*appkit.Registry)(*catalog.Service,error){return &catalog.Service{},nil})
+  if !m.opts.Missing{b.ProvideGreetService=func(*appkit.Registry)(greet.Service,error){return server{},nil}}
+  return nil
+ }
+ `
+	files["catalog_test.go"] = `package catalog
+ import ("testing";"context";"net/http/httptest";"crypto/ed25519";"github.com/forgeplex/appkit/authn";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool")
+ func TestCall(t *testing.T) {
+  pub,priv,err:=ed25519.GenerateKey(nil)
+  if err!=nil{t.Fatal(err)}
+  allow:=func(context.Context,appkit.ServicePrincipal,authn.ServiceDelegation)error{return nil}
+  v,err:=authn.NewServiceVerifier(authn.ServiceVerifierOptions{AuthorizeDelegation:allow,Audience:"catalog",Issuers:map[string]authn.ServiceIssuer{"services":{Keys:map[string]ed25519.PublicKey{"k1":pub},Subjects:[]string{"caller"}}}})
+  if err!=nil{t.Fatal(err)}
+  s,err:=authn.NewServiceSigner(authn.ServiceSignerOptions{AuthorizeDelegation:allow,Issuer:"services",Subject:"caller",KeyID:"k1",Key:priv})
+  if err!=nil{t.Fatal(err)}
+  build:=func(missing bool)(*appkit.App,error){
+   a:=appkit.New([]appkit.Module{Module(Options{Pool:new(pgxpool.Pool),Missing:missing})},appkit.SkipMigrations(),appkit.Security(appkit.SecurityInternalService),appkit.Middleware(v.Middleware))
+   return a,a.BuildHandlers(t.Context())
+  }
+  if _,err:=build(true);err==nil{t.Fatal("missing service")}
+  a,err:=build(false);if err!=nil{t.Fatal(err)}
+  for _,tc:=range []struct{path string;auth bool;tenant string;want int}{
+   {"ping",false,"",401},{"ping",true,"",200},{"local",true,"",404},
+   {"scoped",true,"",403},{"scoped",true,"owner",200},
+   {"scoped?tenant_id=owner&tenant_id=other",true,"owner",403},
+   {"scoped?tenant=other",true,"owner",403},{"scoped?tenant=%ZZ",true,"owner",403},
+  }{
+   w:=httptest.NewRecorder()
+   r:=httptest.NewRequest("POST","/internal/greet/"+tc.path,nil)
+   r=r.WithContext(appkit.WithServicePrincipal(r.Context(),appkit.ServicePrincipal{Subject:"unverified"}))
+   if tc.auth{
+    token,err:=s.Sign(t.Context(),"catalog",authn.ServiceDelegation{TenantID:tc.tenant})
+    if err!=nil{t.Fatal(err)}
+    r.Header.Set(authn.HeaderServiceAuthorization,"Bearer "+token)
+   }
+   a.Handler().ServeHTTP(w,r)
+   if w.Code!=tc.want{t.Fatal(tc.path,w.Code,w.Body.String())}
+  }
+ }
+ `
+	for name, data := range files {
+		write(t, d, name, []byte(data))
+	}
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), d, true); err != nil {
+		t.Fatal(err)
+	}
+	p, err := manifest.ParseV2([]byte(rpcProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := CountDeclarations(d, p)
+	if err != nil || c.RPCBindings != 2 || c.AdapterBindings != 0 {
+		t.Fatal(c, err)
+	}
+	run(t, d, "test", "-mod=mod", "./...")
+}
+func TestPublishedRPCBindings(t *testing.T) {
+	for _, tc := range []struct{ project, api, source string }{
+		{project, empty, rpcSource},
+		{rpcProject, empty, strings.Replace(rpcSource, "internalRPC: service", "internalRPC: public", 1)},
+		{strings.Replace(rpcProject, "type: Service", "type: Service, name: remote", 1), empty, rpcSource},
+		{rpcProject, empty, strings.Replace(rpcSource, "version: 1", "version: 1\nmode: inprocess", 1)},
+		{rpcProject, empty + strings.Replace(typedRoutes, "GET /catalog/export", "POST /internal/greet/ping", 1), rpcSource},
+	} {
+		d := t.TempDir()
+		write(t, d, declaration, []byte(tc.project))
+		write(t, d, APIFile, []byte(tc.api))
+		write(t, d, "contract/greet/contract.yaml", []byte(tc.source))
+		if _, err := Plan(t.Context(), d); err == nil {
+			t.Fatal("accepted", tc)
+		}
+	}
+}

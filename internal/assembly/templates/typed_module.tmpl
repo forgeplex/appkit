@@ -9,7 +9,7 @@ import (
  "github.com/forgeplex/appkit"
  domain "{{.Module}}/internal/{{.Domain}}"
  api "{{.Module}}/internal/http"
- {{if or .HasProtocolAdapters .Tenant .Layout.Declared .Operations .Jobs}}"context"{{end}}
+ {{if or .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .Operations .Jobs}}"context"{{end}}
  {{if or .HasProtocolAdapters .Operations}}"net/http"{{end}}
  {{if .HasProtocolAdapters}}"reflect"{{end}}
  {{if .Writes}}
@@ -111,18 +111,27 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{end}}
  {{end}}
  {{range $g:=.Protocols}}
+ {{if $g.RPC}}
+ var rpc{{$g.RPC}} api.RPCHandler
+ reg.Setup(func(context.Context)error{
+  svc,err:=appkit.Resolve[{{$g.RPC}}.Service](reg)
+  if err!=nil{return fmt.Errorf("{{$.Domain}}: {{$g.Name}}: %w",err)}
+  rpc{{$g.RPC}}.Bind({{$g.RPC}}.NewHTTPHandler(svc))
+  return nil
+ })
+ {{end}}
  {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
 
  {{range $b:=$g.Routes}}
  // @route {{$g.Name}}
- reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
+ reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $b.TenantRPC}}api.ServiceTenant(&rpc{{$g.RPC}}){{else if $g.RPC}}&rpc{{$g.RPC}}{{else if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
  {{end}}
  {{if or $g.When $g.Unless}} } {{end}}
  {{end}}
  {{if .HasProtocolAdapters}}// Register all policies before resolving services. Setup hooks run in
  // declaration order, so service-bound codecs must be ready by this point.
  reg.Setup(func(context.Context)error{
- {{range $g:=.Protocols}}{{if $g.Liveness}}{{continue}}{{end}}
+ {{range $g:=.Protocols}}{{if or $g.Liveness $g.RPC}}{{continue}}{{end}}
  {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
  if !boundProtocol(bindings.{{$g.Name}}) {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
  {{if or $g.When $g.Unless}} } {{end}}

@@ -157,7 +157,7 @@ func prepareOperations(api *contractDoc) error {
 		}
 	}
 	slices.SortFunc(api.Operations, func(a, b Operation) int { return cmp.Compare(a.Name, b.Name) })
-	if err := checkProtocols(api.Protocols, api.Operations, api.System); err != nil {
+	if err := CheckProtocols(api.Protocols, api.Operations, api.System); err != nil {
 		return err
 	}
 	for _, o := range api.Operations {

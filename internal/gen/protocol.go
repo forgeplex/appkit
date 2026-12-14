@@ -14,6 +14,8 @@ import (
 // as scalar fields. Adapters supply handlers only. Route selection, the access
 // decision and all calls to Registry.Mount* stay in generated code.
 type Protocol struct {
+	// RPC is a generated import alias, never user-supplied binding metadata.
+	RPC    string    `yaml:"-"`
 	Unless string    `yaml:"unless"`
 	Name   string    `yaml:"name"`
 	Routes []Binding `yaml:"routes"`
@@ -24,6 +26,7 @@ type Protocol struct {
 func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
 
 type Binding struct {
+	TenantRPC  bool   `yaml:"-"`
 	Pattern    string `yaml:"pattern"`
 	Public     bool   `yaml:"public"`
 	Permission string `yaml:"permission"`
@@ -36,6 +39,8 @@ func (b Binding) Access() string {
 	switch {
 	case b.Public:
 		return "public"
+	case b.TenantRPC:
+		return "internal tenant"
 	case b.Internal:
 		return "internal"
 	case b.Scheme != "":
@@ -66,7 +71,8 @@ func (b Binding) validate() error {
 
 var probePattern = regexp.MustCompile(`^GET /[a-z][a-z0-9]*/ping$`)
 
-func checkProtocols(groups []Protocol, ops []Operation, owner string) (err error) {
+// CheckProtocols checks the entire route set, including generated internal RPCs.
+func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error) {
 	if len(groups) == 0 {
 		return nil
 	}

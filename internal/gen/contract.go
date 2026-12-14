@@ -62,14 +62,15 @@ func (t *typeDef) UnmarshalYAML(n *yaml.Node) error {
 // methodDef 是一条契约方法。request/response 为字段列表：空 request 表示
 // 无请求 DTO，空 response 表示仅 error 返回——与 wrap.go 的 shapeDoc 同构。
 type methodDef struct {
-	predicate  string
-	Name       string     `yaml:"name"`
-	Path       string     `yaml:"path"`
-	Doc        string     `yaml:"doc"`
-	Idempotent bool       `yaml:"idempotent"`
-	Request    []fieldDef `yaml:"request"`
-	Response   []fieldDef `yaml:"response"`
-	line       int
+	InternalRPC string `yaml:"internalRPC"`
+	predicate   string
+	Name        string     `yaml:"name"`
+	Path        string     `yaml:"path"`
+	Doc         string     `yaml:"doc"`
+	Idempotent  bool       `yaml:"idempotent"`
+	Request     []fieldDef `yaml:"request"`
+	Response    []fieldDef `yaml:"response"`
+	line        int
 }
 
 func (m *methodDef) UnmarshalYAML(n *yaml.Node) error {
@@ -148,19 +149,32 @@ func RenderContract(inPath string) (map[string][]byte, error) {
 // it need not name an existing file. This lets a workspace plan render the same
 // input snapshot whose digest it records, without reopening a mutable path.
 func RenderContractSource(sourceName string, data []byte) (map[string][]byte, error) {
-	return renderPackageSource(sourceName, data, "")
+	return renderPackageSource(sourceName, data, "", nil)
+}
+
+// PublishedPackage describes both artifacts and the explicitly opted-in
+// internal methods from a single decoded package declaration.
+type PublishedPackage struct {
+	Files    map[string][]byte
+	Internal []Binding
 }
 
 // RenderPublishedPackage renders a domain's named RPC, stream or value package.
 // Only the root application declaration may define ordinary operations.
-func RenderPublishedPackage(sourceName string, data []byte, pkg string) (map[string][]byte, error) {
+func RenderPublishedPackage(sourceName string, data []byte, pkg string) (*PublishedPackage, error) {
 	if !rePackage.MatchString(pkg) {
 		return nil, fmt.Errorf("%s: 非法契约包名 %q", sourceName, pkg)
 	}
-	return renderPackageSource(sourceName, data, pkg)
+	var result PublishedPackage
+	files, err := renderPackageSource(sourceName, data, pkg, &result)
+	if err != nil {
+		return nil, err
+	}
+	result.Files = files
+	return &result, nil
 }
 
-func renderPackageSource(sourceName string, data []byte, pkg string) (map[string][]byte, error) {
+func renderPackageSource(sourceName string, data []byte, pkg string, published *PublishedPackage) (map[string][]byte, error) {
 	version, err := contractSourceVersion(sourceName, data)
 	if err != nil {
 		return nil, err
@@ -199,6 +213,13 @@ func renderPackageSource(sourceName string, data []byte, pkg string) (map[string
 		}
 		if doc.Operations != nil || doc.Protocols != nil {
 			return nil, fmt.Errorf("%s: 普通操作和协议只能声明在 contract/contract.yaml", sourceName)
+		}
+	}
+	if published != nil {
+		for _, m := range doc.Methods {
+			if m.InternalRPC != "" {
+				published.Internal = append(published.Internal, Binding{Pattern: "POST " + m.Path, Internal: true, TenantRPC: m.InternalRPC == "tenant"})
+			}
 		}
 	}
 	return renderResolvedContract(sourceName, doc)
@@ -446,6 +467,12 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 			return fmt.Errorf("%s: 方法名 %q 与 %s:%d 重复", at, m.Name, inPath, prev)
 		}
 		seenName[m.Name] = m.line
+		if m.InternalRPC != "" && m.InternalRPC != "service" && m.InternalRPC != "tenant" {
+			return fmt.Errorf("%s: %s 的 internalRPC 只允许 service 或 tenant", at, m.Name)
+		}
+		if m.InternalRPC != "" && doc.Mode == contractModeInProcess {
+			return fmt.Errorf("%s: %s 仅进程内调用，不能启用 internalRPC", at, m.Name)
+		}
 		if m.Path != "" || doc.Mode != contractModeInProcess {
 			if !rePath.MatchString(m.Path) {
 				return fmt.Errorf("%s: 方法 %s 的 path %q 非法（须为 / 开头的安全路径）", at, m.Name, m.Path)
