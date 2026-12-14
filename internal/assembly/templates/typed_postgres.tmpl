@@ -24,12 +24,13 @@ func executor(ctx context.Context,pool *pgxpool.Pool)*pgtx.Writer{
 }
 
 {{if .Writes}}
-type Writer struct{db *pgtx.Writer}
+type Writer struct{db *pgtx.Writer{{if .WriteCodec}}; codec *WriteCodec{{end}}}
 
-func BindWrites(svc *domain.Service,t *pgtx.Transactor){
+func BindWrites(svc *domain.Service,t *pgtx.Transactor{{if .WriteCodec}},codec *WriteCodec{{end}}){ {{if .WriteCodec}}
+ if codec==nil{panic("missing write codec")}{{end}}
  svc.BindWrites(func(ctx context.Context,fn func(context.Context,domain.Writes)error)error{
     return t.Atomic(ctx,func(tc context.Context,w *pgtx.Writer)error{
-      return fn(tc,&Writer{db:w})
+      return fn(tc,&Writer{db:w{{if .WriteCodec}},codec:codec{{end}}})
     })
  })
 }

@@ -114,6 +114,10 @@ func(m *mod)Register(reg *appkit.Registry)error{
  var {{if .HasProtocolAdapters}}handlers, {{end}}bindings api.Endpoints
  {{if .Providers}}var services providers{{end}}
  if err:=m.compose(reg,&bindings{{if .Providers}},&services{{end}});err!=nil{return err}
+ {{if .WriteCodec}}
+ codec:=m.writeCodec
+ if codec==nil{reg.RequireRuntime(fmt.Errorf("{{.Domain}}: missing write codec"))}
+ {{end}}
  {{range .Providers}}
  if services.{{.Field}}==nil{return fmt.Errorf("{{$.Domain}}: missing contract factory {{.Field}}")}
  {{if eq .Type "StreamingServiceV2"}}
@@ -174,7 +178,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{template "mountOperations" .}}
  reg.Setup(func(ctx context.Context)error{
   svc=appkit.MustResolve[*domain.Service](reg)
-  {{if .Writes}}postgres.BindWrites(svc,txr){{end}}
+  {{if .Writes}}postgres.BindWrites(svc,txr{{if .WriteCodec}},codec{{end}}){{end}}
   {{template "setupOperations" .}}
   return nil
  })

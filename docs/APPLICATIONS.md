@@ -142,6 +142,12 @@ func createSubscription(ctx context.Context, w CommandScope, in CreateSubscripti
 
 快照只接受 `int64`、`bool` 和 `string` 字段。禁止与输入名、传输字段名或输出名重名。调用方不能提交快照，SDK 不包含它。读到的值可能随时过期，不能用于替代权限校验、唯一约束或条件写。Inbox 已有自己的事务边界，生成器拒绝给这类命令声明快照。
 
+### 写入前需要本地编码时
+
+已使用协议装配的 PostgreSQL 域需要在存储适配器内对字段进行编码时，在 `.appkit.yml` 声明 `writeCodec: true`。在 `internal/postgres` 定义 `WriteCodec`，在 `internal/module/ports.go` 给 `mod` 增加 `writeCodec *postgres.WriteCodec`，并在 `compose` 中初始化。组装失败通过 `reg.RequireRuntime(err)` 记录。运行和构建处理器会在构造服务前检查，单独迁移无需加载编码器。
+
+生成的 `*postgres.Writer` 通过 `w.codec` 访问同一个编码器。编码器只能做本地计算，不得保存连接、事务、上下文或执行外部请求。编码失败返回错误。所有 SQL 和事件仍使用本次命令的 `w.db`。同时运行的命令会共享编码器，实现需要支持并发使用。
+
 ### 租户域的数据库验收
 
 在项目声明启用 `tenant` 后，业务表使用 `tenant_id text NOT NULL` 和以它为首列的完整 B-tree 索引。复合主键也可满足要求。分区父表和子表归同一 schema，每张表都要应用租户策略。用追加迁移修复存量表，先做回填和锁预算评估，保留原迁移及校验和。
