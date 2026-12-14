@@ -191,6 +191,10 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 	return m, nil
 }
 
+func (m model) HasProtocolAdapters() bool {
+	return slices.ContainsFunc(m.Protocols, func(p protocol) bool { return !p.Liveness() })
+}
+
 func (m model) renderFiles() (map[string][]byte, error) {
 	p := m.Project
 	out := map[string][]byte{}

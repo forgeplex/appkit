@@ -84,6 +84,11 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 	if doc.System != "" && doc.System != p.Domain {
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
+	for _, g := range doc.Protocols {
+		if g.Liveness() && (p.Kind != "domain" || g.Routes[0].Pattern != "GET /"+p.Domain+"/ping") {
+			return nil, nil, nil, fmt.Errorf("Liveness 只允许域的 GET /%s/ping", p.Domain)
+		}
+	}
 	if !p.Postgres && (len(doc.Protocols) > 0 || slices.ContainsFunc(doc.Operations, Operation.Write)) {
 		return nil, nil, nil, fmt.Errorf("command 和协议适配器需要 postgres")
 	}
@@ -150,7 +155,7 @@ func prepareOperations(api *contractDoc) error {
 		}
 	}
 	slices.SortFunc(api.Operations, func(a, b Operation) int { return cmp.Compare(a.Name, b.Name) })
-	if err := checkProtocols(api.Protocols, api.Operations); err != nil {
+	if err := checkProtocols(api.Protocols, api.Operations, api.System); err != nil {
 		return err
 	}
 	for _, o := range api.Operations {

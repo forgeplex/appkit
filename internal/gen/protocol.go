@@ -19,6 +19,10 @@ type Protocol struct {
 	Routes []Binding `yaml:"routes"`
 	When   string    `yaml:"when"`
 }
+
+// Liveness is reserved for the framework-owned, dependency-free 204 probe.
+func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
+
 type Binding struct {
 	Pattern    string `yaml:"pattern"`
 	Public     bool   `yaml:"public"`
@@ -60,7 +64,9 @@ func (b Binding) validate() error {
 	return nil
 }
 
-func checkProtocols(groups []Protocol, ops []Operation) (err error) {
+var probePattern = regexp.MustCompile(`^GET /[a-z][a-z0-9]*/ping$`)
+
+func checkProtocols(groups []Protocol, ops []Operation, owner string) (err error) {
 	if len(groups) == 0 {
 		return nil
 	}
@@ -83,6 +89,14 @@ func checkProtocols(groups []Protocol, ops []Operation) (err error) {
 			return fmt.Errorf("invalid or duplicate protocol %q", group.Name)
 		}
 		names[name] = true
+		if group.Liveness() {
+			b := group.Routes[0]
+			if len(group.Routes) != 1 || !probePattern.MatchString(b.Pattern) || !b.Public ||
+				(owner != "" && b.Pattern != "GET /"+owner+"/ping") || group.When != "" ||
+				(group.Unless != "" && group.Unless != "Headless") {
+				return fmt.Errorf("Liveness 只允许公开的 GET /<domain>/ping，可由 Headless 关闭")
+			}
+		}
 		if group.Unless != "" && (group.When != "" || !token.IsExported(group.Unless) || !opName.MatchString(group.Unless)) {
 			return fmt.Errorf("invalid exclusion option %q", group.Unless)
 		}

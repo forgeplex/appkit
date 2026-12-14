@@ -131,7 +131,7 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 
 ## 需要专有协议的接口
 
-普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载。
+普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载和存活探针。
 
 ```yaml
 version: 1
@@ -141,9 +141,14 @@ protocols:
     routes:
       - pattern: GET /catalog/v1/items/{id}/export
         permission: catalog:export
+  - name: Liveness
+    unless: Headless
+    routes: [{pattern: "GET /catalog/ping", public: true}]
 ```
 
 生成器用 Go HTTP 路由规则检查冲突。每条路由必须明确选择公开、权限、内部服务或一对已声明的签名方案与策略。内部服务前缀可以省略方法。只有签名回调能用 `when` 显式开启，`unless` 用于关闭某组入口。关闭的路由也参与静态冲突检查。
+
+`Liveness` 是保留名。路径必须是本域的 `GET /<domain>/ping`。需要在无 HTTP 模式关闭探针时保留 `unless: Headless` 并在模块选项中提供 `Headless bool`，否则省略这行。删掉原来的探针处理器和手工绑定，再运行 `appkit gen app`。生成的探针固定返回空响应，不检查数据库或业务依赖。已有就绪检查和带业务报文的端点不能直接换成这个探针。
 
 - `internal/http` 解码报文、调用本域 Service、编码结果。`internal/module/ports.go` 的 `compose` 装配业务依赖，填充生成的 `Endpoints`。处理器缺失或有类型的空值会在 Setup 被拒绝。权限元数据由本域 `protocolPermissions` 声明。路由、访问策略和普通操作由生成器统一挂载。
 - `packages[].provides` 生成类型明确的服务工厂槽，工厂仅返回实现。框架注册并包装一元契约。消费方按 `consumes[].field` 使用生成的解析函数。`optional` 仅允许未提供，构造失败或返回空值都会中止。`nameFrom` 从模块选项取实例名，指定了名字就必须精确找到它。仅使用值类型的包只填 `path`。

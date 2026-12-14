@@ -152,7 +152,11 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			if group.Unless != "" {
 				access += " unless=" + group.Unless
 			}
-			report.Access[b.Pattern] = RouteAccess{Policy: access + " adapter=" + group.Name}
+			if group.Liveness() {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=liveness"}
+			} else {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " adapter=" + group.Name}
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(out)) {
