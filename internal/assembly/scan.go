@@ -95,7 +95,7 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 				aggregates[key] = rel
 			}
 		}
-		issues = append(issues, inspectSource(m, rel, src)...)
+		issues = append(issues, inspectFile(m, rel, src, out[path.Dir(rel)+"/lifecycle.gen.go"] != nil)...)
 		return nil
 	})
 	for _, key := range slices.Sorted(maps.Keys(aggregates)) {
@@ -135,6 +135,9 @@ func installedPackage(dir, rel string) bool {
 }
 
 func inspectSource(m model, rel string, src []byte) []Problem {
+	return inspectFile(m, rel, src, false)
+}
+func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 	p := m.Project
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
@@ -155,6 +158,9 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 	domain := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
 	if domain && p.Kind == "domain" {
 		inspectAggregate(rel, p.Domain, f, report)
+		if hasLifecycle {
+			inspectLifecycle(f, report)
+		}
 	}
 	pg := p.Postgres && strings.HasPrefix(rel, "internal/postgres/")
 	sqlc := pg && strings.HasPrefix(rel, "internal/postgres/sqlc/")

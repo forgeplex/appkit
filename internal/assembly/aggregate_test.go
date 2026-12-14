@@ -27,3 +27,16 @@ func TestAggregateSurface(t *testing.T) {
 		}
 	}
 }
+func TestLifecycleWrites(t *testing.T) {
+	for _, line := range []string{"i.state.applyFinish(f)", "i.state=other", "i.state.stateOrder=code0_1", "_=&i.state", "_=Transition{}", "_=lifecycle{}"} {
+		f, err := parser.ParseFile(token.NewFileSet(), "aggregate.go", "package item; func change(){"+line+"}", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejected := false
+		inspectLifecycle(f, func(ast.Node, string) { rejected = true })
+		if rejected != (line != "i.state.applyFinish(f)") {
+			t.Errorf("rejected=%v for %s", rejected, line)
+		}
+	}
+}
