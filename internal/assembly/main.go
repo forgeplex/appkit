@@ -195,9 +195,9 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
-			if s := o.SharedWhen; s != nil {
-				m.SharedWrites = true
-				m.Permissions[s.Permission] = false
+			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil
+			if extra := o.ScopePermission(); extra != "" {
+				m.Permissions[extra] = false
 			}
 			m.Inbox = m.Inbox || o.Inbox != ""
 			if !o.Public {
@@ -352,6 +352,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 
 func writeOperation(b *strings.Builder, o operation) {
 	access := o.Permission
+	if s := o.TenantFrom; s != nil {
+		access += fmt.Sprintf(" + %s when %s differs from caller tenant", s.Permission, s.Field)
+	}
 	if s := o.SharedWhen; s != nil {
 		access += fmt.Sprintf(" + %s when %s=%s (shared tables)", s.Permission, s.Field, s.Value)
 	}
