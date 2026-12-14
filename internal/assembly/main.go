@@ -58,14 +58,14 @@ type model struct {
 	Target      manifest.Target
 	Providers   []providerSlot
 	*manifest.Project
-	Database, Remotes, Writes, Inbox bool
-	Ping                             string
-	LoginRole                        string
-	Modules                          []manifest.Module
-	Operations                       []operation
-	Protocols                        []protocol
-	Permissions                      map[string]bool
-	Op                               operation
+	Database, Remotes, Writes, Inbox, SharedWrites bool
+	Ping                                           string
+	LoginRole                                      string
+	Modules                                        []manifest.Module
+	Operations                                     []operation
+	Protocols                                      []protocol
+	Permissions                                    map[string]bool
+	Op                                             operation
 }
 
 //go:embed templates/*.tmpl
@@ -195,6 +195,10 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
+			if s := o.SharedWhen; s != nil {
+				m.SharedWrites = true
+				m.Permissions[s.Permission] = false
+			}
 			m.Inbox = m.Inbox || o.Inbox != ""
 			if !o.Public {
 				m.Permissions[o.Permission] = o.Challenge
@@ -348,6 +352,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 
 func writeOperation(b *strings.Builder, o operation) {
 	access := o.Permission
+	if s := o.SharedWhen; s != nil {
+		access += fmt.Sprintf(" + %s when %s=%s (shared tables)", s.Permission, s.Field, s.Value)
+	}
 	if o.Public {
 		access = "public"
 	}
