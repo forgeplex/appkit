@@ -145,6 +145,9 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		}
 		if m.Embedded {
 			access += " unless=Headless"
+			if m.HasRPC() {
+				access += " unless=RPCMux"
+			}
 			if o.Write() {
 				access += " unless=Embedded"
 			}
@@ -165,6 +168,13 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			}
 			if group.Unless != "" {
 				access += " unless=" + group.Unless
+			}
+			if m.Embedded && m.HasRPC() {
+				if group.RPC != "" {
+					access += " target=RPCMux|Registry"
+				} else {
+					access += " unless=RPCMux"
+				}
 			}
 			if group.RPC != "" {
 				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=rpc"}
