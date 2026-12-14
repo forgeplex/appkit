@@ -151,7 +151,7 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		default:
 			return nil, fmt.Errorf("%s: 方法 %s 的 kind %q 非法（须为 unary|server_stream|bidi_stream）", at, m.Name, m.Kind)
 		}
-		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, m.Kind == "unary"); err != nil {
+		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, m.Kind); err != nil {
 			return nil, err
 		}
 		if m.Kind != "unary" && m.Idempotent {

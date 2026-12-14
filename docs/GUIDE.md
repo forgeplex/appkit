@@ -461,7 +461,9 @@ Service（version 2 使用 ServiceV2）。要开放其中一个方法，在该�
 调用必须带已验证的服务身份。需要租户委托时写 `internalRPC: tenant`，签名租户必须非空、
 与当前调用上下文一致，查询里的每一个 tenant 或 tenant_id 也必须匹配。宿主负责服务签名验证和委托授权。
 
-受保护的单次调用在 `internalRPC: tenant` 旁声明本域 `permission`，例如 `catalog:manage`。两版契约均由接收方生成的 WrapService 边界检查。远程调用和本地服务身份都需要接收方核验过的租户、有效期与权限。带商户限制的委托不能提升为租户权限。宿主在进程内适配已验证的 API 时，须核对该路由的方案、策略和作用域，将当前操作所需权限映射到同主体同租户的 Actor。宿主适配器必须从已验证的凭据读取真实到期时间，并调用 `appkit.WithIdentityExpiry` 绑定到本次调用。缺失或过期时拒绝委托，调用截止时间不能晚于身份到期时间。仅有租户、调用方名称或用户 Actor 不足以获得操作权限。禁止将内部 RPC 的裸实现交给 HTTP 处理器。
+V1 的 `mode: inprocess` 方法可直接声明本域 `permission`。例如在 `system: catalog` 下为删除方法声明 `permission: catalog:remove`。此模式禁止 `internalRPC`，不生成网络路由、客户端或 OpenAPI。进程内调用仍经过 WrapService，调用方须提供与租户和权限匹配的有效委托。新增、删除或更改权限都需要同步迁移调用方。
+
+允许远程访问的受保护单次调用在 `internalRPC: tenant` 旁声明本域 `permission`，例如 `catalog:manage`。两版契约均由接收方生成的 WrapService 边界检查。远程调用和本地服务身份都需要接收方核验过的租户、有效期与权限。带商户限制的委托不能提升为租户权限。宿主在进程内适配已验证的 API 时，须核对该路由的方案、策略和作用域，将当前操作所需权限映射到同主体同租户的 Actor。宿主适配器必须从已验证的凭据读取真实到期时间，并调用 `appkit.WithIdentityExpiry` 绑定到本次调用。缺失或过期时拒绝委托，调用截止时间不能晚于身份到期时间。仅有租户、调用方名称或用户 Actor 不足以获得操作权限。禁止将内部 RPC 的裸实现交给 HTTP 处理器。
 
 省略 internalRPC 时，框架不会为这个方法挂载 HTTP 路由。只允许 version 1 的完整契约或 version 2 的 unary 方法使用。
 升级时同时重新生成服务端和客户端。V1 和 V2 的单次调用请求仅接受一个 JSON 对象，

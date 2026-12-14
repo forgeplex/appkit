@@ -192,17 +192,21 @@ func (p *PublishedPackage) addInternal(path, access, permission string) {
 	}
 }
 
-func validateRPC(at, name, access, system, permission string, allowed bool) error {
+func validateRPC(at, name, access, system, permission, kind string) error {
+	local := kind == contractModeInProcess
 	if permission != "" {
 		owner, action, ok := strings.Cut(permission, ":")
-		if !ok || access != "tenant" || owner != system || !fieldName.MatchString(action) {
-			return fmt.Errorf("%s: %s 的 permission 要求 internalRPC: tenant 和本域权限", at, name)
+		if !ok || system == "" || owner != system || !fieldName.MatchString(action) {
+			return fmt.Errorf("%s: %s 的 permission 必须属于本域", at, name)
+		}
+		if !local && access != "tenant" {
+			return fmt.Errorf("%s: %s 的 permission 要求 internalRPC: tenant", at, name)
 		}
 	}
 	if access == "" {
 		return nil
 	}
-	if !allowed {
+	if kind != "unary" {
 		return fmt.Errorf("%s: %s 只允许完整单次调用方法声明 internalRPC", at, name)
 	}
 	if access != "service" && access != "tenant" {
@@ -512,7 +516,11 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 			return fmt.Errorf("%s: 方法名 %q 与 %s:%d 重复", at, m.Name, inPath, prev)
 		}
 		seenName[m.Name] = m.line
-		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, doc.Mode != contractModeInProcess); err != nil {
+		kind := "unary"
+		if doc.Mode == contractModeInProcess {
+			kind = contractModeInProcess
+		}
+		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, kind); err != nil {
 			return err
 		}
 		if m.Path != "" || doc.Mode != contractModeInProcess {
