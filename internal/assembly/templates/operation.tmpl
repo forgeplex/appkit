@@ -5,7 +5,10 @@ import (
  {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if .Op.Snapshot}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if .Op.SharedWhen}}"strings"
+    "github.com/forgeplex/appkit"
+    "github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Snapshot .Op.SharedWhen}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct {
@@ -43,9 +46,24 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
     {{if .Predicate}}if !({{.Predicate}}){return apperr.InvalidArgument("输入不符合契约校验")}{{end}}
     return nil
 }
+{{if .SharedWhen}}
+func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}}
+
+// Check{{.Name}}Scope runs before replay and again at the service boundary.
+func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
+    actor,ok:=appkit.ActorFrom(ctx)
+    tenant:=callctx.From(ctx).TenantID
+    if tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!ok||strings.TrimSpace(actor.UserID)==""||strings.TrimSpace(tenant)==""||actor.TenantID!=tenant||
+        !appkit.Check(ctx,"{{.Permission}}")||in.sharedTarget()&&!appkit.Check(ctx,"{{.SharedWhen.Permission}}"){
+        return apperr.PermissionDenied("command scope denied")
+    }
+    return nil
+}
+{{end}}
 // {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
     if err=Validate{{.Name}}Input(in);err!=nil{return}
+    {{if .SharedWhen}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}
     validate:=func(out {{.Name}}Output)error{
         {{if .Paginated}}
         limit,_:=strconv.Atoi(in.Limit)
@@ -67,7 +85,7 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     snapshot,err:=s.load{{.Name}}Snapshot(ctx)
     if err!=nil{return out,err}
     {{end}}
-    err=s.write(ctx,func(tc context.Context,w Writes)error{
+    err=s.write(ctx,{{if $.SharedWrites}}{{if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         var e error
         out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}

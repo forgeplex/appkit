@@ -14,7 +14,16 @@ import (
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
+// SharedSelector selects a database scope from a required, validated query
+// enum. Only a generated command may make this choice.
+type SharedSelector struct {
+	Field      string `yaml:"field"`
+	Value      string `yaml:"value"`
+	Permission string `yaml:"permission"`
+}
+
 type Operation struct {
+	SharedWhen *SharedSelector `yaml:"sharedWhen,omitempty"`
 	// Snapshot holds server-owned context reads, never transport fields.
 	Snapshot   map[string]string `yaml:"snapshot,omitempty"`
 	Resource   string            `yaml:"resource"`
@@ -36,10 +45,11 @@ type Operation struct {
 }
 
 var (
-	opName    = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
-	resource  = regexp.MustCompile(`^v[1-9][0-9]*/[a-z][a-z0-9_-]*$`)
-	fieldName = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$`)
-	topicName = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+\.v[1-9][0-9]*$`)
+	sharedAction = regexp.MustCompile(`^[a-z][a-z0-9]*([_-][a-z0-9]+)*$`)
+	opName       = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	resource     = regexp.MustCompile(`^v[1-9][0-9]*/[a-z][a-z0-9_-]*$`)
+	fieldName    = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$`)
+	topicName    = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+\.v[1-9][0-9]*$`)
 )
 
 func OperationField(field string) string  { return camel(field) }
@@ -92,6 +102,11 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 	}
 	if doc.System != "" && doc.System != p.Domain {
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
+	}
+	for _, o := range doc.Operations {
+		if o.SharedWhen != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(p.SharedTables) == 0 || len(doc.Protocols) == 0) {
+			return nil, nil, nil, fmt.Errorf("%s: sharedWhen 需要声明 sharedTables 和协议的非嵌入式租户域", o.Name)
+		}
 	}
 	for _, g := range doc.Protocols {
 		for _, route := range g.Routes {
@@ -161,6 +176,12 @@ func prepareOperations(api *contractDoc) error {
 			return fmt.Errorf("权限 %q 的 challenge 声明不一致", o.Permission)
 		}
 		permissions[o.Permission] = o.Challenge
+		if s := o.SharedWhen; s != nil {
+			if permissions[s.Permission] {
+				return fmt.Errorf("权限 %q 的 challenge 声明不一致", s.Permission)
+			}
+			permissions[s.Permission] = false
+		}
 		slices.Sort(o.Output)
 	}
 	for _, o := range api.Operations {
@@ -270,6 +291,16 @@ func (o Operation) validateSnapshot() error {
 }
 
 func (o Operation) validate(owner string) error {
+	if s := o.SharedWhen; s != nil {
+		r := o.Rules[s.Field]
+		action, own := strings.CutPrefix(s.Permission, owner+":")
+		if !o.Write() || o.Public || o.Inbox != "" || o.Challenge || !own || !sharedAction.MatchString(action) || s.Permission == o.Permission {
+			return fmt.Errorf("sharedWhen 仅适用于无 Inbox、无 challenge 的受保护命令，须另设本域权限")
+		}
+		if !strings.HasPrefix(o.Input[s.Field], "query.") || r.Optional || r.Composite() || len(r.Enum) != 2 || !fieldName.MatchString(s.Value) || !slices.Contains(r.Enum, s.Value) {
+			return fmt.Errorf("sharedWhen 需要必填查询字段和二选一枚举中的固定值")
+		}
+	}
 	if err := o.validateSnapshot(); err != nil {
 		return err
 	}

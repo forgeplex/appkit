@@ -10,10 +10,10 @@ import (
 type Service struct {
  inputs runtimeinput.Sources
  state
- {{if .Writes}}write func(context.Context,func(context.Context,Writes)error)error{{end}}
+ {{if .Writes}}write func(context.Context,{{if .SharedWrites}}bool,{{end}}func(context.Context,Writes)error)error{{end}}
 }
 {{if .Writes}}
-func(s *Service)BindWrites(fn func(context.Context,func(context.Context,Writes)error)error){
+func(s *Service)BindWrites(fn func(context.Context,{{if .SharedWrites}}bool,{{end}}func(context.Context,Writes)error)error){
  if fn==nil || s.write!=nil{panic("invalid command binding")}
  s.write=fn
 }

@@ -150,6 +150,18 @@ func createSubscription(ctx context.Context, w CommandScope, in CreateSubscripti
 
 生成的 `*postgres.Writer` 通过 `w.codec` 访问同一个编码器。编码器只能做本地计算，不得保存连接、事务、上下文或执行外部请求。编码失败返回错误。所有 SQL 和事件仍使用本次命令的 `w.db`。同时运行的命令会共享编码器，实现需要支持并发使用。
 
+### 租户命令需要写共享表时
+
+限已声明 `sharedTables` 且使用受管 PostgreSQL 适配器的非嵌入式租户域。一个受保护命令可以声明
+`sharedWhen: {field: scope, value: global, permission: catalog:manage-global}`。
+把 `scope` 绑定到必填的 `query.scope`，规则为 `{enum: [tenant, global]}`。
+命令还需普通权限，例如 `catalog:manage`。不支持 public、Inbox 或 challenge。
+
+HTTP 在重放前校验当前身份和权限，Service 在快照和事务前复核。租户写继续绑定当前租户。
+共享写同时要求两项权限，保留调用者和审计上下文，数据库不设置租户。已有事务、跨租户读取或身份
+与分区不一致都会被拒绝。禁止在写入途中修改租户。表权限、行策略、审计及事件的归属仍须在
+受限数据库角色下分别验证，包括撤权后重试，以及两种作用域复用同一幂等键时的冲突。
+
 ### 租户域的数据库验收
 
 在项目声明启用 `tenant` 后，业务表使用 `tenant_id text NOT NULL` 和以它为首列的完整 B-tree 索引。复合主键也可满足要求。分区父表和子表归同一 schema，每张表都要应用租户策略。用追加迁移修复存量表，先做回填和锁预算评估，保留原迁移及校验和。
