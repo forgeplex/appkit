@@ -77,11 +77,14 @@ func TestReferencesRoundTrip(t *testing.T) {
 	server := httptest.NewTLSServer(NewHTTPHandler(wrapped))
 	defer server.Close()
 	client := newTestSecureClient(t, server)
-	req := ExchangeRequest{Refs: values, Batches: [][]refs.Values{{values, {}}}, Entry: Entry{Refs: values, History: []refs.Values{values}}, Entries: []Entry{{Refs: values}}}
+	req := ExchangeRequest{Refs: values, Batches: [][]refs.Values{{values, {}}}, Entry: Entry{Refs: values, History: []refs.Values{values}}, Entries: []Entry{{Refs: values}, {Refs: values, History: []refs.Values{}}}}
 	want := ExchangeReply{Refs: req.Refs, Batches: req.Batches, Entry: req.Entry, Entries: req.Entries}
 	wantJSON, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(wantJSON), `"history":null`) || !strings.Contains(string(wantJSON), `"history":[]`) {
+		t.Fatal("response lost nil or present-empty history")
 	}
 	for _, binding := range []Service{wrapped, client} {
 		reply, err := binding.Exchange(context.Background(), req)

@@ -669,6 +669,36 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 	b.WriteString("}\n\n")
 }
 
+// Named DTOs are one level deep. A private wire view keeps nil slices
+// absent on request encoding without changing the shared response type.
+// The compiler checks the conversion, including field order and types.
+func unaryViews(types []typeDef, requests [][]fieldDef) []typeDef {
+	used := map[string]bool{}
+	for _, fields := range requests {
+		for _, f := range fields {
+			used[scalarType(f.Type)] = true
+		}
+	}
+	var views []typeDef
+	for _, t := range types {
+		if used[t.Name] && slices.ContainsFunc(t.Fields, func(f fieldDef) bool { return strings.HasPrefix(f.Type, "[]") }) {
+			views = append(views, t)
+		}
+	}
+	return views
+}
+
+func (d *contractDoc) unaryViews() []typeDef {
+	if d.Mode == contractModeInProcess {
+		return nil
+	}
+	var requests [][]fieldDef
+	for _, m := range d.Methods {
+		requests = append(requests, m.Request)
+	}
+	return unaryViews(d.Types, requests)
+}
+
 func renderService(doc *contractDoc) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
@@ -696,14 +726,12 @@ func renderService(doc *contractDoc) []byte {
 	for _, t := range doc.Types {
 		named[t.Name] = true
 	}
-	inputs := map[string]bool{}
-	for _, m := range doc.Methods {
-		for _, f := range m.Request {
-			inputs[scalarType(f.Type)] = true
-		}
-	}
+	// Shared DTOs also appear in responses. Keep request-only tags off them.
 	for _, t := range doc.Types {
-		renderStruct(&b, t.Name, t.Doc, t.Fields, nil, inputs[t.Name])
+		renderStruct(&b, t.Name, t.Doc, t.Fields, nil, false)
+	}
+	for _, t := range doc.unaryViews() {
+		renderStruct(&b, "unaryInput"+t.Name, "", t.Fields, nil, true)
 	}
 	for _, m := range doc.Methods {
 		if len(m.Request) > 0 {

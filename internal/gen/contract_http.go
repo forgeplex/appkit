@@ -9,6 +9,21 @@ import (
 // 契约的 HTTP 形态唯一：POST + JSON body，错误一律 problem+json。
 // client.gen.go 与 server.gen.go 由同一份 contractDoc 渲染，编解码只有一份约定。
 
+// renderUnaryEncoder scopes the private views to generated HTTP requests.
+// The JSON encoder applies the same conversion inside arrays of any rank.
+func renderUnaryEncoder(b *bytes.Buffer, views []typeDef, suffix string) string {
+	if len(views) == 0 {
+		return "json.Marshal(req)"
+	}
+	name := "unaryOptions" + suffix
+	fmt.Fprintf(b, "var %s = json.WithMarshalers(json.JoinMarshalers(\n", name)
+	for _, view := range views {
+		fmt.Fprintf(b, "json.MarshalFunc(func(v %s)([]byte,error){return json.Marshal(unaryInput%s(v))}),\n", view.Name, view.Name)
+	}
+	b.WriteString("))\n\n")
+	return "json.Marshal(req, " + name + ")"
+}
+
 // renderClient 渲染 client.gen.go：Service 的远程绑定，实现同一接口。
 // 方法体经 contract.Call（与进程内 wrapper 共享边界语义），幂等方法
 // 对 CodeUnavailable 做有界重试。
@@ -62,8 +77,9 @@ func NewSecureClient(base string, opts contract.SecureClientOptions) (*Client, e
 
 	b.WriteString("// 编译期断言：Client 与 Service 漂移时本包编译失败。\nvar _ Service = (*Client)(nil)\n\n")
 
+	encoder := renderUnaryEncoder(&b, doc.unaryViews(), "")
 	for _, m := range doc.Methods {
-		renderClientMethod(&b, doc, m)
+		renderClientMethod(&b, doc, m, encoder)
 	}
 
 	renderDo(&b)
@@ -75,7 +91,7 @@ func NewSecureClient(base string, opts contract.SecureClientOptions) (*Client, e
 
 // renderClientMethod 渲染一个 client 方法。四种形态：req/resp 有无 ×
 // 幂等（外包 retryUnavailable）与否。
-func renderClientMethod(b *bytes.Buffer, doc *contractDoc, m methodDef) {
+func renderClientMethod(b *bytes.Buffer, doc *contractDoc, m methodDef, encoder string) {
 	hasReq := len(m.Request) > 0
 	hasResp := len(m.Response) > 0
 	respType := m.Name + "Reply"
@@ -98,12 +114,12 @@ func renderClientMethod(b *bytes.Buffer, doc *contractDoc, m methodDef) {
 	call := fmt.Sprintf("contract.Call(ctx, %q, %q, 0, func(ctx context.Context) (%s, error) {\n", doc.System, m.Name, respType)
 	body := ""
 	if hasReq {
-		body = fmt.Sprintf(`		body, err := json.Marshal(req)
+		body = fmt.Sprintf(`		body, err := %s
 		if err != nil {
 			return %s{}, apperr.Internal(err)
 		}
 		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, bytes.NewReader(body))
-`, respType, m.Path)
+`, encoder, respType, m.Path)
 	} else {
 		body = fmt.Sprintf(`		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, http.NoBody)
 `, m.Path)

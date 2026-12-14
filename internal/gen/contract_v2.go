@@ -357,6 +357,17 @@ func renderContractV2(doc *contractDocV2) map[string][]byte {
 	}
 }
 
+func (d *contractDocV2) unaryViews() []typeDef {
+	legacy := d.legacyDoc()
+	var requests [][]fieldDef
+	for i, m := range d.Methods {
+		if m.Kind == "unary" {
+			requests = append(requests, legacy.Methods[i].Request)
+		}
+	}
+	return unaryViews(legacy.Types, requests)
+}
+
 func renderServiceV2(doc *contractDocV2) []byte {
 	legacy := doc.legacyDoc()
 	var b bytes.Buffer
@@ -378,16 +389,12 @@ func renderServiceV2(doc *contractDocV2) []byte {
 	for _, typ := range legacy.Types {
 		named[typ.Name] = true
 	}
-	inputs := map[string]bool{}
-	for _, m := range doc.Methods {
-		if m.Kind == "unary" {
-			for _, f := range m.Request {
-				inputs[scalarType(f.Type)] = true
-			}
-		}
-	}
+	// Shared DTOs also appear in responses. Keep request-only tags off them.
 	for _, typ := range legacy.Types {
-		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named, inputs[typ.Name])
+		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named, false)
+	}
+	for _, t := range doc.unaryViews() {
+		renderStruct(&b, "unaryInput"+t.Name, "", t.Fields, named, true)
 	}
 	for i, method := range doc.Methods {
 		legacyMethod := legacy.Methods[i]

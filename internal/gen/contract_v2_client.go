@@ -124,14 +124,15 @@ func renderV2HTTPClient(b *bytes.Buffer, doc *contractDocV2) {
 	b.WriteString("// ClientV2 is the generated remote binding for V2 Unary methods.\ntype ClientV2 struct { base string; hc *http.Client; limits TimeoutsV2 }\n\n")
 	b.WriteString("// NewSecureClientV2 creates the authenticated HTTPS client for V2 Unary methods.\nfunc NewSecureClientV2(base string, opts contract.SecureClientOptions, limits TimeoutsV2) (*ClientV2, error) {\n\thc, err := contract.NewSecureHTTPClient(base, opts)\n\tif err != nil { return nil, err }\n\treturn &ClientV2{base: strings.TrimSuffix(base, \"/\"), hc: hc, limits:limits}, nil\n}\n\n")
 	b.WriteString("var _ ServiceV2 = (*ClientV2)(nil)\n\n")
+	encoder := renderUnaryEncoder(b, doc.unaryViews(), "V2")
 	for _, m := range doc.Methods {
 		if m.Kind == "unary" {
-			renderV2UnaryClientMethod(b, doc, m)
+			renderV2UnaryClientMethod(b, doc, m, encoder)
 		}
 	}
 }
 
-func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV2) {
+func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV2, encoder string) {
 	request := ""
 	if len(m.Request) > 0 {
 		request = ", req " + v2RequestType(m)
@@ -144,7 +145,7 @@ func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV
 	if len(m.Request) > 0 {
 		fmt.Fprintf(b, "func (c *ClientV2) %s(ctx context.Context%s) %s {\n", m.Name, request, v2UnaryResult(m))
 		fmt.Fprintf(b, "\tcall := func() (%s, error) {\n\t\treturn %s", resultType, call)
-		fmt.Fprintf(b, "\t\tbody, err := json.Marshal(req)\n\t\tif err != nil { return %s{}, apperr.Internal(err) }\n\t\threq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, bytes.NewReader(body))\n", resultType, m.Path)
+		fmt.Fprintf(b, "\t\tbody, err := %s\n\t\tif err != nil { return %s{}, apperr.Internal(err) }\n\t\threq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, bytes.NewReader(body))\n", encoder, resultType, m.Path)
 	} else {
 		fmt.Fprintf(b, "func (c *ClientV2) %s(ctx context.Context) %s {\n", m.Name, v2UnaryResult(m))
 		fmt.Fprintf(b, "\tcall := func() (%s, error) {\n\t\treturn %s", resultType, call)
