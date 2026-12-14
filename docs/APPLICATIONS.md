@@ -247,6 +247,10 @@ adapters:
 
 服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
+在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。并发额度的 `Release` 在请求结束时由框架调用。迁移命令不安装此回调。
+
+确实需要查看原始请求时，在回调内同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。此时内容未经业务验签，不得作为授权依据。准入阶段不得写业务数据、占用幂等键或重复下游校验。
+
 需要统计业务响应时，在对应的 `postgres` 目标声明 `observeResponse: true`，并在该命令包实现 `func observeResponse(ctx context.Context, e httpserver.Response)`。生成入口将回调放在宿主选项之后。回调在下游正常返回后执行一次，读取 `e.Method`、`e.Path`、`e.Status`。路径不含查询串，必须先归类再作为指标标签。回调应快速返回。外层拒绝、异常退出和接管连接不触发回调。
 
 `adapters` 只授权精确目录，子包不继承。装配负责模块和安全客户端绑定，协议适配器调用服务，独立存储包承担宿主自有数据的读写。`transport` 和 `storage` 必须分包，SQL 文件按目录单独声明。普通域无权使用这些声明。独立发布的 `docs/`、`sdk/` 子模块不得引用宿主、框架或域实现，也不得使用 `replace`。

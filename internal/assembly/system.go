@@ -175,6 +175,8 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 			report(x.Sel, "本地存储只能通过 localstore.Open 装配")
 		case target.RequestGuard && imp == manifest.Framework && sel == "New":
 			report(x.Sel, "声明 requestGuard 的目标必须使用生成的 newHTTPApp")
+		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ObserveResponse"):
+			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
 		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
 			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
 		case sel == "MountOperation" || imp == manifest.Framework && (sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
