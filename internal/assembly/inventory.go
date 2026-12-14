@@ -5,6 +5,7 @@ import "github.com/forgeplex/appkit/internal/manifest"
 // Inventory counts declarations before target selection. A protocol group
 // can have several bindings. Framework probes have no user adapter.
 type Inventory struct {
+	RPCBindings      int `json:"rpcBindings,omitempty"`
 	Reads            int `json:"reads"`
 	Writes           int `json:"writes"`
 	Inboxes          int `json:"inboxes"`
@@ -36,6 +37,10 @@ func CountDeclarations(dir string, p *manifest.Project) (Inventory, error) {
 		}
 	}
 	for _, g := range m.Protocols {
+		if g.RPC != "" {
+			counts.RPCBindings += len(g.Routes)
+			continue
+		}
 		if g.Liveness() {
 			counts.LivenessBindings += len(g.Routes)
 			continue

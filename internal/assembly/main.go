@@ -52,6 +52,7 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
+	packages    packageInputs
 	SDK         map[string][]byte
 	Composition bool
 	Target      manifest.Target
@@ -100,7 +101,11 @@ func Render(p *manifest.Project, api []byte) (map[string][]byte, error) {
 }
 
 func resolve(p *manifest.Project, api []byte) (model, error) {
-	m := model{Project: p, Modules: p.Modules}
+	return resolveWithPackages(p, api, packageInputs{})
+}
+
+func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs) (model, error) {
+	m := model{Project: p, Modules: p.Modules, packages: packages}
 	if p.Kind == "system" && api != nil {
 		if len(p.Targets) > 0 {
 			return model{}, fmt.Errorf("组合查询需要单一应用入口")
@@ -130,6 +135,15 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 		m.SDK = sdk
 		m.Operations = ops
 		m.Protocols = protocols
+		if len(packages.rpc) > 0 {
+			if !p.Postgres {
+				return model{}, fmt.Errorf("internalRPC 需要受管协议装配")
+			}
+			m.Protocols = append(m.Protocols, packages.rpc...)
+			if err := gen.CheckProtocols(m.Protocols, m.Operations, p.Domain); err != nil {
+				return model{}, err
+			}
+		}
 		slots := map[string]bool{}
 		for i, pkg := range p.Packages {
 			for _, use := range pkg.Consumes {
@@ -194,13 +208,27 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 	return m, nil
 }
 
+func (m model) HasTenantRPC() bool {
+	for _, g := range m.packages.rpc {
+		for _, b := range g.Routes {
+			if b.TenantRPC {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m model) HasRPC() bool { return len(m.packages.rpc) > 0 }
+
 func (m model) HasProtocolAdapters() bool {
-	return slices.ContainsFunc(m.Protocols, func(p protocol) bool { return !p.Liveness() })
+	return slices.ContainsFunc(m.Protocols, func(p protocol) bool { return p.RPC == "" && !p.Liveness() })
 }
 
 func (m model) renderFiles() (map[string][]byte, error) {
 	p := m.Project
 	out := map[string][]byte{}
+	maps.Copy(out, m.packages.files)
 	add := func(which, path string) error {
 		data, err := render(which, m)
 		if err != nil {

@@ -3,13 +3,17 @@ package assembly
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/gen"
+	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 type packageInputs struct {
+	files   map[string][]byte
+	rpc     []protocol
 	tree    workspace.DirectorySnapshot
 	sources []workspace.File
 	retired []string
@@ -17,12 +21,13 @@ type packageInputs struct {
 
 // Discover the published packages once. Bind directory membership as well as
 // the declaration bytes so an added or removed package invalidates a saved plan.
-func publishedPackages(dir string, out map[string][]byte) (packageInputs, error) {
+func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 	tree, err := workspace.CaptureDirectory(dir, "contract")
 	if err != nil {
 		return packageInputs{}, err
 	}
-	inputs := packageInputs{tree: tree}
+	out := map[string][]byte{}
+	inputs := packageInputs{tree: tree, files: out}
 	var candidates []string
 	for _, e := range tree.Entries {
 		if e.Kind != workspace.DirectoryFile || e.Path == "contract.yaml" {
@@ -49,7 +54,18 @@ func publishedPackages(dir string, out map[string][]byte) (packageInputs, error)
 			if err != nil {
 				return packageInputs{}, err
 			}
-			for file, body := range files {
+			if len(files.Internal) > 0 {
+				alias := serviceAlias(p, pkg)
+				if alias == "" {
+					return packageInputs{}, fmt.Errorf("%s: internalRPC 需要本域提供无名 Service", rel)
+				}
+				group := protocol{Name: "RPC" + gen.OperationField(pkg), RPC: alias, Routes: files.Internal}
+				if p.Embedded {
+					group.Unless = "Headless"
+				}
+				inputs.rpc = append(inputs.rpc, group)
+			}
+			for file, body := range files.Files {
 				target := "contract/" + pkg + "/" + file
 				out[target] = mark(target, body)
 			}
@@ -65,4 +81,15 @@ func publishedPackages(dir string, out map[string][]byte) (packageInputs, error)
 		}
 	}
 	return inputs, nil
+}
+
+// Match the alias used by the generated provider. A consumer, an imported
+// package with the same base name, or a named instance cannot satisfy it.
+func serviceAlias(p *manifest.Project, pkg string) string {
+	for i, decl := range p.Packages {
+		if decl.Path == p.Module+"/contract/"+pkg && slices.Contains(decl.Provides, manifest.Instance{Type: "Service"}) {
+			return fmt.Sprintf("c%d", i)
+		}
+	}
+	return ""
 }

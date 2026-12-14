@@ -1,11 +1,35 @@
 package http
 
+{{if .HasRPC}}
+import (
+ "net/http"
+ "sync/atomic"
+ "github.com/forgeplex/appkit/apperr"
+ {{if .HasTenantRPC}}
+ "net/url"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/callctx"
+ {{end}}
+)
+
+// RPCHandler publishes a fully resolved contract once, during Setup.
+type RPCHandler struct{ target atomic.Pointer[http.Handler] }
+func(h *RPCHandler)Bind(next http.Handler){
+ if next==nil||!h.target.CompareAndSwap(nil,&next){panic("invalid RPC binding")}
+}
+func(h *RPCHandler)ServeHTTP(w http.ResponseWriter,r *http.Request){
+ target:=h.target.Load()
+ if target==nil{apperr.WriteProblem(w,apperr.Unavailable(nil));return}
+ (*target).ServeHTTP(w,r)
+}
+{{else}}
 import "net/http"
+{{end}}
 
 // Endpoints is filled by the typed adapters. The generated module fixes
 // every pattern and policy and rejects missing bindings before serving.
 type Endpoints struct {
- {{range .Protocols}}{{if .Liveness}}{{continue}}{{end}}{{.Name}} http.Handler
+ {{range .Protocols}}{{if or .Liveness .RPC}}{{continue}}{{end}}{{.Name}} http.Handler
  {{end}}
 }
 
@@ -20,7 +44,7 @@ type Protocol struct{
 func(e Endpoints)Protocols()[]Protocol{
  return []Protocol{
  {{range $g:=.Protocols}}{{range $b:=$g.Routes}}
- {Pattern:{{printf "%q" $b.Pattern}},Permission:{{printf "%q" $b.Permission}},AuthScheme:{{printf "%q" $b.Scheme}},AuthPolicy:{{printf "%q" $b.Policy}},Public:{{$b.Public}},Internal:{{$b.Internal}},Handler:{{if $g.Liveness}}NewLivenessHandler(){{else}}e.{{$g.Name}}{{end}}},
+ {Pattern:{{printf "%q" $b.Pattern}},Permission:{{printf "%q" $b.Permission}},AuthScheme:{{printf "%q" $b.Scheme}},AuthPolicy:{{printf "%q" $b.Policy}},Public:{{$b.Public}},Internal:{{$b.Internal}},Handler:{{if $g.RPC}}nil{{else if $g.Liveness}}NewLivenessHandler(){{else}}e.{{$g.Name}}{{end}}},
  {{end}}{{end}}
  }
 }
@@ -33,3 +57,27 @@ func NewLivenessHandler()http.Handler{
  })
 }
 {{end}}{{end}}
+{{if .HasTenantRPC}}
+// Only a verified, nonempty delegation may select a tenant for these calls.
+func ServiceTenant(next http.Handler)http.Handler {
+ return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  principal,ok:=appkit.ServicePrincipalFrom(r.Context())
+  tenant:=callctx.From(r.Context()).TenantID
+  query,err:=url.ParseQuery(r.URL.RawQuery)
+  if !ok{apperr.WriteProblem(w,apperr.Unauthenticated("service authentication required"));return}
+  if tenant==""||principal.TenantID!=tenant||err!=nil{
+   apperr.WriteProblem(w,apperr.PermissionDenied("signed tenant delegation required"))
+   return
+  }
+  for _,key:=range []string{"tenant_id","tenant"}{
+   for _,value:=range query[key]{
+    if value!=tenant{
+     apperr.WriteProblem(w,apperr.PermissionDenied("tenant does not match signed delegation"))
+     return
+    }
+   }
+  }
+  next.ServeHTTP(w,r)
+ })
+}
+{{end}}

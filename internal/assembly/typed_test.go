@@ -241,6 +241,7 @@ func TestTypedCodeOwnership(t *testing.T) {
 		{ports, `func setup(){ pgtx.VerifyTenantRLS(ctx,pool,"other") }`},
 		{ports, "func setup(){ reg.MountPublic(path,handler) }"},
 		{ports, "func setup(){ a.ResolveOptional[billing.Service](r) }"},
+		{ports, "func setup(){ makeHandler:=billing.NewHTTPHandler;makeHandler(service) }"},
 		{ports, "func setup(){ a.ProvideValue(r,foreign) }"},
 		{ports, "func setup(){ a.Provide(r,func(*a.Registry)(items.ServiceV2,error){return raw,nil}) }"},
 		{ports, "func setup(){ a.ProvideContract(r,func(*a.Registry)(billing.Service,error){return raw,nil},w) }"},
