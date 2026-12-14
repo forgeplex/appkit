@@ -71,7 +71,7 @@ func createItem(_ context.Context,_ CommandScope,in CreateItemInput,snap createI
 }
 `))
 	write(t, base+"_test.go", []byte(`package catalog
-import("context";"encoding/json";"testing";"github.com/forgeplex/appkit/tx")
+import("context";"encoding/json";"testing";"github.com/forgeplex/appkit/apperr";"github.com/forgeplex/appkit/tx")
 func TestCreateItem(t *testing.T){
  p:=new(probe)
  svc:=NewService(Dependencies{},nil,func(ctx context.Context,fn func(context.Context,Writes)error)error{
@@ -82,6 +82,8 @@ func TestCreateItem(t *testing.T){
  ctx:=context.WithValue(t.Context(),probeKey{},p)
  var in CreateItemInput
  if err:=json.Unmarshal([]byte("{\"ID\":\"a\",\"Title\":\"title\",\"Code\":\"ok\",\"Memo\":\"m\",\"Lines\":[{\"note\":\"n\",\"names\":[\"first\"]}]}"),&in);err!=nil{t.Fatal(err)}
+ unbound:=new(Service)
+ if out,err:=unbound.CreateItem(ctx,in);!apperr.Is(err,apperr.CodeUnavailable)||out.Title!=""||p.reads!=0||p.writes!=0{t.Fatal("unbound snapshot",out,err,p)}
  if _,err:=svc.CreateItem(ctx,CreateItemInput{});err==nil||p.reads!=0||p.writes!=0{t.Fatal("invalid input")}
  if _,err:=svc.CreateItem(tx.With(ctx,1),in);err==nil||p.reads!=0||p.writes!=0{t.Fatal("inherited transaction")}
  if p.auth!=0{t.Fatal("authorization before validation or boundary")}

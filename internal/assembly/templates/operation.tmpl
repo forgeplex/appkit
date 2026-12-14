@@ -85,7 +85,7 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
         return nil
     }
     {{if .Write}}
-    {{if $.Embedded}}if s.write==nil{return out,apperr.Unavailable(nil)}{{end}}
+    if s.write==nil{return out,apperr.Unavailable(nil)}
     {{if .InvalidateLocal}}
     tenant:=callctx.From(ctx).TenantID
     if tenant==""||tx.ReadsAllTenants(ctx)||tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"缓存失效需要独立租户事务")}
