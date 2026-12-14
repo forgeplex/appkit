@@ -448,3 +448,19 @@ Inbox 以事件标识去重。不同事件可能描述同一业务效果，领�
 business_facts 是直接带 tenant_id 的表。主键以该列开头。即使同域存在
 tenantChildren，也只为实际依赖父表的子表配置间接归属，不能把该事实表加入
 共享豁免。启动时使用受限登录角色执行 VerifyTenantRLS，缺少强制行级隔离必须启动失败。
+
+### 离线存储与工作区
+
+宿主在已声明的 internal/localstore 中仅链接选定驱动，调用 localstore.Open，
+从嵌入的 sqlite 或 duckdb 目录加载连续编号的迁移文件（从 000001_init.sql 起）。
+迁移必须支持事务，不得自行提交。启动先核对所有历史版本及校验和。
+以 Store.Atomic 执行单库事务，退出时由宿主 Close。执行器不暴露提交或回滚方法。
+不同数据库的 SQL 分开维护。运行 scripts/test-localstore.sh sqlite 或
+scripts/test-localstore.sh duckdb 独立验收驱动。
+
+工作区由宿主绑定专用目录。Files.Prepare 或 Files.Rename 产生文件计划，
+将 MarshalBinary 的结果写入主事务内的受信任任务记录。事务提交后再调用
+Files.Commit，成功后记录完成。重启后用 RestoreIntent 恢复并重放原计划。
+操作与绝对路径绑定，根目录及其上级必须由宿主控制。只对协作进程提供锁。
+文件内容上限 8 MiB，计划含原始内容，不得写日志。主事务和文件发布分两次完成。
+业务文件的授权、元数据、扫描及对象存储继续由文件域处理。

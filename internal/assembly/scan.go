@@ -206,6 +206,9 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 		if roles.settings && imp == p.Module+"/internal/module" {
 			continue
 		}
+		if domain && (imp == "os" || imp == "io/ioutil" || imp == "syscall" || imp == "modernc.org/sqlite" || imp == "github.com/duckdb/duckdb-go/v2" || imp == manifest.Framework+"/localstore") {
+			report(spec, "业务文件和数据库由宿主存储端口提供")
+		}
 		if contract || roles.builtin && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
 			continue
 		}

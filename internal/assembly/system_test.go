@@ -121,6 +121,8 @@ func TestSystemCapabilityBoundaries(t *testing.T) {
 		{"docs/a/go.mod", "module example.org/a\nrequire github.com/forgeplex/appkit v0.21.0\n"},
 		{"docs/tool/x.go", `package tool;import _ "github.com/forgeplex/appkit/tx"`},
 		{"sdk/tool/x.go", `package tool;import "example.org/shop/internal/store"`},
+		{"internal/web/storage.go", `package web;import _ "modernc.org/sqlite"`},
+		{"internal/localstore/x.go", `package localstore; import x "database/sql";func run(){x.Open("sqlite","app")}`},
 		{"internal/localstore/x.go", `package localstore; import x "database/sql";var conn=x.Open`},
 		{"internal/localstore/x.go", `package localstore; import x "database/sql";func run(d string){x.Open(d,"app")}`},
 		{"internal/localstore/x.go", `package localstore; import x "database/sql";func run(){x.Open("pgx","app")}`},

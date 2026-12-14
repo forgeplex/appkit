@@ -115,6 +115,10 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		}
 		aliases[name] = imp
 		switch {
+		case imp == manifest.Framework+"/localstore" || imp == "modernc.org/sqlite" || imp == "github.com/duckdb/duckdb-go/v2":
+			if !storage || dir != "internal/localstore" {
+				report(s, "嵌入存储只能由声明的 internal/localstore 绑定")
+			}
 		case imp == "github.com/jackc/pgx/v5/stdlib", manifest.Under(imp, "database/sql"):
 			if !storage || !(dir == "internal/migrate" || dir == "internal/localstore" && imp == "database/sql") {
 				report(s, "database/sql 仅限声明的迁移器或离线 SQLite 存储")
@@ -156,21 +160,6 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		return true
 	})
 	var firstSQL, firstHTTP ast.Node
-	safeSQLite := map[*ast.SelectorExpr]bool{}
-	if storage && dir == "internal/localstore" {
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 {
-				return true
-			}
-			s, ok := call.Fun.(*ast.SelectorExpr)
-			arg, literal := call.Args[0].(*ast.BasicLit)
-			if ok && s.Sel.Name == "Open" && literal && arg.Value == `"sqlite"` {
-				safeSQLite[s] = true
-			}
-			return true
-		})
-	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		x, ok := n.(*ast.SelectorExpr)
 		if !ok {
@@ -182,8 +171,8 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		}
 		sel := x.Sel.Name
 		switch {
-		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open" && !safeSQLite[x]):
-			report(x.Sel, "本地存储只能使用固定的 SQLite 驱动")
+		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open"):
+			report(x.Sel, "本地存储只能通过 localstore.Open 装配")
 		case sel == "MountOperation" || imp == manifest.Framework && (sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
 			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
