@@ -205,6 +205,9 @@ func TestSystemCapabilityBoundaries(t *testing.T) {
 		{"internal/web/x.go", `package web;func reply(){pool.Returning(ctx,"delete from t returning k")}`},
 		{"cmd/editor/bypass.go", `package main;import kit "github.com/forgeplex/appkit";var create=kit.New`},
 		{"cmd/editor/custom.go", `package main;import h "github.com/forgeplex/appkit/httpserver";var wrap=h.Guarded`},
+		{"internal/web/rpc.go", `package web;func serve(r any){r.MountInternalService("POST /private",nil)}`},
+		{"internal/web/rpc.go", `package web;import contract "example.org/shop/contract/private";var server=contract.NewHTTPHandlerV2`},
+		{"internal/web/rpc.go", `package web;import kit "github.com/forgeplex/appkit";var bind=kit.NewEmbeddedRPC`},
 		{"docs/a/main.go", "package main\nfunc main(){}"},
 	} {
 		write(t, d, tc.file, []byte(tc.source))

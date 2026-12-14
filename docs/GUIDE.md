@@ -469,7 +469,13 @@ Service（version 2 使用 ServiceV2）。要开放其中一个方法，在该�
 422 和 INVALID_ARGUMENT，不回显请求值。服务端仍需验证业务语义。
 
 server_stream 与 bidi_stream 独立配置流控和连接生命周期，不能声明 internalRPC。
-支持嵌入的域启用 Headless 时关闭所有生成的内部 RPC 入口。
+支持嵌入且发布单次调用的域，在模块 Options 增加 `RPCMux *appkit.EmbeddedRPC`。
+独立运行时留空，通过 Registry 挂载。嵌入宿主用 `appkit.NewEmbeddedRPC(verifier.Middleware)`
+创建一个内部入口，只传给本目标选中的域。宿主负责监听，必须在装配成功后才开始服务。
+此时域仅挂载契约选中的单次调用，探针、公开路由和流式协议均不随之挂载。
+宿主可以用 `appkit.Headless()` 关闭框架监听。域选项 `Headless: true` 表示该域完全
+不挂载 HTTP，与传入 RPCMux 互斥。每次构造宿主都创建新的入口，装配失败后丢弃。
+入口先清空传入的身份和未签名身份头，再执行宿主验签并检查服务身份，最后检查方法声明的租户委托。
 运行 `appkit gen app` 后，框架挂载对应的精确 POST 路径，并从注册表取得已包装的 Service。
 删除旧 protocols 中的重复声明、前缀路由和 ports.go 中手写的服务端绑定。
 业务代码仍负责提供实现和对象授权。应用启动前检查工厂和路由冲突，签名验证需要运行时测试。

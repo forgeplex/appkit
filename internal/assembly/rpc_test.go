@@ -41,7 +41,7 @@ func testPublishedRPC(t *testing.T, v2 bool) {
 	files["internal/module/ports.go"] = `package module
  import ("io/fs";"log/slog";"context";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool"
  "example.org/catalog/internal/catalog";"example.org/catalog/contract/greet";api "example.org/catalog/internal/http")
- type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Missing,Embedded,Headless bool}
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Missing,Embedded,Headless bool;RPCMux *appkit.EmbeddedRPC}
  type mod struct{opts Options;migrations fs.FS}
  type server struct{}
  func(server)Ping(context.Context)error{return nil}
@@ -54,7 +54,7 @@ func testPublishedRPC(t *testing.T, v2 bool) {
  }
  `
 	files["catalog_test.go"] = `package catalog
- import ("testing";"context";"net/http/httptest";"crypto/ed25519";"github.com/forgeplex/appkit/authn";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool")
+ import ("net/http";"testing";"context";"net/http/httptest";"crypto/ed25519";"github.com/forgeplex/appkit/authn";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool")
  func TestCall(t *testing.T) {
   pub,priv,err:=ed25519.GenerateKey(nil)
   if err!=nil{t.Fatal(err)}
@@ -73,6 +73,17 @@ func testPublishedRPC(t *testing.T, v2 bool) {
   }
   if _,err:=build(true);err==nil{t.Fatal("missing service")}
   a,err:=build(false);if err!=nil{t.Fatal(err)}
+  mux,err:=appkit.NewEmbeddedRPC(v.Middleware);if err!=nil{t.Fatal(err)}
+  split:=func(o Options)error{
+   a:=appkit.New([]appkit.Module{Module(o)},appkit.Headless(),appkit.SkipMigrations())
+   return a.BuildHandlers(t.Context())
+  }
+  if err:=split(Options{Embedded:true,Headless:true,RPCMux:mux});err==nil{t.Fatal("accepted conflicting target")}
+  if err:=split(Options{Embedded:true,RPCMux:mux});err!=nil{t.Fatal(err)}
+  rec:=httptest.NewRecorder()
+  mux.ServeHTTP(rec,httptest.NewRequest("POST","/internal/greet/ping",nil))
+  if rec.Code!=401{t.Fatal("unverified embedded request",rec.Code)}
+  for _,handler:=range []http.Handler{a.Handler(),mux}{
   for _,tc:=range []struct{path string;auth bool;tenant string;want int}{
    {"ping",false,"",401},{"ping",true,"",200},{"local",true,"",404},
    {"scoped",true,"",403},{"scoped",true,"owner",200},
@@ -87,8 +98,9 @@ func testPublishedRPC(t *testing.T, v2 bool) {
     if err!=nil{t.Fatal(err)}
     r.Header.Set(authn.HeaderServiceAuthorization,"Bearer "+token)
    }
-   a.Handler().ServeHTTP(w,r)
+   handler.ServeHTTP(w,r)
    if w.Code!=tc.want{t.Fatal(tc.path,w.Code,w.Body.String())}
+  }
   }
  }
  `
@@ -110,11 +122,48 @@ func testPublishedRPC(t *testing.T, v2 bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	report, err := Inspect(d, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, policy := range map[string]string{"ping": "internal", "scoped": "internal tenant"} {
+		key := "POST /internal/greet/" + path
+		if got := report.Access[key].Policy; got != policy+" unless=Headless target=RPCMux|Registry generated=rpc" {
+			t.Fatalf("%s access: %q", key, got)
+		}
+	}
+	docs := string(report.Files["api/http.gen.md"])
+	if !strings.Contains(docs, "host `RPCMux`") || !strings.Contains(docs, "does not disable the host listener") {
+		t.Fatal(docs)
+	}
 	c, err := CountDeclarations(d, p)
 	if err != nil || c.RPCBindings != 2 || c.AdapterBindings != 0 {
 		t.Fatal(c, err)
 	}
 	run(t, d, "test", "-mod=mod", "./...")
+
+	// An RPC-only target must not inherit unrelated HTTP bindings.
+	write(t, d, APIFile, []byte(ops+strings.Replace(readOp, "permission: catalog:read", "public: true", 1)+`protocols:
+  - name: Liveness
+    unless: Headless
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`))
+	mixed, err := Inspect(d, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"GET /catalog/v1/items/{id}": "public unless=Headless unless=RPCMux",
+		"GET /catalog/ping":          "public unless=Headless unless=RPCMux generated=liveness",
+	} {
+		if got := mixed.Access[key].Policy; got != want {
+			t.Fatal(key, got)
+		}
+	}
+	docs = string(mixed.Files["api/http.gen.md"])
+	if !strings.Contains(docs, "HTTP disabled by `Headless` or `RPCMux`") || !strings.Contains(docs, "Disabled by `RPCMux`") {
+		t.Fatal(docs)
+	}
 }
 func TestPublishedRPCBindings(t *testing.T) {
 	for _, kind := range []string{"server_stream", "bidi_stream"} {

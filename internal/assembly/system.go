@@ -179,6 +179,10 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
 		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
 			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
+		case sel == "MountInternalService" || p.ContractModule(imp) != "" && (sel == "NewHTTPHandler" || sel == "NewHTTPHandlerV2"):
+			report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
+		case imp == manifest.Framework && sel == "NewEmbeddedRPC" && !compose:
+			report(x.Sel, "嵌入 RPC 目标只能在装配包创建")
 		case sel == "MountOperation" || imp == manifest.Framework && (sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
 			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
