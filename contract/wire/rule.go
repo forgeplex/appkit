@@ -33,6 +33,8 @@ type Rule struct {
 	Scale        int             `yaml:"scale"`
 }
 
+// Tenant keys are opaque storage keys. Never lowercase, trim or resolve them.
+var tenantKeyPattern = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
 var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 var exactPattern = regexp.MustCompile("^-?(0|[1-9][0-9]*)([.][0-9]+)?$")
 
@@ -91,7 +93,7 @@ func (r Rule) check(depth int) error {
 		return invalid
 	}
 	switch r.Format {
-	case "", "uuid", "utc", "integer":
+	case "", "uuid", "tenant_key", "utc", "integer":
 		if r.Precision != 0 || r.Scale != 0 {
 			return invalid
 		}
@@ -141,6 +143,8 @@ func (r Rule) valid(v string) bool {
 	case "utc":
 		t, e := time.Parse(time.RFC3339Nano, v)
 		return e == nil && strings.HasSuffix(v, "Z") && v == t.UTC().Format(time.RFC3339Nano)
+	case "tenant_key":
+		return tenantKeyPattern.MatchString(v) && v != "00000000-0000-0000-0000-000000000000"
 	case "uuid":
 		return uuidPattern.MatchString(v)
 	case "integer", "decimal":

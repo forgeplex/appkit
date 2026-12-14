@@ -25,6 +25,7 @@ func TestTenantFromDeclaration(t *testing.T) {
 	}
 	for _, change := range [][2]string{
 		{"body.owner", "query.owner"}, {"field: code", "field: missing"}, {"format: uuid", "optional: true, format: uuid"}, {"format: uuid", "format: integer"},
+		{"format: uuid", "max_length: 63"}, {"format: uuid", "format: tenant_key, optional: true"},
 		{"permission: catalog:create", "public: true"}, {"action: create", "action: create\n    challenge: true"},
 		{"catalog:delegate", "catalog:create"}, {"catalog:delegate", "foreign:delegate"},
 		{targetSelector, targetSelector + "\n    inbox: catalog.item.create.v1"},
@@ -46,6 +47,11 @@ func TestTenantFromDeclaration(t *testing.T) {
 }
 
 func TestTenantFromCommand(t *testing.T) {
+	for _, format := range []string{"uuid", "tenant_key"} {
+		t.Run(format, func(t *testing.T) { testTenantCommand(t, format) })
+	}
+}
+func testTenantCommand(t *testing.T, format string) {
 	dir := t.TempDir()
 	files := typedFixture(t)
 	files[declaration] = tenantProject
@@ -121,6 +127,11 @@ func TestTenantFromCommand(t *testing.T) {
  if err!=nil||out.Title!=caller+"/"+target+"/"+target||svc.Invalidated!=target+"/1"||callctx.From(c).TenantID!=caller{t.Fatal(target,out,svc.Invalidated,err)}
  }
  }`
+	if format == "tenant_key" {
+		files[APIFile] = strings.Replace(files[APIFile], "format: uuid", "format: tenant_key", 1)
+		const testFile = "internal/module/target_test.go"
+		files[testFile] = strings.NewReplacer("11111111-1111-4111-8111-111111111111", "tenant-origin", "22222222-2222-4222-8222-222222222222", "tenant-target", `"invalid"`, `"Tenant-Target","tenant/target","tenant-target "`).Replace(files[testFile])
+	}
 	for path, data := range files {
 		write(t, dir, path, []byte(data))
 	}

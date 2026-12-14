@@ -322,8 +322,8 @@ func (o Operation) validate(owner string) error {
 			return fmt.Errorf("tenantFrom 仅支持无共享选择、Inbox、快照和 challenge 的受保护命令，须另设本域权限")
 		}
 		r := o.Rules[s.Field]
-		if !strings.HasPrefix(o.Input[s.Field], "body.") || r.Optional || r.Composite() || r.Format != "uuid" || r.Default != "" {
-			return fmt.Errorf("tenantFrom 需要正文中必填的 UUID 字段")
+		if !strings.HasPrefix(o.Input[s.Field], "body.") || r.Optional || r.Composite() || (r.Format != "uuid" && r.Format != "tenant_key") || r.Default != "" {
+			return fmt.Errorf("tenantFrom 需要正文中必填的 uuid 或 tenant_key 字段")
 		}
 	}
 	if o.InvalidateLocal && (!o.Write() || o.Public || o.Inbox != "" || o.SharedWhen != nil || !slices.Contains(o.Output, "id") || o.Complex("id") || o.Rules["id"].Optional) {
