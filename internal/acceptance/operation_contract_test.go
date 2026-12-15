@@ -16,7 +16,7 @@ import (
 func TestOperationContract(t *testing.T) {
 	p := &manifest.Project{Kind: "domain", Domain: "catalog", Module: "example.test/catalog", Postgres: true}
 	query := strings.Replace(readItem, "    action: read", "    validate: |\n      func(in Input) bool { return in.ID != \"denied\" }\n    rules: {id: {max_length: 8}, title: {enum: [item]}}\n    action: read", 1)
-	query = strings.NewReplacer("output: [id, title]", "output: [id, title, review]", "title: {enum: [item]}", "title: {enum: [item]}, review: {optional: true, enum: [accepted]}").Replace(query)
+	query = strings.NewReplacer("output: [id, title]", "output: [id, title, review, info]", "title: {enum: [item]}", "title: {enum: [item]}, review: {optional: true, enum: [accepted]}, info: {optional: true, fields: {code: {enum: [ok]}}}").Replace(query)
 	for _, bad := range []string{"id: {optional: true}", "unknown: {format: uuid}", "id: {format: float}", "id: {format: decimal, precision: 2, scale: 3}", "id: {unknown: x}"} {
 		if _, err := assembly.Render(p, []byte(strings.Replace(query, "id: {max_length: 8}", bad, 1))); err == nil {
 			t.Fatalf("bad rule accepted: %s", bad)
@@ -35,15 +35,15 @@ func TestOperationContract(t *testing.T) {
     action: list
     permission: catalog:read
     input: {filter: query.state}
-    output: [id, outcome]
-    rules: {filter: {optional: true, enum: [accepted]}, outcome: {optional: true, enum: [accepted]}}
+    output: [id, outcome, detail]
+    rules: {filter: {optional: true, enum: [accepted]}, detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true, enum: [accepted]}}
   - name: ReportReviews
     resource: catalog/v1/reviews
     action: report
     permission: catalog:read
     input: {}
-    output: [id, outcome]
-    rules: {outcome: {optional: true, enum: [accepted]}}
+    output: [id, outcome, detail]
+    rules: {detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true, enum: [accepted]}}
 errors:
   - {code: ITEM_MISSING, status: 404, message: missing}
 events:
@@ -113,6 +113,10 @@ events:
 	for _, name := range []string{"ListReviewsReply", "ReportReviewsReply"} {
 		page := spec["components"].(map[string]any)["schemas"].(map[string]any)[name].(map[string]any)
 		row := page["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
+		detail := row["properties"].(map[string]any)["detail"].(map[string]any)
+		if detail["type"] != "object" || !slices.Equal(detail["required"].([]any), []any{"code"}) {
+			t.Fatalf("%s detail schema %v", name, detail)
+		}
 		if !slices.Contains(page["required"].([]any), any("items")) || !slices.Equal(row["required"].([]any), []any{"id"}) || row["properties"].(map[string]any)["outcome"] == nil {
 			t.Fatalf("%s: %v", name, page)
 		}
@@ -143,6 +147,9 @@ events:
 	}
 	withTag := strings.Replace(source, "input: {filter: query.state}", "input: {filter: query.state, tag: query.tag}", 1)
 	for _, bad := range []string{
+		strings.Replace(source, "output: [id, title, batch]", "output: [id, title, batch, details]", 1),
+		strings.Replace(source, "fields: {code: {enum: [ok]}}", "string_map_bytes: 50", 1),
+		strings.Replace(source, "fields: {code: {enum: [ok]}}", "fields: {child: {optional: true, fields: {code: {}}}}", 1),
 		strings.Replace(source, "tags: body.tags", "tags: query.tags", 1),
 		strings.Replace(source, "tags: {optional: true, sensitive: true, max_items: 2, items: {}}", "tags: {optional: true, sensitive: true, max_items: 2, items: {fields: {id: {sensitive: true, optional: true}}}}", 1),
 		strings.Replace(source, "rows: body.rows", "rows: query.rows", 1),

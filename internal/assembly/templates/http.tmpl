@@ -64,7 +64,7 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
             {{end}}
         }{{if .HasOptionalOutput}}
         {{range .Output}}{{if (index $op.Rules .).Optional}}
-        if value:=out.{{field .}};value!=nil{values["{{.}}"]=httpserver.PublicScalar(*value)}
+        if value:=out.{{field .}};value!=nil{values["{{.}}"]={{if $op.Complex .}}*value{{else}}httpserver.PublicScalar(*value){{end}}}
         {{end}}{{end}}
         httpserver.WriteFields(w,{{.Success}},values){{else}}){{end}}
         {{end}}

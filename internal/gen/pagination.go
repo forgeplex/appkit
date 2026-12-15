@@ -32,12 +32,22 @@ func (o *Operation) paginate() error {
 		if _, alsoInput := o.Input[key]; alsoInput {
 			return fmt.Errorf("分页筛选字段与行字段重名 %s", key)
 		}
-		row.Fields[key] = o.Rules[key]
-		delete(o.Rules, key)
+		// Operation.validate already checked optionality at the declaration
+		// boundary. Check the generated envelope's depth and width without
+		// treating the top-level object as a nested optional declaration.
+		field := o.Rules[key]
+		if field.Fields != nil {
+			field.Optional = false
+		}
+		row.Fields[key] = field
 	}
 	items := wire.Rule{Items: &row, MaxItems: page.MaxLimit}
 	if err := items.Check(); err != nil {
 		return err
+	}
+	for _, key := range o.Output {
+		row.Fields[key] = o.Rules[key]
+		delete(o.Rules, key)
 	}
 	o.Rules["items"] = items
 	o.Input["limit"] = "query.limit"

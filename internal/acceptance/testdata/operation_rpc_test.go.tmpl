@@ -27,10 +27,12 @@ func (c *catalog) GetItem(ctx context.Context, in api.GetItemRequest) (api.GetIt
 	if _, ok := ctx.Deadline(); !ok || ctx.Value(privateKey{}) != nil {
 		return api.GetItemReply{}, apperr.PermissionDenied("invalid boundary")
 	}
-	if in.ID=="review"||in.ID=="bad"{
+	if in.ID=="review"||in.ID=="bad"||in.ID=="badinfo"{
 		value:="accepted"
 		if in.ID=="bad"{value="invalid"}
-		return api.GetItemReply{ID:in.ID,Title:"item",Review:&value},nil
+		info:=&struct{Code string `json:"code"`}{Code:"ok"}
+		if in.ID=="badinfo"{info.Code="wrong"}
+		return api.GetItemReply{ID:in.ID,Title:"item",Review:&value,Info:info},nil
 	}
 	if in.ID=="invalid"{return api.GetItemReply{ID:"partial",Title:"other"},nil}
  if in.ID == "absent" {
@@ -49,14 +51,16 @@ func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.C
 }
 
 func (*catalog) ListReviews(_ context.Context, in api.ListReviewsRequest) (api.ListReviewsReply, error) {
+	type detail = struct { Code string `json:"code"` }
 	type row = struct {
+		Detail *detail `json:"detail,omitempty"`
 		ID string `json:"id"`
 		Outcome *string `json:"outcome,omitempty"`
 	}
 	value := "accepted"
 	return api.ListReviewsReply{Items: []row{
 		{ID: "one", Outcome:in.Filter},
-		{ID: "two", Outcome: &value},
+		{ID: "two", Outcome: &value, Detail:&detail{Code:"ok"}},
 	}}, nil
 }
 func (c *catalog) ReportReviews(ctx context.Context,_ api.ReportReviewsRequest)(api.ReportReviewsReply,error){
@@ -134,7 +138,7 @@ func TestOperationBindings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.WithValue(context.Background(), privateKey{}, "private")
 			list,err:=svc.ListReviews(ctx,api.ListReviewsRequest{Limit:"2"})
-			if err!=nil||len(list.Items)!=2||list.Items[0].Outcome!=nil||list.Items[1].Outcome==nil||*list.Items[1].Outcome!="accepted"{t.Fatal("list rows",list,err)}
+			if err!=nil||len(list.Items)!=2||list.Items[0].Detail!=nil||list.Items[1].Detail==nil||list.Items[1].Detail.Code!="ok"||list.Items[0].Outcome!=nil||list.Items[1].Outcome==nil||*list.Items[1].Outcome!="accepted"{t.Fatal("list rows",list,err)}
 			filter:="accepted"
             filtered,err:=svc.ListReviews(ctx,api.ListReviewsRequest{Limit:"2",Filter:&filter})
             if err!=nil||len(filtered.Items)!=2||filtered.Items[0].Outcome==nil||*filtered.Items[0].Outcome!=filter{t.Fatal("filter",filtered,err)}
@@ -145,7 +149,7 @@ func TestOperationBindings(t *testing.T) {
 			if err!=nil||len(report.Items)!=2||report.Items[0].Outcome!=nil||report.Items[1].Outcome==nil||*report.Items[1].Outcome!="accepted"{t.Fatal("report rows",report,err)}
 			for _,page:=range []any{list,report}{
 				body,err:=json.Marshal(page)
-				if err!=nil||!strings.Contains(string(body),`"items":[{"id":"one"},{"id":"two","outcome":"accepted"}]`){t.Fatal(string(body),err)}
+				if err!=nil||!strings.Contains(string(body),`"items":[{"id":"one"},{"detail":{"code":"ok"},"id":"two","outcome":"accepted"}]`){t.Fatal(string(body),err)}
 			}
 			before := provider.calls.Load()
             if _,err:=svc.GetItem(ctx,api.GetItemRequest{ID:"denied"});!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before{t.Fatalf("custom check: %v",err)}
@@ -157,7 +161,7 @@ func TestOperationBindings(t *testing.T) {
 				t.Fatalf("transaction reached provider: %v", err)
 			}
 			got, err := svc.GetItem(ctx, api.GetItemRequest{ID: "x"})
-			if err != nil || got.ID != "x" || got.Title != "item" || got.Review != nil {
+			if err != nil || got.ID != "x" || got.Title != "item" || got.Review != nil || got.Info != nil {
 				t.Fatalf("read %+v %v", got, err)
 			}
 			_, err = svc.GetItem(ctx, api.GetItemRequest{ID: "absent"})
@@ -225,7 +229,9 @@ func TestOperationBindings(t *testing.T) {
  label="gift"
  if reply,err:=svc.CreateItem(ctx,req);err!=nil||reply.Title!="gift"||provider.calls.Load()!=before+5{t.Fatal("lost row label",err)}
  r,e:=svc.GetItem(ctx,api.GetItemRequest{ID:"review"})
-			if e!=nil||r.Review==nil||*r.Review!="accepted"{t.Fatal(r,e)}
+			if e!=nil||r.Review==nil||*r.Review!="accepted"||r.Info==nil||r.Info.Code!="ok"{t.Fatal(r,e)}
+			r,e=svc.GetItem(ctx,api.GetItemRequest{ID:"badinfo"})
+			if e==nil||apperr.From(e).Status()!=500||r!=(api.GetItemReply{}){t.Fatal(r,e)}
 			r,e=svc.GetItem(ctx,api.GetItemRequest{ID:"bad"})
 			if e==nil||apperr.From(e).Status()!=500||r!=(api.GetItemReply{}){t.Fatal(r,e)}
             invalid,badErr:=svc.GetItem(ctx,api.GetItemRequest{ID:"invalid"})
@@ -235,6 +241,11 @@ func TestOperationBindings(t *testing.T) {
 }
 
 func TestReplyWire(t *testing.T){
+ for _,detail:=range []string{`null`,`{}`,`{"code":"wrong"}`,`{"code":"ok","extra":"bad"}`,`{"code":"ok","code":"ok"}`}{
+  var reply api.ListReviewsReply
+  body:=`{"items":[{"id":"a","detail":`+detail+`}],"next_cursor":""}`
+  if json.Unmarshal([]byte(body),&reply)==nil{t.Fatalf("invalid detail %s",detail)}
+ }
  for _,body:=range []string{`{"id":"a","title":"b","extra":"c"}`,`{"id":"a","id":"b","title":"b"}`,`{"ID":"a","title":"b"}`,`{"id":1,"title":"b"}`,`{"id":"x","title":null}`}{
   var reply api.GetItemReply
   if json.Unmarshal([]byte(body),&reply)==nil||reply!=(api.GetItemReply{}){t.Fatal("noncanonical reply")}
