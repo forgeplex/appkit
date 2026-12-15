@@ -20,6 +20,20 @@ func TestOperationService(t *testing.T) {
     provides: [{type: Service}, {type: Service, name: reporting}]
 `
 			if typed {
+				// A command with an explicit empty input still has a domain Input,
+				// while its SDK method only takes context.Context.
+				const emptyInput = `  - name: StartExport
+    resource: catalog/v1/exports
+    action: create
+    input: {}
+    output: [id]
+    permission: catalog:export
+`
+				f[APIFile] = strings.Replace(f[APIFile], writeOp, writeOp+emptyInput, 1)
+				f["internal/catalog/logic.go"] += `
+ func(*Service)AuthorizeStartExport(context.Context,StartExportInput)error{return nil}
+ func startExport(context.Context,CommandScope,StartExportInput)(StartExportOutput,error){return StartExportOutput{ID:"export"},nil}
+`
 				f[declaration] = strings.Replace(f[declaration], "packages:\n", "packages:\n"+provides, 1)
 			} else {
 				f = map[string]string{

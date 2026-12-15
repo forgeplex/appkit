@@ -4,7 +4,7 @@
 // HTTP and contract calls both enter the same application service.
 type operationService struct{ svc *domain.Service }
 {{range .Operations}}
-func (a operationService) {{.Name}}(ctx context.Context,req c{{$i}}.{{.Name}}Request)(c{{$i}}.{{.Name}}Reply,error){
+func (a operationService) {{.Name}}(ctx context.Context{{if .Input}},req c{{$i}}.{{.Name}}Request{{end}})(c{{$i}}.{{.Name}}Reply,error){
  out,err:=a.svc.{{.Name}}(ctx,domain.{{.Name}}Input{
  {{range $key,$source:=.Input}}{{field $key}}:req.{{field $key}},
  {{end}}})
