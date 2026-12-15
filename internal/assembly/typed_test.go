@@ -239,6 +239,8 @@ func TestTypedCodeOwnership(t *testing.T) {
  `
 	for _, tc := range []struct{ file, body string }{
 		{ports, "func main(){}"},
+		{ports, `import fake "github.com/forgeplex/appkit/apptest"`},
+		{ports, `import _ "github.com/forgeplex/appkit/apptest/pgtest"`},
 		{ports, "func run(){ bind:=a.RunTenantCommand; _=bind }"},
 		{ports, `func setup(){ pgtx.VerifyTenantRLS(ctx,pool,"other") }`},
 		{ports, "func setup(){ reg.MountPublic(path,handler) }"},
