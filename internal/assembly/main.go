@@ -52,11 +52,12 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
-	packages    packageInputs
-	SDK         map[string][]byte
-	Composition bool
-	Target      manifest.Target
-	Providers   []providerSlot
+	packages           packageInputs
+	SDK                map[string][]byte
+	Composition        bool
+	Target             manifest.Target
+	Providers          []providerSlot
+	OperationProviders []providerSlot
 	*manifest.Project
 	Database, Remotes, Writes, Inbox, SharedWrites bool
 	Ping                                           string
@@ -66,6 +67,10 @@ type model struct {
 	Protocols                                      []protocol
 	Permissions                                    map[string]bool
 	Op                                             operation
+}
+
+func (m model) IsOperationProvider(pkg, typ string) bool {
+	return pkg == m.Module+"/contract/api" && typ == "Service"
 }
 
 //go:embed templates/*.tmpl
@@ -152,6 +157,15 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 				}
 			}
 			for _, v := range pkg.Provides {
+				if m.IsOperationProvider(pkg.Path, v.Type) {
+					if len(ops) == 0 {
+						return model{}, fmt.Errorf("contract/api.Service 需要声明操作")
+					}
+					// The SDK and the local implementation are derived from these same operations.
+					// Never accept a handwritten provider for this key.
+					m.OperationProviders = append(m.OperationProviders, providerSlot{Instance: v, Package: i})
+					continue
+				}
 				if len(m.Protocols) == 0 {
 					if v.Type == "StreamingServiceV2" {
 						return model{}, fmt.Errorf("streaming provision requires protocol adapters")

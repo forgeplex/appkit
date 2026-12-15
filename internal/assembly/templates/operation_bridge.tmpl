@@ -1,0 +1,26 @@
+{{define "operationBridge"}}{{if .OperationProviders}}{{$i:=(index .OperationProviders 0).Package}}
+
+// operationService is the local implementation of the declared SDK.
+// HTTP and contract calls both enter the same application service.
+type operationService struct{ svc *domain.Service }
+{{range .Operations}}
+func (a operationService) {{.Name}}(ctx context.Context,req c{{$i}}.{{.Name}}Request)(c{{$i}}.{{.Name}}Reply,error){
+ out,err:=a.svc.{{.Name}}(ctx,domain.{{.Name}}Input{
+ {{range $key,$source:=.Input}}{{field $key}}:req.{{field $key}},
+ {{end}}})
+ if err!=nil{return c{{$i}}.{{.Name}}Reply{},err}
+ return c{{$i}}.{{.Name}}Reply{
+ {{range .Output}}{{field .}}:out.{{field .}},
+ {{end}}},nil
+}
+{{end}}
+{{end}}{{end}}
+
+{{define "operationRegistration"}}{{range .OperationProviders}}
+ appkit.ProvideContract{{if .Name}}Named{{end}}[c{{.Package}}.Service](reg,{{if .Name}}{{printf "%q" .Name}},{{end}}
+ func(r *appkit.Registry)(c{{.Package}}.Service,error){
+ svc,err:=appkit.Resolve[*domain.Service](r)
+ if err!=nil{return nil,err}
+ return operationService{svc:svc},nil
+ },func(s c{{.Package}}.Service)c{{.Package}}.Service{return c{{.Package}}.WrapService(s,0)})
+{{end}}{{end}}

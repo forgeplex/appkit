@@ -26,7 +26,7 @@ import (
  {{end}}{{end}}
 )
 
-const Schema="{{.Domain}}"
+const Schema="{{.Domain}}"{{template "operationBridge" .}}
 {{if .Providers}}
 // providers accepts implementations only. AppKit owns registration and
 // wraps every unary service at the contract boundary. Streaming methods
@@ -118,7 +118,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  codec:=m.writeCodec
  if {{if .Embedded}}!m.opts.Embedded && {{end}}codec==nil{reg.RequireRuntime(fmt.Errorf("{{.Domain}}: missing write codec"))}
  {{end}}
- {{range .Providers}}
+ {{template "operationRegistration" .}}{{range .Providers}}
  if services.{{.Field}}==nil{return fmt.Errorf("{{$.Domain}}: missing contract factory {{.Field}}")}
  {{if eq .Type "StreamingServiceV2"}}
  appkit.Provide{{if .Name}}Named{{end}}[c{{.Package}}.{{.Type}}](reg,{{if .Name}}{{printf "%q" .Name}},{{end}}services.{{.Field}})
