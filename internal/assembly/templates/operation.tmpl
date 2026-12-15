@@ -39,7 +39,7 @@ type {{.Command}}Snapshot struct{
 var _ func(*Service,context.Context,{{.Name}}Input)({{.Command}}Snapshot,error)=(*Service).load{{.Name}}Snapshot
 {{end}}
 {{if .InvalidateLocal}}
-var _ func(*Service,string,string)=(*Service).invalidate{{.Name}}
+var _ func(*Service,{{if not .SharedWrite}}string,{{end}}string)=(*Service).invalidate{{.Name}}
 {{end}}
 var _ func(context.Context,{{.CommandScope}},{{.Name}}Input{{if .Snapshot}},{{.Command}}Snapshot{{end}})({{.Name}}Output,error)={{.Command}}
 
@@ -157,7 +157,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     }
     {{if .Write}}
     if {{if .TenantBatch}}s.batch{{else}}s.write{{end}}==nil{return out,apperr.Unavailable(nil)}
-    {{if .InvalidateLocal}}
+    {{if and .InvalidateLocal (not .Platform)}}
     tenant:=callctx.From(ctx).TenantID
     if tenant==""||tx.ReadsAllTenants(ctx)||tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"缓存失效需要独立租户事务")}
     {{end}}
@@ -180,7 +180,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     meta:=callctx.From(ctx)
     meta.TenantID=in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}}
     ctx=callctx.With(ctx,meta)
-    {{if .InvalidateLocal}}tenant=meta.TenantID{{end}}
+    {{if .InvalidateLocal}}tenant{{if .Platform}}:{{end}}=meta.TenantID{{end}}
     {{end}}
     {{if .TenantBatch}}
     err=s.batch(ctx,func(tc context.Context,w BatchWrites)error{
@@ -200,7 +200,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     })
     {{end}}
     {{if .InvalidateLocal}}
-    if err==nil{s.invalidate{{.Name}}(tenant,out.ID)}
+    if err==nil{s.invalidate{{.Name}}({{if not .SharedWrite}}tenant,{{end}}out.ID)}
     {{end}}
     {{else}}
     out,err=s.{{.Command}}(ctx,in)

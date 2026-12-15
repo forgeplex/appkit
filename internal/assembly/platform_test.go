@@ -25,7 +25,7 @@ func TestPlatformDeclaration(t *testing.T) {
 		{"permission: catalog:read", "public: true"},
 		{"permission: catalog:create", "permission: catalog:create\n    challenge: true"},
 		{"permission: catalog:create", "permission: catalog:create\n    inbox: catalog.item.create.v1"},
-		{"permission: catalog:create", "permission: catalog:create\n    invalidateLocal: true"},
+		{"action: read", "action: read\n    invalidateLocal: true"},
 		{"permission: catalog:create", "permission: catalog:create\n    rules: {code: {enum: [tenant, global]}}\n    " + selector},
 	} {
 		if _, err := Render(p, []byte(strings.Replace(api, change[0], change[1], 1))); err == nil {
@@ -49,10 +49,11 @@ func TestPlatformOperations(t *testing.T) {
 	dir := t.TempDir()
 	files := typedFixture(t)
 	files[declaration] = sharedProject
-	files[APIFile] = platformAPI()
+	files[APIFile] = strings.Replace(platformAPI(), "permission: catalog:create", "permission: catalog:create\n    invalidateLocal: true", 1)
 	delete(files, "catalog_test.go")
-	files["db/migrations/0002_currencies.sql"] = "CREATE TABLE catalog.currencies (code text PRIMARY KEY);\n"
+	files["db/migrations/0002_currencies.sql"] = "CREATE TABLE catalog.currencies (code text PRIMARY KEY DEFERRABLE INITIALLY DEFERRED);\n"
 	files["internal/catalog/logic.go"] = strings.NewReplacer(
+		"type state struct{}", "type state struct{Invalidated []string}\nfunc(s *Service)invalidateCreateItem(id string){s.Invalidated=append(s.Invalidated,id)}",
 		"type Writes interface{", "type Writes interface{Save(context.Context,string)error;",
 		"func createItem(_ context.Context,_ CommandScope", "func createItem(ctx context.Context,w CommandScope",
 		"return CreateItemOutput{in.ID,in.Title},nil", "return CreateItemOutput{in.ID,in.Title},w.Save(ctx,in.Code)",
@@ -98,6 +99,7 @@ func TestPlatformOperations(t *testing.T) {
  if out,err:=svc.GetItem(good,read);err!=nil||out.Title!="read"{t.Fatal(out,err)}
  denied:=in;denied.Code="deny"
  if _,err:=svc.CreateItem(good,denied);err==nil||writes!=0{t.Fatal("object authorization skipped")}
+ if len(svc.Invalidated)!=0{t.Fatal("replay or rejected call invalidated cache")}
  if _,err:=svc.CreateItem(good,in);err!=nil||writes!=1{t.Fatal(err,writes)}
  }
  func TestPlatformDatabase(t *testing.T){
@@ -105,6 +107,8 @@ func TestPlatformOperations(t *testing.T) {
  svc:=&catalog.Service{}
  postgres.BindWrites(svc,pool)
  if _,err:=svc.CreateItem(admin(ctx),catalog.CreateItemInput{ID:"1",Title:"test",Code:"usd"});err!=nil{t.Fatal(err)}
+ if _,err:=svc.CreateItem(admin(ctx),catalog.CreateItemInput{ID:"2",Title:"test",Code:"usd"});err==nil{t.Fatal("duplicate currency accepted")}
+ if len(svc.Invalidated)!=1||svc.Invalidated[0]!="1"{t.Fatal(svc.Invalidated)}
  var n int
  if err:=pool.QueryRow(ctx,"SELECT count(*) FROM catalog.currencies WHERE code='usd'").Scan(&n);err!=nil||n!=1{t.Fatal(n,err)}
  }`

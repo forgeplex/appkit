@@ -22,7 +22,7 @@ func TestPlatformTargetDeclaration(t *testing.T) {
 			t.Fatal("missing mandatory delegation permission")
 		}
 	}
-	for _, extra := range []string{"invalidateLocal: true", "challenge: true", "inbox: catalog.item.create.v1", selector} {
+	for _, extra := range []string{"challenge: true", "inbox: catalog.item.create.v1", selector} {
 		if _, err = Render(p, []byte(strings.Replace(api, targetSelector, targetSelector+"\n    "+extra, 1))); err == nil {
 			t.Errorf("accepted %s", extra)
 		}
@@ -34,9 +34,11 @@ func TestPlatformTargetCommand(t *testing.T) {
 	files := typedFixture(t)
 	delete(files, "catalog_test.go")
 	files[declaration] = tenantProject
-	files[APIFile] = strings.Replace(tenantAPI(), "invalidateLocal: true", "scope: platform\n    snapshot: {selected: string}", 1)
+	files[APIFile] = strings.Replace(tenantAPI(), "invalidateLocal: true", "scope: platform\n    invalidateLocal: true\n    snapshot: {selected: string}", 1)
 	const logic = "internal/catalog/logic.go"
 	files[logic] = strings.NewReplacer(
+		"type state struct{}", `type state struct{Invalidated []string}
+ func(s *Service)invalidateCreateItem(tenant,id string){s.Invalidated=append(s.Invalidated,tenant+"/"+id)}`,
 		"import(", "import (\n\"github.com/forgeplex/appkit/callctx\"\n\"github.com/forgeplex/appkit/tx\"\n",
 		"func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}", `func(*Service)AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
  if callctx.From(ctx).TenantID!=""||in.ID=="foreign"{return context.Canceled};return nil}`,
@@ -90,7 +92,7 @@ func TestPlatformTargetCommand(t *testing.T) {
  r.Header.Set("Content-Type","application/json");r.Header.Set(idem.HeaderKey,"abcd-efgh-1234-5678")
  w:=httptest.NewRecorder();h.ServeHTTP(w,r);return w.Code
  }
- if request(ctx,"1",target)!=204||replays!=1{t.Fatal("expected authorized replay")}
+ if request(ctx,"1",target)!=204||replays!=1||len(svc.Invalidated)!=0{t.Fatal("expected authorized replay")}
  reject:=func(c context.Context,id,owner string){
  if _,e:=svc.CreateItem(c,catalog.CreateItemInput{ID:id,Title:"test",Code:owner});e==nil||writes!=0{t.Fatal("unexpected write")}
  if request(c,id,owner)<400||replays!=1||writes!=0{t.Fatal("unexpected replay")}
@@ -108,6 +110,8 @@ func TestPlatformTargetCommand(t *testing.T) {
  c:=actor(ctx,"",base,extra)
  for _,owner:=range []string{target,"33333333-3333-4333-8333-333333333333",target}{
  out,err:=svc.CreateItem(c,catalog.CreateItemInput{ID:"1",Title:"test",Code:owner})
+ if len(svc.Invalidated)!=1||svc.Invalidated[0]!=owner+"/1"{t.Fatal(owner,svc.Invalidated)}
+ svc.Invalidated=nil
  if err!=nil||out.Title!="user//"+owner+"/"+owner||callctx.From(c).TenantID!=""{t.Fatal(owner,out,err)}
  }
  }`
