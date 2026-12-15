@@ -8,8 +8,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/internal/jobrun"
 	"github.com/forgeplex/appkit/tx"
 )
+
+// ScheduledTenantBatch starts an independent maintenance transaction for
+// generated tenantBatch adapters. The outer scope can enumerate tenants.
+// Tenant writes still require WithinTenantBatch and its per-target approval.
+func ScheduledTenantBatch(ctx context.Context, pool *pgxpool.Pool, fn func(context.Context) error) error {
+	if ctx == nil || pool == nil || fn == nil || tx.HasTx(ctx) || callctx.From(ctx).TenantID != "" {
+		return ErrWriterScope
+	}
+	_, run := jobrun.Current(ctx)
+	if run == "" {
+		return ErrWriterScope
+	}
+	return NewTenant(pool).Do(tx.WithReadAllTenants(ctx), func(tc context.Context) error {
+		if err := fn(tc); err != nil {
+			return err
+		}
+		if _, current := jobrun.Current(tc); current != run {
+			return ErrWriterScope
+		}
+		return nil
+	})
+}
 
 // WithinTenantBatch is called by the generated persistence adapter of an
 // explicitly declared tenant batch. Authorization must validate the target

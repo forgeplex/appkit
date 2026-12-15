@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -672,4 +673,41 @@ func addWriteCodec(files map[string]string) {
 		"appkit.Provide(r,", `if !m.opts.SkipCodec&&!m.opts.Embedded{m.writeCodec=&postgres.WriteCodec{Version:1}}
   appkit.Provide(r,`,
 	).Replace(files[ports])
+}
+
+func TestTenantBatchAdapter(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	file := filepath.Join(dir, "internal/postgres/store.go")
+	for _, enabled := range []bool{false, true, false} {
+		cfg := files[declaration] + "tenant: true\n"
+		if enabled {
+			cfg += "tenantBatch: true\n"
+		}
+		write(t, dir, declaration, []byte(cfg))
+		write(t, dir, "internal/postgres/ownership.go", []byte(`package postgres
+ import "context"
+ func authorizeTenantWrite(context.Context,string)error{return context.Canceled}
+ `))
+		for _, check := range []bool{false, true} {
+			if err := Generate(t.Context(), dir, check); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"func scheduledTenantBatch(", "pgtx.ScheduledTenantBatch(", "pgtx.WithinTenantBatch("} {
+			if strings.Contains(string(data), want) != enabled {
+				t.Fatalf("batch=%t: %s", enabled, want)
+			}
+		}
+		if enabled {
+			run(t, dir, "test", "-mod=mod", "./internal/postgres")
+		}
+	}
 }
