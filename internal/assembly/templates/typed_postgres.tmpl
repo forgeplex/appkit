@@ -2,6 +2,8 @@ package postgres
 
 import (
  "context"
+ {{if .BatchCommands}}"github.com/forgeplex/appkit/tx"
+ "github.com/forgeplex/appkit/apperr"{{end}}
  "github.com/forgeplex/appkit/pgtx"
  "github.com/jackc/pgx/v5/pgxpool"
  {{if .Writes}}
@@ -31,9 +33,17 @@ func executor(ctx context.Context,pool *pgxpool.Pool)*pgtx.Writer{
 {{if .Writes}}
 type Writer struct{db *pgtx.Writer{{if .WriteCodec}}; codec *WriteCodec{{end}}}
 
-func BindWrites(svc *domain.Service,{{if .SharedWrites}}pool *pgxpool.Pool{{else}}t *pgtx.Transactor{{end}}{{if .WriteCodec}},codec *WriteCodec{{end}}){ {{if .WriteCodec}}
+func BindWrites(svc *domain.Service,{{if or .SharedWrites .BatchCommands}}pool *pgxpool.Pool{{else}}t *pgtx.Transactor{{end}}{{if .WriteCodec}},codec *WriteCodec{{end}}){ {{if .WriteCodec}}
  if codec==nil{panic("missing write codec")}{{end}}
- {{if .SharedWrites}}tenantTx,sharedTx:=pgtx.NewTenant(pool),pgtx.New(pool){{end}}
+ {{if .BatchCommands}}
+ svc.BindBatch(func(ctx context.Context,fn func(context.Context,domain.BatchWrites)error)error{
+  if tx.HasTx(ctx)||tx.ReadsAllTenants(ctx){return pgtx.ErrWriterScope}
+  return pgtx.NewTenant(pool).Do(tx.WithReadAllTenants(ctx),func(tc context.Context)error{
+   return fn(tc,bindBatchWriter(tc,pool))
+  })
+ })
+ {{end}}
+ {{if .SharedWrites}}tenantTx,sharedTx:=pgtx.NewTenant(pool),pgtx.New(pool){{else if .BatchCommands}}t:=pgtx.NewTenant(pool){{end}}
  svc.BindWrites(func(ctx context.Context,{{if .SharedWrites}}shared bool,{{end}}fn func(context.Context,domain.Writes)error)error{
     {{if .SharedWrites}}t:=tenantTx
     if shared{t=sharedTx}{{end}}
@@ -47,6 +57,32 @@ func(w *Writer)Publish(ctx context.Context,event appkit.Event)error{
 }
 {{end}}
 
+{{if .BatchCommands}}
+// BatchWriter belongs to one frame. Each target receives a fresh binding.
+// A rejected switch invalidates the entire transaction.
+type BatchWriter struct{
+ db *pgtx.Writer
+ enter func(context.Context,string,func(context.Context,domain.BatchWrites)error)error
+}
+func bindBatchWriter(ctx context.Context,pool *pgxpool.Pool)*BatchWriter{
+ return &BatchWriter{db:executor(ctx,pool),enter:func(c context.Context,target string,fn func(context.Context,domain.BatchWrites)error)error{
+  return pgtx.WithinTenantBatch(c,pool,target,func(ctx context.Context,id string)error{
+   if err:=authorizeTenantWrite(ctx,id);err!=nil{return apperr.PermissionDenied("invalid tenant command scope").WithCause(err)}
+   return nil
+  },func(tc context.Context)error{
+   if fn==nil{return pgtx.ErrWriterScope}
+   return fn(tc,bindBatchWriter(tc,pool))
+  })
+ }}
+}
+func(w *BatchWriter)WithinTenant(ctx context.Context,target string,fn func(context.Context,domain.BatchWrites)error)error{
+ if err:=pgtx.CheckWriter(ctx,w.db);err!=nil{return err}
+ return w.enter(ctx,target,fn)
+}
+func(w *BatchWriter)Publish(ctx context.Context,event appkit.Event)error{
+ return outbox.Publish(ctx,w.db,"{{.Domain}}",event)
+}
+{{end}}
 // readView is an independent, read-only PostgreSQL operation. It rejects an
 // existing transaction. Command reads must use their command's executor.
 func readView(ctx context.Context,pool *pgxpool.Pool,fn func(context.Context,pgtx.DB)error)error{

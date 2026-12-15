@@ -222,6 +222,22 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 平台入口不能组合公开入口、challenge、Inbox、`sharedWhen` 或租户缓存失效。
 普通租户操作省略 `scope`，作用域不能由请求指定。
 
+### 一个命令需要在同一数据库事务中写入多个租户时
+
+目标只有一个租户时使用 `tenantFrom`。确实需要在多个分区共同提交的操作须经过业务归属审查。
+受管 PostgreSQL 租户域在项目声明中启用 `tenantBatch: true`，并在对应命令上指定第二项本域权限，例如
+`tenantBatch: {permission: catalog:distribute}`。命令需要带租户的用户身份和两项不同的权限。
+HTTP 在幂等重放前检查，Service 在授权和读取快照前复查。批处理不能与其他作用域选择、
+公开操作、Inbox、challenge 或本地缓存失效组合。
+
+命令函数接收 `BatchScope`。领域包定义最小的 `BatchWrites` 接口，持久化包为生成的
+`BatchWriter` 实现所需的 SQL 方法。外层事务可以跨租户选取并锁定归属记录。
+每次写入租户数据前调用 `WithinTenant(ctx, target, func(tc context.Context, w BatchWrites) error)`。
+`authorizeTenantWrite` 必须根据本次事务中锁定的记录核对目标。权限码或请求中的租户字段不足以证明归属。
+回调只能使用当前层的上下文和写入器，事件经该写入器的 `Publish` 提交。所有业务错误都要返回给调用方。
+任何一次租户切换被拒绝、回调失败或写入器作用域错误，整批都会回滚。
+数据库角色、共享表授权、租户行策略与业务归属仍需由项目独立验证。
+
 ### 提交后清理本进程缓存
 
 对返回必填标量 `id` 的受保护租户命令，声明 `invalidateLocal: true` 后实现私有方法

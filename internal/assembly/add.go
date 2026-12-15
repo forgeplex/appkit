@@ -34,7 +34,7 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 			fmt.Fprintf(&src, "func(s *Service) load%[1]sSnapshot(ctx context.Context,in %[1]sInput)(%[2]sSnapshot,error){return %[2]sSnapshot{},errors.New(\"implement %[1]s snapshot\")}\n", o.Name, o.Command())
 			extra = ",snapshot " + o.Command() + "Snapshot"
 		}
-		fmt.Fprintf(&src, "func %s(ctx context.Context,w CommandScope,in %sInput%s)", o.Command(), o.Name, extra)
+		fmt.Fprintf(&src, "func %s(ctx context.Context,w %s,in %sInput%s)", o.Command(), o.CommandScope(), o.Name, extra)
 	} else {
 		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Command(), o.Name)
 	}

@@ -29,7 +29,13 @@ type TenantSelector struct {
 	Permission string `yaml:"permission"`
 }
 
+// BatchSelector requires a second permission for reviewed multi-tenant writes.
+type BatchSelector struct {
+	Permission string `yaml:"permission"`
+}
+
 type Operation struct {
+	TenantBatch     *BatchSelector  `yaml:"tenantBatch,omitempty"`
 	Scope           string          `yaml:"scope,omitempty"`
 	TenantFrom      *TenantSelector `yaml:"tenantFrom,omitempty"`
 	InvalidateLocal bool            `yaml:"invalidateLocal,omitempty"`
@@ -121,6 +127,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, o := range doc.Operations {
+		if o.TenantBatch != nil && (!p.TenantBatch || p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0) {
+			return nil, nil, nil, fmt.Errorf("%s 需要显式声明 tenantBatch 的受管 PostgreSQL 租户域", o.Name)
+		}
 		if o.Platform() && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 || o.SharedWrite() && len(p.SharedTables) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: scope: platform 仅适用于带受管适配器的非嵌入式 PostgreSQL 租户域，无目标租户的写入还须声明 sharedTables", o.Name)
 		}
@@ -316,7 +325,17 @@ func (o Operation) validateSnapshot() error {
 	return nil
 }
 
+func (o Operation) CommandScope() string {
+	if o.TenantBatch != nil {
+		return "BatchScope"
+	}
+	return "CommandScope"
+}
+
 func (o Operation) ScopePermission() string {
+	if o.TenantBatch != nil {
+		return o.TenantBatch.Permission
+	}
 	if o.SharedWhen != nil {
 		return o.SharedWhen.Permission
 	}
@@ -327,6 +346,12 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if batch := o.TenantBatch; batch != nil {
+		action, own := strings.CutPrefix(batch.Permission, owner+":")
+		if !o.Write() || o.Permission == "" || o.Public || o.Inbox != "" || o.Challenge || o.InvalidateLocal || o.SharedWhen != nil || o.TenantFrom != nil || o.Scope != "" || !own || !sharedAction.MatchString(action) || batch.Permission == o.Permission {
+			return fmt.Errorf("tenantBatch 要求独立的本域批处理权限和受保护命令，不能与其他作用域、Inbox、challenge 或缓存失效组合")
+		}
+	}
 	if o.Scope != "" && (!o.Platform() || o.Public || o.Permission == "" || o.Challenge || o.Inbox != "" || o.SharedWhen != nil || o.InvalidateLocal) {
 		return fmt.Errorf("scope 只支持 platform，不能与公开入口、challenge、Inbox、sharedWhen 或租户缓存失效组合")
 	}

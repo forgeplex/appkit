@@ -244,7 +244,7 @@ func (r *roles) trackExecutors(f *ast.File, aliases map[string]string, domain st
 	}
 }
 
-// The generated Store and Writer are the only owners of these fields.
+// Only the generated store and writer types own these fields.
 // Match the declared receiver object so a local shadow cannot substitute a pool.
 func (r roles) receiver(sel *ast.SelectorExpr, typ, field string) bool {
 	id, ok := sel.X.(*ast.Ident)

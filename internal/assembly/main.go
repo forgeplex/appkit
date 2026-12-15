@@ -60,6 +60,7 @@ type model struct {
 	OperationProviders []providerSlot
 	*manifest.Project
 	Database, Remotes, Writes, Inbox, SharedWrites bool
+	BatchCommands                                  bool
 	Ping                                           string
 	LoginRole                                      string
 	Modules                                        []manifest.Module
@@ -209,6 +210,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
+			m.BatchCommands = m.BatchCommands || o.TenantBatch != nil
 			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || o.SharedWrite()
 			if extra := o.ScopePermission(); extra != "" {
 				m.Permissions[extra] = false
@@ -368,6 +370,9 @@ func writeOperation(b *strings.Builder, o operation) {
 	access := o.Permission
 	if o.Platform() {
 		access += " (platform actor only, no tenant)"
+	}
+	if s := o.TenantBatch; s != nil {
+		access += fmt.Sprintf(" + %s (required, authorize each tenant in transaction)", s.Permission)
 	}
 	if s := o.TenantFrom; s != nil {
 		if o.Platform() {

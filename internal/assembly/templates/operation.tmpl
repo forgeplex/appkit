@@ -39,7 +39,7 @@ var _ func(*Service,context.Context,{{.Name}}Input)({{.Command}}Snapshot,error)=
 {{if .InvalidateLocal}}
 var _ func(*Service,string,string)=(*Service).invalidate{{.Name}}
 {{end}}
-var _ func(context.Context,CommandScope,{{.Name}}Input{{if .Snapshot}},{{.Command}}Snapshot{{end}})({{.Name}}Output,error)={{.Command}}
+var _ func(context.Context,{{.CommandScope}},{{.Name}}Input{{if .Snapshot}},{{.Command}}Snapshot{{end}})({{.Name}}Output,error)={{.Command}}
 
 {{end}}
 func Validate{{.Name}}Input(in {{.Name}}Input)error{
@@ -74,7 +74,7 @@ func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
     tenant:=callctx.From(ctx).TenantID
     if tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!ok||strings.TrimSpace(actor.UserID)==""||strings.TrimSpace(tenant)==""||actor.TenantID!=tenant||
         !appkit.Check(ctx,"{{.Permission}}")||
-        {{if .TenantFrom}}in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"||in.{{field .TenantFrom.Field}}!=tenant{{else}}in.sharedTarget(){{end}}&&!appkit.Check(ctx,"{{.ScopePermission}}"){
+        {{if .TenantFrom}}in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"||in.{{field .TenantFrom.Field}}!=tenant&&{{else if .SharedWhen}}in.sharedTarget()&&{{end}}!appkit.Check(ctx,"{{.ScopePermission}}"){
         return apperr.PermissionDenied("command scope denied")
     }
     return nil
@@ -138,7 +138,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
         return nil
     }
     {{if .Write}}
-    if s.write==nil{return out,apperr.Unavailable(nil)}
+    if {{if .TenantBatch}}s.batch{{else}}s.write{{end}}==nil{return out,apperr.Unavailable(nil)}
     {{if .InvalidateLocal}}
     tenant:=callctx.From(ctx).TenantID
     if tenant==""||tx.ReadsAllTenants(ctx)||tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"缓存失效需要独立租户事务")}
@@ -163,6 +163,14 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     ctx=callctx.With(ctx,meta)
     {{if .InvalidateLocal}}tenant=meta.TenantID{{end}}
     {{end}}
+    {{if .TenantBatch}}
+    err=s.batch(ctx,func(tc context.Context,w BatchWrites)error{
+        var e error
+        out,e={{.Command}}(tc,BatchScope{BatchWrites:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
+        if e!=nil{return e}
+        return validate(out)
+    })
+    {{else}}
     err=s.write(ctx,{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{field .TenantFrom.Field}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
         {{end}}var e error
@@ -171,6 +179,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
         return validate(out)
         {{if .TenantFrom}}}){{end}}
     })
+    {{end}}
     {{if .InvalidateLocal}}
     if err==nil{s.invalidate{{.Name}}(tenant,out.ID)}
     {{end}}
