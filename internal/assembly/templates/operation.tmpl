@@ -104,11 +104,9 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     {{if .Snapshot}}
     {{if not .InvalidateLocal}}if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}{{end}}
     {{end}}
-    {{if or .Platform .Snapshot .TenantFrom}}
-    // Authorize before a request-specific read or a change of target tenant.
+    // Direct callers also need authorization before any managed work.
     {{.CopyInput "authInput"}}
     if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}
-    {{end}}
     {{if .Snapshot}}
     {{.CopyInput "snapshotInput"}}
     snapshot,err:=s.load{{.Name}}Snapshot(ctx,snapshotInput)
