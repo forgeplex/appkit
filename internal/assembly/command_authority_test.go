@@ -45,3 +45,43 @@ func TestOrdinaryCommandAuthorizesBeforeWrites(t *testing.T) {
 	}
 	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog")
 }
+
+func TestInboxCommandAuthorization(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	delete(files, "catalog_test.go")
+	files["internal/catalog/logic.go"] = strings.Replace(files["internal/catalog/logic.go"], "AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}", `AuthorizeCreateItem(_ context.Context,in CreateItemInput)error{if in.Code=="deny"{return context.Canceled};return nil}`, 1)
+	files["internal/catalog/inbox_test.go"] = `package catalog
+ import("context";"testing";"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/tx";"github.com/forgeplex/appkit/callctx")
+ func TestPrepared(t *testing.T){
+ svc:=new(Service)
+ calls:=0
+ svc.BindWrites(func(ctx context.Context,fn func(context.Context,Writes)error)error{calls++;return fn(ctx,nil)})
+ ctx:=appkit.WithActor(t.Context(),appkit.Actor{UserID:"owner",Perms:[]string{"create"}})
+ in:=CreateItemInput{ID:"1",Title:"test",Code:"deny"}
+ if _,err:=svc.CreateItem(ctx,in);err!=context.Canceled||calls!=0{t.Fatal(err,calls)}
+ evt:=appkit.Event{ID:"e",Topic:"catalog.item.create.v1"}
+ if _,err:=svc.PrepareCreateItemDelivery(ctx,evt.ID,in);err!=context.Canceled||calls!=0{t.Fatal(err,calls)}
+ in.Code="ok"
+ run,err:=svc.PrepareCreateItemDelivery(ctx,evt.ID,in)
+ if err!=nil{t.Fatal(err)}
+ tc:=tx.With(ctx,1)
+ for _,wrong:=range []context.Context{
+ appkit.WithActor(tc,appkit.Actor{UserID:"other"}),
+ callctx.With(tc,callctx.Meta{TenantID:"other"}),
+ tx.WithReadAllTenants(tc),
+ appkit.WithServicePrincipal(tc,appkit.ServicePrincipal{Subject:"other"}),
+ }{if err:=run(wrong,evt);err==nil||calls!=0{t.Fatal("changed identity accepted")}}
+ other:=evt;other.ID="other"
+ if err:=run(tc,other);err==nil||calls!=0{t.Fatal("changed event accepted")}
+ if err:=run(tc,evt);err!=nil||calls!=1{t.Fatal(err,calls)}
+ if err:=run(tc,evt);err==nil||calls!=1{t.Fatal("prepared twice")}
+ }`
+	for path, data := range files {
+		write(t, dir, path, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog")
+}

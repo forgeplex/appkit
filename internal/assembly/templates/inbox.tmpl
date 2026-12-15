@@ -36,12 +36,6 @@ func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(
     {{else if (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{in.{{field $key}}=&v}
     {{else}}in.{{field $key}}=fields["{{$key}}"]{{end}}
     {{end}}
-    if err=domain.Validate{{.Name}}Input(in);err!=nil{return nil,err}
-    {{.CopyInput "authInput"}}
-    if err=svc.Authorize{{.Name}}(ctx,authInput);err!=nil{return nil,err}
-    return func(tc context.Context,_ appkit.Event)error{
-        _,err:=svc.{{.Name}}(tc,in)
-        return err
-    },nil
+    return svc.Prepare{{.Name}}Delivery(ctx,evt.ID,in)
 }
 {{end}}

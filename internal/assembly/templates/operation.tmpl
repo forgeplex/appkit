@@ -1,14 +1,18 @@
 package {{.Domain}}
 import (
     "context"
+ {{if .Op.Inbox}}"sync/atomic"
+    "reflect"
+    "slices"{{end}}
  {{if .Op.Paginated}}"strconv"{{end}}
  {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Platform .Op.ScopePermission}}"strings"
+    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}
+    {{if or .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.Platform .Op.ScopePermission .Op.InvalidateLocal}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct {
@@ -76,11 +80,51 @@ func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
     return nil
 }
 {{end}}
+{{if .Inbox}}
+// Prepare{{.Name}}Delivery binds a private copy of the authorized input to
+// this delivery. The Inbox transaction must start after preparation.
+func(s *Service) Prepare{{.Name}}Delivery(ctx context.Context,eventID string,in {{.Name}}Input)(appkit.EventHandler,error){
+    if tx.HasTx(ctx){return nil,apperr.New(apperr.CodeTxBoundary,500,"Inbox 不能继承事务")}
+    {{.CopyInput "commandInput"}}
+    if err:=s.check{{.Name}}Command(ctx,commandInput);err!=nil{return nil,err}
+    actor,hasActor:=appkit.ActorFrom(ctx)
+    actor.Perms=slices.Clone(actor.Perms)
+    principal,hasPrincipal:=appkit.ServicePrincipalFrom(ctx)
+    allTenants:=tx.ReadsAllTenants(ctx)
+    meta:=callctx.From(ctx)
+    var used atomic.Bool
+    return func(tc context.Context,evt appkit.Event)error{
+        a,ok:=appkit.ActorFrom(tc)
+        p,verified:=appkit.ServicePrincipalFrom(tc)
+        if eventID=="" || evt.ID!=eventID || evt.Topic!="{{.Inbox}}" || meta!=callctx.From(tc) || allTenants!=tx.ReadsAllTenants(tc) ||
+            hasActor!=ok || hasPrincipal!=verified || !reflect.DeepEqual(a,actor) || !reflect.DeepEqual(p,principal) || used.Swap(true){
+            return apperr.PermissionDenied("Inbox delivery changed or already consumed")
+        }
+        if !tx.HasTx(tc){return apperr.New(apperr.CodeTxBoundary,500,"Inbox 需要投递事务")}
+        _,err:=s.runAuthorized{{.Name}}(tc,commandInput)
+        return err
+    },nil
+}
+
+func(s *Service) check{{.Name}}Command(ctx context.Context,in {{.Name}}Input)error{
+    if err:=Validate{{.Name}}Input(in);err!=nil{return err}
+    {{.CopyInput "authInput"}}
+    return s.Authorize{{.Name}}(ctx,authInput)
+}
+{{end}}
 // {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
+    {{if .Inbox}}
+    if err=s.check{{.Name}}Command(ctx,in);err!=nil{return}
+    return s.runAuthorized{{.Name}}(ctx,in)
+}
+
+func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
+    {{else}}
     {{if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if .ScopePermission}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}
+    {{end}}
     validate:=func(out {{.Name}}Output)error{
         {{if .Paginated}}
         limit,_:=strconv.Atoi(in.Limit)
@@ -104,9 +148,11 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
     {{if .Snapshot}}
     {{if not .InvalidateLocal}}if tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"命令快照不能继承事务")}{{end}}
     {{end}}
+    {{if not .Inbox}}
     // Direct callers also need authorization before any managed work.
     {{.CopyInput "authInput"}}
     if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}
+    {{end}}
     {{if .Snapshot}}
     {{.CopyInput "snapshotInput"}}
     snapshot,err:=s.load{{.Name}}Snapshot(ctx,snapshotInput)
