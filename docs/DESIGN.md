@@ -640,6 +640,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 出站自动观测不削弱服务认证与传输策略 | 生成 Unary 与 `NewSecureHTTPClient` 共用 `outbound.InstrumentTransport`；SSE/WSS 复用 secure client，101 body 保留升级接口；HTTPConfig 只提供连接预算 | ▲ 生成装配 + 运行时守卫 + TLS/collector 测试；手写 transport 仍可绕过观测，配置不能证明下游运行时启用 |
 | Stream 不继承 Unary 调用期限与值边界 | `contract.OpenLocal` 显式校验事务、应用 `Firewall`、根最大时长/idle policy 与有界双向队列；`contract/streamtest` 锁定 Local 行为；SSE 与 WSS adapter 分别锁定 framing、per-frame deadline、背压、取消、终态、凭证过期及 Host drain | ▲ 运行时 + 本地/HTTP 集成测试；含 Local、SSE 与 WSS 传输测试，不代表 required CI、下游运行、发布或业务验收 |
 | WebSocket 连接准入与应用消息速率有有限边界 | `NewWebSocketHubWithLimits` 要求显式 `MaxConnections` 与双向帧/字节速率及 burst；Hub 在 Upgrade 前原子计算 pending+active；每连接只对应用 `data` 帧 paced backpressure；旧无界 Hub 无法 Start/接纳 Upgrade | ▲ Hub/连接运行时守卫 + 并发/速率/取消本地测试；仅单 Hub 与单连接预算，不是跨副本全局配额 |
+| 本模块声明提供 `<module>/contract/api.Service` | 生成器直接将每个契约方法的字段映射到同一个应用 Service，具名与默认绑定都经 `ProvideContract` 系列包装。业务装配不再提供该接口的工厂。只导入类型时不注册服务 | 编译器验证方法和字段，生成器固定调用链，运行时执行契约边界。此声明不开放 HTTP 路由，具名绑定共用本模块的应用实例 |
 | 同契约的多个实例不误回退到无名绑定 | `ProvideContractNamed` / `ResolveNamed` 精确匹配 `(Go 类型, 实例名)`，共享启动期重复/缺失/循环检查 | ▲ 运行时装配级；名字不是租户隔离或消费方 binding manifest |
 | 多实现扩展集合不污染 binding 命名空间 | `Contribute` 使用独立 `(reflect.Type, name)` map；target 过滤后仅对已注册条目 eager 构造一次，保留 Module 并稳定排序；`ResolveContributions` 只读缓存快照 | ▲ Register/启动解析守卫 + 本地测试；不提供授权或租户隔离语义 |
 | Agent 不用旧生成结果覆盖已修改的目标 | plan 绑定输入及全部输出的选定文件快照，`apply` 在协作锁内复核；schema 另绑定迁移/产出目录成员 | ▲ 工具运行时级；非整个仓库摘要，外部编辑器不受锁约束 |
