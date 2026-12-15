@@ -49,7 +49,8 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
     {{range $key,$rule:=.Rules}}{{if $rule.DistinctFrom}}
     if err:=wire.Distinct("{{$key}}",in.{{field $key}},in.{{field $rule.DistinctFrom}});err!=nil{return err}
     {{end}}{{end}}
-    {{if .Predicate}}if !({{.Predicate}}){return apperr.InvalidArgument("输入不符合契约校验")}{{end}}
+    {{if and .Platform .TenantFrom}}if in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"{return apperr.InvalidArgument("目标租户不能为空 UUID")}
+    {{end}}{{if .Predicate}}if !({{.Predicate}}){return apperr.InvalidArgument("输入不符合契约校验")}{{end}}
     return nil
 }
 {{if .SharedWhen}}
@@ -60,7 +61,7 @@ func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}
 func Check{{.Name}}Scope(ctx context.Context)error{
     actor,ok:=appkit.ActorFrom(ctx)
     if !ok || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!="" || callctx.From(ctx).TenantID!="" ||
-        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){
+        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){{if .TenantFrom}} || !appkit.Check(ctx,"{{.ScopePermission}}"){{end}}{
         return apperr.PermissionDenied("platform scope required")
     }
     return nil
@@ -121,7 +122,7 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
 func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
     {{else}}{{if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
-    {{if .ScopePermission}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
+    {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
     validate:=func(out {{.Name}}Output)error{
         {{if .Paginated}}
         limit,_:=strconv.Atoi(in.Limit)
@@ -156,16 +157,19 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     if err!=nil{return out,err}
     {{end}}
     {{if .TenantFrom}}
+    caller:=ctx
     meta:=callctx.From(ctx)
     meta.TenantID=in.{{field .TenantFrom.Field}}
     ctx=callctx.With(ctx,meta)
     {{if .InvalidateLocal}}tenant=meta.TenantID{{end}}
     {{end}}
-    err=s.write(ctx,{{if $.SharedWrites}}{{if .Platform}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
-        var e error
+    err=s.write(ctx,{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
+        {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{field .TenantFrom.Field}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
+        {{end}}var e error
         out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}
         return validate(out)
+        {{if .TenantFrom}}}){{end}}
     })
     {{if .InvalidateLocal}}
     if err==nil{s.invalidate{{.Name}}(tenant,out.ID)}

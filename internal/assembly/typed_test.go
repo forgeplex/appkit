@@ -239,6 +239,7 @@ func TestTypedCodeOwnership(t *testing.T) {
  `
 	for _, tc := range []struct{ file, body string }{
 		{ports, "func main(){}"},
+		{ports, "func run(){ bind:=a.RunTenantCommand; _=bind }"},
 		{ports, `func setup(){ pgtx.VerifyTenantRLS(ctx,pool,"other") }`},
 		{ports, "func setup(){ reg.MountPublic(path,handler) }"},
 		{ports, "func setup(){ a.ResolveOptional[billing.Service](r) }"},

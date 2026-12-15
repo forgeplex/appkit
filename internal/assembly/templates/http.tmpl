@@ -49,7 +49,7 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
     {{end}}
         {{if .Write}}
         if err=domain.Validate{{.Name}}Input(in);err!=nil{httpserver.WriteError(log,w,err);return}
-    {{if .ScopePermission}}if err=domain.Check{{.Name}}Scope(r.Context(),in);err!=nil{httpserver.WriteError(log,w,err);return}{{end}}
+    {{if and .ScopePermission (not .Platform)}}if err=domain.Check{{.Name}}Scope(r.Context(),in);err!=nil{httpserver.WriteError(log,w,err);return}{{end}}
     {{.CopyInput "authInput"}}
     if err=svc.Authorize{{.Name}}(r.Context(),authInput);err!=nil{httpserver.WriteError(log,w,err);return}
         replay(w,r,fields,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
