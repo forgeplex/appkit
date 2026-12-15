@@ -261,7 +261,8 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 			case *ast.Ident:
 				allowedNew[sel] = roles.executors[arg.Obj] || roles.views[arg.Obj]
 			case *ast.SelectorExpr:
-				allowedNew[sel] = (!roles.typed || m.Writes) && roles.receiver(arg, "Writer", "db")
+				allowedNew[sel] = (!roles.typed || m.Writes) && roles.receiver(arg, "Writer", "db") ||
+					m.BatchCommands && roles.receiver(arg, "BatchWriter", "db")
 			}
 			return true
 		})

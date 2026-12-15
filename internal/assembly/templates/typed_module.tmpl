@@ -182,13 +182,13 @@ func(m *mod)Register(reg *appkit.Registry)error{
  }){{end}}
  {{if or .Operations .Jobs}}
  opts:=m.opts
- {{if and .Writes (or .Inbox (not .SharedWrites))}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
+ {{if and .Writes (or .Inbox (not (or .SharedWrites .BatchCommands)))}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
  var svc *domain.Service
  {{template "registerJobs" .}}
  {{template "mountOperations" .}}
  reg.Setup(func(ctx context.Context)error{
   svc=appkit.MustResolve[*domain.Service](reg)
-  {{if .Writes}}{{if .Embedded}}if !opts.Embedded { {{end}}postgres.BindWrites(svc,{{if .SharedWrites}}opts.Pool{{else}}txr{{end}}{{if .WriteCodec}},codec{{end}}){{if .Embedded}} }{{end}}{{end}}
+  {{if .Writes}}{{if .Embedded}}if !opts.Embedded { {{end}}postgres.BindWrites(svc,{{if or .SharedWrites .BatchCommands}}opts.Pool{{else}}txr{{end}}{{if .WriteCodec}},codec{{end}}){{if .Embedded}} }{{end}}{{end}}
   {{template "setupOperations" .}}
   return nil
  })

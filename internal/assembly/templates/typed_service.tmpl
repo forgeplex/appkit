@@ -10,6 +10,7 @@ import (
 type Service struct {
  inputs runtimeinput.Sources
  state
+ {{if .BatchCommands}}batch func(context.Context,func(context.Context,BatchWrites)error)error{{end}}
  {{if .Writes}}write func(context.Context,{{if .SharedWrites}}bool,{{end}}func(context.Context,Writes)error)error{{end}}
 }
 {{if .Writes}}
@@ -21,6 +22,14 @@ func(s *Service)BindWrites(fn func(context.Context,{{if .SharedWrites}}bool,{{en
 
 {{if .Writes}}type CommandScope struct { Writes; Inputs runtimeinput.Sources }{{end}}
 
+{{if .BatchCommands}}
+// BatchScope is available only to explicitly declared multi-tenant commands.
+type BatchScope struct{ BatchWrites; Inputs runtimeinput.Sources }
+func(s *Service)BindBatch(fn func(context.Context,func(context.Context,BatchWrites)error)error){
+ if fn==nil||s.batch!=nil{panic("invalid tenant batch binding")}
+ s.batch=fn
+}
+{{end}}
 {{if .Jobs}}
 type JobWork = job.Work
 type JobExecution = job.Execution
