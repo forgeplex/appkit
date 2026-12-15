@@ -10,13 +10,15 @@ func TestOrdinaryCommandAuthorizesBeforeWrites(t *testing.T) {
 	files := typedFixture(t)
 	delete(files, "catalog_test.go")
 	files[APIFile] = strings.NewReplacer(
-		"code: query.code", "code: query.code, note: body.note",
-		"inbox: catalog.item.create.v1", "rules: {note: {optional: true}}",
+		"code: query.code", "code: query.code, note: body.note, labels: body.labels",
+		"inbox: catalog.item.create.v1", "rules: {note: {optional: true}, labels: {optional: true, string_map_bytes: 12}}",
 	).Replace(files[APIFile])
 	files["internal/catalog/logic.go"] = strings.NewReplacer(
 		"AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}", `AuthorizeCreateItem(_ context.Context,in CreateItemInput)error{
  if in.Note==nil || *in.Note!="original"{return context.DeadlineExceeded}
  *in.Note="changed"
+ if in.Labels["k"]!="v"{return context.DeadlineExceeded}
+ in.Labels["k"]="changed"
  if in.Code=="deny"{return context.Canceled}
  return nil
  }`,
@@ -32,10 +34,10 @@ func TestOrdinaryCommandAuthorizesBeforeWrites(t *testing.T) {
  return fn(ctx,nil)
  })
  note:="original"
- in:=CreateItemInput{ID:"1",Title:"test",Code:"deny",Note:&note}
- if _,err:=svc.CreateItem(t.Context(),in);err!=context.Canceled||started!=0||note!="original"{t.Fatal(err,started,note)}
+ in:=CreateItemInput{ID:"1",Title:"test",Code:"deny",Note:&note,Labels:map[string]string{"k":"v"}}
+ if _,err:=svc.CreateItem(t.Context(),in);err!=context.Canceled||started!=0||in.Labels["k"]!="v"||note!="original"{t.Fatal(err,started,note)}
  in.Code="allow"
- if out,err:=svc.CreateItem(t.Context(),in);err!=nil||started!=1||note!="original"||out.Title!="original"{t.Fatal(out,err,started,note)}
+ if out,err:=svc.CreateItem(t.Context(),in);err!=nil||started!=1||in.Labels["k"]!="v"||note!="original"||out.Title!="original"{t.Fatal(out,err,started,note)}
  }`
 	for path, data := range files {
 		write(t, dir, path, []byte(data))

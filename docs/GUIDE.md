@@ -259,6 +259,13 @@ SaaS schema partition 路由。多个 `-tenant` 域怎么拼成「运营平台 +
 
 ## 4. 第三步：写第一个用例
 
+自由命名的字符串标签可以在操作的 `rules` 中声明 `labels: {string_map_bytes: 4096}`。
+生成类型为 `map[string]string`，上限取 1 到 65536，按解码后所有键和值的 UTF-8 字节总和计算。
+允许空字符串和空对象。拒绝重复键、NUL、null、非字符串值及超限内容。顶层正文输入可加
+`optional: true`，省略时为 nil，显式传入 `{}` 则保留空字典。OpenAPI 的
+`x-appkit-string-map-bytes` 记录上限，服务端执行最终校验。业务字段和身份仍须独立声明，
+禁止通过标签传入权限、身份或代替结构化请求。
+
 以 `identity` 域为例，先在 `contract/contract.yaml` 声明 `GetUser`，路径为
 `GET /identity/v1/users/{id}`，权限为 `identity:read`。运行 `make add OPERATION=GetUser`，在 `internal/identity/usecase_getuser.go`
 提供 `GetUserOutput` 和 `(*Service).GetUser`。用例从本域 `Store` 查询，按当前身份判断能否查看该用户。

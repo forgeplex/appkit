@@ -14,23 +14,24 @@ import (
 
 // Rule describes a wire field. Numeric bounds are exact decimal strings.
 type Rule struct {
-	Optional     bool            `yaml:"optional"` // Omittable scalar or top-level command body field. Zero means required.
-	Default      string          `yaml:"-"`
-	Cursor       bool            `yaml:"-"`
-	Fields       map[string]Rule `yaml:"fields"`
-	Items        *Rule           `yaml:"items"`
-	MinItems     int             `yaml:"min_items"`
-	MaxItems     int             `yaml:"max_items"`
-	Sensitive    bool            `yaml:"sensitive"`
-	DistinctFrom string          `yaml:"distinct_from"`
-	Format       string          `yaml:"format"`
-	Enum         []string        `yaml:"enum"`
-	MinLength    int             `yaml:"min_length"`
-	MaxLength    int             `yaml:"max_length"`
-	Min          string          `yaml:"min"`
-	Max          string          `yaml:"max"`
-	Precision    int             `yaml:"precision"`
-	Scale        int             `yaml:"scale"`
+	Optional       bool            `yaml:"optional"` // Omittable scalar or top-level command body field. Zero means required.
+	Default        string          `yaml:"-"`
+	Cursor         bool            `yaml:"-"`
+	Fields         map[string]Rule `yaml:"fields"`
+	Items          *Rule           `yaml:"items"`
+	StringMapBytes int             `yaml:"string_map_bytes"` // Combined UTF-8 bytes of all keys and values.
+	MinItems       int             `yaml:"min_items"`
+	MaxItems       int             `yaml:"max_items"`
+	Sensitive      bool            `yaml:"sensitive"`
+	DistinctFrom   string          `yaml:"distinct_from"`
+	Format         string          `yaml:"format"`
+	Enum           []string        `yaml:"enum"`
+	MinLength      int             `yaml:"min_length"`
+	MaxLength      int             `yaml:"max_length"`
+	Min            string          `yaml:"min"`
+	Max            string          `yaml:"max"`
+	Precision      int             `yaml:"precision"`
+	Scale          int             `yaml:"scale"`
 }
 
 // Tenant keys are opaque storage keys. Never lowercase, trim or resolve them.
@@ -70,6 +71,12 @@ func (r Rule) check(depth int) error {
 	if r.Composite() {
 		if r.Format != "" || r.Enum != nil || r.MinLength != 0 || r.MaxLength != 0 || r.Min != "" || r.Max != "" || r.Precision != 0 || r.Scale != 0 || r.DistinctFrom != "" {
 			return invalid
+		}
+		if r.StringMapBytes != 0 {
+			if r.StringMapBytes < 1 || r.StringMapBytes > 65536 || r.Items != nil || r.Fields != nil || r.MinItems != 0 || r.MaxItems != 0 || r.Default != "" || r.Cursor {
+				return invalid
+			}
+			return nil
 		}
 		if r.Items != nil {
 			if r.Items.Optional || r.Fields != nil || r.MinItems < 0 || r.MaxItems < 1 || r.MaxItems > 1000 || r.MinItems > r.MaxItems {
