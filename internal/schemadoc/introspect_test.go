@@ -2,6 +2,7 @@ package schemadoc
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,21 +169,16 @@ func TestIntrospectRejectsUnrenderable(t *testing.T) {
 		name, sql, want string
 	}{
 		{
-			name: "分区表",
-			sql: `CREATE TABLE sd_test.ev (id bigint, at timestamptz NOT NULL) PARTITION BY RANGE (at);
-CREATE TABLE sd_test.ev_2026 PARTITION OF sd_test.ev FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');`,
-			want: "分区",
+			name: "多级分区",
+			sql: `CREATE TABLE sd_test.ev (id int, n int) PARTITION BY LIST (id);
+ CREATE TABLE sd_test.part PARTITION OF sd_test.ev FOR VALUES IN (1) PARTITION BY RANGE (n);`,
+			want: "多级分区",
 		},
 		{
-			name: "生成列",
-			sql:  `CREATE TABLE sd_test.t (a int, b int GENERATED ALWAYS AS (a * 2) STORED);`,
-			want: "生成列",
-		},
-		{
-			name: "排他约束",
-			sql: `CREATE EXTENSION IF NOT EXISTS btree_gist;
-CREATE TABLE sd_test.t (id uuid PRIMARY KEY, span tstzrange, EXCLUDE USING gist (span WITH &&));`,
-			want: "排他约束",
+			name: "跨 schema 分区",
+			sql: `CREATE TABLE sd_test.ev (id int) PARTITION BY LIST (id);
+ CREATE TABLE public.other PARTITION OF sd_test.ev FOR VALUES IN (1);`,
+			want: "跨 schema 分区",
 		},
 		{
 			name: "domain 类型",
@@ -431,4 +427,69 @@ func colOf(t *testing.T, tb Table, name string) Column {
 	}
 	t.Fatalf("%s 没有列 %s", tb.Name, name)
 	return Column{}
+}
+
+func TestLogicalPartitionAndGeneratedExpressions(t *testing.T) {
+	const parent = `
+ CREATE TABLE sd_test.events (
+    id int, shard int, value int,
+    scaled int GENERATED ALWAYS AS (value * 2) STORED,
+    computed int GENERATED ALWAYS AS (value + 1) VIRTUAL,
+    PRIMARY KEY (shard,id)
+ ) PARTITION BY RANGE (shard);
+ ALTER TABLE sd_test.events ENABLE ROW LEVEL SECURITY;
+ ALTER TABLE sd_test.events FORCE ROW LEVEL SECURITY;
+ CREATE POLICY one_shard ON sd_test.events USING (shard = 1);
+ CREATE INDEX events_value ON sd_test.events (value);
+ CREATE TABLE sd_test.refs (shard int, id int, FOREIGN KEY(shard,id) REFERENCES sd_test.events(shard,id));
+ CREATE TABLE sd_test.periods (
+   lower_bound int NOT NULL, upper_bound int NOT NULL, active boolean NOT NULL,
+   CONSTRAINT disjoint EXCLUDE USING gist (int4range(lower_bound, upper_bound) WITH &&) WHERE (active)
+ );`
+	render := func(ddl string) (Schema, map[string]string) {
+		t.Helper()
+		s, e := introspect(t, ddl)
+		if e != nil {
+			t.Fatal(e)
+		}
+		files, e := Render(s)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s, files
+	}
+	s, files := render(parent + `CREATE TABLE sd_test.first_window PARTITION OF sd_test.events FOR VALUES FROM (0) TO (20);`)
+	_, rotated := render(parent + `CREATE TABLE sd_test.second_window PARTITION OF sd_test.events FOR VALUES FROM (20) TO (40);`)
+	if !maps.Equal(files, rotated) {
+		t.Fatal("changing only the physical partition changed the logical schema")
+	}
+	for path, body := range files {
+		if strings.Contains(path+body, "first_window") {
+			t.Fatalf("physical partition in %s", path)
+		}
+	}
+	for path, wants := range map[string][]string{
+		"db/schema/events.sql":  {"PARTITION BY RANGE (shard)", "GENERATED ALWAYS AS", "STORED", "VIRTUAL", "CREATE POLICY one_shard", "FORCE ROW LEVEL SECURITY", partitionScope},
+		"db/schema/events.md":   {"PARTITION BY RANGE (shard)", "GENERATED ALWAYS AS", "STORED", "VIRTUAL", partitionScope},
+		"db/SCHEMA.md":          {partitionScope},
+		"db/schema/periods.sql": {"EXCLUDE USING gist", "int4range", "WHERE"},
+		"db/schema/periods.md":  {"EXCLUDE USING gist", "int4range", "WHERE"},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(files[path], want) {
+				t.Errorf("%s missing %q", path, want)
+			}
+		}
+	}
+	if strings.Contains(files["db/schema/events.sql"], "DEFAULT ") {
+		t.Error("generated expression became a default")
+	}
+	_, changed := render(strings.Replace(parent, "value * 2", "value * 3", 1))
+	if changed["db/schema/events.sql"] == files["db/schema/events.sql"] || changed["db/schema/events.md"] == files["db/schema/events.md"] {
+		t.Fatal("generation expression drift was not visible")
+	}
+	_, again := render(replayable(t, s, files))
+	if !maps.Equal(files, again) {
+		t.Fatal("generated logical DDL changed after replay")
+	}
 }
