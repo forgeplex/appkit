@@ -29,7 +29,6 @@ func TestTenantFromDeclaration(t *testing.T) {
 		{"permission: catalog:create", "public: true"}, {"action: create", "action: create\n    challenge: true"},
 		{"catalog:delegate", "catalog:create"}, {"catalog:delegate", "foreign:delegate"},
 		{targetSelector, targetSelector + "\n    inbox: catalog.item.create.v1"},
-		{targetSelector, targetSelector + "\n    snapshot: {profile: string}"},
 		{targetSelector, targetSelector + "\n    " + selector},
 	} {
 		bad := strings.Replace(api, change[0], change[1], 1)
@@ -55,16 +54,23 @@ func testTenantCommand(t *testing.T, format string) {
 	dir := t.TempDir()
 	files := typedFixture(t)
 	files[declaration] = tenantProject
-	files[APIFile] = tenantAPI()
+	files[APIFile] = strings.Replace(tenantAPI(), targetSelector, targetSelector+"\n    snapshot: {origin: string, target: string}", 1)
 	delete(files, "catalog_test.go")
 	const logic = "internal/catalog/logic.go"
 	files[logic] = strings.NewReplacer(
+		"import(", "import (\n\"github.com/forgeplex/appkit/callctx\"\n\"github.com/forgeplex/appkit/tx\"\n",
 		"func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}", `func(*Service)AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{if in.ID=="blocked"{return context.Canceled};return nil}`,
-		"type state struct{}", "type state struct{Invalidated string}",
+		"type state struct{}", "type state struct{Invalidated string; Loads int}",
 		"type Writes interface{", "type Writes interface{Scope(context.Context)(string,error);",
-		"func createItem(_ context.Context,_ CommandScope", "func createItem(ctx context.Context,w CommandScope",
-		"return CreateItemOutput{in.ID,in.Title},nil", "s,err:=w.Scope(ctx);return CreateItemOutput{in.ID,s},err",
+		"func createItem(_ context.Context,_ CommandScope,in CreateItemInput)", "func createItem(ctx context.Context,w CommandScope,in CreateItemInput,snap createItemSnapshot)",
+		"return CreateItemOutput{in.ID,in.Title},nil", `if !tx.HasTx(ctx)||snap.Target!=in.Code{return CreateItemOutput{},context.Canceled}
+ s,err:=w.Scope(ctx);return CreateItemOutput{in.ID,snap.Origin+"/"+s},err`,
 	).Replace(files[logic]) + `
+ func(s *Service)loadCreateItemSnapshot(ctx context.Context,in CreateItemInput)(createItemSnapshot,error){
+ s.Loads++
+ if tx.HasTx(ctx)||in.ID=="unavailable"{return createItemSnapshot{},context.DeadlineExceeded}
+ return createItemSnapshot{Origin:callctx.From(ctx).TenantID,Target:in.Code},nil
+ }
  func(s *Service)invalidateCreateItem(tenant,id string){s.Invalidated=tenant+"/"+id}
  `
 	files["internal/postgres/target.go"] = `package postgres
@@ -115,16 +121,19 @@ func testTenantCommand(t *testing.T, format string) {
  h.ServeHTTP(w,r)
  if calls!=1||w.Code!=[]int{204,403}[i]{t.Fatalf("replay %d %d %s",calls,w.Code,w.Body)}
  }
+ if svc.Loads!=0{t.Fatal("denied or replayed input read a snapshot")}
+ in.ID="unavailable"
+ if _,err:=svc.CreateItem(ctx,in);err!=context.DeadlineExceeded||svc.Loads!=1||calls!=1||svc.Invalidated!=""{t.Fatal("snapshot failure reached writer or cache",err)}
  }
  func TestScope(t *testing.T){
  ctx,pool:=pgtest.TenantDatabase(t,Schema,os.DirFS("../../db/migrations"))
  svc:=&catalog.Service{}
  postgres.BindWrites(svc,pgtx.NewTenant(pool))
- for _,target:=range []string{caller,other,caller}{
+ for index,target:=range []string{caller,other,caller}{
  c:=actor(ctx,base)
  if target==other{c=actor(ctx,base,extra)}
  out,err:=svc.CreateItem(c,catalog.CreateItemInput{ID:"1",Title:"test",Code:target})
- if err!=nil||out.Title!=caller+"/"+target+"/"+target||svc.Invalidated!=target+"/1"||callctx.From(c).TenantID!=caller{t.Fatal(target,out,svc.Invalidated,err)}
+ if err!=nil||svc.Loads!=index+1||out.Title!=caller+"/"+caller+"/"+target+"/"+target||svc.Invalidated!=target+"/1"||callctx.From(c).TenantID!=caller{t.Fatal(target,out,svc.Invalidated,err)}
  }
  }`
 	if format == "tenant_key" {
