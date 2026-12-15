@@ -24,6 +24,7 @@ import (
 	"github.com/forgeplex/appkit/bootstrap/entry"
 	"github.com/forgeplex/appkit/bootstrap/internal/launch"
 	"github.com/forgeplex/appkit/config"
+	"github.com/forgeplex/appkit/httpserver"
 	"github.com/forgeplex/appkit/outbox"
 	"github.com/forgeplex/appkit/pgmigrate"
 	"github.com/forgeplex/appkit/pgtx"
@@ -107,6 +108,8 @@ func (d Deps) IsMinimal() bool { return d.Pool == nil }
 
 // Options 声明一个域服务的装配。除 Service 与 Modules 外均可留空。
 type Options struct {
+	// Admission runs once after host identity verification and before application middleware.
+	Admission httpserver.Admission
 	// Security binds the service and user verifiers used by this program.
 	Security SecurityOptions
 	// Service 是服务名：遥测 service.name 与环境变量前缀的来源。必填。
@@ -244,6 +247,9 @@ func start(ctx context.Context, o Options, r entry.Flags) error {
 			opts = append(opts,
 				appkit.Migrator(pgmigrate.Runner(lockPool)),
 				appkit.Bus(d.Bus))
+		}
+		if !r.MigrateOnly && o.Admission != nil {
+			opts = append(opts, appkit.Middleware(httpserver.Admit(log, o.Admission)))
 		}
 		if o.AppOptions != nil {
 			opts = append(opts, o.AppOptions(d)...)

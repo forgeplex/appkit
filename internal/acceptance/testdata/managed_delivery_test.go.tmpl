@@ -2,6 +2,7 @@ package main_test
 
 import (
  "context"
+ "encoding/json"
  "fmt"
  "log/slog"
  "net/http"
@@ -27,6 +28,9 @@ import (
  "example.test/catalog"
  domain "example.test/catalog/internal/catalog"
 )
+
+type brokenWriter struct{*httptest.ResponseRecorder}
+func (brokenWriter) Write([]byte)(int,error){return 0,fmt.Errorf("response lost")}
 
 // Observe actual Inbox INSERT attempts, including those that roll back.
 type inboxTrace struct{attempts,begins,claims atomic.Int64}
@@ -83,7 +87,7 @@ func TestDelivery(t *testing.T){
  admin,pool:=database(t,trace)
  ctx:=t.Context()
  bus:=outbox.NewDirectBus()
- app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},
+ app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"},appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"}),
     appkit.HTTPAddr("127.0.0.1:0"),appkit.DrainDelay(0),appkit.SkipMigrations(),appkit.Bus(bus),appkit.Security(appkit.SecurityUserFacing),
     appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
        // Synthetic trusted verifier, inside the identity-clearing boundary.
@@ -107,7 +111,7 @@ func TestDelivery(t *testing.T){
  const base="/catalog/v1/items"
  const create=base+"?code=ok"
  const perms="catalog:read,catalog:create"
- const data=`{"key":"a","title":"Hello"}`
+ const data=`{"lines":[{}],"key":"a","title":"Hello"}`
  request:=func(method,path,body,key,user,tenant,perm string)*http.Request{
     r:=httptest.NewRequestWithContext(ctx,method,path,strings.NewReader(body))
     r.Header.Set("Content-Type","application/json")
@@ -140,10 +144,37 @@ func TestDelivery(t *testing.T){
  check(204,request("GET","/catalog/ping","","","","",""))
  check(401,request("POST",create,data,"a","","",""))
  check(403,request("POST",create,data,"a","u","t","catalog:read"))
- check(422,post("ok",`{"key":"a","title":"Hello","private":"p"}`,"a"))
- check(422,post("ok",`{"key":"a","key":"a","title":"Hello"}`,"a"))
- if domain.Authorized.Load()!=0||domain.Commands.Load()!=0{t.Fatal("unauthorized or malformed input was dispatched")}
  beforeBegin,beforeClaim:=trace.begins.Load(),trace.claims.Load()
+ invalid:=func(p apperr.Problem,field string){
+   t.Helper()
+   if p.Status!=422||p.Code!=apperr.CodeInvalidArgument||p.Title!=http.StatusText(422)||
+      len(p.Details)>1||field!=""&&p.Details["field"]!=field||field==""&&len(p.Details)!=0{
+      t.Fatalf("unexpected validation problem for field %q: %+v",field,p)
+   }
+ }
+ // The public JSON key is an alias. Only the contract name belongs in details.
+ for _,tc:=range []struct{body,field string}{
+   {`{"lines":[{"label":null}],"key":"a","title":"Hello"}`,"rows[0].label"},
+   {`{"lines":[{"label":""}],"key":"a","title":"Hello"}`,"rows[0].label"},
+   {`{"lines":[{"label":"bad"}],"key":"a","title":"Hello"}`,"rows[0].label"},
+   {`{"lines":[{"label":"gift","label":"gift"}],"key":"a","title":"Hello"}`,"rows[0].label"},
+   {`{"lines":[{}],"key":"a","title":"Hello","private_note":null}`,"memo"},
+   {`{"lines":[{}],"key":"a","title":"Hello","private_note":""}`,"memo"},
+   {`{"lines":[{}],"key":"a","title":"Hello","tags":null}`,"tags"},
+   {`{"lines":[{}],"key":"a","title":"Hello","details":null}`,"details"},
+   {`{"lines":[{}],"key":"a","title":"Hello","comment":null}`,"note"},
+   {`{"lines":[{}],"key":"a","title":"Hello","comment":"invalid"}`,"note"},
+   {`{"lines":[{}],"key":"a","title":"Hello","private":"do-not-echo"}`,""},
+   {`{"lines":[{}],"key":"a","key":"a","title":"do-not-echo"}`,"id"},
+   {`{"lines":[{}],"key":null,"title":null}`,"id"},
+   {`{"lines":[{}],"key":"","title":"do-not-echo"}`,"id"},
+ }{
+    rec:=check(422,post("ok",tc.body,"a"))
+    var problem apperr.Problem
+    if json.Unmarshal(rec.Body.Bytes(),&problem)!=nil||strings.Contains(rec.Body.String(),"do-not-echo"){t.Fatal("invalid problem body")}
+    invalid(problem,tc.field)
+ }
+ if domain.Authorized.Load()!=0||domain.Commands.Load()!=0{t.Fatal("unauthorized or malformed input was dispatched")}
  check(400,post("ok",data,""))
  duplicate:=post("ok",data,"dup")
  duplicate.Header.Add(idem.HeaderKey,"dup")
@@ -172,7 +203,7 @@ func TestDelivery(t *testing.T){
  counts(1,0,0,0)
  if domain.Published.Load()!=1 || domain.Commands.Load()!=rejected+1{t.Fatal("rollback must run both writes")}
  out:=check(201,post("ok",data,"a"))
- const public=`{"id":"a","title":"Hello"}`
+ const public=`{"data":{"id":"a","title":"Hello"}}`
  if out.Body.String()!=public||domain.Commands.Load()!=rejected+2{t.Fatal(out.Body.String())}
  counts(2,1,1,0)
  check(401,request("GET",base+"/a","","","","",""))
@@ -182,10 +213,14 @@ func TestDelivery(t *testing.T){
  result:=check(200,request("GET",base+"/a","","","u","t",perms))
  if result.Body.String()!=public||domain.Reads.Load()!=1{t.Fatalf("read %s calls=%d",result.Body.String(),domain.Reads.Load())}
  {{if not .Tenant}}check(200,request("GET",base+"/a","","","u","",perms)){{end}}
- replay:=check(201,post("ok",`{"title":"Hello", "key":"a"}`,"a"))
+ replay:=check(201,post("ok",`{"lines":[{}],"title":"Hello", "key":"a"}`,"a"))
  if replay.Header().Get(idem.HeaderReplayed)!="true"||replay.Body.String()!=public{t.Fatal("replay missing")}
+ check(422,post("ok",`{"lines":[{"label":"gift"}],"key":"a","title":"Hello"}`,"a"))
+ check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","comment":"rush"}`,"a"))
+ check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","private_note":"private-value"}`,"a"))
+ check(422,post("ok",`{"lines":[{}],"key":"a","title":"Hello","tags":[]}`,"a"))
  check(422,post("different",data,"a"))
- check(422,post("ok",`{"key":"a","title":"Different"}`,"a"))
+ check(422,post("ok",`{"lines":[{}],"key":"a","title":"Different"}`,"a"))
  check(403,request("POST",create,data,"a","u","t","catalog:read"))
  domain.Denied.Store(true)
  check(403,post("ok",data,"a"))
@@ -200,7 +235,7 @@ func TestDelivery(t *testing.T){
  if domain.Commands.Load()!=rejected+4{t.Fatal("identity separation failed")}
  // Stop response delivery after commit, before Complete. Expire the claim
  // instead of sleeping for its lease. Business uniqueness owns this retry.
- const second=`{"key":"b","title":"Bye"}`
+ const second=`{"lines":[{"label":"gift"}],"key":"b","title":"Bye","private_note":"private-value","comment":"rush"}`
  func(){
    defer func(){if got:=recover();got!="lost response after commit"{t.Fatalf("wrong panic %v",got)}}()
    app.Handler().ServeHTTP(lost{httptest.NewRecorder()},post("ok",second,"lost"))
@@ -212,7 +247,7 @@ func TestDelivery(t *testing.T){
  check(201,post("ok",second,"lost"))
  check(201,post("ok",second,"lost"))
  counts(6,2,2,0)
- evt:=appkit.Event{ID:uuid.NewString(),Topic:"catalog.item.create.v1",Payload:[]byte(`{"id":"c","title":"Event","code":"ok"}`)}
+ evt:=appkit.Event{ID:uuid.NewString(),Topic:"catalog.item.create.v1",Payload:[]byte(`{"rows":[{"label":"gift"}],"id":"c","title":"Event","memo":"private-value","code":"ok"}`)}
  authBefore,commandsBefore:=domain.Authorized.Load(),domain.Commands.Load()
  checkEvent:=func(auth,attempts,commands int64){
    t.Helper()
@@ -233,6 +268,31 @@ func TestDelivery(t *testing.T){
  if err:=bus.Publish(ctx,other);!apperr.Is(err,apperr.CodePermissionDenied){t.Fatalf("conflicting delivery tenant: %v",err)}
  checkEvent(0,0,0)
  {{end}}
+ // Reuse the same event ID below. Rejected inputs must not claim it.
+ deliveryBegins:=trace.begins.Load()
+ for _,tc:=range []struct{payload,field string}{
+    {`{"rows":[{"label":null}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
+   {`{"rows":[{"label":""}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
+   {`{"rows":[{"label":"bad"}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
+   {`{"rows":[{"label":"gift","label":"gift"}],"id":"c","title":"hi","code":"ok"}`,"rows[0].label"},
+   {`{"rows":[{}],"id":"c","title":"hi","code":"ok","memo":null}`,"memo"},
+   {`{"rows":[{}],"id":"c","title":"hi","code":"ok","tags":null}`,"tags"},
+   {`{"rows":[{}],"id":"c","title":"hi","code":"ok","details":null}`,"details"},
+   {`{"rows":[{}],"id":"c","title":"hi","code":"ok","note":null}`,"note"},
+    {`{"rows":[{}],"id":"c","title":"hi","code":"ok","note":"invalid"}`,"note"},
+    {`{"rows":[{}],"id":null,"title":null,"code":"ok"}`,"id"},
+    {`{"rows":[{}],"id":"","title":"do-not-echo","code":"ok"}`,"id"},
+    {`{"rows":[{}],"id":"a","id":"b","title":"do-not-echo","code":"ok"}`,"id"},
+ }{
+    bad:=evt
+    bad.Payload=[]byte(tc.payload)
+    err:=bus.Publish(ctx,bad)
+    if err==nil||strings.Contains(err.Error(),"do-not-echo"){t.Fatal("expected redacted validation error")}
+    invalid(apperr.From(err).Problem(),tc.field)
+    checkEvent(0,0,0)
+ }
+ if trace.begins.Load()!=deliveryBegins{t.Fatal("invalid delivery began a transaction")}
+ counts(6,2,2,0)
  domain.Denied.Store(true)
  if err:=bus.Publish(ctx,evt);err==nil||!strings.Contains(err.Error(),"object access revoked"){t.Fatalf("unexpected event denial: %v",err)}
  checkEvent(1,0,0)
@@ -254,11 +314,35 @@ func TestDelivery(t *testing.T){
  for range 6 {
    group.Go(func(){
      rec:=httptest.NewRecorder()
-     app.Handler().ServeHTTP(rec,post("ok",`{"key":"d","title":"race"}`,"race"))
+     app.Handler().ServeHTTP(rec,post("ok",`{"lines":[{}],"key":"d","title":"race"}`,"race"))
      if rec.Code!=201&&rec.Code!=409{t.Error(fmt.Errorf("concurrent status %d %s",rec.Code,rec.Body.String()))}
    })
  }
  group.Wait()
  if domain.Commands.Load()!=before+1{t.Fatalf("concurrent commands=%d",domain.Commands.Load()-before)}
  counts(9,4,4,1)
+ domain.BadOutput.Store(true)
+ published:=domain.Published.Load()
+ const retryBody=`{"lines":[{}],"key":"e","title":"recovery"}`
+ check(500,post("ok",retryBody,"recover"))
+ if domain.Published.Load()!=published+1{t.Fatal("invalid output must exercise both writes")}
+ counts(10,4,4,1)
+ if check(500,post("ok",retryBody,"recover")).Header().Get(idem.HeaderReplayed)!="true"{t.Fatal("missing failed response replay")}
+ counts(10,4,4,1)
+ check(201,post("ok",retryBody,"fresh"))
+ counts(11,5,5,1)
+ check(201,post("ok",retryBody,"fresh"))
+ counts(11,5,5,1)
+
+ const lostBody=`{"lines":[{}],"key":"f","title":"lost"}`
+ app.Handler().ServeHTTP(brokenWriter{httptest.NewRecorder()},post("ok",lostBody,"socket-loss"))
+ counts(12,6,6,1)
+ if check(409,post("ok",lostBody,"socket-loss")).Header().Get(idem.HeaderStatus)!=idem.StatusExecuted{t.Fatal("lost write must stay executed")}
+ counts(12,6,6,1)
+ const droppedBody=`{"lines":[{}],"key":"g","title":"dropped"}`
+ app.Handler().ServeHTTP(httptest.NewRecorder(),post("ok",droppedBody,"dropped"))
+ counts(13,7,7,1)
+ recovered:=check(201,post("ok",droppedBody,"dropped"))
+ if recovered.Header().Get(idem.HeaderReplayed)!="true"||recovered.Body.String()!=`{"data":{"id":"g","title":"dropped"}}`{t.Fatal("lost response not recovered")}
+ counts(13,7,7,1)
 }

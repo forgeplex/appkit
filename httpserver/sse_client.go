@@ -120,15 +120,8 @@ func DialSecureSSE[Request, Event any](
 				return sseClientIOError(ioCtx, err)
 			}
 			defer response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				return readSSEClientProblem(ioCtx, response, cfg.MaxEventBytes)
-			}
-			mediaType, params, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-			if err != nil || mediaType != "text/event-stream" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
-				return apperr.InvalidArgument("remote SSE response must use text/event-stream with UTF-8")
-			}
-			if ioCtx.Err() != nil {
-				return sseClientIOError(ioCtx, ioCtx.Err())
+			if err := checkSSEHandshake(ioCtx, response, cfg.MaxEventBytes); err != nil {
+				return err
 			}
 			established = true
 			ready <- nil
@@ -240,6 +233,25 @@ func sseClientIOError(ctx context.Context, err error) error {
 		}
 	}
 	return apperr.Unavailable(nil)
+}
+
+func checkSSEHandshake(ctx context.Context, response *http.Response, limit int64) error {
+	// If cancellation released a waiting peer, its implicit empty 200
+	// must not obscure the already established cancellation cause.
+	if err := ctx.Err(); err != nil {
+		return sseClientIOError(ctx, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return readSSEClientProblem(ctx, response, limit)
+	}
+	mediaType, params, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil || mediaType != "text/event-stream" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
+		return apperr.InvalidArgument("remote SSE response must use text/event-stream with UTF-8")
+	}
+	if ctx.Err() != nil {
+		return sseClientIOError(ctx, ctx.Err())
+	}
+	return nil
 }
 
 func readSSEClientProblem(ctx context.Context, response *http.Response, limit int64) error {

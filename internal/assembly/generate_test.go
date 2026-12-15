@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -23,22 +24,18 @@ postgres: true
 `
 const empty = "version: 1\noperations: []\n"
 const readOp = `  - name: GetItem
-    method: GET
-    path: /catalog/v1/items/{id}
+    resource: catalog/v1/items
+    action: read
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
-    success: 200
-    idempotency: none
 `
 const writeOp = `  - name: CreateItem
-    method: POST
-    path: /catalog/v1/items
+    resource: catalog/v1/items
+    action: create
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
-    success: 201
-    idempotency: required
     inbox: catalog.item.create.v1
 `
 const ops = "version: 1\noperations:\n"
@@ -192,14 +189,14 @@ func TestRejectAmbiguousAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range [][2]string{
-		{"method: GET", "method: PUT"}, {"catalog:read", "other:read"}, {"permission: catalog:read", "public: false"},
+		{"action: read", "method: GET"}, {"catalog:read", "other:read"}, {"permission: catalog:read", "public: false"},
 		{"permission: catalog:read", "public: true\n    challenge: true"}, {"name: GetItem", "name: Ping"},
 		{"version: 1", "version: 2"}, {"id: path.id", "id: query.id"}, {"path.id", "body.id"},
 		{"id: path.id", "id: path.id, ref: path.id"}, {"id: path.id", "id: path.id, id: query.other"},
 		{"[id, title]", "[id,id]"}, {"[id, title]", "[item_id, item_i_d]"}, {"[id, title]", "[]"},
-		{"v1/items", "items"}, {"none", "required"}, {"    idempotency: none", ""}, {"query.code", "bad.foo"},
-		{"success: 201", "success: 204"}, {"permission: catalog:create", "public: true"}, {"inbox:", "other:"},
-		{"GET", "get"}, {"id: path.id", "bad-name: path.id"}, {"id: path.id", "id: path.id, title: query.#"},
+		{"v1/items", "items"}, {"action: read", "action: create"}, {"action: create", "action: read"}, {"action: read", "idempotency: none"}, {"action: read", ""}, {"query.code", "bad.foo"},
+		{"action: create", "success: 204"}, {"permission: catalog:create", "public: true"}, {"inbox:", "other:"},
+		{"action: read", "action: Read"}, {"id: path.id", "bad-name: path.id"}, {"id: path.id", "id: path.id, title: query.#"},
 	} {
 		input := strings.Replace(ops+readOp+writeOp, tc[0], tc[1], 1)
 		if _, err := Render(p, []byte(input)); err == nil {
@@ -315,11 +312,11 @@ func TestEditCycle(t *testing.T) {
 	add := generate(ops + readOp + writeOp)
 	const module = "internal/module/module.go"
 	for k, b := range initial {
-		if k != module && k != "internal/catalog/permission.go" && k != "api/http.gen.md" && !bytes.Equal(b, add[k]) {
+		if k != "contract/catalog/catalog.gen.go" && k != module && k != "internal/catalog/permission.go" && k != "api/http.gen.md" && !bytes.Equal(b, add[k]) {
 			t.Errorf("unexpected churn: %s", k)
 		}
 	}
-	for _, expr := range []string{"reg.MountPermission(", "outbox.InboxWithTransactor(opts.Pool, txr, Schema,", "idem.Operation("} {
+	for _, expr := range []string{"reg.MountOperation(", "outbox.InboxWithTransactor(opts.Pool, txr, Schema,", "idem.Operation("} {
 		if !bytes.Contains(add[module], []byte(expr)) {
 			t.Errorf("missing %s", expr)
 		}
@@ -334,7 +331,15 @@ func TestEditCycle(t *testing.T) {
 	updated := strings.Replace(readOp, "title", "label", 1)
 	mod := generate(ops + updated + writeOp)
 	for k, v := range add {
-		if k != "api/http.gen.md" && k != "internal/http/op_getitem.gen.go" && !bytes.Equal(v, mod[k]) {
+		if k == "internal/catalog/op_getitem.gen.go" {
+			_, before, _ := bytes.Cut(v, []byte("package catalog"))
+			_, after, _ := bytes.Cut(mod[k], []byte("package catalog"))
+			if !bytes.Contains(before, []byte("Title string")) || !bytes.Equal(bytes.ReplaceAll(before, []byte("Title"), []byte("Label")), after) {
+				t.Errorf("unexpected DTO change in %s", k)
+			}
+			continue
+		}
+		if k != "contract/api/service.gen.go" && k != "contract/api/openapi.yaml" && k != "api/http.gen.md" && k != "internal/http/op_getitem.gen.go" && !bytes.Equal(v, mod[k]) {
 			t.Errorf("mapping change touched %s", k)
 		}
 	}
@@ -357,6 +362,16 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 		{"internal/http/fake.go", header + "package http", "受管目录"},
 		{"internal/catalog/fake.go", header + "package catalog", "生成标记"},
 		{"internal/catalog/init.go", "package catalog\nfunc init(){}", "禁止手写 init"},
+		{"internal/catalog/aggregate/item/other.go", "package item", "缺少聚合构造入口"},
+		{"internal/catalog/aggregate/item/aggregate.go", "package item; type entity struct{ID string}", "聚合状态必须私有"},
+		{"internal/catalog/aggregate/item/aggregate.go", "package item; func Bypass(){}", "构造入口只允许"},
+		{"internal/postgres/state.go", `package postgres;import a "github.com/forgeplex/appkit/audit";var f=a.Advance`, "状态持久化"},
+		{"internal/catalog/file.go", `package catalog;import o "os";var f=o.WriteFile`, "存储端口"},
+		{"internal/catalog/loop.go", `package catalog;func run(){go run()}`, "宿主调度"},
+		{"internal/catalog/loop.go", `package catalog;import t "time";var f=t.NewTicker`, "宿主调度"},
+		{"internal/catalog/clock.go", `package catalog;import t "time";var f=t.Now`, "s.inputs"},
+		{"internal/catalog/random.go", `package catalog;import r "crypto/rand";var f=r.Read`, "s.inputs"},
+		{"internal/catalog/fixture.go", `package catalog;import r "github.com/forgeplex/appkit/runtimeinput";var f=r.Fixture`, "s.inputs"},
 		{"internal/catalog/tick.go", `package catalog;import j "github.com/forgeplex/appkit/job";var f=j.Every`, "禁止手写"},
 		{"internal/postgres/tasks.go", `package postgres;import r "github.com/forgeplex/appkit/retention";var f=r.Register`, "禁止手写"},
 		{"internal/catalog/l1.go", `package catalog; import c "github.com/forgeplex/appkit/cache";var f=c.New[string]`, "New"},
@@ -454,5 +469,75 @@ func TestSystemAndRemoteSelection(t *testing.T) {
 		if e := os.Remove(filepath.Join(d, f)); e != nil {
 			t.Fatal(e)
 		}
+	}
+}
+
+func TestRejectParallelOperationSource(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project))
+	write(t, d, APIFile, []byte(empty))
+	plan, err := Plan(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, d, retiredAPIFile, []byte(empty))
+	if _, err := workspace.Apply(t.Context(), d, plan); err == nil {
+		t.Fatal("applied after legacy source appeared")
+	}
+	if _, err := Plan(t.Context(), d); err == nil || !strings.Contains(err.Error(), retiredAPIFile) {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedContractOutputs(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project))
+	write(t, d, APIFile, []byte(ops+readOp))
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(d, APIFile)
+	out := filepath.Join(d, "contract/api")
+	if err := gen.CheckContract(input, out); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(out, "client.gen.go")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := []byte("// Code generated by appkit gen. DO NOT EDIT.\npackage api\n")
+	if err := os.WriteFile(path, legacy, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []bool{true, false} {
+		if err := Generate(t.Context(), d, check); err == nil || !strings.Contains(err.Error(), "备份并移出") {
+			t.Fatalf("check=%v: %v", check, err)
+		}
+		if got, e := os.ReadFile(path); e != nil || !bytes.Equal(got, legacy) {
+			t.Fatal("legacy file modified")
+		}
+	}
+	edit := append(bytes.Clone(b), []byte("// edit\n")...)
+	if err := os.WriteFile(path, edit, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{ops + readOp, empty} {
+		write(t, d, APIFile, []byte(data))
+		if err := Generate(t.Context(), d, false); err == nil {
+			t.Fatal("edited SDK overwritten")
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(edit, after) {
+			t.Fatal("lost edit")
+		}
+	}
+	if err := os.WriteFile(path, b, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := gen.CheckContract(input, out); err != nil {
+		t.Fatal(err)
 	}
 }

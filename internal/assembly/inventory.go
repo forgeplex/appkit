@@ -1,0 +1,86 @@
+package assembly
+
+import "github.com/forgeplex/appkit/internal/manifest"
+
+// Inventory counts declarations before target selection. A protocol group
+// can have several bindings. Framework probes have no user adapter.
+type Inventory struct {
+	ReadinessBindings int `json:"readinessBindings,omitempty"`
+	RPCBindings       int `json:"rpcBindings,omitempty"`
+	Reads             int `json:"reads"`
+	Writes            int `json:"writes"`
+	Inboxes           int `json:"inboxes"`
+	AdapterGroups     int `json:"adapterGroups"`
+	AdapterBindings   int `json:"adapterBindings"`
+	LivenessBindings  int `json:"livenessBindings"`
+}
+
+// AdapterBinding identifies a single user-supplied handler binding before
+// target selection. Generated probes and RPCs never require an adapter.
+type AdapterBinding struct {
+	Group      string `json:"group"`
+	Pattern    string `json:"pattern"`
+	Permission string `json:"permission,omitempty"`
+	Internal   bool   `json:"internal,omitempty"`
+	Public     bool   `json:"public,omitempty"`
+	Scheme     string `json:"scheme,omitempty"`
+	Policy     string `json:"policy,omitempty"`
+	When       string `json:"when,omitempty"`
+	Unless     string `json:"unless,omitempty"`
+}
+
+// InspectDeclarations uses the generator's input resolution without rendering
+// code, loading application packages or inferring exposure from HTTP paths.
+func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterBinding, error) {
+	api, _, err := applicationInput(dir, p)
+	if err != nil {
+		return Inventory{}, nil, err
+	}
+	m, _, err := resolveWorkspace(dir, p, api)
+	if err != nil {
+		return Inventory{}, nil, err
+	}
+	var counts Inventory
+	var adapters []AdapterBinding
+	if m.DefaultProbe() {
+		if m.Postgres {
+			counts.ReadinessBindings++
+		} else {
+			counts.LivenessBindings++
+		}
+	}
+	for _, op := range m.Operations {
+		if op.Write() {
+			counts.Writes++
+		} else {
+			counts.Reads++
+		}
+		if op.Inbox != "" {
+			counts.Inboxes++
+		}
+	}
+	for _, g := range m.Protocols {
+		if g.RPC != "" {
+			counts.RPCBindings += len(g.Routes)
+			continue
+		}
+		if g.Readiness() {
+			counts.ReadinessBindings += len(g.Routes)
+			continue
+		}
+		if g.Liveness() {
+			counts.LivenessBindings += len(g.Routes)
+			continue
+		}
+		counts.AdapterGroups++
+		for _, b := range g.Routes {
+			adapters = append(adapters, AdapterBinding{
+				Group: g.Name, Pattern: b.Pattern, Permission: b.Permission,
+				Internal: b.Internal, Public: b.Public, Scheme: b.Scheme, Policy: b.Policy,
+				When: g.When, Unless: g.Unless,
+			})
+		}
+	}
+	counts.AdapterBindings = len(adapters)
+	return counts, adapters, nil
+}

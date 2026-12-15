@@ -31,6 +31,7 @@ func checkout(t *testing.T) string {
 	dir := t.TempDir()
 	write(t, dir, ".appkit.yml", decl)
 	write(t, dir, "go.mod", mod)
+	write(t, dir, "contract/go.mod", strings.Replace(mod, "domain-alpha", "domain-alpha/contract", 1))
 	write(t, dir, assembly.APIFile, "version: 1\noperations: []\n")
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
@@ -116,6 +117,17 @@ func TestChanges(t *testing.T) {
 		})
 	}
 }
+func TestDroppingContractModuleIsNotAnOrdinaryChange(t *testing.T) {
+	base, candidate := checkout(t), checkout(t)
+	if err := os.Remove(filepath.Join(candidate, "contract", "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Compare(ctx, base, candidate)
+	if err != nil || r.Require("") == nil || !strings.Contains(strings.Join(r.Changes, "\n"), "contract/go.mod") {
+		t.Fatal(r, err)
+	}
+}
+
 func TestExceptionRetirement(t *testing.T) {
 	a, b := checkout(t), checkout(t)
 	const src = "package alpha\n//nolint:unused // legacy\nvar old=1\n"
@@ -169,7 +181,7 @@ func TestExactPackageExpansionAfterSync(t *testing.T) {
 func TestVerifyGeneratedOperationsBeforeComparingAccess(t *testing.T) {
 	a, b := checkout(t), checkout(t)
 	v2 := decl + "postgres: true\n"
-	const api = "version: 1\noperations:\n  - name: ReadEntry\n    method: GET\n    path: /alpha/v1/entries/{id}\n    input: {id: path.id}\n    output: [id]\n    permission: alpha:read\n    success: 200\n    idempotency: none\n"
+	const api = "version: 1\noperations:\n  - name: ReadEntry\n    resource: alpha/v1/entries\n    action: read\n    input: {id: path.id}\n    output: [id]\n    permission: alpha:read\n"
 	update := func(dir, source string) {
 		t.Helper()
 		write(t, dir, ".appkit.yml", v2)
@@ -198,6 +210,11 @@ func TestVerifyGeneratedOperationsBeforeComparingAccess(t *testing.T) {
 	expect(true)
 	update(a, api)
 	expect(true)
+	original := v2
+	v2 += "exposure:\n  alpha.ReadEntry: {audience: user}\n"
+	update(b, api)
+	expect(true)
+	v2 = original
 	update(b, strings.Replace(api, "alpha:read", "alpha:other", 1))
 	expect(true)
 	update(b, strings.Replace(api, "output: [id]", "output: [id, title]", 1))
@@ -264,5 +281,27 @@ func TestManagedPrefixNarrowingChangesApproval(t *testing.T) {
 	}
 	if err := r.Require(r.Digest); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeclaredSDKVersionNeedsIndependentReview(t *testing.T) {
+	a, b := checkout(t), checkout(t)
+	for _, dir := range []string{a, b} {
+		write(t, dir, ".appkit.yml", decl+"libraries: [example.org/provider/sdk]\n")
+		write(t, dir, "go.mod", mod+"require example.org/provider v1.0.0\n")
+	}
+	unchanged, err := Compare(ctx, a, b)
+	if err != nil || unchanged.Require("") != nil {
+		t.Fatal(unchanged, err)
+	}
+	write(t, b, "go.mod", mod+"require example.org/provider v1.0.1\n")
+	first, err := Compare(ctx, a, b)
+	if err != nil || first.Require("") == nil || first.Require(first.Digest) != nil {
+		t.Fatal(first, err)
+	}
+	write(t, b, "go.mod", mod+"require example.org/provider v1.0.2\n")
+	next, err := Compare(ctx, a, b)
+	if err != nil || next.Require(first.Digest) == nil {
+		t.Fatal("approval carried to another version", err)
 	}
 }

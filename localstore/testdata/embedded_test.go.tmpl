@@ -1,0 +1,143 @@
+package offline
+
+import (
+	"database/sql"
+	"errors"
+	"github.com/forgeplex/appkit/localstore"
+	_ "modernc.org/sqlite"
+	"path/filepath"
+	"testing"
+	"testing/fstest"
+)
+
+func TestOffline(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "test.db")
+	fs := fstest.MapFS{"sqlite/000001_init.sql": {Data: []byte("CREATE TABLE items(id INTEGER)")}}
+	open := func() (*localstore.Store, error) { return localstore.Open(ctx, localstore.SQLite, path, fs) }
+	s, e := open()
+	if e != nil {
+		t.Fatal(e)
+	}
+	stop := errors.New("rollback")
+	var expired localstore.Executor
+	if err := s.Atomic(ctx, func(tx localstore.Executor) error {
+		if _, e := tx.ExecContext(ctx, "INSERT INTO items VALUES (1)"); e != nil {
+			return e
+		}
+		expired = tx
+		var id int
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM items").Scan(&id); err != nil {
+			return err
+		}
+		if id != 1 {
+			return errors.New("cannot read own write")
+		}
+		return stop
+	}); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	var id int
+	if err := expired.QueryRowContext(ctx, "SELECT id FROM items").Scan(&id); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("expired executor: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Atomic(ctx, func(localstore.Executor) error { return nil }); err == nil {
+		t.Fatal("closed")
+	}
+	fs["sqlite/000002_add.sql"] = &fstest.MapFile{Data: []byte("INSERT INTO items VALUES (2)")}
+	s, e = open()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if err := s.Atomic(ctx, func(tx localstore.Executor) error {
+		var count, sum int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*),sum(id) FROM items").Scan(&count, &sum); err != nil {
+			return err
+		}
+		if count != 1 || sum != 2 {
+			return errors.New("wrong durable effect")
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM items WHERE id=?", 1).Scan(&sum); !errors.Is(err, sql.ErrNoRows) {
+			return errors.New("missing row must return sql.ErrNoRows")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	fs["sqlite/000001_init.sql"].Data = []byte("SELECT 1")
+	if _, e := open(); e == nil {
+		t.Fatal("changed history")
+	}
+}
+
+func TestFileRecoveryAfterPrimaryCommit(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	fs := fstest.MapFS{"sqlite/000001_queue.sql": {Data: []byte("CREATE TABLE queue(id INTEGER PRIMARY KEY, intent BLOB)")}}
+	files, err := localstore.OpenFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "intents.db")
+	db, err := localstore.Open(ctx, localstore.SQLite, path, fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := func(stop error) error {
+		return db.Atomic(ctx, func(tx localstore.Executor) error {
+			i, e := files.Prepare(ctx, "result", []byte("delivered"))
+			if e != nil {
+				return e
+			}
+			b, e := i.MarshalBinary()
+			if e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, "INSERT INTO queue VALUES(1,?)", b); e != nil {
+				return e
+			}
+			return stop
+		})
+	}
+	crash := errors.New("interrupt")
+	if !errors.Is(stage(crash), crash) {
+		t.Fatal("expected rollback")
+	}
+	if e := stage(nil); e != nil {
+		t.Fatal(e)
+	}
+	if e := db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if _, err := files.Read(ctx, "result"); err == nil {
+		t.Fatal("early publication")
+	}
+	for range 2 {
+		reopened, e := localstore.Open(ctx, localstore.SQLite, path, fs)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var b []byte
+		e = reopened.Atomic(ctx, func(tx localstore.Executor) error {
+			return tx.QueryRowContext(ctx, "SELECT intent FROM queue WHERE id=1").Scan(&b)
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		reopened.Close()
+		saved, e := localstore.RestoreIntent(b)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = files.Apply(ctx, saved); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if data, e := files.Read(ctx, "result"); e != nil || string(data) != "delivered" {
+		t.Fatal(e)
+	}
+}

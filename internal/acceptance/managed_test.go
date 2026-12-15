@@ -10,6 +10,7 @@ import (
 
 	"github.com/forgeplex/appkit/internal/archcheck"
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/gen/lifecycle"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/scaffold"
 	"github.com/forgeplex/appkit/pgtx"
@@ -20,22 +21,18 @@ const frameworkSHA = "0123456789abcdef0123456789abcdef01234567"
 const readItem = `version: 1
 operations:
   - name: GetItem
-    method: GET
-    path: /catalog/v1/items/{id}
+    resource: catalog/v1/items
+    action: read
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
-    success: 200
-    idempotency: none
 `
 const createItem = `  - name: CreateItem
-    method: POST
-    path: /catalog/v1/items
+    resource: catalog/v1/items
+    action: create
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
-    success: 201
-    idempotency: required
     inbox: catalog.item.create.v1
 `
 
@@ -43,8 +40,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 5 {
-		t.Fatalf("expected API, protocol, domain, system and multi-program YAML examples, got %d", len(snippets))
+	if len(snippets) != 8 {
+		t.Fatalf("expected API, platform, protocol, domain, system, multi-program scalar rule and lifecycle YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -53,21 +50,35 @@ func TestApplicationGuide(t *testing.T) {
 			t.Fatal("unterminated example")
 		}
 	}
+	if _, err := lifecycle.Parse([]byte(snippets[7])); err != nil {
+		t.Fatal(err)
+	}
 	if snippets[0] != readItem+createItem {
 		t.Fatal("GUIDE API and executable acceptance use different inputs")
 	}
 	for i, kind := range []string{"domain", "system", "system"} {
-		p, err := manifest.ParseV2([]byte(snippets[i+2]))
+		p, err := manifest.ParseV2([]byte(snippets[i+3]))
 		if err != nil || p == nil || p.Kind != kind {
 			t.Fatalf("%s declaration: %v", kind, err)
 		}
 		if (i == 2) != (len(p.Targets) > 0) {
-			t.Fatalf("unexpected targets in example %d: %v", i+2, p.Targets)
+			t.Fatalf("unexpected targets in example %d: %v", i+3, p.Targets)
 		}
 		var api []byte
 		if kind == "domain" {
 			api = []byte(snippets[0])
-			if _, err := assembly.Render(p, []byte(snippets[1])); err != nil {
+			query := strings.Replace(readItem, "output: [id, title]", "output: [id, title, at, amount, sequence, phase]", 1)
+			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[6]), "\n", "\n    ") + "\n"
+			if _, err := assembly.Render(p, []byte(query)); err != nil {
+				t.Fatalf("scalar rules: %v", err)
+			}
+			tenant := *p
+			tenant.Tenant = true
+			platform := strings.Replace(snippets[2], "operations: []", "operations:\n"+snippets[1], 1)
+			if _, err := assembly.Render(&tenant, []byte(platform)); err != nil {
+				t.Fatalf("platform: %v", err)
+			}
+			if _, err := assembly.Render(p, []byte(snippets[2])); err != nil {
 				t.Fatalf("protocol: %v", err)
 			}
 		}
@@ -163,18 +174,28 @@ func TestManagedDomainAndSystem(t *testing.T) {
 	})
 	main := filepath.Join(system, "cmd/shop/main.go")
 	baseline := read(t, main)
+	initialAPI := read(t, filepath.Join(dir, assembly.APIFile))
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem))
-	write(t, filepath.Join(dir, "internal/catalog/item_service.go"), []byte(`package catalog
+	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
 import ("context";"sync/atomic")
 var Reads atomic.Int64
-type GetItemOutput struct{ID,Title,Secret string}
-func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
+func(s *Service) getItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
  Reads.Add(1)
- return GetItemOutput{ID:in.ID,Title:"example",Secret:"private"},nil
+ return GetItemOutput{ID:in.ID,Title:"example"},nil
 }
 `))
-	write(t, filepath.Join(dir, "item_test.go"), render(t, "managed_read_test.go.tmpl", nil))
+	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem_test.go"), render(t, "managed_read_test.go.tmpl", nil))
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(dir, "internal/catalog/invalid_output.go")
+	write(t, private, []byte(`package catalog
+var _ = GetItemOutput{Secret:"private"}
+`))
+	if log, err := w.goCommand(t, dir, nil, "build", "-mod=readonly", "./internal/catalog"); err == nil || !bytes.Contains(log, []byte("unknown field Secret")) {
+		t.Fatalf("undeclared field: %v %s", err, log)
+	}
+	if err := os.Remove(private); err != nil {
 		t.Fatal(err)
 	}
 	w.validate(t, dir)
@@ -218,6 +239,61 @@ func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,erro
 	}
 	write(t, name, original)
 	w.validate(t, dir)
+	// Change only the declaration and business sources. The consumer must
+	// keep building without editing its generated entrypoint.
+	api := filepath.Join(dir, assembly.APIFile)
+	impl := filepath.Join(dir, "internal/catalog/usecase_getitem.go")
+	test := filepath.Join(dir, "internal/catalog/usecase_getitem_test.go")
+	regenerate := func() {
+		t.Helper()
+		if err := assembly.Generate(t.Context(), dir, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := assembly.Generate(t.Context(), dir, true); err != nil {
+			t.Fatal(err)
+		}
+		w.validate(t, dir)
+		w.goOK(t, system, nil, "build", "-mod=readonly", "./...")
+		if !bytes.Equal(baseline, read(t, main)) {
+			t.Fatal("system entrypoint changed")
+		}
+	}
+	for _, change := range [][2]string{{"/v1/items", "/v1/products"}, {"GetItem", "FindItem"}} {
+		for _, file := range []string{api, impl, test} {
+			data := read(t, file)
+			if bytes.Contains(data, []byte(change[0])) {
+				write(t, file, bytes.ReplaceAll(data, []byte(change[0]), []byte(change[1])))
+			}
+		}
+		if change[0] == "GetItem" {
+			write(t, impl, bytes.ReplaceAll(read(t, impl), []byte("getItem"), []byte("findItem")))
+			for _, file := range []*string{&impl, &test} {
+				next := strings.Replace(*file, "usecase_getitem", "usecase_finditem", 1)
+				if err := os.Rename(*file, next); err != nil {
+					t.Fatal(err)
+				}
+				*file = next
+			}
+		}
+		regenerate()
+	}
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatalf("stale GetItem handler: %v", err)
+	}
+	renamed := filepath.Join(dir, "internal/http/op_finditem.gen.go")
+	if _, err := os.Stat(renamed); err != nil {
+		t.Fatal(err)
+	}
+	write(t, api, initialAPI)
+	for _, file := range []string{impl, test} {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	regenerate()
+	if _, err := os.Stat(renamed); !os.IsNotExist(err) {
+		t.Fatalf("stale FindItem handler: %v", err)
+	}
 }
 
 func TestManagedSQLCAndDelivery(t *testing.T) {
@@ -282,7 +358,8 @@ func testDelivery(t *testing.T, tenant bool) {
 
 func populateManaged(t *testing.T, dir string, wrong, tenant bool) {
 	t.Helper()
-	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem+createItem))
+	withNote := strings.Replace(createItem, "input: {id:", "rules: {memo: {optional: true, sensitive: true, max_length: 16}, details: {optional: true, fields: {label: {}}}, tags: {optional: true, items: {}, max_items: 3}, note: {optional: true, enum: [rush]}, rows: {min_items: 1, max_items: 3, items: {fields: {label: {optional: true, enum: [gift]}}}}}\n    input: {memo: body.private_note, details: body.details, tags: body.tags, rows: body.lines, note: body.comment, id:", 1)
+	write(t, filepath.Join(dir, assembly.APIFile), []byte(readItem+withNote))
 	ddl := `CREATE SEQUENCE catalog.attempts;
 CREATE TABLE catalog.items (id text PRIMARY KEY, title text NOT NULL, attempt bigint DEFAULT nextval('catalog.attempts'));
 COMMENT ON TABLE catalog.items IS 'Synthetic items';
@@ -304,10 +381,13 @@ SELECT id, title FROM catalog.items WHERE id = $1;
 	}
 	write(t, filepath.Join(dir, "db/queries/items.sql"), []byte(query))
 	for file, src := range map[string]string{
-		"internal/catalog/item_service.go": "managed_item.go.tmpl",
-		"internal/catalog/store.go":        "managed_store.go.tmpl",
-		"internal/postgres/item.go":        "managed_postgres.go.tmpl",
-		"cmd/catalogd/delivery_test.go":    "managed_delivery_test.go.tmpl",
+		"internal/catalog/usecase_getitem.go":         "managed_query.go.tmpl",
+		"internal/catalog/usecase_getitem_test.go":    "managed_query_test.go.tmpl",
+		"internal/catalog/usecase_createitem.go":      "managed_item.go.tmpl",
+		"internal/catalog/usecase_createitem_test.go": "managed_command_test.go.tmpl",
+		"internal/catalog/store.go":                   "managed_store.go.tmpl",
+		"internal/postgres/item.go":                   "managed_postgres.go.tmpl",
+		"cmd/catalogd/delivery_test.go":               "managed_delivery_test.go.tmpl",
 	} {
 		write(t, filepath.Join(dir, file), render(t, src, struct{ WrongContext, Tenant bool }{wrong, tenant}))
 	}

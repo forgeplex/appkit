@@ -13,6 +13,16 @@ func TestCheckQueries(t *testing.T) {
 		want []wantV
 	}{
 		{
+			name: "生命周期写入不接受豁免",
+			sql: `-- appkit:allow-unsafe-sql: test
+UPDATE items SET "lifecycle_state"='Done' WHERE id=1;
+WITH changed AS (UPDATE items SET (name,lifecycle_version)=('x',2) WHERE id=1) SELECT 1;
+INSERT INTO items(id) VALUES(1) ON CONFLICT(id) DO UPDATE SET name='x',lifecycle_state='Done';
+UPDATE items SET label='SET lifecycle_state', note=concat('a',lifecycle_state) WHERE lifecycle_version=1;
+SELECT lifecycle_state FROM items;
+`,
+			want: []wantV{{File: "db/queries/q.sql", Line: 2, Msg: "生命周期列"}, {File: "db/queries/q.sql", Line: 3, Msg: "生命周期列"}, {File: "db/queries/q.sql", Line: 4, Msg: "生命周期列"}},
+		}, {
 			name: "显式列、COUNT(*) 与带 WHERE 的写查询零违规",
 			sql: `-- name: CountUsers :one
 SELECT count(*) FROM ledger.users;

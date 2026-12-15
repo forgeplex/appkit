@@ -3,8 +3,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
 	"github.com/forgeplex/appkit/internal/scaffold"
@@ -20,45 +23,46 @@ func init() {
 }
 
 func runCheck(args []string) error {
+	return checkProject(args, os.Stdout)
+}
+
+func checkProject(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	machine := fs.Bool("json", false, "输出带规则编号的 JSON 诊断")
 	dir := fs.String("dir", ".", "仓库根目录（须含 .appkit.yml）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("check 不接受位置参数")
+	}
+	failure := func(id, path string, err error) error {
+		if !*machine {
+			return err
+		}
+		return reportCheck(out, true, []archcheck.Violation{{RuleID: id, File: path, Msg: err.Error()}}, nil)
+	}
 	cfg, err := archcheck.LoadConfig(*dir)
 	if err != nil {
-		return err
+		return failure(archcheck.Declaration, ".appkit.yml", err)
 	}
 	vs, advice, err := archcheck.RunWithAdvice(*dir, cfg)
 	if err != nil {
+		var cause *archcheck.CheckError
+		if errors.As(err, &cause) {
+			return failure(cause.ID, ".", err)
+		}
 		return err
 	}
-	for _, v := range vs {
-		fmt.Println(v.String())
+	if err := checkRuleset(*dir, cfg.Kind); err != nil {
+		vs = append(vs, archcheck.Violation{RuleID: archcheck.RuleDrift, File: ".", Msg: err.Error()})
 	}
-
-	for _, v := range advice {
-		fmt.Printf("%s（建议，不阻断）\n", v.String())
+	if len(vs) == 0 {
+		if err := scaffold.CheckSQLC(context.Background(), *dir, cfg.Project); err != nil {
+			vs = append(vs, archcheck.Violation{RuleID: archcheck.SQLC, File: "internal/postgres/sqlc", Msg: err.Error()})
+		}
 	}
-
-	// 规则集漂移与架构违规一起报：物化的 lint/CI 配置是框架产物，
-	// 改松它们就能让检查变绿——本地就要拦住，不能只靠 CI。
-	driftErr := checkRuleset(*dir, cfg.Kind)
-
-	switch {
-	case len(vs) > 0 && driftErr != nil:
-		fmt.Println(driftErr)
-		return fmt.Errorf("共 %d 处违规，且规则集有漂移", len(vs))
-	case len(vs) > 0:
-		return fmt.Errorf("共 %d 处违规", len(vs))
-	case driftErr != nil:
-		return driftErr
-	}
-	if err := scaffold.CheckSQLC(context.Background(), *dir, cfg.Project); err != nil {
-		return err
-	}
-	fmt.Println("检查通过，无违规")
-	return nil
+	return reportCheck(out, *machine, vs, advice)
 }
 
 // checkRuleset 比对物化规则集。组合仓库不物化规则集（ruleset 只覆盖域仓库），跳过。

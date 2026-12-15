@@ -55,11 +55,6 @@ func TestContractVersionMatrix(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !client.additive && server.additive {
-				if err := gen.CheckContractCompatibility(filepath.Join(dir, "client.yaml"), filepath.Join(dir, "server.yaml")); err != nil {
-					t.Fatal(err)
-				}
-			}
 			for _, impl := range []struct{ dst, model string }{
 				{w.reusable, "example.test/contracts/sample"},
 				{filepath.Join(dir, "receiver"), "example.test/compat/server"},
@@ -80,6 +75,9 @@ func TestContractVersionMatrix(t *testing.T) {
 			logs := w.goOK(t, dir, nil, "test", "-v", "-mod=readonly", "-count=1", ".")
 			for _, binding := range []string{"local", "https"} {
 				want := "matrix " + binding + " passed"
+				if binding == "https" && client.additive && !server.additive {
+					want = "matrix https rejected unknown field"
+				}
 				if !bytes.Contains(logs, []byte(want)) {
 					t.Fatalf("missing %s: %s", want, logs)
 				}

@@ -1,4 +1,4 @@
-package assembly
+package gen
 
 import (
 	"cmp"
@@ -8,32 +8,47 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/forgeplex/appkit/internal/manifest"
 )
 
-// A protocol describes a typed wire adapter whose payload cannot be expressed
+// A Protocol describes a typed wire adapter whose payload cannot be expressed
 // as scalar fields. Adapters supply handlers only. Route selection, the access
 // decision and all calls to Registry.Mount* stay in generated code.
-type protocol struct {
-	Unless string    `yaml:"unless"`
-	Name   string    `yaml:"name"`
-	Routes []binding `yaml:"routes"`
-	When   string    `yaml:"when"`
-}
-type binding struct {
-	Pattern    string `yaml:"pattern"`
-	Public     bool   `yaml:"public"`
-	Permission string `yaml:"permission"`
-	Internal   bool   `yaml:"internal"`
-	Scheme     string `yaml:"scheme"`
-	Policy     string `yaml:"policy"`
+type Protocol struct {
+	// RPC is a generated import alias, never user-supplied binding metadata.
+	RPCSuffix string    `yaml:"-"`
+	RPC       string    `yaml:"-"`
+	Unless    string    `yaml:"unless"`
+	Name      string    `yaml:"name"`
+	Routes    []Binding `yaml:"routes"`
+	When      string    `yaml:"when"`
 }
 
-func (b binding) Access() string {
+// Liveness is reserved for the framework-owned, dependency-free 204 probe.
+func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
+
+// Readiness checks the domain service before reporting a healthy probe.
+func (p Protocol) Readiness() bool { return p.Name == "Readiness" }
+func (p Protocol) Probe() bool     { return p.Liveness() || p.Readiness() }
+
+type Binding struct {
+	RPCPermission string `yaml:"-"`
+	TenantRPC     bool   `yaml:"-"`
+	Pattern       string `yaml:"pattern"`
+	Public        bool   `yaml:"public"`
+	Permission    string `yaml:"permission"`
+	Internal      bool   `yaml:"internal"`
+	Scheme        string `yaml:"scheme"`
+	Policy        string `yaml:"policy"`
+}
+
+func (b Binding) Access() string {
 	switch {
 	case b.Public:
 		return "public"
+	case b.TenantRPC && b.RPCPermission != "":
+		return "internal tenant permission=" + b.RPCPermission
+	case b.TenantRPC:
+		return "internal tenant"
 	case b.Internal:
 		return "internal"
 	case b.Scheme != "":
@@ -46,7 +61,7 @@ func (b binding) Access() string {
 var routeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]*$`)
 var routePattern = regexp.MustCompile(`^((GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) )?/[a-zA-Z0-9_./{}:-]+$`)
 
-func (b binding) validate() error {
+func (b Binding) validate() error {
 	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || (!strings.Contains(b.Pattern, " ") && !b.Internal) {
 		return fmt.Errorf("invalid protocol route %q", b.Pattern)
 	}
@@ -62,12 +77,12 @@ func (b binding) validate() error {
 	return nil
 }
 
-func checkProtocols(p *manifest.Project, groups []protocol, ops []operation) (err error) {
+var probePattern = regexp.MustCompile(`^GET /[a-z][a-z0-9]*/ping$`)
+
+// CheckProtocols checks the entire route set, including generated internal RPCs.
+func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error) {
 	if len(groups) == 0 {
 		return nil
-	}
-	if !p.Postgres {
-		return fmt.Errorf("typed protocol adapters require a PostgreSQL domain")
 	}
 	// net/http itself defines conflict and wildcard semantics. Every pattern is
 	// compiled before rendering, even when a deployment can disable a callback.
@@ -88,6 +103,17 @@ func checkProtocols(p *manifest.Project, groups []protocol, ops []operation) (er
 			return fmt.Errorf("invalid or duplicate protocol %q", group.Name)
 		}
 		names[name] = true
+		if group.Name == "Ping" {
+			return fmt.Errorf("Ping 不能绑定手写处理器，请按实际依赖声明 Liveness 或 Readiness")
+		}
+		if group.Probe() {
+			b := group.Routes[0]
+			if len(group.Routes) != 1 || !probePattern.MatchString(b.Pattern) || !b.Public ||
+				(owner != "" && b.Pattern != "GET /"+owner+"/ping") || group.When != "" ||
+				(group.Unless != "" && group.Unless != "Headless") {
+				return fmt.Errorf("%s 只允许公开的 GET /<domain>/ping，可由 Headless 关闭", group.Name)
+			}
+		}
 		if group.Unless != "" && (group.When != "" || !token.IsExported(group.Unless) || !opName.MatchString(group.Unless)) {
 			return fmt.Errorf("invalid exclusion option %q", group.Unless)
 		}
@@ -103,8 +129,8 @@ func checkProtocols(p *manifest.Project, groups []protocol, ops []operation) (er
 			}
 			mux.Handle(b.Pattern, http.NotFoundHandler())
 		}
-		slices.SortFunc(group.Routes, func(a, b binding) int { return cmp.Compare(a.Pattern, b.Pattern) })
+		slices.SortFunc(group.Routes, func(a, b Binding) int { return cmp.Compare(a.Pattern, b.Pattern) })
 	}
-	slices.SortFunc(groups, func(a, b protocol) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(groups, func(a, b Protocol) int { return cmp.Compare(a.Name, b.Name) })
 	return nil
 }

@@ -13,6 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/gen"
+	"github.com/forgeplex/appkit/internal/manifest"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -27,7 +30,7 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 	// 才验得出来：contract.yaml 的 mode: inprocess 只生成进程内 wrapper，
 	// 没有 remote 绑定可对照。没有可对照的形态就不要求 Conform，
 	// 也不许用两个相同绑定凑数。
-	requiresConform := hasTransportContract(dir)
+	requiresConform := hasTransportContract(dir, cfg.Project)
 	var firstProvider *Violation
 	hasConform := false
 	fset := token.NewFileSet()
@@ -101,12 +104,28 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 // hasTransportContract 报告本域是否至少有一份可生成传输的契约声明。
 // 找不到任何 contract.yaml 时返回 true：证明不了「只有进程内形态」，
 // 就按需要 Conform 处理，避免规则被静默绕过。
-func hasTransportContract(dir string) bool {
+func hasTransportContract(dir string, project *manifest.Project) bool {
 	root := filepath.Join(dir, "contract")
 	if _, err := os.Stat(root); err != nil {
 		return true
 	}
 	requires, found := false, false
+	// Only generated local Service declarations can prove the absence of a
+	// remote counterpart. A dependency outside this tree cannot supply proof.
+	pending := map[string]bool{}
+	if project != nil {
+		for _, pkg := range project.Packages {
+			for _, provider := range pkg.Provides {
+				if provider.Type != "Service" || !strings.HasPrefix(pkg.Path, project.Module+"/contract/") {
+					return true
+				}
+				pending[pkg.Path] = true
+			}
+		}
+		if len(pending) == 0 {
+			return true
+		}
+	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -114,21 +133,42 @@ func hasTransportContract(dir string) bool {
 		if d.Name() != "contract.yaml" {
 			return nil
 		}
-		found = true
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
 			requires = true
 			return nil
 		}
+		// A protocol-only HTTP manifest supplies no second RPC binding.
+		// Require a separate local declaration before waiving conformance.
+		if project != nil && path == filepath.Join(dir, assembly.APIFile) {
+			ops, protocols, _, err := gen.ParseOperations(project, data)
+			if err != nil || len(ops) != 0 || len(protocols) == 0 {
+				requires = true
+			}
+			return nil
+		}
+		found = true
 		var decl struct {
 			Mode string `yaml:"mode"`
 		}
 		if yaml.Unmarshal(data, &decl) != nil || decl.Mode != "inprocess" {
 			requires = true
+		} else if project != nil {
+			rel, err := filepath.Rel(dir, filepath.Dir(path))
+			if err != nil {
+				return err
+			}
+			pkg := project.Module + "/" + filepath.ToSlash(rel)
+			if pending[pkg] {
+				if _, err := gen.RenderContractSource(path, data); err != nil {
+					return err
+				}
+				delete(pending, pkg)
+			}
 		}
 		return nil
 	})
-	if walkErr != nil || !found {
+	if walkErr != nil || !found || len(pending) != 0 {
 		return true
 	}
 	return requires

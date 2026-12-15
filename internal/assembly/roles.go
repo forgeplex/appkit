@@ -63,7 +63,7 @@ func (r roles) supportsImport(imp string) bool {
 		return r.ports || r.inbox
 	case manifest.Framework + "/pgtx":
 		return r.ports || r.exports
-	case manifest.Framework + "/job":
+	case manifest.Framework + "/job", manifest.Framework + "/job/batch":
 		return r.ports
 	case "github.com/jackc/pgx/v5/pgxpool":
 		return r.ports || r.pg

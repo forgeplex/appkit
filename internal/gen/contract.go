@@ -2,15 +2,19 @@ package gen
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/format"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -24,11 +28,16 @@ const (
 // Mode 为 "full"（默认）时生成含 HTTP client/server/openapi 的全套契约文件；
 // 为 "inprocess" 时仅生成 service.gen.go 与 wrap.gen.go，供纯进程内集成。
 type contractDoc struct {
+	Operations []Operation `yaml:"operations,omitempty"`
+	Protocols  []Protocol  `yaml:"protocols,omitempty"`
+
 	Version int         `yaml:"version"`
 	Mode    string      `yaml:"mode"`
 	Package string      `yaml:"package"`
 	System  string      `yaml:"system"`
 	Types   []typeDef   `yaml:"types"`
+	Errors  []codeDef   `yaml:"errors"`
+	Events  []eventDef  `yaml:"events"`
 	Methods []methodDef `yaml:"methods"`
 }
 
@@ -53,19 +62,32 @@ func (t *typeDef) UnmarshalYAML(n *yaml.Node) error {
 // methodDef 是一条契约方法。request/response 为字段列表：空 request 表示
 // 无请求 DTO，空 response 表示仅 error 返回——与 wrap.go 的 shapeDoc 同构。
 type methodDef struct {
-	Name       string     `yaml:"name"`
-	Path       string     `yaml:"path"`
-	Doc        string     `yaml:"doc"`
-	Idempotent bool       `yaml:"idempotent"`
-	Request    []fieldDef `yaml:"request"`
-	Response   []fieldDef `yaml:"response"`
-	line       int
+	Permission  string `yaml:"permission,omitempty"`
+	InternalRPC string `yaml:"internalRPC"`
+	predicate   string
+	Name        string     `yaml:"name"`
+	Path        string     `yaml:"path"`
+	Doc         string     `yaml:"doc"`
+	Idempotent  bool       `yaml:"idempotent"`
+	Request     []fieldDef `yaml:"request"`
+	Response    []fieldDef `yaml:"response"`
+	line        int
 }
 
 func (m *methodDef) UnmarshalYAML(n *yaml.Node) error {
+	if err := checkMappingKeys("contract", *n, "method", "name", "doc", "path", "internalRPC", "permission", "idempotent", "request", "response"); err != nil {
+		return err
+	}
 	type plain methodDef
 	if err := n.Decode((*plain)(m)); err != nil {
 		return err
+	}
+	if m.Permission == "" {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "permission" {
+				return fmt.Errorf("line %d: permission must not be empty", n.Line)
+			}
+		}
 	}
 	m.line = n.Line
 	return nil
@@ -95,23 +117,17 @@ func Contract(inPath, outDir string) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return fmt.Errorf("创建输出目录: %w", err)
 	}
-	for _, name := range contractOutputFilenames(files) {
-		outPath := filepath.Join(outDir, name)
-		if err := os.WriteFile(outPath, files[name], 0o644); err != nil {
-			return fmt.Errorf("写出 %s: %w", outPath, err)
-		}
+	plan, err := PlanContractOutputs(outDir, ".", "", workspace.File{}, files)
+	if err != nil {
+		return err
 	}
-	return nil
+	_, err = workspace.Apply(context.Background(), outDir, plan)
+	return err
 }
 
 // contractFilenames gives both generation and drift diagnostics a stable order.
 var contractFilenames = []string{
 	"client.gen.go", "openapi.yaml", "server.gen.go", "service.gen.go", "wrap.gen.go",
-}
-
-// contractInProcessFilenames lists the files generated when mode is "inprocess".
-var contractInProcessFilenames = []string{
-	"service.gen.go", "wrap.gen.go",
 }
 
 // contractV2Filenames use distinct names so a V2 schema can be generated next
@@ -121,13 +137,7 @@ var contractV2Filenames = []string{
 }
 
 func contractOutputFilenames(files map[string][]byte) []string {
-	if _, ok := files["service_v2.gen.go"]; ok {
-		return contractV2Filenames
-	}
-	if _, ok := files["client.gen.go"]; !ok {
-		return contractInProcessFilenames
-	}
-	return contractFilenames
+	return slices.Sorted(maps.Keys(files))
 }
 
 // RenderContract reads and validates contract.yaml, returning every generated
@@ -150,14 +160,79 @@ func RenderContract(inPath string) (map[string][]byte, error) {
 // it need not name an existing file. This lets a workspace plan render the same
 // input snapshot whose digest it records, without reopening a mutable path.
 func RenderContractSource(sourceName string, data []byte) (map[string][]byte, error) {
+	return renderPackageSource(sourceName, data, "", nil)
+}
+
+// PublishedPackage describes both artifacts and the explicitly opted-in
+// internal methods from a single decoded package declaration.
+type PublishedPackage struct {
+	Version  int
+	Files    map[string][]byte
+	Internal []Binding
+}
+
+// RenderPublishedPackage renders a domain's named RPC, stream or value package.
+// Only the root application declaration may define ordinary operations.
+func RenderPublishedPackage(sourceName string, data []byte, pkg string) (*PublishedPackage, error) {
+	if !rePackage.MatchString(pkg) {
+		return nil, fmt.Errorf("%s: 非法契约包名 %q", sourceName, pkg)
+	}
+	var result PublishedPackage
+	files, err := renderPackageSource(sourceName, data, pkg, &result)
+	if err != nil {
+		return nil, err
+	}
+	result.Files = files
+	return &result, nil
+}
+
+func (p *PublishedPackage) addInternal(path, access, permission string) {
+	if p != nil && access != "" {
+		p.Internal = append(p.Internal, Binding{Pattern: "POST " + path, Internal: true, RPCPermission: permission, TenantRPC: access == "tenant"})
+	}
+}
+
+func validateRPC(at, name, access, system, permission, kind string) error {
+	local := kind == contractModeInProcess
+	if permission != "" {
+		owner, action, ok := strings.Cut(permission, ":")
+		if !ok || system == "" || owner != system || !fieldName.MatchString(action) {
+			return fmt.Errorf("%s: %s 的 permission 必须属于本域", at, name)
+		}
+		if !local && access != "tenant" {
+			return fmt.Errorf("%s: %s 的 permission 要求 internalRPC: tenant", at, name)
+		}
+	}
+	if access == "" {
+		return nil
+	}
+	if kind != "unary" {
+		return fmt.Errorf("%s: %s 只允许完整单次调用方法声明 internalRPC", at, name)
+	}
+	if access != "service" && access != "tenant" {
+		return fmt.Errorf("%s: %s 的 internalRPC 只允许 service 或 tenant", at, name)
+	}
+	return nil
+}
+
+func renderPackageSource(sourceName string, data []byte, pkg string, published *PublishedPackage) (map[string][]byte, error) {
 	version, err := contractSourceVersion(sourceName, data)
 	if err != nil {
 		return nil, err
+	}
+	if published != nil {
+		published.Version = version
 	}
 	if version == 2 {
 		doc, err := parseContractV2Source(sourceName, data)
 		if err != nil {
 			return nil, err
+		}
+		if pkg != "" && doc.Package != pkg {
+			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
+		}
+		for _, method := range doc.Methods {
+			published.addInternal(method.Path, method.InternalRPC, method.Permission)
 		}
 		files := renderContractV2(doc)
 		for _, name := range contractV2Filenames {
@@ -179,6 +254,94 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 	if err != nil {
 		return nil, err
 	}
+	if pkg != "" {
+		if doc.Package != pkg {
+			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
+		}
+		if doc.Operations != nil || doc.Protocols != nil {
+			return nil, fmt.Errorf("%s: 普通操作和协议只能声明在 contract/contract.yaml", sourceName)
+		}
+	}
+	for _, method := range doc.Methods {
+		published.addInternal(method.Path, method.InternalRPC, method.Permission)
+	}
+	return renderResolvedContract(sourceName, doc)
+}
+
+func renderResolvedContract(sourceName string, doc *contractDoc) (map[string][]byte, error) {
+	files, err := renderContractAPI(doc)
+	if err != nil {
+		return nil, err
+	}
+	if len(doc.Errors) > 0 {
+		codes, err := validateCodes(sourceName, codesDoc{Version: doc.Version, Package: doc.Package, Codes: doc.Errors})
+		if err != nil {
+			return nil, err
+		}
+		files["contract_errors.gen.go"], err = formatGo(sourceName, renderCodes(codes))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(doc.Events) > 0 {
+		events, err := validateEvents(sourceName, eventsDoc{Version: doc.Version, Package: doc.Package, Events: doc.Events})
+		if err != nil {
+			return nil, err
+		}
+		files["contract_events.gen.go"], err = formatGo(sourceName, renderEvents(events))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(doc.Errors)+len(doc.Events) > 0 {
+		names := map[string]string{}
+		for _, name := range contractOutputFilenames(files) {
+			if !strings.HasSuffix(name, ".go") {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), name, files[name], 0)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range slices.Sorted(maps.Keys(f.Scope.Objects)) {
+				if prev, ok := names[id]; ok {
+					return nil, fmt.Errorf("%s: %s 和 %s 重复定义 %s", sourceName, prev, name, id)
+				}
+				names[id] = name
+			}
+		}
+	}
+	if doc.Operations != nil {
+		for name, data := range files {
+			files[name] = stampSDK(name, data)
+		}
+	}
+	return files, nil
+}
+
+func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
+	if len(doc.Methods)+len(doc.Types) == 0 {
+		return map[string][]byte{}, nil
+	}
+	if len(doc.Methods) == 0 {
+		var b bytes.Buffer
+		b.WriteString(header)
+		fmt.Fprintf(&b, "package %s\n\n", doc.Package)
+		if doc.usesTime() {
+			b.WriteString("import \"time\"\n")
+		}
+		if doc.usesRefs() {
+			b.WriteString("import \"github.com/forgeplex/appkit/refs\"\n")
+		}
+		for _, t := range doc.Types {
+			renderStruct(&b, t.Name, t.Doc, t.Fields, nil, false)
+		}
+		formatted, err := format.Source(b.Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("types.gen.go: %w", err)
+		}
+		return map[string][]byte{"types.gen.go": formatted}, nil
+	}
 	service := renderService(doc)
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "service.gen.go", service, parser.SkipObjectResolution)
@@ -196,13 +359,19 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 	if err != nil {
 		return nil, err
 	}
+	for i, m := range methods {
+		if m.name != doc.Methods[i].Name {
+			return nil, fmt.Errorf("契约方法顺序与声明不符")
+		}
+		methods[i].permission = doc.Methods[i].Permission
+	}
 	imports, err := collectImports(fset, file, "Service", methods)
 	if err != nil {
 		return nil, err
 	}
 	files := map[string][]byte{
 		"service.gen.go": service,
-		"wrap.gen.go":    renderWrap(doc.Package, "Service", doc.System, methods, imports),
+		"wrap.gen.go":    renderWrap(doc.Package, "Service", doc.System, methods, imports, doc.Operations != nil),
 	}
 	if doc.Mode != contractModeInProcess {
 		files["client.gen.go"] = renderClient(doc)
@@ -237,11 +406,18 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 		return nil, err
 	}
 	var doc contractDoc
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := manifest.Strict(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", inPath, err)
 	}
 	if doc.Version != 1 {
 		return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", inPath, doc.Version)
+	}
+	if doc.Operations != nil {
+		if err := prepareOperations(&doc); err != nil {
+			return nil, err
+		}
+	} else if doc.Protocols != nil {
+		return nil, fmt.Errorf("protocols 需要 operations")
 	}
 	switch doc.Mode {
 	case "", contractModeFull, contractModeInProcess:
@@ -251,10 +427,13 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 	if !rePackage.MatchString(doc.Package) {
 		return nil, fmt.Errorf("%s: package %q 非法（须匹配 ^[a-z][a-z0-9]*$）", inPath, doc.Package)
 	}
-	if !rePackage.MatchString(doc.System) {
+	if (len(doc.Methods) > 0 || doc.System != "") && !rePackage.MatchString(doc.System) {
 		return nil, fmt.Errorf("%s: system %q 非法（须匹配 ^[a-z][a-z0-9]*$，span 命名与错误归属用它）", inPath, doc.System)
 	}
-	if len(doc.Methods) == 0 {
+	if len(doc.Methods) == 0 && doc.Mode != "" {
+		return nil, fmt.Errorf("%s: 纯类型包不允许指定服务 mode", inPath)
+	}
+	if doc.Operations == nil && len(doc.Methods)+len(doc.Types)+len(doc.Errors)+len(doc.Events) == 0 {
 		return nil, fmt.Errorf("%s: methods 为空，没有可生成的内容", inPath)
 	}
 
@@ -337,6 +516,13 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 			return fmt.Errorf("%s: 方法名 %q 与 %s:%d 重复", at, m.Name, inPath, prev)
 		}
 		seenName[m.Name] = m.line
+		kind := "unary"
+		if doc.Mode == contractModeInProcess {
+			kind = contractModeInProcess
+		}
+		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, kind); err != nil {
+			return err
+		}
 		if m.Path != "" || doc.Mode != contractModeInProcess {
 			if !rePath.MatchString(m.Path) {
 				return fmt.Errorf("%s: 方法 %s 的 path %q 非法（须为 / 开头的安全路径）", at, m.Name, m.Path)
@@ -487,7 +673,7 @@ func (d *contractDoc) fieldsUseRefs(fields []fieldDef) bool {
 }
 
 // renderStruct 写出一个 DTO struct。doc 为 GoDoc 首行，可为空。
-func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool) {
+func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool, unaryInput bool) {
 	if doc != "" {
 		fmt.Fprintf(b, "// %s %s\n", name, doc)
 	}
@@ -495,21 +681,69 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 	for _, f := range fields {
 		goType, _ := resolveType(&f, named) // checkFields 已校验，err 不可能非 nil
 		goName := camel(f.Name)
+		if f.rule != nil {
+			goType = goShape(*f.rule)
+		}
 		if base := strings.TrimPrefix(f.Type, "[]"); base == "decimal" {
 			fmt.Fprintf(b, "\t// %s 是十进制数字符串：用 money.Parse 解析，全系统禁 float 金额。\n", goName)
 		}
 		if f.Required {
 			fmt.Fprintf(b, "\t// %s 必填。\n", goName)
 		}
-		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, f.Name)
+		key := jsonField(f.Name, f.rule)
+		// Preserve nil versus present-empty collections without emitting JSON null.
+		if unaryInput && f.rule == nil && strings.HasPrefix(goType, "[]") {
+			key += ",omitzero"
+		}
+		fmt.Fprintf(b, "\t%s %s `json:%q`\n", goName, goType, key)
 	}
 	b.WriteString("}\n\n")
+}
+
+// Named DTOs are one level deep. A private wire view keeps nil slices
+// absent on request encoding without changing the shared response type.
+// The compiler checks the conversion, including field order and types.
+func unaryViews(types []typeDef, requests [][]fieldDef) []typeDef {
+	used := map[string]bool{}
+	for _, fields := range requests {
+		for _, f := range fields {
+			used[scalarType(f.Type)] = true
+		}
+	}
+	var views []typeDef
+	for _, t := range types {
+		if used[t.Name] && slices.ContainsFunc(t.Fields, func(f fieldDef) bool { return strings.HasPrefix(f.Type, "[]") }) {
+			views = append(views, t)
+		}
+	}
+	return views
+}
+
+func (d *contractDoc) unaryViews() []typeDef {
+	if d.Mode == contractModeInProcess {
+		return nil
+	}
+	var requests [][]fieldDef
+	for _, m := range d.Methods {
+		requests = append(requests, m.Request)
+	}
+	return unaryViews(d.Types, requests)
 }
 
 func renderService(doc *contractDoc) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
 	fmt.Fprintf(&b, "package %s\n\n", doc.Package)
+	if slices.ContainsFunc(doc.Operations, Operation.Paginated) {
+		b.WriteString("import \"strconv\"\n")
+	}
+	if slices.ContainsFunc(doc.Operations, Operation.SensitiveInput) {
+		b.WriteString("import \"log/slog\"\n")
+	}
+	if len(doc.Operations) > 0 {
+		b.WriteString("import \"github.com/forgeplex/appkit/apperr\"\n")
+		b.WriteString("import \"github.com/forgeplex/appkit/contract/wire\"\n")
+	}
 	if doc.usesRefs() {
 		b.WriteString("import (\n\t\"context\"\n")
 		if doc.usesTime() {
@@ -526,15 +760,19 @@ func renderService(doc *contractDoc) []byte {
 	for _, t := range doc.Types {
 		named[t.Name] = true
 	}
+	// Shared DTOs also appear in responses. Keep request-only tags off them.
 	for _, t := range doc.Types {
-		renderStruct(&b, t.Name, t.Doc, t.Fields, nil)
+		renderStruct(&b, t.Name, t.Doc, t.Fields, nil, false)
+	}
+	for _, t := range doc.unaryViews() {
+		renderStruct(&b, "unaryInput"+t.Name, "", t.Fields, nil, true)
 	}
 	for _, m := range doc.Methods {
 		if len(m.Request) > 0 {
-			renderStruct(&b, m.Name+"Request", "是 "+m.Name+" 的请求 DTO：契约边界传值、可序列化。", m.Request, named)
+			renderStruct(&b, m.Name+"Request", "是 "+m.Name+" 的请求 DTO：契约边界传值、可序列化。", m.Request, named, true)
 		}
 		if len(m.Response) > 0 {
-			renderStruct(&b, m.Name+"Reply", "是 "+m.Name+" 的响应 DTO。", m.Response, named)
+			renderStruct(&b, m.Name+"Reply", "是 "+m.Name+" 的响应 DTO。", m.Response, named, false)
 		}
 	}
 
@@ -558,6 +796,50 @@ func renderService(doc *contractDoc) []byte {
 		fmt.Fprintf(&b, "\t%s\n", methodSig(&m))
 	}
 	b.WriteString("}\n")
+	if len(doc.Operations) > 0 {
+		for _, op := range doc.Operations {
+			if op.Paginated() {
+				renderPageDecoder(&b, op)
+			}
+		}
+		for _, m := range doc.Methods {
+			fmt.Fprintf(&b, "func(r *%sReply) UnmarshalJSON(data []byte)error{fields,err:=wire.DecodeReply(data,%s);if err!=nil{return apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")};var v %sReply\n", m.Name, fieldRules(m.Response), m.Name)
+			var bindings strings.Builder
+			bindFields(&bindings, m.Response, "v", "return err")
+			b.WriteString(bindings.String())
+			b.WriteString("*r=v;return nil}\n")
+			fmt.Fprintf(&b, "func checked%s(r %sReply,err error)(%sReply,error){if err!=nil{return %sReply{},err}\n", m.Name, m.Name, m.Name, m.Name)
+			for _, f := range m.Response {
+				fmt.Fprintf(&b, "if (%s).Validate(\"\",r.%s)!=nil{return %sReply{},apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")}\n", f.literal(), camel(f.Name), m.Name)
+			}
+			b.WriteString("return r,nil}\n")
+			if len(m.Request) == 0 {
+				continue
+			}
+			if slices.ContainsFunc(m.Request, func(f fieldDef) bool { return f.rule != nil && f.rule.Sensitive }) {
+				fmt.Fprintf(&b, `func(%[1]sRequest)String()string{return "[REDACTED]"}
+func(%[1]sRequest)GoString()string{return "[REDACTED]"}
+func(%[1]sRequest)LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
+`, m.Name)
+			}
+			fmt.Fprintf(&b, "\nfunc (r %sRequest) validateInput()error{\n", m.Name)
+			for _, f := range m.Request {
+				fmt.Fprintf(&b, "if err:=(%s).Validate(%q,r.%s);err!=nil{return err}\n", f.literal(), f.Name, camel(f.Name))
+			}
+			for _, f := range m.Request {
+				if f.rule == nil {
+					continue
+				}
+				if other := f.rule.DistinctFrom; other != "" {
+					fmt.Fprintf(&b, "if err:=wire.Distinct(%q,r.%s,r.%s);err!=nil{return err}\n", f.Name, camel(f.Name), camel(other))
+				}
+			}
+			if m.predicate != "" {
+				fmt.Fprintf(&b, "in:=r;if !(%s){return apperr.InvalidArgument(\"输入不符合契约校验\")}\n", m.predicate)
+			}
+			b.WriteString("return nil\n}\n")
+		}
+	}
 	return b.Bytes()
 }
 

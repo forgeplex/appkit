@@ -10,17 +10,18 @@ import (
  "example.test/bravo"
  "example.test/catalog"
  "example.test/shop/internal/remote"
+ "example.test/shop/internal/module"
  "github.com/forgeplex/appkit"
 )
 func TestBindings(t *testing.T){
  build:=func(target string,withRemote bool)(*appkit.App,error){
-    opts:=[]appkit.Option{appkit.Target(target),appkit.Security(appkit.SecurityUserFacing),
+    opts:=[]appkit.Option{appkit.Target(target),appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"},appkit.OperationBinding{Operation:"shop.GetItem",Audience:"user"}),appkit.Security(appkit.SecurityUserFacing),
      appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
        if r.Header.Get("Test-Anonymous")!="" {h.ServeHTTP(w,r);return}
-       h.ServeHTTP(w,r.WithContext(appkit.WithActor(r.Context(),appkit.Actor{UserID:"u",Perms:[]string{"catalog:read"}})))
+       h.ServeHTTP(w,r.WithContext(appkit.WithActor(r.Context(),appkit.Actor{UserID:"u",Perms:[]string{"catalog:read","shop:read"}})))
      })})}
     if withRemote{opts=append(opts,remotes()...)}
-    app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log:slog.Default()}),bravo.Module(bravo.Options{Log:slog.Default()})},opts...)
+    app:=appkit.New([]appkit.Module{module.New(module.Options{},nil),catalog.Module(catalog.Options{Log:slog.Default()}),bravo.Module(bravo.Options{Log:slog.Default()})},opts...)
     return app,app.BuildHandlers(t.Context())
  }
  if _,err:=build("catalog",false);err==nil||!strings.Contains(err.Error(),"primary")||!strings.Contains(err.Error(),"catalog")||!strings.Contains(err.Error(),"sample.Service"){t.Fatalf("missing binding: %v",err)}
@@ -36,6 +37,9 @@ func TestBindings(t *testing.T){
  if denied.Code!=401{t.Fatalf("anonymous=%d",denied.Code)}
  rec:=httptest.NewRecorder()
  app.Handler().ServeHTTP(rec,httptest.NewRequestWithContext(t.Context(),http.MethodGet,"/catalog/v1/items/a",nil))
- if rec.Code!=200 || rec.Body.String()!=`{"id":"a","title":"wrapped"}`||remote.Calls.Load()!=0{t.Fatalf("local=%d %s remotes=%d",rec.Code,rec.Body.String(),remote.Calls.Load())}
+ if rec.Code!=200 || rec.Body.String()!=`{"data":{"id":"a","title":"wrapped"}}`||remote.Calls.Load()!=0{t.Fatalf("local=%d %s remotes=%d",rec.Code,rec.Body.String(),remote.Calls.Load())}
+ rec=httptest.NewRecorder()
+ app.Handler().ServeHTTP(rec,httptest.NewRequestWithContext(t.Context(),http.MethodGet,"/shop/v1/items/a",nil))
+ if rec.Code!=200 || rec.Body.String()!=`{"data":{"id":"a","title":"wrapped"}}`||remote.Calls.Load()!=0{t.Fatalf("composition=%d %s remotes=%d",rec.Code,rec.Body.String(),remote.Calls.Load())}
  if _,err:=build("catalog",true);err!=nil || remote.Calls.Load()!=1{t.Fatalf("fallback %v remote lookups %d",err,remote.Calls.Load())}
 }

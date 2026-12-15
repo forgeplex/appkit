@@ -201,3 +201,59 @@ func TestExistingModePreservedAndUnrelatedChangesAllowed(t *testing.T) {
 		t.Fatalf("mode not preserved: %v %v", info, err)
 	}
 }
+
+func TestContractRetirement(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	input := filepath.Join(root, "contract.yaml")
+	out := filepath.Join(root, "pkg")
+	full, err := os.ReadFile("../gen/testdata/contract.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "contract.yaml", string(full))
+	if err := gen.Contract(input, out); err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "contract.yaml", "version: 1\npackage: example\ntypes:\n  - name: Entry\n    fields: [{name: title, type: string}]\n")
+	if err := gen.CheckContract(input, out); !errors.Is(err, gen.ErrContractDrift) {
+		t.Fatal(err)
+	}
+	plan, err := Contract(ctx, root, "contract.yaml", "pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "pkg/client.gen.go", "package handwritten\n")
+	if _, err := workspace.Apply(ctx, root, plan); err == nil {
+		t.Fatal("accepted stale plan")
+	}
+	if err := gen.Contract(input, out); err == nil {
+		t.Fatal("removed handwritten file")
+	}
+	if _, err := os.Stat(filepath.Join(out, "types.gen.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("partial write")
+	}
+	if err := os.Remove(filepath.Join(out, "client.gen.go")); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = Contract(ctx, root, "contract.yaml", "pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Apply(ctx, root, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := gen.CheckContract(input, out); err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "contract.yaml", string(full))
+	if err := gen.Contract(input, out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "types.gen.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("obsolete types remain")
+	}
+	if err := gen.CheckContract(input, out); err != nil {
+		t.Fatal(err)
+	}
+}

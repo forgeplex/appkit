@@ -1,0 +1,13 @@
+package catalog
+
+import ("testing";"context")
+type queryStore struct{Store}
+func(queryStore)Item(_ context.Context,key string)(GetItemOutput,error){
+ if key=="bad"{return GetItemOutput{ID:key},nil};return GetItemOutput{ID:key,Title:"item"},nil
+}
+func TestGetItem(t *testing.T){
+ s:=NewService(Dependencies{},queryStore{},nil)
+ for _,id:=range []string{"","bad"}{if out,e:=s.GetItem(t.Context(),GetItemInput{ID:id});e==nil||out!=(GetItemOutput{}){t.Fatalf("invalid query %v %v",out,e)}}
+ got,err:=s.GetItem(t.Context(),GetItemInput{ID:"item"})
+ if err!=nil||got.ID!="item"{t.Fatalf("read %v: %v",got,err)}
+}

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/retention"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -29,7 +30,12 @@ type Problem struct {
 	Line    int
 	Message string
 }
+type UseCase struct {
+	Name  string
+	Write bool
+}
 type Report struct {
+	UseCases []UseCase
 	Files    map[string][]byte
 	Problems []Problem
 	Access   map[string]RouteAccess
@@ -39,6 +45,17 @@ type Report struct {
 type RouteAccess struct {
 	Policy                 string
 	AuthenticatedOperation bool
+}
+
+func applicationInput(dir string, p *manifest.Project) ([]byte, workspace.File, error) {
+	if p.Kind == "domain" {
+		return required(dir, APIFile)
+	}
+	data, state, err := workspace.ReadFile(dir, APIFile, maxFile)
+	if err == nil && state.Exists && len(data) == 0 {
+		return nil, state, fmt.Errorf("%s 不能为空", APIFile)
+	}
+	return data, state, err
 }
 
 func required(dir, path string) ([]byte, workspace.File, error) {
@@ -52,7 +69,12 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // Resolve the login once from the same optional permission contract used by
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
-	if p.Kind == "domain" {
+	if p.Kind == "domain" || api != nil {
+		if _, state, err := workspace.ReadFile(dir, retiredAPIFile, maxFile); err != nil {
+			return model{}, workspace.File{}, err
+		} else if state.Exists {
+			return model{}, workspace.File{}, fmt.Errorf("%s 已退役，只允许使用 %s", retiredAPIFile, APIFile)
+		}
 		// Never delete a retired tool on the strength of its generated header.
 		const retired = "internal/postgres/schematool"
 		snap, err := workspace.CaptureDirectory(dir, retired)
@@ -63,7 +85,15 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 			return model{}, workspace.File{}, fmt.Errorf("%s/%s: 已移除独立快照工具，请核对并删除旧工具，使用 db/migrations", retired, snap.Entries[0].Path)
 		}
 	}
-	m, err := resolve(p, api)
+	var packages packageInputs
+	if p.Kind == "domain" {
+		var err error
+		packages, err = publishedPackages(dir, p)
+		if err != nil {
+			return model{}, workspace.File{}, err
+		}
+	}
+	m, err := resolveWithPackages(p, api, packages)
 	if err != nil || p.Kind != "domain" || !p.Postgres {
 		return m, workspace.File{}, err
 	}
@@ -82,13 +112,9 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 // Inspect is deliberately source-only. In particular, it never loads a
 // candidate Go package or runs generators from the candidate checkout.
 func Inspect(dir string, p *manifest.Project) (Report, error) {
-	var api []byte
-	var err error
-	if p.Kind == "domain" {
-		api, _, err = required(dir, APIFile)
-		if err != nil {
-			return Report{}, err
-		}
+	api, _, err := applicationInput(dir, p)
+	if err != nil {
+		return Report{}, err
 	}
 	m, _, err := resolveWorkspace(dir, p, api)
 	if err != nil {
@@ -101,14 +127,27 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
+	if err := lifecycleFiles(dir, m, out, nil, nil); err != nil {
+		return Report{}, err
+	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
+	if p.Kind == "domain" {
+		packages := m.packages
+		for _, name := range packages.retired {
+			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
+		}
+	}
 	for _, o := range m.Operations {
+		report.UseCases = append(report.UseCases, UseCase{Name: o.Name, Write: o.Write()})
 		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
 		if o.Public {
 			access = "public"
 		}
 		if m.Embedded {
 			access += " unless=Headless"
+			if m.HasRPC() {
+				access += " unless=RPCMux"
+			}
 			if o.Write() {
 				access += " unless=Embedded"
 			}
@@ -130,7 +169,22 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			if group.Unless != "" {
 				access += " unless=" + group.Unless
 			}
-			report.Access[b.Pattern] = RouteAccess{Policy: access + " adapter=" + group.Name}
+			if m.Embedded && m.HasRPC() {
+				if group.RPC != "" {
+					access += " target=RPCMux|Registry"
+				} else {
+					access += " unless=RPCMux"
+				}
+			}
+			if group.RPC != "" {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=rpc"}
+			} else if group.Readiness() {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=readiness"}
+			} else if group.Liveness() {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " generated=liveness"}
+			} else {
+				report.Access[b.Pattern] = RouteAccess{Policy: access + " adapter=" + group.Name}
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(out)) {
@@ -141,11 +195,31 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		if f.Exists && bytes.Equal(b, out[name]) {
 			continue
 		}
+		if key, ok := strings.CutPrefix(name, "contract/api/"); ok && f.Exists && !gen.IntactSDK(key, b) {
+			report.Problems = append(report.Problems, Problem{name, 1, sdkMigration})
+			continue
+		}
 		why := "内容不一致"
 		if !f.Exists {
 			why = "缺失"
 		}
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
+	}
+	if p.Kind == "domain" || m.Composition {
+		for _, name := range gen.RetiredContractFiles(m.SDK) {
+			path := "contract/api/" + name
+			b, f, e := workspace.ReadFile(dir, path, maxFile)
+			if e != nil {
+				return Report{}, e
+			}
+			if f.Exists {
+				hint := "契约生成物已退役，请执行 appkit gen app"
+				if !gen.IntactSDK(name, b) {
+					hint = sdkMigration
+				}
+				report.Problems = append(report.Problems, Problem{path, 1, hint})
+			}
+		}
 	}
 	extra, err := scan(dir, m, out)
 	report.Problems = append(report.Problems, extra...)
@@ -155,7 +229,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 // Generate checks or atomically updates a single v2 application. The inputs
 // and unchanged outputs participate as assertions in the same workspace plan.
 func Generate(ctx context.Context, dir string, check bool) error {
-	plan, err := inspectPlan(ctx, dir, check)
+	plan, err := inspectPlan(ctx, dir, check, "")
 	if err != nil || check || plan.SnapshotDigest() == plan.FinalDigest() {
 		return err
 	}
@@ -165,10 +239,10 @@ func Generate(ctx context.Context, dir string, check bool) error {
 
 // Plan is the exact same generation as gen app, detached for Agent review.
 func Plan(ctx context.Context, dir string) (workspace.Plan, error) {
-	return inspectPlan(ctx, dir, false)
+	return inspectPlan(ctx, dir, false, "")
 }
 
-func inspectPlan(ctx context.Context, dir string, check bool) (workspace.Plan, error) {
+func inspectPlan(ctx context.Context, dir string, check bool, add string) (workspace.Plan, error) {
 	var plan workspace.Plan
 	err := workspace.WithReadLock(ctx, dir, func() error {
 		data, f, err := required(dir, declaration)
@@ -190,23 +264,24 @@ func inspectPlan(ctx context.Context, dir string, check bool) (workspace.Plan, e
 			}
 			return nil
 		}
-		plan, err = prepare(dir, p, f)
+		plan, err = prepare(dir, p, f, add)
 		return err
 	})
 	return plan, err
 }
 
-func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.Plan, error) {
+func prepare(dir string, p *manifest.Project, config workspace.File, add string) (workspace.Plan, error) {
 	before := map[string]workspace.File{declaration: config}
 	changes := []workspace.Change{{Path: declaration, Operation: workspace.OperationAssert}}
-	var api []byte
-	var err error
-	if p.Kind == "domain" {
-		api, before[APIFile], err = required(dir, APIFile)
-		if err != nil {
-			return workspace.Plan{}, err
-		}
-		changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert})
+	api, state, err := applicationInput(dir, p)
+	if err != nil {
+		return workspace.Plan{}, err
+	}
+	before[APIFile] = state
+	changes = append(changes, workspace.Change{Path: APIFile, Operation: workspace.OperationAssert})
+	if p.Kind == "domain" || state.Exists {
+		before[retiredAPIFile] = workspace.File{Path: retiredAPIFile}
+		changes = append(changes, workspace.Change{Path: retiredAPIFile, Operation: workspace.OperationAssert})
 	}
 	m, access, err := resolveWorkspace(dir, p, api)
 	if err != nil {
@@ -228,10 +303,28 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 			return workspace.Plan{}, err
 		}
 	}
+	if err := lifecycleFiles(dir, m, out, before, &changes); err != nil {
+		return workspace.Plan{}, err
+	}
+	var guards []workspace.DirectorySnapshot
+	if p.Kind == "domain" {
+		packages := m.packages
+		guards = append(guards, packages.tree)
+		for _, f := range packages.sources {
+			before[f.Path] = f
+			changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
+		}
+		for _, name := range packages.retired {
+			out[name] = nil
+		}
+	}
 	// Only former per-operation paths can disappear when editing the domain API.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
-	if p.Kind == "domain" {
+	if p.Kind == "domain" || m.Composition {
+		for _, name := range gen.RetiredContractFiles(m.SDK) {
+			out["contract/api/"+name] = nil
+		}
 		if !p.Layout.Declared() {
 			const iso = "internal/postgres/isolation.gen.go"
 			if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
@@ -240,7 +333,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 				out[iso] = nil
 			}
 		}
-		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Domain} {
+		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Name()} {
 			entries, e := os.ReadDir(filepath.Join(dir, base))
 			if e != nil && !os.IsNotExist(e) {
 				return workspace.Plan{}, e
@@ -262,11 +355,22 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 		}
 		before[path] = f
 		c := workspace.Change{Path: path, Operation: workspace.OperationAssert}
+		if want == nil && !f.Exists {
+			changes = append(changes, c)
+			continue
+		}
 		if !f.Exists || !bytes.Equal(b, want) {
 			if f.Exists && strings.HasSuffix(path, retention.MigrationSuffix) {
 				return workspace.Plan{}, fmt.Errorf("%s: 保留策略迁移已变更，拒绝覆盖历史迁移", path)
 			}
-			if f.Exists && !intact(path, b) {
+			verified := intact(path, b)
+			if name, ok := strings.CutPrefix(path, "contract/api/"); ok {
+				if f.Exists && !gen.IntactSDK(name, b) {
+					return workspace.Plan{}, fmt.Errorf("%s: %s", path, sdkMigration)
+				}
+				verified = true
+			}
+			if f.Exists && !verified {
 				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，请先恢复手改或移走同名文件", path)
 			}
 
@@ -283,7 +387,35 @@ func prepare(dir string, p *manifest.Project, config workspace.File) (workspace.
 		changes = append(changes, c)
 	}
 
-	plan, err := workspace.BuildPlan(dir, changes)
+	if add != "" {
+		found := false
+		for _, op := range m.Operations {
+			if op.Name != add {
+				continue
+			}
+			pair, e := starter(op, p.Name())
+			if e != nil {
+				return workspace.Plan{}, e
+			}
+			for _, c := range pair {
+				_, f, e := workspace.ReadFile(dir, c.Path, maxFile)
+				if e != nil {
+					return workspace.Plan{}, e
+				}
+				if f.Exists {
+					return workspace.Plan{}, fmt.Errorf("%s 已存在，拒绝覆盖业务文件", c.Path)
+				}
+				before[c.Path] = f
+				changes = append(changes, c)
+			}
+			found = true
+			break
+		}
+		if !found {
+			return workspace.Plan{}, fmt.Errorf("未声明普通操作 %q", add)
+		}
+	}
+	plan, err := workspace.BuildPlanWithGuards(dir, changes, guards)
 	if err != nil {
 		return workspace.Plan{}, err
 	}
@@ -337,3 +469,5 @@ func retentionMigration(dir string, p *manifest.Project, files map[string][]byte
 	files[base+name] = []byte(retention.MigrationSQL(p.Domain))
 	return nil
 }
+
+const sdkMigration = "SDK 校验和缺失或不符，拒绝覆盖或删除。请先备份并移出旧文件，再执行 appkit gen app 并对比差异"

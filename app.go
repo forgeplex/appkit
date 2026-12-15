@@ -21,6 +21,7 @@ type App struct {
 }
 
 type appConfig struct {
+	operations        []OperationBinding
 	target            string
 	httpAddr          string
 	httpEnabled       bool
@@ -160,8 +161,10 @@ func New(modules []Module, opts ...Option) *App {
 	if cfg.logger == nil {
 		cfg.logger = slog.Default()
 	}
+	reg := newRegistry()
+	reg.configureOperations(cfg.operations)
 	return &App{
-		cfg: cfg, reg: newRegistry(), modules: modules,
+		cfg: cfg, reg: reg, modules: modules,
 		runtime:      &appRuntime{serverErr: make(chan error, 1)},
 		surfaceState: newSurfaceRuntime(),
 	}

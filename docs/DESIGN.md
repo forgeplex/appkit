@@ -71,7 +71,7 @@ github.com/forgeplex/
 2. **契约（接口 + DTO + 事件 + 错误码）只有一个事实源**：psp-contracts。
    Go 类型全部由 contract.yaml / 事件 schema / 错误码注册表生成（`appkit gen`），
    杜绝"Go 接口和契约文档双源真理"漂移——OpenAPI 是从 contract.yaml 派生的
-   导出物（文档与 oasdiff 门禁的输入），不是第二份手写事实。
+   导出物（文档与消费者验证的输入），不是第二份手写事实。
 3. **域 repo 的实现全部在 `internal/`**，对外只暴露一个 `Module()` 入口包，
    且这个入口只被 psp（和本域自己的 cmd/）import。
 
@@ -182,11 +182,11 @@ psp-contracts/
 │   ├── server.gen.go            # HTTP 暴露：与 client 互为镜像的编解码
 │   ├── events.gen.go            # 事件类型
 │   ├── codes.gen.go             # 错误码常量与 sentinel
-│   └── openapi.yaml             # 派生导出：文档 + oasdiff 门禁输入（非事实源，禁手改）
+│   └── openapi.yaml             # 派生导出：文档 + 消费者验证输入（非事实源，禁手改）
 ├── authv1/ merchantv1/ gatewayv1/ ...
 ├── go.mod                       # module github.com/forgeplex/psp-contracts
 │                                #   零重依赖（stdlib + appkit 的 contract/apperr/callctx）
-└── .github/workflows/           # 生成 drift check + oasdiff 门禁 + tag 发布
+└── .github/workflows/           # 生成 drift check + 消费者验证 + tag 发布
 ```
 
 要点：
@@ -196,9 +196,9 @@ psp-contracts/
   oapi-codegen 消费；落地时反转：契约的核心语义（粗粒度方法形态、幂等声明、
   错误身份 = 错误码）在 OpenAPI 里只能靠扩展字段旁挂，而 contract.yaml 与
   events/errors 同风格、校验报错带行号。openapi.yaml 退为派生导出——
-  文档与 oasdiff 破坏性变更门禁消费它，但改契约永远从 contract.yaml 入手。
+  它用于生成文档和核验调用，契约只在 contract.yaml 中修改。
 - 契约变更流程：改 contract.yaml → `appkit gen contract` 重新生成 →
-  CI 跑 oasdiff（对 openapi.yaml 判破坏性）与 drift check（生成物未手改）→ tag。
+  CI 检查生成物漂移，运行受影响的消费者测试，通过后才能打标签。
 - HTTP 形态唯一：全方法 POST + JSON body，错误一律 problem+json。
   契约调用是 RPC 语义而非 REST 资源语义，client/server 编解码因此只有一份约定。
 - `version: 1` 永远只表达 Unary；生成 API、调用语义与 OpenAPI 保持兼容。`version: 2`
@@ -210,7 +210,7 @@ psp-contracts/
   Upgrade 前遵守分类路由和认证边界，Upgrade 后不刷新凭证；Host 通过受管 Hub 跟踪
   hijacked socket。Hub/每连接的连接数、应用 data 帧与 payload 速率必须显式有界；
   速率耗尽时使用可取消背压，不静默丢帧。AsyncAPI 不作为首期事实源或输出。
-- `contract-check` 对相同 schema version 做保守比较；V2 方法形态、消息字段、
+- `contract-check` 仅供手动查看同一 schema version 的差异，不参与发布判定；V2 方法形态、消息字段、
   requiredness、cursor 映射和 terminal event 变化均参与兼容判定。V1 与 V2 之间
   不做隐式迁移；新增方法不能静默扩宽已有生成 interface。
 
@@ -223,12 +223,12 @@ psp-contracts/
 > 参照：Go 官方 modules/layout、Ben Johnson Standard Package Layout。
 
 v2 项目由两份职责分离的输入生成。`.appkit.yml` 决定模块、能力、契约路径和实例。
-`api/http.yaml` 决定普通 HTTP 操作和可选的事件入口。格式和可运行示例见[受管应用开发](APPLICATIONS.md)。
+`contract/contract.yaml` 决定普通 HTTP 操作和可选的事件入口。格式和可运行示例见[受管应用开发](APPLICATIONS.md)。
 
 ```text
 ledger/
   .appkit.yml                    项目和跨域边界
-  api/http.yaml                 普通操作协议
+  contract/contract.yaml                 普通操作协议
   api/http.gen.md               生成的接口文档
   ledger.go                     生成的模块入口
   cmd/ledgerd/main.go           生成的可执行入口
@@ -258,7 +258,7 @@ http 包直接依赖它，不为它预备接口；接口只出现在真正需要
 （Store、外部渠道、外域契约）。
 
 文件与子包怎么长（约定级，见 §7）：**按功能，不按层**。文件以功能名词前置成簇
-（`account.go` 类型与不变量、`account_service.go` 用例、`account_test.go`），
+（`account.go` 类型与不变量、单个操作使用 `usecase_getaccount.go` 和 `usecase_getaccount_test.go`），
 `ls` 就按功能读得出结构；`service.go` 只留 Service 本体与公共件。域真的大了再把功能
 拆成**嵌套在业务包下**的子包（`internal/ledger/account`），父包留共享词汇，每个子包
 声明自己的窄 Store 接口、由 `internal/postgres` 一个结构体全部实现。两条禁令：
@@ -606,26 +606,61 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 
 | 规则 | 落点 | 强度 |
 |---|---|---|
+| 可选筛选项 | 生成时仅允许只读操作的独立 query 标量。HTTP 与 RPC 区分未提供和显式空值，生成用例校验已提供的值 | ▲ 生成与运行时。实际过滤条件由用例实现，不能替代权限检查 |
+| 域探针 | 固定公开 GET /<domain>/ping。Liveness 只表示进程存活，Readiness 在 Setup 解析域 Service 并按请求调用 Ping，依赖失败返回 503 | ▲ 生成和运行时检查。具体依赖由域服务检查，不能由 204 推断其他服务的健康状态 |
+| 分页消费 | 列表及报表契约生成 Decode…Page，按原请求和契约核对 HTTP 分页元数据、行数与字段 | ▲ 生成与运行时。消费者需检查 HTTP 状态、限制读取大小并传入实际请求。业务来源及跨页完整性仍需单独核对 |
+| 敏感条件检索 | search 固定采用 POST 正文，生成只读用例，要求权限及敏感字段，拒绝查询串、Inbox 和公开访问 | ▲ 生成与运行时。业务需要审查结果上限及手写查询的副作用 |
+| 单次调用的请求格式 | V1、V2 发布包生成的服务端统一调用 `wire.ReadUnary` 校验正文大小、深度、键名、重复字段、null 和单文档边界。普通操作沿用更严格的 `wire.ReadFields` | ▲ 生成与运行时。仅适用于单次调用请求，流协议和业务必填语义另行检查 |
+| 单次调用契约的内部 RPC | 域内完整 V1 或 V2 unary 契约方法显式声明 `internalRPC` 后才挂载精确 POST 路径。生成器解析已包装的无名 Service 或 ServiceV2，租户模式校验委托。独立与嵌入宿主使用同一份生成绑定。嵌入入口清除传入身份后验签。域与系统手写代码引用契约包的 NewHTTPHandler 或 NewHTTPHandlerV2 会报错 | ▲ 生成、运行时与静态检查。签名与委托策略由宿主身份提供方验证。源码规则检查直接 selector，无法证明任意手写代理的行为 |
+| 域内发布包 | 每个 `contract/<包名>/contract.yaml` 由 `gen app` 统一生成，包名须与目录一致，操作只能来自根声明。保存的计划绑定契约目录成员和输入字节 | ▲ 生成与静态检查。按路径与摘要防止误覆盖，只核对声明派生的产物，不证明实际消费者通过测试 |
+| 域的独立契约模块 | AK003 要求域拥有 `contract/go.mod` 并匹配域模块路径加 `/contract`。系统不强制拆分 | ▲ 静态检查。依赖闭包、发布版本与真实消费者通过独立构建验证 |
+| 契约声明盘点 | `appkit viz -lint -category declaration -strict` 复用生成器的项目解析，逐项目区分普通读写、Inbox、协议适配器、生成 RPC 与探活。JSON 逐条列出手写绑定及声明的访问条件。显式请求此类别时拒绝增量、空集合和未找到的项目 | ▲ 静态声明，需另核对工作区分母、生成漂移、实际装配及协议例外 |
+| 每副本内存批处理 | job/batch.Drain 由宿主 Worker 同步调用，按首项等待时限或数量刷新，停止生产后在同一关停期限内排空 | ▲ 运行时协作式取消，回调需遵守上下文。内存队列没有崩溃恢复，关键业务效果必须经过持久化路径 |
+| PostgreSQL 宿主准入 | 身份校验后运行唯一 Admission，错误终止分发，框架负责已登记的释放回调，按需读取原报文副本 | ▲ 运行时和生成检查。准入不能替代路由授权、报文验签或对象授权，静态检查只覆盖直接装配 |
+| HTTP 响应观测 | postgres 目标声明 observeResponse，由生成入口在宿主选项后绑定一次，只传上下文、方法、路径和状态码 | ▲ 生成、编译与运行时。仅覆盖到达该层且正常返回的请求，不含连接接管、外层拒绝和异常退出。指标标签由使用方控制 |
+| 嵌入式 HTTP 请求守卫 | embedded 目标声明 requestGuard 后生成 newHTTPApp，固定在基础链之后执行一次。拒绝时守卫写响应并返回 nil，不能调用下一处理器 | ▲ 生成、编译与运行时。检查目标包直接引用的 appkit.New，不能证明经其他装配包间接构造的入口 |
+| 外部 SDK 与依赖所有权 | AK005 检查生产代码的 SDK 导入。业务包可用 net/url、net/netip、net/mail 解析值，网络收发仍走适配器。边界评审同时记录 libraries 对应的模块版本 | ▲ 本地声明不能证明独立批准，平台审批由 #199 验证 |
+| 受管 System 的 internal 包 | 组合业务放在 internal/<system> 下，沿用业务包依赖限制。AK004 与审批摘要共用 Go 适配器目录匹配，禁止公共包及按层拆包 | ▲ 精确到目录，子包不继承，SQL 目录不授权 Go 实现。声明远端绑定时单独放行 internal/remote/provider.go 和同目录测试文件。独立审批另见 #199 |
+| 生成操作的服务授权 | 接收方验签与精确委托权限，服务入口独立构造 Actor 并执行 Require。写操作按服务签发方、主体、租户与商户隔离重放 | ▲ 运行时。动态权限由受信任的接收方提供，服务凭证不授予用户路由权限 |
+| 普通操作 HTTP 开放 | 宿主 exposure、生成 MountOperation、启动预检和独立差异检查 | ▲ 默认不挂载，身份提供方与平台审批仍需外部验证（#199） |
+| 普通操作字符串输入 | HTTP 正文、Inbox、受管 RPC 共用 contract/wire，SDK 和生成用例入口按契约验证输入输出，命令提交前验证输出 | ▲ 生成代码与运行时，必填字符串、受限数组、固定对象和按 UTF-8 字节总量限制的字符串字典，包内直接调用未导出实现不经过入口 |
+| 普通操作独立实现和测试 | AK015 从已解析操作核对专属文件、实现函数、同名测试与失败断言 | ▲ 语法检查无法证明断言有意义，仍须编译并运行用例 |
+| 架构检查的诊断与解释共用编号 | internal/archcheck/rules.go 提供 appkit rules 与 check -json 的规则索引，登记执行机制、证据测试和限制。TestRulesIndex 核对测试声明是否存在 | ▲ 编号覆盖检查类别，平台审批须独立验证 |
 | 协议路由、权限与服务绑定 | `gen app` 先编译全部 HTTP 模式。受管文件注册路由和访问策略，用声明生成服务包装和精确依赖查找。`Setup` 校验有效处理器并复制到路由槽 | ▲ 生成代码与编译器约束签名，运行时拒绝绑定缺失和空值。源码扫描限制常见旁路，不能证明业务授权或处理器内部行为 |
 | 选中目标的运行前提 | `RequireRuntime` 记录缺少的资源。启动和构建处理器在注册后、服务构造和迁移前消费，迁移命令独立校验迁移集 | ▲ 仅限已声明的前提。注册函数本身必须无外部副作用，依赖数据库目录及远程可用性的检查仍在连接后执行 |
 | 启动配置适配器 | 生成入口调用固定位置的 `settings.Load`。装配包引用限定在字段、签名及结构体字面量的类型位置，编译器核对返回类型 | ▲ 源码检查会拒绝导入域根包和直接引用装配构造函数。它无法证明配置读取过程没有副作用 |
-| SQL 执行器和批处理 | 已生成的 Store 只读回调和 Writer 字段、受管适配器的 `executor` 与 `readView` 绑定 sqlc。显式租户批处理逐次授权并暂停父作用域 | ▲ 源码检查跟踪直接调用及常见别名，运行时校验事务身份与作用域。授权规则由域负责，数据库仍需最小权限与 RLS |
+| 写命令必须已完成装配 | 生成的 Service 在读取命令快照、开启事务前检查写入执行器是否已绑定。未绑定返回 `UNAVAILABLE`，输出为空。单独执行 `Migrate` 只迁移数据库，不能用其注册表执行业务。需要装配但不监听时使用 `BuildHandlers` | ▲ 运行时守卫，绑定仍需通过宿主 Setup |
+| SQL 执行器和批处理 | 已生成的 Store 只读回调和 Writer 字段、受管适配器的 `executor` 与 `readView` 绑定 sqlc。显式声明 `tenantBatch` 的适配器通过 `scheduledTenantBatch` 在调度回调中开启独立维护事务，拒绝已有租户和外层事务。跨租户读取用于枚举目标，每次写入通过 `withinTenant` 核验目标并暂停父作用域 | ▲ 源码检查跟踪直接调用及常见别名，运行时校验事务身份与作用域。授权规则由域负责，数据库仍需最小权限与 RLS |
 | 工作区权限与租户表预检 | `appkit viz -lint` 从 AppKit 权限声明提取可解析的非空码，按 schema 和表名依迁移顺序识别直接的行级安全语句，以及固定表名数组中无条件执行的 `FOREACH` 和 `format` 语句。 | ▲ 静态提示。不会执行 SQL 或核对实际注册。动态表达式、条件分支、运行时角色和策略内容仍需在一次性 PostgreSQL 回放后验证。 |
 | 租户表归属 | `sharedTables`、`sharedRows`、`tenantChildren` 与策略生成共用解析结果。目录检查校验父键和分区实际边界 | ▲ 声明约束与 PostgreSQL 目录检查不能代替业务权限或同进程隔离 |
 | 受保护的租户业务入口使用可信范围 | 由项目声明生成 HTTP、Inbox 检查。HTTP 角色与传播租户一致，投递租户须存在且匹配已记录范围。受管 POST 先验键，再按当前授权回放 | ★ 生成路径运行时拒绝。公开入口和基础设施事务保留现有语义。对象归属与外部结果由领域判断 |
 | 消费仓升级对照使用固定提交 | [框架验收](FRAMEWORK_ACCEPTANCE.md)在独立副本按发布版本测试根模块和契约，候选替换另列，`-verify` 复验输入 | ▲ 维护者实测，受检源码和测试范围有限，实际环境及业务效果需另验 |
 | SSE 不暴露双向能力 | `contract.ServerStream[T]` 仅含 `Recv/Close`，生成式 SSE dial 返回该接口；`ClientStream` 保留双向方法 | ★ 类型/代码生成级；Local/SSE/WSS 的共同接收语义由 `streamtest.VerifyServer` 验证，双向另由 `Verify` 验证 |
+| 出站调用中断信号 | 等待响应时使用 `apperr.CallInterrupted` 识别本地错误链中的取消、超时、EOF 和网络错误。结果未知先查证，框架不据此自动重试 | ▲ API 与测试级。正常流结束也可能是 EOF，远端错误码不携带本地 cause。返回值不能证明是否已提交 |
 | 出站自动观测不削弱服务认证与传输策略 | 生成 Unary 与 `NewSecureHTTPClient` 共用 `outbound.InstrumentTransport`；SSE/WSS 复用 secure client，101 body 保留升级接口；HTTPConfig 只提供连接预算 | ▲ 生成装配 + 运行时守卫 + TLS/collector 测试；手写 transport 仍可绕过观测，配置不能证明下游运行时启用 |
 | Stream 不继承 Unary 调用期限与值边界 | `contract.OpenLocal` 显式校验事务、应用 `Firewall`、根最大时长/idle policy 与有界双向队列；`contract/streamtest` 锁定 Local 行为；SSE 与 WSS adapter 分别锁定 framing、per-frame deadline、背压、取消、终态、凭证过期及 Host drain | ▲ 运行时 + 本地/HTTP 集成测试；含 Local、SSE 与 WSS 传输测试，不代表 required CI、下游运行、发布或业务验收 |
 | WebSocket 连接准入与应用消息速率有有限边界 | `NewWebSocketHubWithLimits` 要求显式 `MaxConnections` 与双向帧/字节速率及 burst；Hub 在 Upgrade 前原子计算 pending+active；每连接只对应用 `data` 帧 paced backpressure；旧无界 Hub 无法 Start/接纳 Upgrade | ▲ Hub/连接运行时守卫 + 并发/速率/取消本地测试；仅单 Hub 与单连接预算，不是跨副本全局配额 |
+| 本模块声明提供 `<module>/contract/api.Service` | 生成器直接将每个契约方法的字段映射到同一个应用 Service，具名与默认绑定都经 `ProvideContract` 系列包装。业务装配不再提供该接口的工厂。只导入类型时不注册服务 | 编译器验证方法和字段，生成器固定调用链，运行时执行契约边界。此声明不开放 HTTP 路由，具名绑定共用本模块的应用实例 |
 | 同契约的多个实例不误回退到无名绑定 | `ProvideContractNamed` / `ResolveNamed` 精确匹配 `(Go 类型, 实例名)`，共享启动期重复/缺失/循环检查 | ▲ 运行时装配级；名字不是租户隔离或消费方 binding manifest |
 | 多实现扩展集合不污染 binding 命名空间 | `Contribute` 使用独立 `(reflect.Type, name)` map；target 过滤后仅对已注册条目 eager 构造一次，保留 Module 并稳定排序；`ResolveContributions` 只读缓存快照 | ▲ Register/启动解析守卫 + 本地测试；不提供授权或租户隔离语义 |
 | Agent 不用旧生成结果覆盖已修改的目标 | plan 绑定输入及全部输出的选定文件快照，`apply` 在协作锁内复核；schema 另绑定迁移/产出目录成员 | ▲ 工具运行时级；非整个仓库摘要，外部编辑器不受锁约束 |
 | 多文件生成失败可恢复 | 同文件系统暂存、备份、持久日志、回滚与 exact-plan replay | ▲ 工具运行时级；非外部读者的全局原子可见性，非授权/签名证明 |
 | v2 唯一入口和普通协议 | `internal/assembly` 从同一声明生成域与 System 的主程序、路由、权限、输入、事件入口和文档。`gen app -check` 逐文件核对，扫描额外源码 | ▲ 生成与检查级。重新生成时校验摘要防误覆盖。静态源码规则无法证明任意 Go 程序的运行行为 |
 | 组合仓的前端依赖 | 本地生成检查只接受应用目录内的包链接，不遍历链接目标。`appkit check` 同时检查生产和测试代码对本模块 `node_modules` 路径的导入 | ▲ 静态检查。独立边界检查仍拒绝检出中的链接，不运行前端安装脚本 |
+| 协议装配中的存活探针 | `Liveness` 只接受本域公开的 GET /&lt;domain&gt;/ping。生成器直接挂载空响应 204，未提供手写处理器槽 | ★ 生成检查与编译约束，启动测试覆盖 Headless 关闭。只证明进程能处理请求，依赖就绪需另行验证 |
+| 可选命令输入 | 命令正文可省略独立标量。敏感标量仅支持顶层输入，普通标量也支持数组内对象的字段。HTTP、RPC 与 Inbox 保留缺失状态，显式空值和 null 校验失败 | ▲ 生成与运行时。HTTP 重放指纹区分缺失与提供，领域决定省略时的业务效果 |
+| 命令正文的顶层可选对象和数组 | 生成 Go 结构体指针或带 `omitzero` 的切片，HTTP、RPC 与 Inbox 区分缺失与显式空数组 | ★ 生成检查禁止可选对象及数组用作输出、查询或嵌套字段。▲ 传输层拒绝 null 和非法元素，业务决定缺失与清空的效果 |
+| 可选输出 | 输出中的标量字段允许 `optional`。生成器为它生成 `*string` 和省略规则，OpenAPI 同步必填清单 | ▲ 生成检查约束声明，运行时校验已提供的值。HTTP 与 RPC 省略缺失字段，拒绝显式 null。领域负责判断何时应有值 |
+| 存储适配器的本地写入编码器 | `writeCodec` 由模块在注册时装配，只有生成的 Writer 接收编码器，SQL 仍绑定同一受管事务 | ★ 编译器固定类型，生成器限定适用域。▲ PostgreSQL 运行预检拒绝缺失绑定，独立迁移除外。嵌入模式不绑定数据库写端口。编码器的纯计算和并发安全由适配器验证 |
+| 租户命令写共享表 | `sharedWhen` 绑定必填二选一查询字段和本域额外权限。生成 HTTP 重放前检查与 Service 事务前检查，按请求值选择受管事务，保留审计身份 | ★ 生成器限制声明和绑定。▲ 运行时核对权限、调用者和租户。数据库角色与行策略仍须实测，声明无法证明任意 SQL 的目标表 |
+| 租户域的平台操作 | `scope: platform` 固定为平台主体。HTTP 在读请求体与幂等占键前、Service 在执行业务前核对主体、权限及空租户。写入固定走共享表事务 | ★ 生成器禁止公开、混用租户选择器及未声明共享表的写入。▲ 运行时拒绝继承事务和跨租户读标记。身份提供方负责准确绑定租户，仍需低权限角色与数据库策略验证 |
+| 指定租户代办 | `tenantFrom` 绑定必填的 uuid 或 tenant_key 主键和额外代办权限。重放和开事务前检查原身份，事务与缓存失效使用目标租户 | ★ 生成器限制命令和字段。▲ 运行时拒绝租户冲突、嵌套事务和越权代办。具体对象授权由用例提供，数据库行隔离须实测 |
+| 提交后本地缓存失效 | `invalidateLocal` 只在生成的租户命令独立提交成功后传入租户和结果 ID。拒绝继承事务 | ★ 编译器固定方法签名。▲ 运行时保证顺序，无法证明方法内部只操作缓存，也不保证进程退出后执行 |
+| 写命令对象授权 | HTTP、Inbox 在占键或重放前调用 `Authorize<Name>`。生成的 Service 在快照、切换租户和调用写执行器前独立调用同一方法，每次使用单独的输入副本 | ★ 编译器检查签名。▲ 运行时保证调用顺序。领域实现负责校验当前身份和资源权限，必须允许重复检查且不产生业务副作用。Inbox 在事务前通过 Service 校验并绑定独立的命令副本，投递事务内不再授权 |
+| 命令按租户读取外部进度 | 声明 `snapshot` 时生成私有标量结构与带类型的读取方法。校验后拒绝已有事务，授权和读取使用各自的输入副本，最后传值给受管写入。拒绝查询和 Inbox 声明快照 | ★ 生成器和编译器限制字段、参数和调用顺序。HTTP、Inbox 的授权副本隔离可选指针和嵌套数组。▲ 运行时拒绝继承事务。读取实现无副作用、外部值的新鲜度仍需业务验证 |
 | 普通 JSON 只分派给具体 Service | 生成适配器声明方法表达式的准确类型，构造器接收 `*domain.Service`。响应仅允许明确选择的原生标量 | ★ 生成代码中的接收者、参数、返回类型由编译器保证。修改生成器或手改文件还要由独立来源与漂移检查约束 |
 | 嵌入式域按运行模式装配普通接口 | `embedded: true` 的域在 `Headless` 下不挂载普通 HTTP，本地存储模式下不挂载普通 POST。Inbox 始终需要数据库，启动时需要总线 | ★ 生成代码固化路由条件，编译器检查选项字段。▲ 实际模式与依赖由运行时预检，专有协议另按声明挂载 |
+| 租户 RPC 的业务授权 | V1 和 V2 单次调用声明本域 permission。生成的接收端 wrapper 经 contract.Call 后仅绑定该权限，未转发原始身份或二次验证证明。拒绝跨租户、无权限及过期的委托 | ★ 生成器拒绝非 tenant 路由和跨域权限。▲ 运行时依赖宿主验签、权限映射和正确装配。未声明权限的 RPC 不产生 Actor |
 | 写入重放与事件重投 | 授权先于 HTTP 回放与 Inbox 占位。写事务和身份范围由运行时验证 | ▲ 框架测试覆盖错误上下文、回滚、重试和响应丢失。业务唯一标识、对象授权、事件是否齐全与 RPC 重试语义由领域验证 |
 | v2 查询生成物 | `make gen` 的查询步骤在隔离目录重建。上次生成记录、文件内容与路径吻合时才回收旧查询文件。移除最后一个查询文件后，预期输出为空，同时回收受管的 sqlc 公共文件。输入、输出与目录成员在同一查询计划中核对 | ▲ 代码生成和冲突检查。校验记录用于防止误覆盖。`appkit check` 另用固定 sqlc 重建完整文件集合并逐字节比较，初始空骨架跳过。独立审批不执行生成器，仍需常规检查通过 |
 | 受管 Go 模块范围 | 从 `module` 与 `managedPrefix` 计算完整路径段。域及系统共用源码和模块检查，域的 depguard 由同一列表生成。生产和测试逐包匹配，独立能力包只可直接绑定同名装配子包 | ▲ 静态检查。权限范围和独立能力代码的变化进入审批摘要，传递依赖用实际二进制另验 |
@@ -641,7 +676,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 正式依赖与本仓候选可区分 | [域仓共享 CI](../.github/workflows/domain-ci.yml) 关闭工作区，根模块和嵌套契约分别用只读模式验证，拒绝实际使用的本地目录替换。契约变更或缺少比较基线时，在临时工作区单列候选结果 | ▲ CI 级。新骨架的 `make verify` 忽略联调工作区。候选通过不能抵消正式失败，发布前仍须核对实际版本和消费仓采用的工作流 |
 | 契约生成检查不改工作区 | `gen contract -check` 复用内存 renderer；V1 比对五份产物，V2 比对独立的四份 `_v2` 产物 | ▲ 本地/CI 级；不等于跨版本语义兼容检查 |
 | 复用模块升级不靠肉眼猜测 | `internal/acceptance` 的四个独立 Go module 验证两消费者共享实现、兼容升级与指定编译拒绝；含本地/HTTP 边界断言 | ▲ 测试/CI 级；只证明夹具及断言范围，不是任意业务语义证明 |
-| 契约升级的结构性破坏可提前发现 | `contract-check` 比较 V1 方法/字段/路径/重试语义；V2 另比较调用形态、方向字段、cursor 与终态元数据 | ▲ 本地/CI 级；保守模型门禁，不替代通用 OpenAPI、滚动版本或消费方测试 |
+| 契约升级的结构性破坏可提前发现 | `contract-check` 比较 V1 方法/字段/路径/重试语义；V2 另比较调用形态、方向字段、cursor 与终态元数据 | ▲ 本地工具，历史比较仅供手动查询，不替代通用 OpenAPI、滚动版本或消费方测试 |
 | Agent 初始化/单文件生成共享同一事实源 | events/errors/wrap 使用捕获字节的纯 renderer；new 的直接生成和计划复用内置模板及 DDL 库函数 | ▲ 工具运行时级；new 只 create，wrap 显式选接口源文件 |
 | Schema 计划不漏掉新增迁移或误清手写文件 | 捕获迁移内容为不可变 fs.FS；v1alpha2 绑定迁移及输出目录成员；只为带生成头的旧文档规划删除 | ▲ 工具运行时级；SQL 在授权的临时库执行而非沙箱，apply 是离线文件变更 |
 | 域间实现依赖 | Go 约束 `internal/`，其余由模块声明、import 与规则校验 | ★ Go 内部包可见性。▲ 其他依赖约束由检查器与 CI 执行 |
@@ -655,7 +690,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 忘发事件不可能 | outbox.Publish 是事务 API 的一等公民 | ★ API 设计级 |
 | 基础设施数据保留 | [ADR-0010](adr/0010-retention.md) 由 v2 域声明驱动生成、追加迁移和宿主任务。数据库按类串行控制批准、暂停和限速。审计先归档再核验 | ★ 已批准摘要、截止条件和已提交归档回读。▲ 运维确认窗口、权限划分和异地恢复。无法覆盖数据库所有者或同库灾损 |
 | 生成物禁手改 | CI 重新生成后 `git diff --exit-code` | ▲ CI 级 |
-| appkit/contracts API 变更审查 | 0.x 阶段 `ci.yml` 的 `apidiff` 输出非阻断变更报告供发版审查，合同变更用 `contract-check` / `oasdiff` 门禁 | ▲ CI 级 |
+| appkit/contracts API 变更审查 | 0.x 阶段 `ci.yml` 的 `apidiff` 输出非阻断变更报告供发版审查，契约变更验证当前生成物及消费者 | ▲ CI 级 |
 | CI 本身不可绕过 | reusable workflow 从 appkit module provenance 解析并固定完整 commit SHA、第三方 Action 固定 commit SHA、默认 `contents: read`；main/release tag protection + required checks | 组织级（仓库 ruleset 必须另行配置，见 `docs/CI_SECURITY.md`） |
 | 唯一服务入口 | `appkit gen app` 生成 `entry.Main`，声明按 v2 严格解析。删除四个旧启动函数及 `RunOptions` | ▲ 编译器阻止旧调用。`check` 验证受管文件并检查额外入口，离开检查器不能保证下游遵守 |
 | HTTP 安全模式不能遗漏 | 仅在启用业务 HTTP 时 `App.Run` 与 Bootstrap Profile 才校验 `SecurityMode`；bootstrap 还要求 `security.mode`，并把 `disabled` 限于 `env=dev`；Headless 无业务 HTTP，Probe-only 走独立的 loopback/认证策略；`App.Migrate` 显式豁免 | ▲ 运行时 + 装配级：业务 Listener 零值不能启动；调用方仍可显式选 `SecurityDisabled`（测试/开发逃生口），自建 Listener 不在该边界内 |
@@ -674,6 +709,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 已应用的迁移不可变 | 历史表存内容 sha256，启动期逐个比对，不符即 `MIGRATION_DRIFT` 拒绝启动；`.gitattributes` 钉 `*.sql eol=lf` 消除跨平台误报 | ★ 运行时级，启动即暴露 |
 | 租户域跨租户泄漏 | RLS（ENABLE+FORCE+隔离策略+读全部策略，`pgtx.TenantPolicySQL`）+ 事务级 GUC（`pgtx.NewTenant` 的 Do）；Setup 期 `pgtx.VerifyTenantRLS` 即严格校验（与 `pgtx.VerifyTenantIsolation` 等价，两个名字同一校验）：逐表要么带 tenant_id 挂全两条策略、要么是基础设施表、要么经 `pgtx.TenantExempt` 显式豁免；策略与上下文函数的定义必须是 `TenantPolicySQL`/`TenantScopeSQL` 的输出；租户表上不得再有额外的 PERMISSIVE 策略；连接角色不得是 superuser/BYPASSRLS。缺件、被改松、多挂宽策略、漏声明无租户表都启动即拒并点名表 | ★ 存储级 + ★ 装配期启动守卫：漏写 WHERE 只会查不到行/写入被拒；启动期把「同名策略改成恒真、另挂 PERMISSIVE、新增无 tenant_id 表」三件都拒掉。只在启动期看一眼，启动之后再改策略要到下次启动才发现；视图不在校验视野内。存量域升级后若有未豁免的无租户业务表须用 `pgtx.TenantExempt` 声明（`appkit tenant-exempts` 生成候选清单）；脚手架生成物调用 `VerifyTenantRLS`，新域天然走严格校验 |
 | 跨租户读只能是显式、只读、不传播 | `tx.WithReadAllTenants` 是进程内 ctx 标记（不进 callctx：防火墙剥掉、事件不带）；落成第二个 GUC `app.tenant_scope`，与租户值那条通道（令牌 tid）分离；策略只对 SELECT 放开，写入的 WITH CHECK 不变；标记须在最外层 Do 之前打，嵌套内切换报错 | ★ 存储级：写全部模式不存在；「谁能打标记」归 `reg.Require` 跨租户码 + 用例纪律（约定级） |
+| 仅进程内的 V1 方法可要求本域权限 | 生成器拒绝跨域权限和 internalRPC，WrapService 在上下文隔离后只传递当前方法所需权限 | 生成期检查和运行时守卫，限声明 permission 且经包装调用的方法。没有网络绑定 |
 | 租户身份只能来自已验证凭证 | 严格 HTTP 边界先清除 ctx tenant 与 unsigned 头；OIDCVerifier 从已验令牌重建 Actor/Tenant，ServiceVerifier 从授权后的签名委托重建范围 | ▲ 中间件级：标准 bootstrap 可执行；自写受信 Middleware 仍可错误地授予权限 |
 | 嵌套事务不改变外层隔离范围 | `pgtx.Do` 绑定 tenant 模式、tenant ID、read-all、实际 schema 与具体事务句柄，内层重绑或无法验证的 raw pgx.Tx 在 savepoint 前拒绝 | ★ 运行时守卫：同范围嵌套保留，错误可由外层处理；不是阻止受信代码直接执行 SET LOCAL 的 SQL 沙箱 |
 | 没人跑迁移不可能 | 登记了迁移却既无 `Migrator` 又无 `SkipMigrations()` → 启动报错；`-migrate` 无 `database.url` 亦报错 | ★ 装配级 fail-fast |
@@ -699,7 +735,14 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 列表端点分页形态统一（limit 解析/游标编码/响应信封） | `page` 包：`Parse` 值域校验（畸形 422，不静默裁剪）+ 游标不透明编解码（JSON→base64url）+ `List` 信封 + `Trim` 的 limit+1 多取一行技巧；机制归框架，排序键与 keyset SQL 归域 | ▲ `appkit check` 对查询文件中顶层 SELECT 的 OFFSET 给建议，不阻断；不证明分页端点统一使用 `page` |
 | 可选资源引用有统一值格式与结构规则 | `refs.Values` 私有 map + 防御性复制 + 严格平面 JSON；`refs.Schema` 校验声明键、格式、必填与完整快照更新；契约生成器 opt-in `refs` 类型输出 Values 与 OpenAPI 对象 | ▲ API/生成级：采用 Values 的 JSON 入口强制值格式；资源 Schema 必须由业务显式调用，绕过校验的原生存储写入不受保护。不强加 BaseModel 或业务列 |
 | 引用不等于身份，不隐含跨域归属与并发保证 | refs 不进 callctx/claims；Target 只是类型语义；归属与授权经业务契约验证，持久化须版本检查或等效原子约束 | ▲ 边界设计级 + 用例纪律：框架不自动证明目标存在、父子关系、跨域一致性或 Schema 版本兼容；见 [REFS.md](REFS.md) |
-| 业务包 / transport 文件按功能成簇、子包只嵌套在业务包下 | `appkit check`（`CheckLayout`）白名单校验 `internal/` 顶层目录（堵住平级包逃出 `internal/<domain>/**` 机检的洞），并禁止在 `internal/<domain>/` 下建 `model/service/repo/dto` 等按层子包；文件命名与拆分粒度仍由 AGENTS.md「文件怎么分」约定 | ▲ CI 级（目录拓扑）+ 非阻断建议（业务/HTTP 生产文件超过 400 行）；命名仍按可读性 review |
+| 后台状态转换的审计归属 | `job.Every` 获锁后为无调用方身份的回调绑定任务名和单次运行编号。受管写入仍需提供请求编号和目标租户。审计记录 `job:<任务名>` 与 `meta.job_run`，不创建 Actor，不授予权限。仅设置 Caller 或直接调用 `WithLock` 无效 | 运行时 + PostgreSQL 测试。回调结束后失效，业务归属和写权限仍由领域与数据库核验 |
+| 任务调度 | jobs 校验后生成注册与方法绑定。生成任务遵守宿主关闭设置，运行前检查选定的锁池容量。无法静态证明不同副本使用同一个锁库。拒绝领域直接起 goroutine 和定时器。派发前写入查证状态。领域仍须提供持久化版本比较和业务判定 | 生成器 + 运行时 + CI 源码检查 |
+| 离线存储和工作区 | 声明的 System 存储包绑定嵌入驱动，按方言核对历史校验和。普通业务包检查直接文件导入。工作区按路径计划、协作锁和重复提交恢复，主库和文件各自提交 | CI 源码检查 + 运行时守卫，无法证明跨资源原子性 |
+| PostgreSQL 聚合转换 | 生成 Writer 方法，匹配租户、ID、旧状态和版本，单条语句更新并记录审计。禁止手写代码直接引用 audit.Advance。检查 db/queries 中对保留列的 SET 赋值及有状态包直接改写。动态 SQL、间接指针及每个命令是否实际调用仍待验证 | 生成器 + 数据库条件更新 + ▲ CI 级 |
+| 聚合状态图 | 检查完整组合的可达性、编码、终态与动作歧义，生成守卫调用与整体赋值。限制 Guard 为只读取事实的表达式，未排除同包绕过或证明持久化一致性 | 生成器 + Go 编译器（调用类型） |
+| 聚合构造 | aggregate 子包隐藏实现，检查构造签名与私有字段。无法证明每个命令都使用聚合，亦不证明业务不变量 | 编译器（私有类型）+ ▲ CI 级（源码结构） |
+| 业务时间和随机源 | 生成 Service.inputs，检查业务包直接引用 time.Now/Since/Until、标准随机包和 runtimeinput.Fixture。无法追踪第三方封装 | ▲ CI 级 |
+| 业务包 / transport 文件按功能成簇、子包只嵌套在业务包下 | `appkit check`（`CheckLayout`）白名单校验 `internal/` 顶层目录（堵住平级包逃出 `internal/<domain>/**` 机检的洞），并禁止在 `internal/<domain>/` 下建 `model/service/repo/dto` 等按层子包；普通操作文件由 AK015 检查，其他文件命名与拆分粒度由 AGENTS.md「文件怎么分」约定 | ▲ CI 级（目录拓扑）+ 非阻断建议（业务/HTTP 生产文件超过 400 行）；命名仍按可读性 review |
 | 要求幂等键的业务写端点 fail closed | `idem.ProtectWrite` 强制启用 `WithRequired`；把保护后的 handler 挂到相应 Registry 安全分类下，权限校验仍在回放之外 | ▲ 运行时守卫（显式采用后）；POST 也可用于登录/只读 RPC，框架不按方法推断业务语义 |
 | 框架 DDL 与指南引用不漂移 | 框架仓测试从基础设施 `MigrationSQL` 派生表名，拒绝模板和 docs 中的建表副本；检查 GUIDE 的常见 `make` / `appkit` 引用及 lint README 与注册表一致 | ▲ 测试级；不执行指南 shell、不证明示例的外部环境可用 |
 | 迁移 DDL 与查询/配置静态风险拦截 | `appkit check`（`CheckMigrationDDL` / `CheckQueries` / `CheckConfigs`）静态拦截事务内 `CREATE INDEX CONCURRENTLY`、缺 `DEFAULT` 的 `ADD COLUMN NOT NULL`、`ALTER COLUMN TYPE`、浮点列类型（`REAL`/`DOUBLE PRECISION`/`FLOAT`）、无确认的 `DROP TABLE`/`TRUNCATE`（已发布迁移中的单表 `DROP TABLE` 可用绑定原文件哈希和语句位置的独立审查记录，不改运行时校验）、`db/queries/*.sql` 中的 `SELECT *` 与无 `WHERE` 写查询、非 dev `config/*.yaml` 里的 `disabled`/明文私钥/明文 HTTP OIDC；`domain-ci.yml` 在 PR 期禁止修改/删除已合并迁移并执行 `govulncheck`；AppKit 自身 CI 跑同一个门禁（版本同源 `ruleset.GovulncheckVersion`，测试守住），避免框架把可达漏洞经 MVS 发给下游而自查不到 | ▲ CI 级：正则/语句切分与 YAML 静态检查，不替代真实数据库回放或大表锁评估 |

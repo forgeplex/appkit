@@ -454,3 +454,33 @@ func TestDirectoryGuardRejectsOverlapAndFileDirectoryConflict(t *testing.T) {
 		t.Fatalf("too many guards accepted: %v", err)
 	}
 }
+
+func TestCombineDirectoryMembership(t *testing.T) {
+	root, plan := directoryFixture(t)
+	add := func(name string) Plan {
+		t.Helper()
+		p, err := BuildPlan(root, []Change{{Path: name, Operation: OperationCreate, Content: []byte("test"), Mode: 0644}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if _, err := Combine(root, plan, add("docs/unplanned.md")); !errors.Is(err, ErrInvalidChange) {
+		t.Fatal("expanded final directory", err)
+	}
+	other := add("extra.txt")
+	combined, err := Combine(root, other, plan)
+	if err != nil || !reflect.DeepEqual(plan.DirectoryGuards(), combined.DirectoryGuards()) {
+		t.Fatal("guards lost", err)
+	}
+	writeMode(t, filepath.Join(root, "docs/unplanned.md"), []byte("changed"), 0644)
+	if _, err := Combine(root, plan, other); !errors.Is(err, ErrChanged) {
+		t.Fatal("merged stale plan", err)
+	}
+	if _, err := Apply(t.Context(), root, combined); !errors.Is(err, ErrChanged) {
+		t.Fatal("applied stale plan", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "extra.txt")); !os.IsNotExist(err) {
+		t.Fatal("partial apply")
+	}
+}

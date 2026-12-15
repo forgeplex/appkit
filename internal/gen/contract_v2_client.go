@@ -12,11 +12,17 @@ func renderClientV2(doc *contractDocV2) []byte {
 	b.WriteString("import (\n\t\"context\"\n")
 	if hasV2Unary(doc) {
 		if hasV2UnaryRequest(doc) {
-			b.WriteString("\t\"bytes\"\n\t\"encoding/json\"\n")
+			b.WriteString("\t\"bytes\"\n\t\"encoding/json/v2\"\n")
 		}
 		b.WriteString("\t\"net/http\"\n\t\"strings\"\n\t\"time\"\n")
 	}
 	b.WriteString("\n\t\"github.com/forgeplex/appkit/contract\"\n")
+	for _, m := range doc.Methods {
+		if m.Permission != "" {
+			b.WriteString("\t\"github.com/forgeplex/appkit/contract/delegation\"\n")
+			break
+		}
+	}
 	if hasV2Streaming(doc) {
 		b.WriteString("\t\"github.com/forgeplex/appkit/httpserver\"\n")
 	}
@@ -112,10 +118,10 @@ func renderV2UnaryWrapper(b *bytes.Buffer, doc *contractDocV2) {
 		if len(m.Response) > 0 {
 			resp := v2ResponseType(m)
 			fmt.Fprintf(b, "func (w wrappedServiceV2) %s(ctx context.Context%s) (%s, error) {\n", m.Name, request, resp)
-			fmt.Fprintf(b, "\treturn contract.Call(ctx, %q, %q, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (%s, error) { return w.inner.%s(ctx%s) })\n}\n\n", doc.System, m.Name, m.Name, resp, m.Name, callArg)
+			fmt.Fprintf(b, "\treturn %s, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (%s, error) { return w.inner.%s(ctx%s) })\n}\n\n", unaryCall(doc.System, m.Name, m.Permission), m.Name, resp, m.Name, callArg)
 		} else {
 			fmt.Fprintf(b, "func (w wrappedServiceV2) %s(ctx context.Context%s) error {\n", m.Name, request)
-			fmt.Fprintf(b, "\t_, err := contract.Call(ctx, %q, %q, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (struct{}, error) { return struct{}{}, w.inner.%s(ctx%s) })\n\treturn err\n}\n\n", doc.System, m.Name, m.Name, m.Name, callArg)
+			fmt.Fprintf(b, "\t_, err := %s, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (struct{}, error) { return struct{}{}, w.inner.%s(ctx%s) })\n\treturn err\n}\n\n", unaryCall(doc.System, m.Name, m.Permission), m.Name, m.Name, callArg)
 		}
 	}
 }
@@ -124,14 +130,15 @@ func renderV2HTTPClient(b *bytes.Buffer, doc *contractDocV2) {
 	b.WriteString("// ClientV2 is the generated remote binding for V2 Unary methods.\ntype ClientV2 struct { base string; hc *http.Client; limits TimeoutsV2 }\n\n")
 	b.WriteString("// NewSecureClientV2 creates the authenticated HTTPS client for V2 Unary methods.\nfunc NewSecureClientV2(base string, opts contract.SecureClientOptions, limits TimeoutsV2) (*ClientV2, error) {\n\thc, err := contract.NewSecureHTTPClient(base, opts)\n\tif err != nil { return nil, err }\n\treturn &ClientV2{base: strings.TrimSuffix(base, \"/\"), hc: hc, limits:limits}, nil\n}\n\n")
 	b.WriteString("var _ ServiceV2 = (*ClientV2)(nil)\n\n")
+	encoder := renderUnaryEncoder(b, doc.unaryViews(), "V2")
 	for _, m := range doc.Methods {
 		if m.Kind == "unary" {
-			renderV2UnaryClientMethod(b, doc, m)
+			renderV2UnaryClientMethod(b, doc, m, encoder)
 		}
 	}
 }
 
-func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV2) {
+func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV2, encoder string) {
 	request := ""
 	if len(m.Request) > 0 {
 		request = ", req " + v2RequestType(m)
@@ -144,7 +151,7 @@ func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV
 	if len(m.Request) > 0 {
 		fmt.Fprintf(b, "func (c *ClientV2) %s(ctx context.Context%s) %s {\n", m.Name, request, v2UnaryResult(m))
 		fmt.Fprintf(b, "\tcall := func() (%s, error) {\n\t\treturn %s", resultType, call)
-		fmt.Fprintf(b, "\t\tbody, err := json.Marshal(req)\n\t\tif err != nil { return %s{}, apperr.Internal(err) }\n\t\threq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, bytes.NewReader(body))\n", resultType, m.Path)
+		fmt.Fprintf(b, "\t\tbody, err := %s\n\t\tif err != nil { return %s{}, apperr.Internal(err) }\n\t\threq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, bytes.NewReader(body))\n", encoder, resultType, m.Path)
 	} else {
 		fmt.Fprintf(b, "func (c *ClientV2) %s(ctx context.Context) %s {\n", m.Name, v2UnaryResult(m))
 		fmt.Fprintf(b, "\tcall := func() (%s, error) {\n\t\treturn %s", resultType, call)

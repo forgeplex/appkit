@@ -30,6 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/forgeplex/appkit/internal/jobrun"
 	"github.com/forgeplex/appkit/internal/metrics"
 )
 
@@ -99,7 +100,9 @@ func loop(ctx context.Context, interval time.Duration, tick func(context.Context
 // 周期任务的正确失败姿势是等下一轮重试。
 func runOnce(ctx context.Context, pool *pgxpool.Pool, t Task, log *slog.Logger) {
 	start := time.Now()
-	err := WithLock(ctx, pool, t.Name, t.Run)
+	err := WithLock(ctx, pool, t.Name, func(locked context.Context) error {
+		return jobrun.Scheduled(locked, t.Name, t.Run)
+	})
 	outcome := metrics.OutcomeError
 	switch {
 	case errors.Is(err, ErrLocked):
@@ -110,7 +113,7 @@ func runOnce(ctx context.Context, pool *pgxpool.Pool, t Task, log *slog.Logger) 
 		return
 	case err != nil:
 		log.Error("job: 执行失败，等下一轮重试", "job", t.Name,
-			"interval", t.Interval, "err", err)
+			"interval", t.Interval, "error_type", fmt.Sprintf("%T", err))
 	default:
 		outcome = metrics.OutcomeOK
 		log.Info("job: 执行完成", "job", t.Name, "duration", time.Since(start))

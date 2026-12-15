@@ -1,10 +1,12 @@
 package module
 
 import (
+ {{if .Jobs}}"time"
+ "github.com/forgeplex/appkit/job"{{end}}
     "context"
     "io/fs"
     "log/slog"
-    "net/http"
+    {{if .Operations}}"net/http"{{end}}
     "github.com/forgeplex/appkit"
     {{if .Postgres}}
     "fmt"
@@ -19,16 +21,18 @@ import (
     {{if .Writes}}"github.com/forgeplex/appkit/idem"{{end}}
     {{if .Inbox}}"{{.Module}}/internal/inbox"{{end}}
     domain "{{.Module}}/internal/{{.Domain}}"
-    api "{{.Module}}/internal/http"
+    {{if or (not .Composition) .Operations}}api "{{.Module}}/internal/http"{{end}}
     {{range $i,$pkg:=.Packages}}{{if or .Consumes .Provides}}c{{$i}} "{{$pkg.Path}}"
     {{end}}{{end}}
 )
-const Schema="{{.Domain}}"
+const Schema="{{.Domain}}"{{template "operationBridge" .}}
 type Options struct {
     Log *slog.Logger
     {{if .Postgres}}
     Pool *pgxpool.Pool
-    Bus outbox.Bus
+    Bus outbox.Bus {{if .Jobs}}
+    DisableWorkers bool
+    LockPool *pgxpool.Pool{{end}}
     {{end}}
 }
 
@@ -51,9 +55,9 @@ func New(opts Options,migrations fs.FS)appkit.Module{
             reg.Worker("outbox-relay",relay.Run)
         }
         {{end}}
-        {{range $i,$pkg:=.Packages}}{{range .Consumes}}
+        {{template "operationRegistration" .}}{{range $i,$pkg:=.Packages}}{{range .Consumes}}
         appkit.DeclareDependency[c{{$i}}.{{.Type}}](reg,appkit.Dependency{Name:"{{.Name}}",Optional:{{.Optional}}})
-        {{end}}{{range .Provides}}
+        {{end}}{{range .Provides}}{{if not ($.IsOperationProvider $pkg.Path .Type)}}
         appkit.ProvideContract{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](reg,{{if .Name}}"{{.Name}}",{{end}}
             func(r *appkit.Registry)(c{{$i}}.{{.Type}},error){
                 svc,err:=appkit.Resolve[*domain.Service](r)
@@ -61,7 +65,7 @@ func New(opts Options,migrations fs.FS)appkit.Module{
                 return svc,nil
             },
             func(s c{{$i}}.{{.Type}})c{{$i}}.{{.Type}}{return c{{$i}}.Wrap{{.Type}}(s,{{if eq .Type "ServiceV2"}}c{{$i}}.TimeoutsV2{}{{else}}0{{end}})})
-        {{end}}{{end}}
+        {{end}}{{end}}{{end}}
         appkit.Provide(reg,func(r *appkit.Registry)(*domain.Service,error){
 
             var deps domain.Dependencies
@@ -75,14 +79,16 @@ func New(opts Options,migrations fs.FS)appkit.Module{
             return {{if .Postgres}}postgres.NewService(deps,txr){{else}}domain.NewService(deps){{end}},nil
         })
         reg.Permissions(domain.PermissionCatalog()...)
-        var svc *domain.Service
-        var ping http.Handler
-        reg.MountPublic(api.PingPattern,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ping.ServeHTTP(w,r)}))
-       {{template "mountOperations" .}}
+        {{if or .HasReadiness .Operations .Jobs}}var svc *domain.Service{{end}}
+ {{template "registerJobs" .}}
+        {{if .HasReadiness}}var readiness api.ServiceHandler
+        reg.MountPublic(api.ReadinessPattern,&readiness)
+        {{else if .HasLiveness}}reg.MountPublic(api.LivenessPattern,api.NewLivenessHandler())
+       {{end}}{{template "mountOperations" .}}
         reg.Setup(func(ctx context.Context)error{
             {{if or .Tenant .Layout.Declared}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}});err!=nil{return err}{{else if .LoginRole}}if err:=pgtx.VerifyRole(ctx,opts.Pool,Schema,{{printf "%q" .LoginRole}});err!=nil{return err}{{end}}
-            svc=appkit.MustResolve[*domain.Service](reg)
-            ping=api.NewPingHandler(opts.Log,svc)
+            {{if or .HasReadiness .Operations .Jobs}}svc=appkit.MustResolve[*domain.Service](reg){{else if not .Composition}}appkit.MustResolve[*domain.Service](reg){{end}}
+            {{if .HasReadiness}}readiness.Bind(api.NewReadinessHandler(svc)){{end}}
            {{template "setupOperations" .}}
             return nil
         })

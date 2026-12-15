@@ -37,6 +37,20 @@ verify:
 	$(MAKE) check
 	$(GO) build -mod=readonly -o /dev/null ./...
 	$(GO) test -mod=readonly ./...
+	@if [ -f contract/go.mod ]; then cd contract && $(GO) test -mod=readonly ./...; fi
+
+.PHONY: plan apply fix add
+add: check-tool-version
+	$(APPKIT) add "$${OPERATION:?set OPERATION}"
+
+plan: check-tool-version
+	@$(APPKIT) plan fix
+
+apply: check-tool-version
+	@$(APPKIT) apply -plan "$${PLAN:?set PLAN}" -digest "$${DIGEST:?set DIGEST}"
+
+fix: check-tool-version
+	$(APPKIT) fix
 
 check: check-tool-version
 	$(APPKIT) check

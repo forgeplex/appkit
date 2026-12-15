@@ -165,6 +165,7 @@ security:
       - issuer: https://issuer.example.test
         subject: gateway
         tenant_id: tenant-a
+        permissions: [catalog:read]
 `, cfg.Issuers[0].Keys[0].PublicKey)
 	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
@@ -175,6 +176,10 @@ security:
 	}
 	if loaded.Security.Service == nil || loaded.Security.Service.MaxTTL != 2*time.Minute || loaded.Security.Service.ClockSkew != 5*time.Second || loaded.Security.Service.Issuers[0].Issuer != "https://issuer.example.test" || loaded.Security.Service.Issuers[0].Keys[0].ID != "key.1" {
 		t.Fatal("service configuration mapping drifted")
+	}
+	grants := loaded.Security.Service.Delegations
+	if len(grants) != 1 || len(grants[0].Permissions) != 1 || grants[0].Permissions[0] != "catalog:read" {
+		t.Fatal("delegation permissions mapping drifted")
 	}
 	assembled := errors.New("expected assembly sentinel")
 	o := Options{Service: "serviceload", Modules: func(Deps) ([]appkit.Module, error) { return nil, nil }, Minimal: func(Deps) ([]appkit.Module, error) { return nil, assembled }}
@@ -238,5 +243,79 @@ func TestDynamicServiceDelegationAuthorizer(t *testing.T) {
 	hDyn.ServeHTTP(wDeny, rDeny)
 	if wDeny.Code != http.StatusUnauthorized {
 		t.Fatalf("dynamic authorizer denied status=%d want=401", wDeny.Code)
+	}
+}
+
+func TestServiceOperationRecipientPermissions(t *testing.T) {
+	cfg, key := serviceConfigFixture(t)
+	issuer := cfg.Issuers[0].Issuer
+	rule := launch.ServiceDelegationRule{Issuer: issuer, Subject: "gateway", TenantID: "tenant", Permissions: []string{"files:read", "files:approve"}}
+	other := rule
+	other.MerchantID = "shop"
+	other.Permissions = nil
+	cfg.Delegations = []launch.ServiceDelegationRule{rule, other}
+	verifier, err := cfg.Verifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule.Permissions[0] = "files:write"
+	signer, err := authn.NewServiceSigner(authn.ServiceSignerOptions{Issuer: issuer, Subject: "gateway", KeyID: "key.1", Key: key, AuthorizeDelegation: func(context.Context, appkit.ServicePrincipal, authn.ServiceDelegation) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var called int
+	m := appkit.ModuleFunc("files", func(r *appkit.Registry) error {
+		for _, name := range []string{"read", "write", "approve"} {
+			code := "files:" + name
+			r.Permissions(appkit.PermissionDecl{Code: code, Name: name, Category: "files", Challenge: name == "approve"})
+			r.MountOperation(name, "GET /"+name, code, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called++
+				a, ok := appkit.ActorFrom(r.Context())
+				if !ok || a.UserID != "gateway" || a.TenantID != "tenant" || !a.StepUpAt.IsZero() || len(a.Perms) != 2 || a.Perms[0] != "files:read" {
+					t.Error("unexpected operation actor")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+		}
+		r.MountInternalService("GET /internal", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := appkit.ActorFrom(r.Context()); ok {
+				t.Error("service permissions became a user identity outside the operation")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		return nil
+	})
+	a := appkit.New([]appkit.Module{m}, appkit.Security(appkit.SecurityInternalService), appkit.Middleware(verifier.Middleware), appkit.ExposeOperations(
+		appkit.OperationBinding{Operation: "files.read", Audience: "service"}, appkit.OperationBinding{Operation: "files.write", Audience: "service"}, appkit.OperationBinding{Operation: "files.approve", Audience: "service"}))
+	if err := a.BuildHandlers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, tenant, merchant string
+		want                   int
+	}{
+		{"/read", "tenant", "", 204}, {"/write", "tenant", "", 403}, {"/approve", "tenant", "", 403},
+		{"/read", "tenant", "shop", 403}, {"/read", "other", "", 401}, {"/read", "", "", 403}, {"/internal", "tenant", "", 204},
+	} {
+		raw, err := signer.Sign(t.Context(), cfg.Audience, authn.ServiceDelegation{TenantID: tc.tenant, MerchantID: tc.merchant})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+		r.Header.Set(authn.HeaderServiceAuthorization, "Bearer "+raw)
+		w := httptest.NewRecorder()
+		a.Handler().ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%+v status %d %s", tc, w.Code, w.Body.String())
+		}
+	}
+	if called != 1 {
+		t.Fatalf("business calls %d", called)
+	}
+	for _, bad := range [][]string{{""}, {"files:*"}, {"files:read", "files:read"}, {"files: read"}} {
+		cfg.Delegations[0].Permissions = bad
+		if _, err := cfg.Verifier(); err == nil {
+			t.Fatalf("accepted permission list %q", bad)
+		}
 	}
 }

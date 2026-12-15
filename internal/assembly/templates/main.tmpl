@@ -1,6 +1,7 @@
 package main
 
 import (
+{{if .Composition}}composition "{{.Module}}/internal/module"{{end}}
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if .Database}}"github.com/forgeplex/appkit/bootstrap"
@@ -16,6 +17,7 @@ import (
     {{end}}
 )
 {{define "modules"}}[]appkit.Module{
+{{if .Composition}}composition.New(composition.Options{Log:d.Log},nil),{{end}}
     {{range $i,$m:=.Modules}}
     domain{{$i}}.Module(domain{{$i}}.Options{Log:d.Log,{{if $m.Postgres}}Pool:d.Pool,Bus:d.Bus,{{end}}}),
     {{end}}
@@ -35,12 +37,20 @@ func remotes()[]appkit.Option{
 }
 {{end}}
 
+{{if .Exposure}}
+func exposures()appkit.Option{
+ return appkit.ExposeOperations(
+ {{range $name,$b:=.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
+ {{end}})
+}
+{{end}}
+{{define "appOptions"}}{{if .Exposure}}{{if .Remotes}}append([]appkit.Option{exposures()},remotes()...){{else}}[]appkit.Option{exposures()}{{end}}{{else if .Remotes}}remotes(){{else}}nil{{end}}{{end}}
 func main(){
     {{if .Database}}
     entry.Main(bootstrap.Postgres(options()))
     {{else}}
     entry.Main(entry.HTTP("{{.Service}}",func(d entry.Deps)([]appkit.Module,[]appkit.Option,error){
-        return {{template "modules" .}},{{if .Remotes}}remotes(){{else}}nil{{end}},nil
+        return {{template "modules" .}},{{template "appOptions" .}},nil
     }))
     {{end}}
 }
@@ -56,11 +66,15 @@ func options() bootstrap.Options {
             return []appkit.Module{domain0.Module(opts)},nil
             {{else}}return {{template "modules" .}},nil{{end}}
         },
-        {{if .Remotes}}AppOptions:func(bootstrap.Deps)[]appkit.Option{return remotes()},{{end}}
+        {{if or .Remotes .Exposure}}AppOptions:func(d bootstrap.Deps)[]appkit.Option{
+            // Minimal registers probes only, with no business operations or remote consumers.
+            if d.IsMinimal(){return nil}
+            return {{template "appOptions" .}}
+        },{{end}}
         Minimal:func(bootstrap.Deps)([]appkit.Module,error){
             {{if .Ping}}
             return []appkit.Module{appkit.ModuleFunc("{{.Ping}}",func(reg *appkit.Registry)error{
-                reg.MountPublic("GET /{{.Ping}}/ping",http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){_,_=w.Write([]byte("pong (最小模式)\n"))}))
+                reg.MountPublic("GET /{{.Ping}}/ping",{{template "liveHandler" .}})
                 return nil
             })},nil
             {{else}}return nil,nil{{end}}

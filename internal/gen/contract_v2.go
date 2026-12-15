@@ -18,6 +18,8 @@ type contractDocV2 struct {
 }
 
 type methodDefV2 struct {
+	Permission    string     `yaml:"permission,omitempty"`
+	InternalRPC   string     `yaml:"internalRPC"`
 	Name          string     `yaml:"name"`
 	Path          string     `yaml:"path"`
 	Doc           string     `yaml:"doc"`
@@ -34,6 +36,13 @@ func (m *methodDefV2) UnmarshalYAML(n *yaml.Node) error {
 	type plain methodDefV2
 	if err := n.Decode((*plain)(m)); err != nil {
 		return err
+	}
+	if m.Permission == "" {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "permission" {
+				return fmt.Errorf("line %d: permission must not be empty", n.Line)
+			}
+		}
 	}
 	m.line = n.Line
 	return nil
@@ -142,6 +151,9 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		default:
 			return nil, fmt.Errorf("%s: 方法 %s 的 kind %q 非法（须为 unary|server_stream|bidi_stream）", at, m.Name, m.Kind)
 		}
+		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, m.Kind); err != nil {
+			return nil, err
+		}
 		if m.Kind != "unary" && m.Idempotent {
 			return nil, fmt.Errorf("%s: Streaming 方法 %s 不能声明 idempotent；框架不自动重试 Stream", at, m.Name)
 		}
@@ -208,7 +220,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		root = *root.Content[0]
 	}
-	if err := checkV2MappingKeys(sourceName, root, "contract", "version", "package", "system", "types", "methods"); err != nil {
+	if err := checkMappingKeys(sourceName, root, "contract", "version", "package", "system", "types", "methods"); err != nil {
 		return err
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
@@ -219,7 +231,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 				continue
 			}
 			for _, typ := range value.Content {
-				if err := checkV2MappingKeys(sourceName, *typ, "type", "name", "doc", "fields"); err != nil {
+				if err := checkMappingKeys(sourceName, *typ, "type", "name", "doc", "fields"); err != nil {
 					return err
 				}
 				for j := 0; j+1 < len(typ.Content); j += 2 {
@@ -227,7 +239,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 						continue
 					}
 					for _, field := range typ.Content[j+1].Content {
-						if err := checkV2MappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
+						if err := checkMappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
 							return err
 						}
 					}
@@ -238,7 +250,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 				continue
 			}
 			for _, method := range value.Content {
-				if err := checkV2MappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
+				if err := checkMappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "internalRPC", "permission", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
 					return err
 				}
 				for j := 0; j+1 < len(method.Content); j += 2 {
@@ -247,7 +259,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 						continue
 					}
 					for _, field := range method.Content[j+1].Content {
-						if err := checkV2MappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
+						if err := checkMappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
 							return err
 						}
 					}
@@ -258,7 +270,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 	return nil
 }
 
-func checkV2MappingKeys(sourceName string, node yaml.Node, owner string, allowed ...string) error {
+func checkMappingKeys(sourceName string, node yaml.Node, owner string, allowed ...string) error {
 	if node.Kind != yaml.MappingNode {
 		return nil
 	}
@@ -353,6 +365,17 @@ func renderContractV2(doc *contractDocV2) map[string][]byte {
 	}
 }
 
+func (d *contractDocV2) unaryViews() []typeDef {
+	legacy := d.legacyDoc()
+	var requests [][]fieldDef
+	for i, m := range d.Methods {
+		if m.Kind == "unary" {
+			requests = append(requests, legacy.Methods[i].Request)
+		}
+	}
+	return unaryViews(legacy.Types, requests)
+}
+
 func renderServiceV2(doc *contractDocV2) []byte {
 	legacy := doc.legacyDoc()
 	var b bytes.Buffer
@@ -374,20 +397,24 @@ func renderServiceV2(doc *contractDocV2) []byte {
 	for _, typ := range legacy.Types {
 		named[typ.Name] = true
 	}
+	// Shared DTOs also appear in responses. Keep request-only tags off them.
 	for _, typ := range legacy.Types {
-		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named)
+		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named, false)
+	}
+	for _, t := range doc.unaryViews() {
+		renderStruct(&b, "unaryInput"+t.Name, "", t.Fields, named, true)
 	}
 	for i, method := range doc.Methods {
 		legacyMethod := legacy.Methods[i]
 		if len(method.Request) > 0 {
-			renderStruct(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named)
+			renderStruct(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named, method.Kind == "unary")
 		}
 		if len(method.Response) > 0 {
 			docText := method.Name + " V2 response DTO."
 			if method.Kind == "server_stream" || method.Kind == "bidi_stream" {
 				docText = method.Name + " V2 response message DTO."
 			}
-			renderStruct(&b, method.Name+"ResponseV2", docText, legacyMethod.Response, named)
+			renderStruct(&b, method.Name+"ResponseV2", docText, legacyMethod.Response, named, false)
 		}
 	}
 

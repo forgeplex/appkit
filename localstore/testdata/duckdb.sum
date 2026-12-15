@@ -1,0 +1,10 @@
+github.com/duckdb/duckdb-go-bindings v0.20001.0 h1:6tyMwoNnxsRdL6e+Xs5SruHCbZiZo65SbBDkaT2/1nk=
+github.com/duckdb/duckdb-go-bindings v0.20001.0/go.mod h1:6cf+CX3OBrHZ8sGZyAVNwBnrNqssYPdxgJIiZo+YlbM=
+github.com/duckdb/duckdb-go/v2 v2.20001.0 h1:6YGztAujmp4S/kTprvkmulzMokTnm2fHWoGbLSJcXv8=
+github.com/duckdb/duckdb-go/v2 v2.20001.0/go.mod h1:N+RrhtTOVZOLmrq7VZTJQwVvJ1PyX5+PULlxEOVsKwE=
+github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=
+github.com/go-viper/mapstructure/v2 v2.5.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
+github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+go.duckdb.org/libduckdb/darwin-arm64 v0.20001.0 h1:4RvIqlHhVavfuwFtX0C7EuKso2mVY7c01S2V4SGPsoY=
+go.duckdb.org/libduckdb/darwin-arm64 v0.20001.0/go.mod h1:4oFDOzBGRZnIaJlrnXC0xfBYrswsMmSDdmfuZja6rrg=

@@ -1,0 +1,150 @@
+package appkit
+
+import (
+	"context"
+	"fmt"
+	"github.com/forgeplex/appkit/apperr"
+	"net/http"
+	"slices"
+	"strings"
+)
+
+// OperationBinding is supplied by a host for a single generated operation.
+// The key is module.Operation. An absent binding never creates an HTTP route.
+type OperationBinding struct {
+	Operation string
+	Audience  string
+	Scheme    string
+	Policy    string
+}
+
+// ExposeOperations is the host's explicit allowlist, independent of module selection.
+func ExposeOperations(bindings ...OperationBinding) Option {
+	snapshot := slices.Clone(bindings)
+	return func(c *appConfig) { c.operations = append(c.operations, snapshot...) }
+}
+
+func (r *Registry) configureOperations(bindings []OperationBinding) {
+	r.operations = map[string]OperationBinding{}
+	r.boundOperations = map[string]bool{}
+	for _, b := range bindings {
+		module, op, ok := strings.Cut(b.Operation, ".")
+		if !ok || module == "" || op == "" || strings.Contains(op, ".") {
+			r.operationErr = fmt.Errorf("appkit: invalid operation %q", b.Operation)
+			return
+		}
+		if _, ok := r.operations[b.Operation]; ok {
+			r.operationErr = fmt.Errorf("appkit: duplicate operation binding %q", b.Operation)
+			return
+		}
+		switch b.Audience {
+		case "user", "service", "public":
+			if b.Scheme != "" || b.Policy != "" {
+				r.operationErr = fmt.Errorf("appkit: unexpected API policy for %q", b.Operation)
+				return
+			}
+		case "api":
+			if strings.TrimSpace(b.Scheme) == "" || strings.TrimSpace(b.Policy) == "" {
+				r.operationErr = fmt.Errorf("appkit: missing API scheme or policy for %q", b.Operation)
+				return
+			}
+		default:
+			r.operationErr = fmt.Errorf("appkit: unknown audience for %q", b.Operation)
+			return
+		}
+		r.operations[b.Operation] = b
+	}
+}
+
+// MountOperation registers only explicitly exposed operations. The host
+// selects the identity source, never the business permission.
+func (r *Registry) MountOperation(name, pattern, permission string, h http.Handler) {
+	r.guardWritable("MountOperation")
+	if !r.registeringModule || r.registered {
+		panic("appkit: MountOperation outside Register")
+	}
+	key := r.current + "." + name
+	b, ok := r.operations[key]
+	if !ok {
+		return
+	}
+	if r.boundOperations[key] || h == nil {
+		r.RequireRuntime(fmt.Errorf("invalid or repeated operation %q", key))
+		return
+	}
+	if (permission == "") != (b.Audience == "public") {
+		r.RequireRuntime(fmt.Errorf("operation %q audience conflicts with permission", key))
+		return
+	}
+	r.boundOperations[key] = true
+	before := len(r.mounts)
+	switch b.Audience {
+	case "user":
+		r.MountPermission(pattern, permission, h)
+	case "service":
+		r.MountInternalService(pattern, b.bindActor(r.Require(permission, h)))
+	case "api":
+		r.MountAuthScheme(pattern, b.Scheme, b.Policy, b.bindActor(r.Require(permission, h)))
+	case "public":
+		r.MountPublic(pattern, h)
+	}
+	if len(r.mounts) > before {
+		r.mounts[before].operation = true
+	}
+}
+
+func (a *App) validateOperations() error {
+	r := a.reg
+	if r.operationErr != nil {
+		return r.operationErr
+	}
+	if !a.cfg.httpEnabled {
+		return nil
+	}
+	for _, b := range a.cfg.operations {
+		module, _, _ := strings.Cut(b.Operation, ".")
+		if a.cfg.target != "all" && a.cfg.target != "" && !slices.ContainsFunc(strings.Split(a.cfg.target, ","), func(t string) bool { return strings.TrimSpace(t) == module }) {
+			continue
+		}
+		if !r.boundOperations[b.Operation] {
+			return fmt.Errorf("appkit: unbound HTTP operation %q", b.Operation)
+		}
+	}
+	return nil
+}
+
+type serviceOperationKey struct{}
+
+// ServiceOperationFrom returns the verified service identity only while
+// handling a generated service operation. A service credential accompanying
+// a user request does not change its replay scope.
+func ServiceOperationFrom(ctx context.Context) (ServicePrincipal, bool) {
+	if active, _ := ctx.Value(serviceOperationKey{}).(bool); !active {
+		return ServicePrincipal{}, false
+	}
+	return ServicePrincipalFrom(ctx)
+}
+
+// API authentication supplies its actor. A service operation gets a fresh
+// actor from the verified recipient grant, scoped to this handler only.
+func (b OperationBinding) bindActor(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := ActorFrom(r.Context())
+		if ok && b.Audience == "api" {
+			p, verified := AuthPrincipalFrom(r.Context())
+			ok = verified && p.Scheme == b.Scheme && p.Policy == b.Policy && p.SubjectID != "" && p.SubjectID == actor.UserID && p.TenantID == actor.TenantID
+		} else if b.Audience == "service" {
+			p, verified := ServicePrincipalFrom(r.Context())
+			ok = verified && (!ok || (p.Subject == actor.UserID && p.TenantID == actor.TenantID))
+			if ok {
+				ctx := context.WithValue(r.Context(), serviceOperationKey{}, true)
+				r = r.WithContext(WithActor(ctx, Actor{UserID: p.Subject, TenantID: p.TenantID, Perms: p.OperationPermissions}))
+			}
+		}
+		if !ok {
+			apperr.WriteProblem(w, apperr.Unauthenticated("verified operation identity required"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

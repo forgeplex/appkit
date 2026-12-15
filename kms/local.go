@@ -443,6 +443,7 @@ func (k *LocalKeyring) RetireKeyVersion(ctx context.Context, keyID, versionID st
 		return fmt.Errorf("%w: cannot retire active version %s/%s", ErrInvalidInput, id, verID)
 	}
 	ver.state = KeyStateRetired
+	ver.aead = nil
 	clear(ver.key[:])
 	return nil
 }

@@ -40,9 +40,10 @@ type Config struct {
 // Violation 是一条违规。File 为相对仓库根目录的斜杠路径；
 // Line 为 1 起始行号，文件级违规（如文件名不合规）为 0。
 type Violation struct {
-	File string
-	Line int
-	Msg  string
+	File   string
+	RuleID string
+	Line   int
+	Msg    string
 }
 
 // String 输出 "file:line: 消息"；文件级违规行号记为 1，保持格式可被编辑器跳转。
@@ -97,54 +98,66 @@ func Run(dir string) ([]Violation, error) {
 // RunWithAdvice reports blocking rules and non-blocking recommendations separately.
 func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err error) {
 	var all []Violation
+	record := func(id string, findings []Violation, hints ...Violation) {
+		for _, v := range findings {
+			v.RuleID = id
+			all = append(all, v)
+		}
+		for _, v := range hints {
+			v.RuleID = id
+			advice = append(advice, v)
+		}
+	}
+	var hints []Violation
 	if cfg == nil || cfg.Project == nil || cfg.Version != 2 {
-		return nil, nil, fmt.Errorf("需要 version: 2 项目声明")
+		return nil, nil, &CheckError{Declaration, fmt.Errorf("需要 version: 2 项目声明")}
 	}
 	report, err := assembly.Inspect(dir, cfg.Project)
 	if err != nil {
-		return nil, nil, fmt.Errorf("受管装配: %w", err)
+		return nil, nil, &CheckError{Assembly, fmt.Errorf("受管装配: %w", err)}
 	}
 	for _, v := range report.Problems {
-		all = append(all, Violation{File: v.File, Line: v.Line, Msg: v.Message})
+		all = append(all, Violation{RuleID: Assembly, File: v.File, Line: v.Line, Msg: v.Message})
 	}
 	vs, err := CheckRequires(dir, cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &CheckError{Requires, err}
 	}
-	all = append(all, vs...)
-	vs, err = CheckLayout(dir, cfg)
+	record(Requires, vs)
+	vs, err = checkLayout(dir, cfg, report.Files)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &CheckError{Layout, err}
 	}
-	all = append(all, vs...)
+	record(Layout, vs)
+	record(UseCases, checkUseCases(dir, cfg.Project.Name(), report.UseCases))
 	vs, err = CheckImports(dir, cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &CheckError{Imports, err}
 	}
-	all = append(all, vs...)
+	record(Imports, vs)
 	if cfg.Kind == KindDomain {
 		vs, err := CheckSQL(dir, cfg)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &CheckError{SQL, err}
 		}
-		all = append(all, vs...)
-		vs, err = checkQueries(dir, &advice)
+		record(SQL, vs)
+		vs, err = checkQueries(dir, &hints)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &CheckError{Queries, err}
 		}
-		all = append(all, vs...)
-		findings, hints, err := checkDomainSources(dir, cfg)
+		record(Queries, vs, hints...)
+		hints = nil
+		findings, sourceHints, err := checkDomainSources(dir, cfg)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &CheckError{Sources, err}
 		}
-		all = append(all, findings...)
-		advice = append(advice, hints...)
+		record(Sources, findings, sourceHints...)
 	}
 	vs, err = CheckMigrations(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &CheckError{Migrations, err}
 	}
-	all = append(all, vs...)
+	record(Migrations, vs)
 	var tenant *tenantDDL
 	if cfg.Project != nil && cfg.Project.Tenant {
 		tenant = &tenantDDL{schema: cfg.Project.Domain, tables: make(map[string]*tenantTable), shared: cfg.Project.SharedTables, children: cfg.Project.TenantChildren}
@@ -155,20 +168,21 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 			Msg:  "[shared-tables] 非租户域声明 sharedTables 仍会触发租户 RLS 全表豁免校验；若不需要租户表隔离校验，请移除 sharedTables 并通过 db/access.yaml 启用启动期低权限角色校验",
 		})
 	}
-	vs, err = checkMigrationDDL(dir, &advice, tenant)
+	vs, err = checkMigrationDDL(dir, &hints, tenant)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &CheckError{DDL, err}
 	}
-	all = append(all, vs...)
+	record(DDL, vs, hints...)
+	hints = nil
 	vs, err = CheckConfigs(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &CheckError{ConfigFiles, err}
 	}
-	all = append(all, vs...)
-	vs, err = checkRouteDocs(dir, &advice)
+	record(ConfigFiles, vs)
+	vs, err = checkRouteDocs(dir, &hints)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &CheckError{RouteDocs, err}
 	}
-	all = append(all, vs...)
+	record(RouteDocs, vs, hints...)
 	return all, advice, nil
 }

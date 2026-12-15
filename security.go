@@ -59,14 +59,17 @@ const (
 // X-Tenant-Id/X-Merchant-Id 请求头。authn.ServiceVerifier 验证服务 JWT 后
 // 注入本结构；具体业务权限仍由路由与服务实现判定。
 type ServicePrincipal struct {
-	Subject    string
-	Issuer     string
-	Audience   []string
-	KeyID      string
-	IssuedAt   time.Time
-	ExpiresAt  time.Time
-	TenantID   string
-	MerchantID string
+	// OperationPermissions is assigned by the recipient after scope verification.
+	// It applies to generated service operations and permission-bound tenant RPCs.
+	OperationPermissions []string
+	Subject              string
+	Issuer               string
+	Audience             []string
+	KeyID                string
+	IssuedAt             time.Time
+	ExpiresAt            time.Time
+	TenantID             string
+	MerchantID           string
 }
 
 type servicePrincipalKey struct{}
@@ -88,6 +91,7 @@ func UntrustedIdentityHeadersFrom(ctx context.Context) http.Header {
 // 验证中间件使用；测试可用它构造授权场景。
 func WithServicePrincipal(ctx context.Context, p ServicePrincipal) context.Context {
 	p.Audience = slices.Clone(p.Audience)
+	p.OperationPermissions = slices.Clone(p.OperationPermissions)
 	return context.WithValue(ctx, servicePrincipalKey{}, p)
 }
 
@@ -95,6 +99,7 @@ func WithServicePrincipal(ctx context.Context, p ServicePrincipal) context.Conte
 func ServicePrincipalFrom(ctx context.Context) (ServicePrincipal, bool) {
 	p, ok := ctx.Value(servicePrincipalKey{}).(ServicePrincipal)
 	p.Audience = slices.Clone(p.Audience)
+	p.OperationPermissions = slices.Clone(p.OperationPermissions)
 	return p, ok && p.Subject != ""
 }
 
@@ -222,6 +227,7 @@ func identityBoundary(next http.Handler) http.Handler {
 		ctx := context.WithValue(callctx.With(req.Context(), meta), untrustedIdentityHeadersKey{}, untrusted)
 		// 遮蔽可能由边界外代码带入的主体；后续验签器只能重新注入新值。
 		ctx = clearActor(ctx)
+		ctx = context.WithValue(ctx, serviceOperationKey{}, false)
 		ctx = WithServicePrincipal(ctx, ServicePrincipal{})
 		ctx = clearAuthPrincipal(ctx)
 		ctx = WithIdentityExpiry(ctx, time.Time{})

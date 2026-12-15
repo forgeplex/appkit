@@ -288,7 +288,7 @@ func TestOIDCMiddlewareBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := NewOIDCVerifier(OIDCVerifierOptions{
-		Realms: []OIDCRealm{{
+		ClockSkew: 30 * time.Second, Realms: []OIDCRealm{{
 			Issuer:     "https://demo.sso.example.com/",
 			Audience:   "https://api.psp.example.com",
 			StaticKeys: map[string]crypto.PublicKey{"k-ed": pub},
@@ -298,10 +298,13 @@ func TestOIDCMiddlewareBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var expires time.Time
+	var hasExpiry bool
 	var gotMeta callctx.Meta
 	var gotActor appkit.Actor
 	var hasActor bool
 	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expires, hasExpiry = appkit.IdentityExpiryFrom(r.Context())
 		gotMeta = callctx.From(r.Context())
 		gotActor, hasActor = appkit.ActorFrom(r.Context())
 		w.WriteHeader(http.StatusNoContent)
@@ -310,7 +313,7 @@ func TestOIDCMiddlewareBehavior(t *testing.T) {
 	// Anonymous request passes through with no actor.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/public", nil))
-	if rec.Code != http.StatusNoContent || hasActor {
+	if rec.Code != http.StatusNoContent || hasActor || hasExpiry {
 		t.Fatalf("anonymous request: code=%d hasActor=%v", rec.Code, hasActor)
 	}
 
@@ -333,21 +336,38 @@ func TestOIDCMiddlewareBehavior(t *testing.T) {
 		t.Fatalf("multiple headers: code=%d", rec.Code)
 	}
 
-	// Valid token populates Actor and callctx.
-	raw := oidcSign(t, priv, jwt.MapClaims{
+	// Only verified token expiry is carried into a delegated call.
+	wantExpiry := time.Now().Add(time.Hour).Truncate(time.Second)
+	claims := jwt.MapClaims{
 		"iss":         "https://demo.sso.example.com/",
 		"sub":         "user-1",
 		"aud":         "https://api.psp.example.com",
 		"org_id":      "org-1",
 		"permissions": []string{"ledger:read"},
-		"exp":         time.Now().Add(time.Hour).Unix(),
-	})
+		"exp":         wantExpiry.Unix(),
+	}
+	raw := oidcSign(t, priv, claims)
 	req = httptest.NewRequest(http.MethodGet, "/x", nil)
 	req.Header.Set("Authorization", "Bearer "+raw)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent || !hasActor || gotActor.UserID != "user-1" || gotMeta.TenantID != "org-1" {
 		t.Fatalf("valid token: code=%d hasActor=%v actor=%+v meta=%+v", rec.Code, hasActor, gotActor, gotMeta)
+	}
+	if !hasExpiry || !expires.Equal(wantExpiry) {
+		t.Fatalf("verified expiry=%v, present=%t, want %v", expires, hasExpiry, wantExpiry)
+	}
+
+	// Clock tolerance can admit a recently expired token. Its delegation
+	// deadline must remain in the past even if an outer context has a later one.
+	past := time.Now().UTC().Truncate(time.Second).Add(-time.Second)
+	claims["exp"] = past.Unix()
+	req = httptest.NewRequestWithContext(appkit.WithIdentityExpiry(t.Context(), wantExpiry), http.MethodGet, "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+oidcSign(t, priv, claims))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || !hasExpiry || !expires.Equal(past) {
+		t.Fatalf("skew extended delegation: %d %v", rec.Code, expires)
 	}
 }
 

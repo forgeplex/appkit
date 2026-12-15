@@ -102,7 +102,7 @@ appkit new domain clients  -dir clients
 | 位置 | 谁来改 |
 |---|---|
 | `.appkit.yml` | 维护者声明域名、资源能力、契约包与实例。变更后刷新规则并审查边界差异 |
-| `api/http.yaml` | 开发者维护所有普通 JSON 操作。接口文档 `api/http.gen.md` 自动生成 |
+| `contract/contract.yaml` | 开发者维护所有普通 JSON 操作。接口文档 `api/http.gen.md` 自动生成 |
 | `internal/identity/` | 开发者按功能提供用例、输出类型、对象授权和消费方接口。Service 定义、输入与写入入口由框架生成 |
 | `db/migrations/`、`db/queries/` | 开发者追加业务迁移和查询。基础迁移由 AppKit 生成 |
 | `internal/postgres/` | 开发者实现查询和写入方法。框架提供只读回调与绑定的写执行器，sqlc 生成查询 |
@@ -259,11 +259,18 @@ SaaS schema partition 路由。多个 `-tenant` 域怎么拼成「运营平台 +
 
 ## 4. 第三步：写第一个用例
 
-以 `identity` 域为例，先在 `api/http.yaml` 声明 `GetUser`，路径为
-`GET /identity/v1/users/{id}`，权限为 `identity:read`。在 `internal/identity/user_service.go`
+自由命名的字符串标签可以在操作的 `rules` 中声明 `labels: {string_map_bytes: 4096}`。
+生成类型为 `map[string]string`，上限取 1 到 65536，按解码后所有键和值的 UTF-8 字节总和计算。
+允许空字符串和空对象。拒绝重复键、NUL、null、非字符串值及超限内容。顶层正文输入可加
+`optional: true`，省略时为 nil，显式传入 `{}` 则保留空字典。OpenAPI 的
+`x-appkit-string-map-bytes` 记录上限，服务端执行最终校验。业务字段和身份仍须独立声明，
+禁止通过标签传入权限、身份或代替结构化请求。
+
+以 `identity` 域为例，先在 `contract/contract.yaml` 声明 `GetUser`，路径为
+`GET /identity/v1/users/{id}`，权限为 `identity:read`。运行 `make add OPERATION=GetUser`，在 `internal/identity/usecase_getuser.go`
 提供 `GetUserOutput` 和 `(*Service).GetUser`。用例从本域 `Store` 查询，按当前身份判断能否查看该用户。
 
-创建操作同样由接口声明决定。框架生成写入入口，业务实现 `AuthorizeCreateUser` 和
+新建 CreateUser 时运行 `make add OPERATION=CreateUser`，补齐 usecase_createuser.go 和对应测试。框架生成写入入口，业务实现 `AuthorizeCreateUser` 和
 `createUser(ctx, w, in)`。授权在回放前执行。写入时从受管的 `Writes` 调用持久化方法，
 对应实现通过 `sqlc.New(w.db)` 使用当前事务。在同一事务中保护业务唯一性、写入结果、记录审计和事件。
 身份数据和密码摘要不进入公开响应。完整的一读、一写、一次事件投递示例见
@@ -389,45 +396,35 @@ mkdir sso-contracts && cd sso-contracts && go mod init github.com/forgeplex/sso-
 mkdir identityv1
 ```
 
-**契约、错误码与事件都用 yaml 声明、生成代码**（不手写，杜绝双源漂移）：
+**域的每个发布包只维护一份声明。** 普通业务操作与协议在 `contract/contract.yaml` 声明。
+独立 RPC、流和纯类型包使用 `contract/<包名>/contract.yaml`，包名与目录一致。
+`api` 和 `catalog` 由框架保留。域根目录执行 `appkit gen app` 即可生成所有包，
+`appkit gen app -check` 和 `appkit check` 核对受管产物。独立模块仍需单独运行测试。
+
+从旧目录升级时，先备份并核对旧生成物，把同包 codes.yaml 的 codes 列表改名为 errors，
+把 events.yaml 的 events 列表一并放入 version 1 的 contract.yaml。移出旧声明及旧生成物，
+保留手写辅助代码。新工具按文件路径与内容摘要保护修改，拒绝直接覆盖旧文件。
+移除 Makefile 中逐包生成和比对的命令。
+
+完整的单次调用契约生成五份基础文件——`service.gen.go`（Service
+接口 + 传值 DTO）、`wrap.gen.go`（进程内 wrapper）、`client.gen.go`（HTTP
+client，实现同一接口）、`server.gen.go`（`NewHTTPHandler`）、`openapi.yaml`
+（派生导出，用于文档和调用核验）：
 
 ```yaml
-# identityv1/codes.yaml
+# contract/identityv1/contract.yaml
 version: 1
 package: identityv1
-codes:
-  - { code: IDENTITY_USER_NOT_FOUND,     status: 404, message: user not found }
+system: identity
+errors:
+  - { code: IDENTITY_USER_NOT_FOUND, status: 404, message: user not found }
   - { code: IDENTITY_INVALID_CREDENTIAL, status: 401, message: invalid credential }
-```
-
-```yaml
-# identityv1/events.yaml
-version: 1
-package: identityv1
 events:
   - name: UserCreated
     topic: identity.user.created.v1
     fields:
       - { name: user_id, type: string, required: true }
-      - { name: email,   type: string, required: true }
-```
-
-```sh
-appkit gen errors -in identityv1/codes.yaml  -out identityv1/codes.gen.go
-appkit gen events -in identityv1/events.yaml -out identityv1/events.gen.go
-```
-
-**契约接口同样由 yaml 声明、全量生成**。事实源是 `contract.yaml`（与 events.yaml
-同风格），`appkit gen contract` 一次产出五份文件——`service.gen.go`（Service
-接口 + 传值 DTO）、`wrap.gen.go`（进程内 wrapper）、`client.gen.go`（HTTP
-client，实现同一接口）、`server.gen.go`（`NewHTTPHandler`）、`openapi.yaml`
-（派生导出，供文档与 oasdiff 门禁消费）：
-
-```yaml
-# identityv1/contract.yaml
-version: 1
-package: identityv1
-system: identity
+      - { name: email, type: string, required: true }
 methods:
   - name: VerifyCredential
     path: /verify-credential
@@ -442,7 +439,8 @@ methods:
 ```
 
 ```sh
-appkit gen contract -in identityv1/contract.yaml -dir identityv1
+appkit gen app
+appkit gen app -check
 ```
 
 方法形态被钉死在"ctx + 至多一个请求 DTO → 至多一个响应 + error"的粗粒度上
@@ -450,12 +448,55 @@ appkit gen contract -in identityv1/contract.yaml -dir identityv1
 （DESIGN §5.3）。`idempotent: true` 的方法，生成 client 会对可用性故障做
 有界重试；`doc` 必填——契约是给别的团队读的。
 
+在 version 1 的 contract.yaml 顶层声明 errors 和 events，生成同包的 contract_errors.gen.go 与 contract_events.gen.go。错误状态码限定在 400 至 599，事件名称和主题分别唯一。没有服务方法时仅生成声明对应的文件。删除声明后再次生成会清理相应受管文件，缺少生成标记时拒绝删除。不要在同一个包中重复生成相同符号。
+
+纯类型契约只需在 contract.yaml 中声明 version 1、package 和非空 types。省略 methods、mode 与 system，生成器只输出 types.gen.go。消费者直接引用该包，无需绑定 Service。生成和检查仍使用 gen app。
+
+### 域探针
+
+公开的 GET /<domain>/ping 只能绑定生成的探针。原有 Ping 适配器需要迁移。
+仅检查进程存活的入口声明 Liveness，固定返回 204。需要检查依赖的入口声明 Readiness，
+域的 *Service 实现 `Ping(context.Context) error`。生成代码从注册表取得该服务，
+每次请求调用 Ping。成功返回 204，依赖失败返回 503 和不含内部细节的 problem+json。
+未声明协议及内部 RPC 的独立域由框架自动选择探针，有 PostgreSQL 时检查依赖，无库时只判断存活。最小模式只报告存活。
+显式声明时，两者都可用 `unless: Headless` 关闭，同一路径只能声明一次。
+
+### 域内单次调用 RPC
+
+具备受管协议装配的 PostgreSQL 域在 .appkit.yml 的 packages 中提供本域契约包的无名
+Service（version 2 使用 ServiceV2）。要开放其中一个方法，在该方法的 path 旁显式写 `internalRPC: service`。
+调用必须带已验证的服务身份。需要租户委托时写 `internalRPC: tenant`，签名租户必须非空、
+与当前调用上下文一致，查询里的每一个 tenant 或 tenant_id 也必须匹配。宿主负责服务签名验证和委托授权。
+
+V1 的 `mode: inprocess` 方法可直接声明本域 `permission`。例如在 `system: catalog` 下为删除方法声明 `permission: catalog:remove`。此模式禁止 `internalRPC`，不生成网络路由、客户端或 OpenAPI。进程内调用仍经过 WrapService，调用方须提供与租户和权限匹配的有效委托。新增、删除或更改权限都需要同步迁移调用方。
+
+允许远程访问的受保护单次调用在 `internalRPC: tenant` 旁声明本域 `permission`，例如 `catalog:manage`。两版契约均由接收方生成的 WrapService 边界检查。远程调用和本地服务身份都需要接收方核验过的租户、有效期与权限。带商户限制的委托不能提升为租户权限。宿主在进程内适配已验证的 API 时，须核对该路由的方案、策略和作用域，将当前操作所需权限映射到同主体同租户的 Actor。使用 `authn.OIDCVerifier` 的请求中间件时，框架从已验证的访问令牌记录原始 exp。验签时钟容差不会延长委托期限，宿主仍须校验操作权限。只调用 Verify 返回 Actor 时不写入请求上下文。使用其他认证来源时，宿主适配器必须从已验证的凭据读取真实到期时间，并调用 `appkit.WithIdentityExpiry` 绑定到本次调用。缺失或过期时拒绝委托，调用截止时间不能晚于身份到期时间。仅有租户、调用方名称或用户 Actor 不足以获得操作权限。禁止将内部 RPC 的裸实现交给 HTTP 处理器。
+
+省略 internalRPC 时，框架不会为这个方法挂载 HTTP 路由。只允许 version 1 的完整契约或 version 2 的 unary 方法使用。
+升级时同时重新生成服务端和客户端。V1 和 V2 的单次调用请求仅接受一个 JSON 对象，
+上限为 1 MiB、64 层。字段名与契约完全一致，拒绝未知字段、重复键、null 和尾随文档。
+无请求参数的方法必须发送空正文。生成客户端省略请求中的 nil 切片字段（含共享类型），显式空切片编码为空数组。
+响应中共享类型的 nil 切片仍为 null。格式错误统一返回
+422 和 INVALID_ARGUMENT，不回显请求值。服务端仍需验证业务语义。
+
+server_stream 与 bidi_stream 独立配置流控和连接生命周期，不能声明 internalRPC。
+支持嵌入且发布单次调用的域，在模块 Options 增加 `RPCMux *appkit.EmbeddedRPC`。
+独立运行时留空，通过 Registry 挂载。嵌入宿主用 `appkit.NewEmbeddedRPC(verifier.Middleware)`
+创建一个内部入口，只传给本目标选中的域。宿主负责监听，必须在装配成功后才开始服务。
+此时域仅挂载契约选中的单次调用，探针、公开路由和流式协议均不随之挂载。
+宿主可以用 `appkit.Headless()` 关闭框架监听。域选项 `Headless: true` 表示该域完全
+不挂载 HTTP，与传入 RPCMux 互斥。每次构造宿主都创建新的入口，装配失败后丢弃。
+入口先清空传入的身份和未签名身份头，再执行宿主验签并检查服务身份，最后检查方法声明的租户委托。
+运行 `appkit gen app` 后，框架挂载对应的精确 POST 路径，并从注册表取得已包装的 Service。
+删除旧 protocols 中的重复声明、前缀路由和 ports.go 中手写的服务端绑定。
+业务代码仍负责提供实现和对象授权。应用启动前检查工厂和路由冲突，签名验证需要运行时测试。
+
 ### Streaming Contract v2
 
 V1 永远表示 Unary。需要描述流时使用 `version: 2`，每个方法必须显式声明
 `kind: unary|server_stream|bidi_stream`。Streaming 接口单独生成为
 `StreamingServiceV2`，不会向 V1 `Service` 增加方法。V2 产物使用独立文件名，
-可与同包中的 V1 生成物并存：
+需要同时发布两种协议时分别声明在两个包中。原包切换版本会清理旧产物。
 
 ```yaml
 version: 2
@@ -491,9 +532,8 @@ methods:
 Stream 方法不能声明 `idempotent`，框架不会自动重试流。
 
 ```sh
-appkit gen contract -in feedv2/contract.yaml -dir feedv2
-appkit gen contract -check -in feedv2/contract.yaml -dir feedv2
-appkit contract-check -base feedv2/contract.yaml -candidate feedv2-next/contract.yaml
+appkit gen app
+appkit gen app -check
 ```
 
 V2 会生成 `service_v2.gen.go`、`client_v2.gen.go`、`server_v2.gen.go` 和
@@ -1006,7 +1046,7 @@ signal 必须能解析出 endpoint，否则启动 fail-fast。地址优先级为
 
 ```sh
 make run-minimal # 显式最小模式：零依赖，仅允许 env=dev
-curl localhost:8080/identity/ping          # → pong (最小模式)
+curl -i localhost:8080/identity/ping          # → 204（最小模式）
 
 make run-db     # 完整模式：自动起一次性 Postgres + 迁移 + relay
 curl localhost:8080/readyz                 # → {"status":"ready"}
@@ -1167,7 +1207,7 @@ bootstrap 的 `internal_service` / `mixed` 需要有效服务验签器。上述 
 - 契约调用（进程内）：防火墙剥值后把它放回（自动）；
 - 事件：outbox 发布时快照进 `Event.Meta`，relay 投递前还原进 ctx——异步链路上也连得起来（自动）。
 
-跨进程调用使用 `appkit gen contract` 生成的 `NewSecureClient` 或 `NewSecureClientV2`。
+跨进程调用使用 `appkit gen app` 生成的 `NewSecureClient` 或 `NewSecureClientV2`。
 客户端通过显式凭证提供器按请求取得短期服务 JWT。只有 request id 明文传播。
 接收端的 ServiceVerifier 校验授权后，从签名声明重建 caller 和租户。
 配置示例与限制见 [服务认证](SERVICE_AUTH.md)。
@@ -1177,8 +1217,8 @@ bootstrap 的 `internal_service` / `mixed` 需要有效服务验签器。上述 
 超过上限时返回 `CONTRACT_RESPONSE_TOO_LARGE`，幂等调用也不自动重试。
 结果未知的写入应先按业务唯一标识查询。大结果使用分页，流式协议使用各自的消息上限。
 
-升级时先更新工具和运行库，再从原始契约执行 `appkit gen contract` 并提交生成物。
-删除本地改写生成客户端的脚本，使用 `appkit gen contract -check` 验证原始生成结果。
+升级时先更新工具和运行库，再从原始契约执行 `appkit gen app` 并提交生成物。
+删除本地改写生成客户端的脚本，使用 `appkit gen app -check` 验证原始生成结果。
 
 非契约型的 HTTP 出站调用可使用 `outbound` 包复用连接、TLS 校验、取消、脱敏
 trace 和低基数请求指标；它只负责通用传输，不提供服务身份凭证，不替代契约
@@ -1343,7 +1383,7 @@ jobs:
 | 结果 | 运行条件 | 依赖来源 |
 |---|---|---|
 | 根模块 | 每次 | 关闭工作区，验证根 `go.mod` 选中的已发布依赖 |
-| 嵌套契约 | 有 `contract/go.mod` | 在该目录独立验证，根目录的 `./...` 不包含它 |
+| 嵌套契约 | 每个域都必须有 `contract/go.mod` | 在该目录独立验证，根目录的 `./...` 不包含它 |
 | 本仓候选 | 有嵌套契约且 `contract/` 变更，或无法确认比较基线 | 仅在临时工作区把本仓契约替换为 `./contract`，重测根模块 |
 
 在根目录和已有的 `contract/` 目录分别用同一条命令复现各自的正式依赖测试。需要数据库的用例还须提供一次性测试库。
@@ -1459,9 +1499,12 @@ ctx 里预置的 `Actor` / `ServicePrincipal` 以及 `callctx` 的 tenant/caller
 
 ### 路由权限与对象授权
 
-v2 域在 `api/http.yaml` 为操作声明 `permission` 和可选的 `challenge`。
+v2 域在 `contract/contract.yaml` 为操作声明 `permission` 和可选的 `challenge`。
 框架生成权限目录、路由绑定及访问策略。显式公开的读取需要独立审查。
 对象授权由领域提供。写请求每次回放之前都重新鉴权，读取在返回数据前校验。
+生成的写 Service 对直接调用也会执行 `Authorize<Name>`，在快照读取、租户切换与写执行器调用之前拒绝未授权的请求。
+HTTP 入口在重放前检查，真正执行命令时 Service 再检查一次。授权方法应当只读、可重复，使用当前身份，不能扣款、发事件或消费一次性凭据。Inbox 每次投递由 Service 在占位前授权，投递事务内只执行已授权的输入副本。
+
 旧仓迁移时保留原有策略并比对行为，特殊协议的底层挂载 API 仅供框架适配器使用。
 ### ③ `user_facing` 组合根挂验签（OIDC）
 
@@ -1792,8 +1835,8 @@ sqlc 的结构输入固定为 `db/migrations`。业务查询放在 `db/queries`�
 审查后 `appkit apply -plan <file>`；存在输入/输出漂移就拒绝应用。
 schema 文档使用 `appkit plan schema -allow-temp-db`：临时库执行需显式授权，
 不写目标文件；计划还绑定迁移/输出目录成员，apply 无需数据库。
-`appkit gen contract -check` 可独立检查契约产物，无需先覆盖生成文件。
-`appkit contract-check -base <yaml> -candidate <yaml>` 检查 AppKit 契约模型的保守兼容规则；
+`appkit gen app -check` 可检查域内契约产物，无需先覆盖生成文件。
+`appkit contract-check -base <yaml> -candidate <yaml>` 仅供手动查看历史差异，不参与验收。
 真实跨项目复用/升级与 PostgreSQL 验收入口见 [FRAMEWORK_ACCEPTANCE.md](FRAMEWORK_ACCEPTANCE.md)。
 同一契约需要多份实现时使用 `ProvideContractNamed` / `ResolveNamed` / `RemoteNamed`，
 保持实例名与 tenant / merchant 身份分离。
@@ -1871,3 +1914,29 @@ go test ./refs ./examples/refsorder
 
 示例只使用内存值和明确标注的授权/归属测试桩，无需数据库、服务或业务密钥。
 完整 API、版本约定、JSONB 查询说明和范围边界见 [REFS.md](REFS.md)。
+
+## 定位架构检查问题
+
+在仓库根目录执行以下命令。
+
+```sh
+appkit rules
+appkit rules -json AK004
+appkit check -json
+```
+
+第一条列出规则、执行方式、对应测试及覆盖边界。AK016 至 AK019 分别涉及编译、数据库、认证入口与独立审批。运行本地 check 不会执行这些验收。第二条按编号查询目录规则的依据、正确位置、修复建议和示例。最后一条在标准输出返回诊断数组。severity 为 error 时命令失败，advice 只提供建议。规则编号定位检查类别，reason 说明具体问题。空数组表示当前项目本地检查没有发现问题。工作流是否受保护以及审批是否独立，需要在托管平台核验。
+
+### 自动修复
+
+在项目根目录运行 `appkit fix`。它把应用生成、领域规则同步和 internal 下手写 Go 文件的格式调整合为一个可恢复的文件计划。要先审查时使用 `appkit plan fix`，再经现有 apply 命令应用同一个计划。两者均不执行迁移。缺少应创建的迁移、生成物存在未验证的手改、源文件格式错误或计划输入变化时停止，先处理原因再生成。权限和业务规则仍需独立审查。
+
+### 普通操作的业务文件
+
+对普通操作 GetItem，在 internal 下的领域包内使用 usecase_getitem.go 和 usecase_getitem_test.go。操作名按 ASCII 小写拼接，文件名保持唯一。查询由 *Service 的 GetItem 方法实现。写操作 CreateItem 对应 usecase_createitem.go 中的 createItem 函数，事务由生成的服务方法控制。测试分别使用 TestGetItem 和 TestCreateItem，调用真实实现并用 testing.T 的失败方法断言结果。改名时同步重命名这对业务文件，重新生成后检查是否有残留。AK015 检查文件归属和测试结构，测试结果由 Go 测试执行器验证。
+
+声明操作后执行 `appkit add GetItem`。需要预览时执行 `appkit plan add GetItem` 并使用 apply 应用审查后的计划。创建操作只写不存在的业务文件，生成的业务实现默认返回错误，测试默认失败，必须补齐真实行为。领域脚手架提供 `make add OPERATION=GetItem`。领域与组合项目共用 `make plan`、`make apply PLAN=文件 DIGEST=摘要`、`make fix` 和 `make verify`，其中 make plan 规划确定性修复。
+
+### 第三方技术依赖
+
+在适配器内使用经批准的 SDK，并在 libraries 中登记完整包路径。批准某个包不会自动批准子包。依赖模块版本变更需要重新审查。领域实现通过端口调用适配器，不直接引入外部 SDK、SQL 驱动或网络客户端。标准值类型、已声明契约和框架管理的驱动按其所属位置检查。源码检查覆盖生产 Go 文件，测试文件仍检查跨域实现边界。平台审批需要独立提供基线、工具和批准来源。

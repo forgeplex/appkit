@@ -28,7 +28,9 @@ var domainWantFiles = []string{
 	"internal/ledger/permission.go",
 	"internal/postgres/store.go",
 	"internal/http/handler.go",
-	"api/http.yaml",
+	"contract/contract.yaml",
+	"contract/go.mod",
+	"contract/catalog/catalog.gen.go",
 	"api/http.gen.md",
 	"internal/module/module.go",
 	"db/migrations/0001_appkit_base.sql",
@@ -45,6 +47,7 @@ func TestDomainScaffold(t *testing.T) {
 		t.Fatalf("Domain: %v", err)
 	}
 
+	mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "输入和输出类型由框架生成", "w CommandScope")
 	assertFileSet(t, dir, domainWantFiles)
 	assertRendered(t, dir)
 	assertGoParses(t, dir)
@@ -77,7 +80,7 @@ func TestDomainScaffold(t *testing.T) {
 		// 总线/迁移器/遥测的装配已收进 bootstrap（生成物里不再出现，
 		// 也就改不坏）；main 只声明最小模式装什么。
 		mustContain(t, "main.go", readFile(t, dir, "cmd/ledgerd/main.go"),
-			"appkit.ModuleFunc(", "最小模式", "Minimal: func(bootstrap.Deps)", "reg.MountPublic(")
+			"appkit.ModuleFunc(", "w.WriteHeader(http.StatusNoContent)", "Minimal: func(bootstrap.Deps)", `reg.MountPublic("GET /ledger/ping"`)
 		mustContain(t, "Makefile", readFile(t, dir, "Makefile"),
 			"run-minimal:", "-minimal", "正常启动必须有 database.url")
 		mustContain(t, "module.go", readFile(t, dir, "internal/module/module.go"),
@@ -177,13 +180,16 @@ func TestDomainScaffold(t *testing.T) {
 			// schema 产出是生成物：PR 里折叠，让「有人手改了它」更打眼。
 			"db/SCHEMA.md             linguist-generated=true",
 			"db/schema/**             linguist-generated=true")
+		if strings.Contains(readFile(t, dir, "AGENTS.md"), "_service.go") {
+			t.Fatal("obsolete use case filename in generated guidance")
+		}
 		// 规程只指导修改声明、领域用例和存储，把授权和事务写成可验收的行为。
 		mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"),
-			"api/http.yaml", "make gen", "make verify", "internal/postgres/sqlc.gen.sha256", "callctx.From(ctx)", "security.mode",
+			"contract/contract.yaml", "make gen", "make verify", "internal/postgres/sqlc.gen.sha256", "callctx.From(ctx)", "security.mode",
 			"security.oidc", "internal_service/mixed", "fail closed", "SeenMeta",
 			"db/schema/", "make schema", "COMMENT ON TABLE", "::warning", "MIGRATION_DRIFT", "make migrate",
 			"`apptest.Conform`", "`apptest.ConformWithMeta`", "Idempotency-Key", "AuthorizeCreateItem", "每次投递都先解析和授权",
-			"sqlc.New(w.db)", "w.Publish(ctx, event)", "<功能>_service.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包", "make lint")
+			"sqlc.New(w.db)", "w.Publish(ctx, event)", "make add OPERATION=GetItem", "action: read", "func (s *Service) getItem(", "usecase_getitem.go", "usecase_getitem_test.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包", "make lint")
 		if agents := readFile(t, dir, "AGENTS.md"); strings.Contains(agents, "`rawmount`") || !strings.Contains(agents, "make verify") {
 			t.Error("AGENTS.md 应指向真实的验证入口，不复述已删除规则")
 		}
@@ -215,6 +221,8 @@ func TestDomainGoModVersioned(t *testing.T) {
 	}
 	gomod := readFile(t, dir, "go.mod")
 	mustContain(t, "go.mod", gomod, "github.com/forgeplex/appkit v0.7.3")
+	mustContain(t, "contract/go.mod", readFile(t, dir, "contract/go.mod"), "github.com/forgeplex/appkit v0.7.3")
+
 	if strings.Contains(gomod, "appkit dev") {
 		t.Error("发布版本的 go.mod 不应含 devel 联调提示")
 	}
@@ -228,6 +236,7 @@ func TestDomainCustomModule(t *testing.T) {
 		t.Fatalf("Domain: %v", err)
 	}
 	mustContain(t, "go.mod", readFile(t, dir, "go.mod"), "module example.com/x/ledgerx")
+	mustContain(t, "contract/go.mod", readFile(t, dir, "contract/go.mod"), "module example.com/x/ledgerx/contract")
 	mustContain(t, "module.go", readFile(t, dir, "internal/module/module.go"),
 		`"example.com/x/ledgerx/internal/ledger"`)
 }

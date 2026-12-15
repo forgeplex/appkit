@@ -40,7 +40,11 @@ func Operation(store *Store, log *slog.Logger) func(http.ResponseWriter, *http.R
 		if err := CheckOperationKey(r); err != nil {
 			return "", err
 		}
-		data, err := json.Marshal([3]string{actor.UserID, actor.TenantID, callctx.From(r.Context()).TenantID})
+		identity := []string{actor.UserID, actor.TenantID, callctx.From(r.Context()).TenantID}
+		if p, service := appkit.ServiceOperationFrom(r.Context()); service {
+			identity = append(identity, "service", p.Issuer, p.MerchantID)
+		}
+		data, err := json.Marshal(identity)
 		if err != nil {
 			return "", err
 		}

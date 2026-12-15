@@ -1541,6 +1541,19 @@ function renderInspector(nodeId) {
       </div>
     ` : ''}
 
+    ${(repo.lifecycles || []).length ? `
+      <div class="insp-section">
+        <h4>${esc(t('insp.lifecycle'))}</h4>
+        ${repo.lifecycles.map(l => `
+          <details open>
+            <summary>${esc(l.name)} · ${esc((l.axes || []).join(' / '))}</summary>
+            ${(l.gaps || []).length ? `<p>${esc(t('insp.lifecycleGap'))} · ${esc(l.gaps.join(', '))}</p>` : ''}
+            <ul class="mini-list">${(l.edges || []).map(edge => `<li>${esc(edge)}</li>`).join('')}</ul>
+          </details>`).join('')}
+        <p>${esc(t('insp.lifecycleStatic'))}</p>
+      </div>
+    ` : ''}
+
     ${(repo.routeGroups || []).length ? `
       <div class="insp-section">
         <h4>${esc(t('insp.routeGroups', { n: (repo.routes || []).length }))}</h4>
@@ -1696,17 +1709,17 @@ function renderRouteDocLintBanner(s) {
   el.hidden = false;
   el.className = allOk ? 'audit-banner audit-ok' : 'audit-banner';
 
-  const specExample = `# api/http.yaml
+  const specExample = `# contract/contract.yaml
 version: 1
 operations:
   - name: GetItem
+    kind: query
     method: GET
     path: /catalog/v1/items/{id}
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
     success: 200
-    idempotency: none
 
 # AI Agent
 make gen

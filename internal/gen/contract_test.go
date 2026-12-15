@@ -156,3 +156,27 @@ func TestContractOpenAPIValid(t *testing.T) {
 		}
 	}
 }
+
+func TestMethodRequestWithoutOperationRules(t *testing.T) {
+	const src = `version: 1
+package: catalog
+system: catalog
+methods:
+  - name: Find
+    path: /find
+    doc: Find an entry
+    request: [{name: id, type: string}]
+    response: [{name: title, type: string}]
+`
+	if err := genContract(t, src); err != nil {
+		t.Fatal(err)
+	}
+	files, err := RenderContractSource("contract.yaml", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := string(files["service.gen.go"])
+	if !strings.Contains(code, "FindRequest") || strings.Contains(code, "validateInput") || strings.Contains(code, "wire.Distinct") {
+		t.Fatal("ordinary methods must not receive operation rules")
+	}
+}

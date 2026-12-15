@@ -21,13 +21,29 @@ import (
 const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
+type HTTPExposure struct {
+	Audience string `yaml:"audience"`
+	Scheme   string `yaml:"scheme"`
+	Policy   string `yaml:"policy"`
+}
+
+type Job struct {
+	Name     string `yaml:"name"`
+	Interval int    `yaml:"intervalSeconds"`
+	Timeout  int    `yaml:"timeoutSeconds"`
+	Backoff  int    `yaml:"backoffSeconds"`
+	Attempts int    `yaml:"maxAttempts"`
+}
 type Project struct {
-	ManagedPrefix     string   `yaml:"managedPrefix"`
-	Targets           []Target `yaml:"targets"`
-	Adapters          Adapters `yaml:"adapters"`
-	Settings          bool     `yaml:"settings"`
-	TenantBatch       bool     `yaml:"tenantBatch"`
-	Embedded          bool     `yaml:"embedded"`
+	Jobs              []Job                   `yaml:"jobs"`
+	Exposure          map[string]HTTPExposure `yaml:"exposure"`
+	ManagedPrefix     string                  `yaml:"managedPrefix"`
+	Targets           []Target                `yaml:"targets"`
+	Adapters          Adapters                `yaml:"adapters"`
+	Settings          bool                    `yaml:"settings"`
+	WriteCodec        bool                    `yaml:"writeCodec"`
+	TenantBatch       bool                    `yaml:"tenantBatch"`
+	Embedded          bool                    `yaml:"embedded"`
 	tenantplan.Layout `yaml:",inline"`
 	BuiltinPackages   bool              `yaml:"builtinPackages"`
 	Version           int               `yaml:"version"`
@@ -207,6 +223,31 @@ func (p Project) ContractModule(path string) string {
 }
 
 func (p Project) validate() error {
+	if len(p.Jobs) > 0 && (p.Kind != "domain" || !p.Postgres || p.Embedded) {
+		return fmt.Errorf("jobs 需要 PostgreSQL 域宿主")
+	}
+	names := map[string]bool{}
+	for _, j := range p.Jobs {
+		if !token.IsIdentifier(j.Name) || !token.IsExported(j.Name) || names[j.Name] || j.Interval < 1 || j.Interval > 86400 || j.Timeout < 1 || j.Timeout > 86400 || j.Backoff < 1 || j.Backoff > 3600 || j.Attempts < 1 || j.Attempts > 100 {
+			return fmt.Errorf("jobs: 无效或重复的任务 %q", j.Name)
+		}
+		names[j.Name] = true
+	}
+
+	if len(p.Targets) > 0 && len(p.Exposure) > 0 {
+		return fmt.Errorf("多程序宿主不能共享 HTTP 暴露清单")
+	}
+	if err := validateExposure(p.Exposure); err != nil {
+		return err
+	}
+	for _, target := range p.Targets {
+		if len(target.Exposure) > 0 && target.Mode != "postgres" {
+			return fmt.Errorf("只有 HTTP 程序可以声明 exposure")
+		}
+		if err := validateExposure(target.Exposure); err != nil {
+			return err
+		}
+	}
 	if p.Kind != "domain" && p.Kind != "system" {
 		return fmt.Errorf("version 2 需要 kind: domain 或 system")
 	}
@@ -234,6 +275,9 @@ func (p Project) validate() error {
 	}
 	if err := p.validateTargets(); err != nil {
 		return err
+	}
+	if p.WriteCodec && (!p.Postgres || p.Kind != "domain") {
+		return fmt.Errorf("writeCodec 仅用于 PostgreSQL 域")
 	}
 	if p.TenantBatch && (!p.Tenant || !p.Postgres || p.Embedded || p.Kind != "domain") {
 		return fmt.Errorf("tenantBatch 仅允许在独立租户域声明")
@@ -297,8 +341,8 @@ func (p Project) validate() error {
 			return fmt.Errorf("packages 需要不重复的完整契约包路径，得到 %q", pkg.Path)
 		}
 		seen[pkg.Path] = true
-		if p.Kind == "system" && (len(pkg.Provides) > 0 || len(pkg.Consumes) > 0) {
-			return fmt.Errorf("system 只装配 modules 和 remotes，不提供或消费业务服务")
+		if p.Kind == "system" && len(pkg.Provides) > 0 {
+			return fmt.Errorf("system 不提供领域服务")
 		}
 		provided := map[Instance]bool{}
 		consumed := map[Instance]bool{}
@@ -429,4 +473,25 @@ func (p Project) LintAllow() []string {
 	}
 	slices.Sort(list)
 	return list
+}
+
+func validateExposure(exposures map[string]HTTPExposure) error {
+	for name, b := range exposures {
+		if !regexp.MustCompile(`^[a-z][a-z0-9]*[.][A-Z][a-zA-Z0-9]*$`).MatchString(name) {
+			return fmt.Errorf("exposure 需要 module.Operation")
+		}
+		switch b.Audience {
+		case "user", "service", "public":
+			if b.Scheme != "" || b.Policy != "" {
+				return fmt.Errorf("exposure %s 仅 api 可绑定认证策略", name)
+			}
+		case "api":
+			if strings.TrimSpace(b.Scheme) == "" || strings.TrimSpace(b.Policy) == "" {
+				return fmt.Errorf("exposure %s 需要 scheme 和 policy", name)
+			}
+		default:
+			return fmt.Errorf("exposure %s 缺少有效 audience", name)
+		}
+	}
+	return nil
 }

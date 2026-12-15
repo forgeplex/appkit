@@ -13,6 +13,10 @@ import (
 // 域代码须按功能成簇（internal/<domain>/<功能>/），不按 model/service/repo
 // 水平分层（见 AGENTS.md「文件怎么分」与 docs/DESIGN.md §4/§7）。
 var forbiddenLayerDirs = map[string]bool{
+	"utils":        true,
+	"util":         true,
+	"helpers":      true,
+	"common":       true,
 	"model":        true,
 	"models":       true,
 	"entity":       true,
@@ -38,9 +42,58 @@ var forbiddenLayerDirs = map[string]bool{
 //     depguard / go-arch-lint / archcheck 对 internal/<domain>/** 的零 infra 约束；
 //  2. 禁止在 internal/<domain>/ 下按层拆子包（model/service/repo/dto 等），
 //     子包必须按功能拆分。
-func CheckLayout(dir string, cfg *Config) ([]Violation, error) {
+func CheckLayout(dir string, cfg *Config) ([]Violation, error) { return checkLayout(dir, cfg, nil) }
+func checkLayout(dir string, cfg *Config, owned map[string][]byte) ([]Violation, error) {
 	if cfg.Kind == KindSystem {
-		return checkSystemLayout(dir), nil
+		vs := checkSystemLayout(dir)
+		if cfg.Project == nil {
+			return vs, nil
+		}
+		root := filepath.Join(dir, "internal")
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if path == root && errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				return err
+			}
+			if d.IsDir() {
+				if strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return err
+			}
+			if _, ok := owned[filepath.ToSlash(rel)]; ok {
+				return nil
+			}
+			pkg := filepath.ToSlash(filepath.Dir(rel))
+			if pkg == "internal/remote" && cfg.Project.HasRemotes() && (d.Name() == "provider.go" || strings.HasSuffix(d.Name(), "_test.go")) {
+				return nil
+			}
+			business := underPkg(pkg, "internal/"+cfg.Project.System)
+			if business != cfg.Project.GoAdapter(pkg) {
+				valid := true
+				for _, part := range strings.Split(pkg, "/") {
+					if forbiddenLayerDirs[strings.ToLower(part)] {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					return nil
+				}
+			}
+			vs = append(vs, Violation{File: filepath.ToSlash(rel), Msg: "System 业务包放在 internal/" + cfg.Project.System + "，适配器必须精确匹配独立声明目录，禁止公共包和按层拆包"})
+			return nil
+		})
+		return vs, err
 	}
 	if cfg.Kind != KindDomain || cfg.Domain == "" {
 		return nil, nil

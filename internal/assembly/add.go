@@ -1,0 +1,51 @@
+package assembly
+
+import (
+	"context"
+	"fmt"
+	"go/format"
+	"strings"
+
+	"github.com/forgeplex/appkit/internal/gen"
+	"github.com/forgeplex/appkit/internal/workspace"
+)
+
+// PlanAdd derives a use case from the resolved application. The user-owned
+// pair is create-only and participates in the same plan as generated wiring.
+func PlanAdd(ctx context.Context, dir, name string) (workspace.Plan, error) {
+	if !gen.ValidOperationName(name) {
+		return workspace.Plan{}, fmt.Errorf("需要契约操作名")
+	}
+	return inspectPlan(ctx, dir, false, name)
+}
+
+func (u UseCase) Base(domain string) string {
+	return "internal/" + domain + "/usecase_" + strings.ToLower(u.Name)
+}
+
+func starter(o operation, domain string) ([]workspace.Change, error) {
+	base := UseCase{Name: o.Name, Write: o.Write()}.Base(domain)
+	var src strings.Builder
+	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n", domain)
+	if o.Write() {
+		fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
+		extra := ""
+		if len(o.Snapshot) > 0 {
+			fmt.Fprintf(&src, "func(s *Service) load%[1]sSnapshot(ctx context.Context,in %[1]sInput)(%[2]sSnapshot,error){return %[2]sSnapshot{},errors.New(\"implement %[1]s snapshot\")}\n", o.Name, o.Command())
+			extra = ",snapshot " + o.Command() + "Snapshot"
+		}
+		fmt.Fprintf(&src, "func %s(ctx context.Context,w CommandScope,in %sInput%s)", o.Command(), o.Name, extra)
+	} else {
+		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Command(), o.Name)
+	}
+	fmt.Fprintf(&src, "(%[1]sOutput,error){return %[1]sOutput{},errors.New(\"implement %[1]s\")}\n", o.Name)
+	impl, err := format.Source([]byte(src.String()))
+	if err != nil {
+		return nil, err
+	}
+	test, err := format.Source([]byte(fmt.Sprintf("package %s\nimport \"testing\"\nfunc Test%s(t *testing.T){t.Fatal(\"replace with a business assertion\")}\n", domain, o.Name)))
+	if err != nil {
+		return nil, err
+	}
+	return []workspace.Change{{Path: base + ".go", Operation: workspace.OperationCreate, Mode: 0644, Content: impl}, {Path: base + "_test.go", Operation: workspace.OperationCreate, Mode: 0644, Content: test}}, nil
+}

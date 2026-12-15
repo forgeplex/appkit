@@ -13,9 +13,12 @@ import (
 // Target names a generated cmd/<name>/main.go. Flags and adapter selection
 // belong to the executable, never to an individual domain or business route.
 type Target struct {
-	Name  string `yaml:"name"`
-	Mode  string `yaml:"mode"`
-	Tasks bool   `yaml:"tasks"`
+	ObserveResponse bool                    `yaml:"observeResponse"`
+	RequestGuard    bool                    `yaml:"requestGuard"`
+	Exposure        map[string]HTTPExposure `yaml:"exposure"`
+	Name            string                  `yaml:"name"`
+	Mode            string                  `yaml:"mode"`
+	Tasks           bool                    `yaml:"tasks"`
 }
 
 // Adapters grants narrowly scoped capabilities to exact directories. Neither
@@ -54,6 +57,12 @@ func (p Project) validateTargets() error {
 			return fmt.Errorf("targets 中命令名称无效或重复 %q", v.Name)
 		}
 		seen[v.Name] = true
+		if v.ObserveResponse && v.Mode != "postgres" {
+			return fmt.Errorf("observeResponse 仅允许 postgres HTTP 目标")
+		}
+		if v.RequestGuard && v.Mode != "embedded" {
+			return fmt.Errorf("requestGuard 仅允许 embedded HTTP 目标")
+		}
 		switch v.Mode {
 		case "postgres":
 		case "command", "embedded":
@@ -114,6 +123,10 @@ func (p Project) ProtectAdapter(rel string) bool {
 	if strings.HasSuffix(rel, ".sql") {
 		return slices.Contains(p.Adapters.SQL, d)
 	}
-	return strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go") &&
-		(slices.Contains(p.Adapters.Composition, d) || slices.Contains(p.Adapters.Transport, d) || slices.Contains(p.Adapters.Storage, d))
+	return strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go") && p.GoAdapter(d)
+}
+
+// GoAdapter reports whether d is an exact Go adapter package.
+func (p Project) GoAdapter(d string) bool {
+	return slices.Contains(p.Adapters.Composition, d) || slices.Contains(p.Adapters.Transport, d) || slices.Contains(p.Adapters.Storage, d)
 }

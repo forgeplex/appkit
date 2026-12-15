@@ -85,9 +85,9 @@ func main() { fmt.Printf("tool=%s mode=%%s dependency=%%s GOWORK=%%s GOFLAGS=%%s
 				"GOPROXY": (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String(),
 				"GOSUMDB": "off", "GOPRIVATE": "", "GONOPROXY": "none", "GOVCS": "*:off", "GOMODCACHE": cache,
 			})
-			modes := []string{"check"}
+			modes := []string{"check", "plan", "apply", "fix"}
 			if kind == "domain" {
-				modes = append(modes, "schema", "lint")
+				modes = append(modes, "add", "schema", "lint")
 				writeToolFixture(t, filepath.Join(dir, "no-docker.mk"), []byte("dev-db:\n\t@:\n"))
 			} else {
 				modes = append(modes, "dev")
@@ -99,7 +99,7 @@ func main() { fmt.Printf("tool=%s mode=%%s dependency=%%s GOWORK=%%s GOFLAGS=%%s
 				if kind == "domain" {
 					args = append(args, "-f", "no-docker.mk")
 				}
-				args = append(args, mode, "GO="+goBinary, "GOLANGCI=true", "ARCHLINT=true")
+				args = append(args, mode, "PLAN=review.json", "DIGEST=reviewed", "OPERATION=GetItem", "GO="+goBinary, "GOLANGCI=true", "ARCHLINT=true")
 				output, err := runToolMake(t, makeBinary, dir, env, args...)
 				wantMode, wantTool := mode, "appkit"
 				if mode == "lint" {

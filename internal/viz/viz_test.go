@@ -146,7 +146,7 @@ index 111..222 100644
 func TestScanWorkspaceFixture(t *testing.T) {
 	ws := t.TempDir()
 	domDir := filepath.Join(ws, "demo")
-	for _, sub := range []string{"internal/demo", "internal/http", "internal/module", "db/migrations"} {
+	for _, sub := range []string{"contract", "internal/demo", "internal/http", "internal/module", "db/migrations"} {
 		if err := os.MkdirAll(filepath.Join(domDir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -158,6 +158,7 @@ func TestScanWorkspaceFixture(t *testing.T) {
 		}
 	}
 	mustWrite(".appkit.yml", "version: 2\nkind: domain\ndomain: demo\nmodule: github.com/forgeplex/demo\npostgres: true\n")
+	mustWrite("contract/contract.yaml", "version: 1\noperations: []\n")
 	mustWrite("go.mod", "module github.com/forgeplex/demo\n\ngo 1.24\n")
 	mustWrite("internal/demo/permission.go", `package demo
 import "github.com/forgeplex/appkit"
@@ -298,6 +299,20 @@ func TestRequireSameOriginPOST(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("dns rebinding non-loopback host rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://evil.example:4317/api/plan/apply", strings.NewReader(`{"repo":"missing"}`))
+		req.Host = "evil.example:4317"
+		req.Header.Set("X-AppKit-Studio", "1")
+		req.Header.Set("Origin", "http://evil.example:4317")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("got status %d, want %d (body=%s)", rec.Code, http.StatusForbidden, rec.Body.String())
+		}
+	})
 }
 
 func TestChangedModeDetectsScannedRLSGap(t *testing.T) {

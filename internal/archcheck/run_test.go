@@ -191,7 +191,10 @@ import "github.com/jackc/pgx/v5"
 func managedRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
 	if strings.Contains(files[".appkit.yml"], "kind: domain") {
-		files["api/http.yaml"] = "version: 1\noperations: []\n"
+		if _, ok := files["contract/go.mod"]; !ok {
+			files["contract/go.mod"] = "module github.com/forgeplex/ledger/contract\n"
+		}
+		files["contract/contract.yaml"] = "version: 1\noperations: []\n"
 	}
 	dir := writeRepo(t, files)
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {

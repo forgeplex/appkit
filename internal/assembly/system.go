@@ -115,6 +115,10 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		}
 		aliases[name] = imp
 		switch {
+		case imp == manifest.Framework+"/localstore" || imp == "modernc.org/sqlite" || imp == "github.com/duckdb/duckdb-go/v2":
+			if !storage || dir != "internal/localstore" {
+				report(s, "嵌入存储只能由声明的 internal/localstore 绑定")
+			}
 		case imp == "github.com/jackc/pgx/v5/stdlib", manifest.Under(imp, "database/sql"):
 			if !storage || !(dir == "internal/migrate" || dir == "internal/localstore" && imp == "database/sql") {
 				report(s, "database/sql 仅限声明的迁移器或离线 SQLite 存储")
@@ -156,21 +160,6 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		return true
 	})
 	var firstSQL, firstHTTP ast.Node
-	safeSQLite := map[*ast.SelectorExpr]bool{}
-	if storage && dir == "internal/localstore" {
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 {
-				return true
-			}
-			s, ok := call.Fun.(*ast.SelectorExpr)
-			arg, literal := call.Args[0].(*ast.BasicLit)
-			if ok && s.Sel.Name == "Open" && literal && arg.Value == `"sqlite"` {
-				safeSQLite[s] = true
-			}
-			return true
-		})
-	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		x, ok := n.(*ast.SelectorExpr)
 		if !ok {
@@ -182,8 +171,20 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		}
 		sel := x.Sel.Name
 		switch {
-		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open" && !safeSQLite[x]):
-			report(x.Sel, "本地存储只能使用固定的 SQLite 驱动")
+		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open"):
+			report(x.Sel, "本地存储只能通过 localstore.Open 装配")
+		case target.RequestGuard && imp == manifest.Framework && sel == "New":
+			report(x.Sel, "声明 requestGuard 的目标必须使用生成的 newHTTPApp")
+		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ObserveResponse"):
+			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
+		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
+			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
+		case sel == "MountInternalService" || p.ContractModule(imp) != "" && (sel == "NewHTTPHandler" || sel == "NewHTTPHandlerV2"):
+			report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
+		case imp == manifest.Framework && sel == "NewEmbeddedRPC" && !compose:
+			report(x.Sel, "嵌入 RPC 目标只能在装配包创建")
+		case sel == "MountOperation" || imp == manifest.Framework && (sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
+			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
 			report(x.Sel, "entry 入口由生成器独占")
 		case imp == manifest.Framework+"/bootstrap" && (sel == "Postgres" || strings.HasPrefix(sel, "Run") || strings.HasPrefix(sel, "Main")):

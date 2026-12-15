@@ -1,15 +1,17 @@
 package module
 
 import (
+ {{if .Jobs}}"time"
+ "github.com/forgeplex/appkit/job"{{end}}
  "io/fs"
  "fmt"
  "log/slog"
  "github.com/forgeplex/appkit"
  domain "{{.Module}}/internal/{{.Domain}}"
  api "{{.Module}}/internal/http"
- "context"
- "net/http"
- "reflect"
+ {{if or .HasReadiness .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .Operations .Jobs}}"context"{{end}}
+ {{if or .HasProtocolAdapters .Operations (and .Embedded .HasRPC)}}"net/http"{{end}}
+ {{if .HasProtocolAdapters}}"reflect"{{end}}
  {{if .Writes}}
  "github.com/forgeplex/appkit/idem"
  {{end}}
@@ -24,7 +26,7 @@ import (
  {{end}}{{end}}
 )
 
-const Schema="{{.Domain}}"
+const Schema="{{.Domain}}"{{template "operationBridge" .}}
 {{if .Providers}}
 // providers accepts implementations only. AppKit owns registration and
 // wraps every unary service at the contract boundary. Streaming methods
@@ -69,6 +71,21 @@ func(opts *Options)verifyRole(ctx context.Context)error{
 }
 {{end}}
 func(m *mod)Register(reg *appkit.Registry)error{
+ {{if and .Embedded .HasRPC}}
+ // Only this generated registration step sees the host mux. Do not pass
+ // it to adapters or expose public domain routes on the internal listener.
+ rpcMux:=m.opts.RPCMux
+ rpcEnabled:=!m.opts.Headless
+ var rpcTarget interface{MountInternalService(string,http.Handler)}=reg
+ if rpcMux!=nil {
+   if m.opts.Headless{return fmt.Errorf("{{.Domain}}: RPCMux cannot be combined with Headless")}
+   opts:=m.opts
+   opts.RPCMux=nil
+   opts.Headless=true
+   m=&mod{opts:opts,migrations:m.migrations}
+   rpcTarget=rpcMux
+ }
+ {{end}}
  {{if .Embedded}}
  if m.opts.Embedded && m.opts.Pool!=nil{return fmt.Errorf("{{.Domain}}: embedded storage and PostgreSQL cannot be combined")}
  {{- if .Inbox}}
@@ -104,10 +121,14 @@ func(m *mod)Register(reg *appkit.Registry)error{
    reg.Setup(m.opts.verifyRole)
  }
  {{end}}
- var handlers, bindings api.Endpoints
+ var {{if .HasProtocolAdapters}}handlers, {{end}}bindings api.Endpoints
  {{if .Providers}}var services providers{{end}}
  if err:=m.compose(reg,&bindings{{if .Providers}},&services{{end}});err!=nil{return err}
- {{range .Providers}}
+ {{if .WriteCodec}}
+ codec:=m.writeCodec
+ if {{if .Embedded}}!m.opts.Embedded && {{end}}codec==nil{reg.RequireRuntime(fmt.Errorf("{{.Domain}}: missing write codec"))}
+ {{end}}
+ {{template "operationRegistration" .}}{{range .Providers}}
  if services.{{.Field}}==nil{return fmt.Errorf("{{$.Domain}}: missing contract factory {{.Field}}")}
  {{if eq .Type "StreamingServiceV2"}}
  appkit.Provide{{if .Name}}Named{{end}}[c{{.Package}}.{{.Type}}](reg,{{if .Name}}{{printf "%q" .Name}},{{end}}services.{{.Field}})
@@ -119,33 +140,55 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{end}}
  {{end}}
  {{range $g:=.Protocols}}
- {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
+ {{if and $.Embedded $.HasRPC (not $g.RPC)}}if rpcMux==nil{ {{end}}
+ {{if and $.Embedded $g.RPC}}if rpcEnabled { {{else if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
+ {{if $g.Readiness}}
+ var readiness api.ServiceHandler
+ reg.Setup(func(context.Context)error{
+  svc,err:=appkit.Resolve[*domain.Service](reg)
+  if err!=nil{return fmt.Errorf("{{$.Domain}}: readiness: %w",err)}
+  readiness.Bind(api.NewReadinessHandler(svc))
+  return nil
+ })
+ {{else if $g.RPC}}
+ var rpc{{$g.RPC}} api.ServiceHandler
+ reg.Setup(func(context.Context)error{
+  svc,err:=appkit.Resolve[{{$g.RPC}}.Service{{$g.RPCSuffix}}](reg)
+  if err!=nil{return fmt.Errorf("{{$.Domain}}: {{$g.Name}}: %w",err)}
+  rpc{{$g.RPC}}.Bind({{$g.RPC}}.NewHTTPHandler{{$g.RPCSuffix}}(svc))
+  return nil
+ })
+ {{end}}
 
  {{range $b:=$g.Routes}}
  // @route {{$g.Name}}
- reg.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}protocolHandler(&handlers.{{$g.Name}}))
+ {{if and $.Embedded $g.RPC}}rpcTarget{{else}}reg{{end}}.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $b.TenantRPC}}api.ServiceTenant(&rpc{{$g.RPC}}){{else if $g.RPC}}&rpc{{$g.RPC}}{{else if $g.Readiness}}&readiness{{else if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
  {{end}}
  {{if or $g.When $g.Unless}} } {{end}}
+ {{if and $.Embedded $.HasRPC (not $g.RPC)}} } {{end}}
  {{end}}
- // Register all policies before resolving services. Setup hooks run in
+ {{if .HasProtocolAdapters}}// Register all policies before resolving services. Setup hooks run in
  // declaration order, so service-bound codecs must be ready by this point.
  reg.Setup(func(context.Context)error{
- {{range $g:=.Protocols}}
+ {{range $g:=.Protocols}}{{if or $g.Probe $g.RPC}}{{continue}}{{end}}
+ {{if and $.Embedded $.HasRPC}}if rpcMux==nil{ {{end}}
  {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
  if !boundProtocol(bindings.{{$g.Name}}) {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
  {{if or $g.When $g.Unless}} } {{end}}
+ {{if and $.Embedded $.HasRPC (not $g.RPC)}} } {{end}}
  {{end}}
  handlers=bindings
  return nil
- })
- {{if .Operations}}
+ }){{end}}
+ {{if or .Operations .Jobs}}
  opts:=m.opts
- {{if .Writes}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
+ {{if and .Writes (or .Inbox (not .SharedWrites))}}txr:=pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(opts.Pool){{end}}
  var svc *domain.Service
+ {{template "registerJobs" .}}
  {{template "mountOperations" .}}
  reg.Setup(func(ctx context.Context)error{
   svc=appkit.MustResolve[*domain.Service](reg)
-  {{if .Writes}}postgres.BindWrites(svc,txr){{end}}
+  {{if .Writes}}{{if .Embedded}}if !opts.Embedded { {{end}}postgres.BindWrites(svc,{{if .SharedWrites}}opts.Pool{{else}}txr{{end}}{{if .WriteCodec}},codec{{end}}){{if .Embedded}} }{{end}}{{end}}
   {{template "setupOperations" .}}
   return nil
  })
@@ -153,7 +196,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  return nil
 }
 
-// No request is accepted before the host completes Setup. The guard also
+{{if .HasProtocolAdapters}}// No request is accepted before the host completes Setup. The guard also
 // keeps isolated, pre-start handler probes fail-closed.
 func protocolHandler(slot *http.Handler)http.Handler{
  return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
@@ -172,3 +215,4 @@ func boundProtocol(h http.Handler)bool{
  }
  return true
 }
+{{end}}

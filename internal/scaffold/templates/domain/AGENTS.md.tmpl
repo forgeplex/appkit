@@ -2,19 +2,18 @@
 
 ## 新增或修改普通接口
 
-1. 修改 `api/http.yaml`。新接口使用 `/{{.Name}}/v1/<resource>` 或后接 `/{id}`。
-   声明 `name`、`method`、`path`、`input`、`output`、访问策略、`success` 和 `idempotency`。
-   读取使用 GET、200、none。必填字符串来自 `path.id` 或 `query.<name>`。用 `permission` 指定本域权限。
+1. 修改 `contract/contract.yaml`。新接口使用 `/{{.Name}}/v1/<resource>` 或后接 `/{id}`。
+   声明 `name`、`resource`、`action`、`input`、`output` 和访问策略。读取用 `action: read`。方法、路径、状态码和幂等策略由框架决定。
+   读取使用 GET，成功状态为 200。必填字符串来自 `path.id` 或 `query.<name>`。用 `permission` 指定本域权限。
    只有经过独立评审的公开读取可以使用 `public: true`。
-2. 运行 `make gen`。框架生成入口、装配、权限目录、路由、请求类型、响应映射和 `api/http.gen.md`。
-   改名、删除也走这个命令。不要手写或改 `main`、`init`、中间件、路由、生成的 Service 或模块装配。
-3. 在 `internal/{{.Name}}/` 提供输出类型和业务方法。读取用例的签名见下例。对象权限在返回数据前按当前身份校验。
+2. 新增时运行 `make add OPERATION=GetItem`，将 GetItem 换成声明的操作名。框架生成入口、装配、权限目录、路由、请求类型、响应映射和 `api/http.gen.md`。
+   修改、改名或删除时同步处理实现和测试，再运行 `make gen`。不要手写或改 `main`、`init`、中间件、路由、生成的 Service 或模块装配。
+3. 在 `internal/{{.Name}}/` 补齐业务方法和对应测试。输入和输出类型由框架生成。读取用例的签名见下例。对象权限在返回数据前按当前身份校验。
    响应只投影声明的标量字段。错误返回 `apperr`，框架负责 RFC 9457 输出。
 
 ```go
-type GetItemOutput struct { ID, Title string }
 
-func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, error)
+func (s *Service) getItem(ctx context.Context, in GetItemInput) (GetItemOutput, error)
 ```
 {{if not .NoDatabase}}
 ## 读写边界
@@ -22,9 +21,9 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 - 将查询写进 `db/queries/`，在 `internal/{{.Name}}/store.go` 增加消费方接口。在 `internal/postgres/` 新建同功能文件。
   查询用 `Store` 的 `s.read` 回调调用 `sqlc.New(db)`。不要在用例里自行起连接或选事务。
   SQL 查询和应用声明统一运行 `make gen`。提交生成的代码及 `internal/postgres/sqlc.gen.sha256`。生成记录或文件有冲突时先核对原始输入，禁止手改生成物或删掉记录重试。
-- 持久写入固定使用 POST、200 或 201、`idempotency: required`、本域 `permission`，字符串还可来自 `body.<name>`。
+- 写入使用 create、replace、patch、delete 或 action.<动作> 和本域 permission。除 delete 外可用 body.<name>。成功响应统一包裹 data。
   例如 CreateItem 实现 `(*Service).AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error`
-  和包内函数 `createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOutput, error)`。
+  和包内函数 `createItem(ctx context.Context, w CommandScope, in CreateItemInput) (CreateItemOutput, error)`。
   生成的 `(*Service).CreateItem` 包住一次原子写。用 `Writer` 实现 Writes，经 `sqlc.New(w.db)` 和 `w.Publish(ctx, event)` 传递同一个 ctx。
   禁止回退到连接池。失败要返回错误，交给框架整体回滚。
 - 每次请求先通过路由授权和输入解析，再按当前身份执行 Authorize。幂等键由 `Idempotency-Key` 提供，作用域包含当前用户与租户。
@@ -53,9 +52,14 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 ## 文件与验收
 
-按功能聚合。`<功能>.go` 放领域类型，`<功能>_service.go` 放用例，`<功能>_test.go` 放测试。
+按功能聚合。`<功能>.go` 放领域类型，每个操作使用 `usecase_<操作名小写>.go` 和 `usecase_<操作名小写>_test.go`。
 大功能拆到 `internal/{{.Name}}/<功能>/`，不按层拆，不拆成平级包。
 
 提交前运行 `make verify`，它调用 `make check`、`make lint` 和独立模块测试。
 检查拒绝路径、输出字段与调用次数。对支持远程传输的契约使用 `apptest.Conform`，需要核对 SeenMeta 时用 `apptest.ConformWithMeta`。
 {{if not .NoDatabase}}写入用一次性数据库测试业务行、Outbox、重复请求与错误回滚，不能只看 HTTP 状态。{{end}}
+
+## 变更与验证
+
+运行 `make plan` 查看确定性修复计划，审查后用 `make apply PLAN=文件 DIGEST=摘要` 应用。直接修复使用 `make fix`。最后运行 `make verify`。检查失败时用 `appkit check -json` 定位，再用 `appkit rules 编号` 查询依据。
+以 GetItem 为例，填写领域包中对应的 usecase_getitem.go 和 usecase_getitem_test.go，替换默认失败的测试。写操作还须完成授权。禁止覆盖已有业务文件。

@@ -12,14 +12,7 @@ import(
 {{if .WrongContext}}// Deliberately retain the request context only for the mismatched-context probe.
 type OuterContext struct{}{{end}}
 var Reads,Commands,Authorized,Published atomic.Int64
-var Denied,FailOnce atomic.Bool
-type GetItemOutput struct{ ID,Title,Private string }
-type CreateItemOutput struct{ ID,Title,Private string }
-
-func(s *Service) GetItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
- Reads.Add(1)
- return s.store.Item(ctx,in.ID)
-}
+var Denied,FailOnce,BadOutput atomic.Bool
 
 func(s *Service) AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
  Authorized.Add(1)
@@ -29,10 +22,13 @@ func(s *Service) AuthorizeCreateItem(ctx context.Context,in CreateItemInput)erro
  return s.store.Ping(ctx)
 }
 
-func createItem(ctx context.Context,w Writes,in CreateItemInput)(CreateItemOutput,error){
+func createItem(ctx context.Context,w CommandScope,in CreateItemInput)(CreateItemOutput,error){
  Commands.Add(1)
  var result CreateItemOutput
  if !tx.HasTx(ctx){return result,apperr.New("MISSING_TX",500,"missing transaction")}
+ if (in.ID=="b"||in.ID=="c")&&(in.Rows[0].Label==nil||*in.Rows[0].Label!="gift"){return result,apperr.New("MISSING_LABEL",500,"missing label")}
+ if (in.ID=="b"||in.ID=="c")&&(in.Memo==nil||*in.Memo!="private-value"){return result,apperr.New("MISSING_MEMO",500,"missing memo")}
+ if in.ID=="a"&&in.Memo!=nil{return result,apperr.New("EXTRA_MEMO",500,"unexpected memo")}
  writeCtx:=ctx
  {{if .WrongContext}}if in.Code=="wrong"{writeCtx=ctx.Value(OuterContext{}).(context.Context)}{{end}}
  created,err:=w.Add(writeCtx,in.ID,in.Title)
@@ -42,5 +38,6 @@ func createItem(ctx context.Context,w Writes,in CreateItemInput)(CreateItemOutpu
     Published.Add(1)
  }
  if in.Code=="rollback" || FailOnce.Swap(false){return result,apperr.New("ROLLBACK",500,"rollback")}
- return CreateItemOutput{ID:in.ID,Title:in.Title,Private:"hidden"},nil
+ if BadOutput.Swap(false){return CreateItemOutput{ID:in.ID},nil}
+ return CreateItemOutput{ID:in.ID,Title:in.Title},nil
 }

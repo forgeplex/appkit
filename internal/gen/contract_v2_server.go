@@ -3,7 +3,6 @@ package gen
 import (
 	"bytes"
 	"fmt"
-	"strings"
 )
 
 func renderServerV2(doc *contractDocV2) []byte {
@@ -22,9 +21,7 @@ func renderServerV2(doc *contractDocV2) []byte {
 		if !hasV2ServerStream(doc) && !hasV2BidiStream(doc) {
 			b.WriteString("\t\"net/http\"\n")
 		}
-		if v2UnaryUsesRefs(doc) {
-			b.WriteString("\t\"bytes\"\n\t\"io\"\n\t\"strings\"\n\t\"unicode\"\n")
-		}
+		b.WriteString("\t\"github.com/forgeplex/appkit/contract/wire\"\n")
 	}
 	if hasV2Streaming(doc) {
 		b.WriteString("\n\t\"github.com/forgeplex/appkit/contract\"\n")
@@ -74,18 +71,6 @@ func renderV2WebSocketHandlers(b *bytes.Buffer, doc *contractDocV2) {
 	}
 }
 
-func v2UnaryUsesRefs(doc *contractDocV2) bool {
-	legacy := doc.legacyDoc()
-	for _, m := range legacy.Methods {
-		if m.Idempotent || len(m.Request) > 0 || len(m.Response) > 0 {
-			if legacy.fieldsUseRefs(m.Request) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func renderV2HTTPHandler(b *bytes.Buffer, doc *contractDocV2) {
 	b.WriteString("// NewHTTPHandlerV2 exposes V2 Unary methods. Mount its routes through the Registry's classified security APIs in strict modes.\nfunc NewHTTPHandlerV2(svc ServiceV2) http.Handler {\n\tmux := http.NewServeMux()\n")
 	for _, m := range doc.Methods {
@@ -93,14 +78,7 @@ func renderV2HTTPHandler(b *bytes.Buffer, doc *contractDocV2) {
 			continue
 		}
 		fmt.Fprintf(b, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", "POST "+m.Path)
-		if len(m.Request) > 0 {
-			fmt.Fprintf(b, "\t\tvar req %s\n", v2RequestType(m))
-			if v2MethodUsesRefs(doc, m.Request) {
-				b.WriteString("\t\tif err := decodeRefsRequestV2(r.Body, &req); err != nil { apperr.WriteProblem(w, apperr.InvalidArgument(\"请求体不是合法 JSON\")); return }\n")
-			} else {
-				b.WriteString("\t\tif err := json.NewDecoder(r.Body).Decode(&req); err != nil { apperr.WriteProblem(w, apperr.InvalidArgument(\"请求体不是合法 JSON\")); return }\n")
-			}
-		}
+		renderUnaryDecode(b, v2RequestType(m), len(m.Request) > 0)
 		call := "svc." + m.Name + "(r.Context()"
 		if len(m.Request) > 0 {
 			call += ", req"
@@ -116,40 +94,6 @@ func renderV2HTTPHandler(b *bytes.Buffer, doc *contractDocV2) {
 	b.WriteString("\treturn serveV2(mux)\n}\n\n")
 	b.WriteString("func serveV2(mux *http.ServeMux) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tmux.ServeHTTP(w, r.WithContext(callctx.Merge(r.Context(), callctx.Extract(r.Header.Get))))\n\t})\n}\n\n")
 	b.WriteString("func writeJSONV2(w http.ResponseWriter, value any) { w.Header().Set(\"Content-Type\", \"application/json\"); _ = json.NewEncoder(w).Encode(value) }\n\n")
-	if v2UnaryUsesRefs(doc) {
-		var helper bytes.Buffer
-		renderRefsRequestDecoder(&helper)
-		replacer := strings.NewReplacer(
-			"decodeRefsRequest", "decodeRefsRequestV2",
-			"uniqueJSONValue", "uniqueJSONValueV2",
-			"foldJSONKey", "foldJSONKeyV2",
-			"maxRefsRequestBytes", "maxRefsRequestBytesV2",
-			"maxRefsRequestDepth", "maxRefsRequestDepthV2",
-		)
-		b.WriteString(replacer.Replace(helper.String()))
-	}
-}
-
-func v2MethodUsesRefs(doc *contractDocV2, fields []fieldDef) bool {
-	named := doc.namedTypes()
-	for _, field := range fields {
-		base := scalarType(field.Type)
-		if base == "refs" {
-			return true
-		}
-		if named[base] {
-			for _, typ := range doc.Types {
-				if typ.Name == base {
-					for _, nested := range typ.Fields {
-						if scalarType(nested.Type) == "refs" {
-							return true
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
 }
 
 func renderV2SSEHandlers(b *bytes.Buffer, doc *contractDocV2) {

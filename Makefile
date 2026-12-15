@@ -58,9 +58,9 @@ test-db-local:
 test-downstream-local:
 	bash scripts/test-downstream-local.sh
 
-# 四个真实 Go module 的跨项目复用/兼容升级验收（包括子进程 race）。
+# 完整参考项目验收，始终创建一次性 PostgreSQL，缺少依赖或跳过必测场景即失败。
 test-acceptance:
-	$(GO_CMD) test -race -count=1 -v ./internal/acceptance
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) GO="$(GO)" bash scripts/test-db-local.sh bash scripts/test-acceptance.sh
 
 # lint/ 是独立嵌套 module（自带 go.mod），不在 ./... 覆盖范围内。
 test-lint:

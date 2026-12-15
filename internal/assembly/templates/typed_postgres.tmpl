@@ -12,6 +12,11 @@ import (
 )
 
 {{if .TenantBatch}}
+// scheduledTenantBatch runs independently under a live scheduled task.
+func scheduledTenantBatch(ctx context.Context,pool *pgxpool.Pool,fn func(context.Context)error)error{
+ return pgtx.ScheduledTenantBatch(ctx,pool,fn)
+}
+
 // withinTenant is only emitted for an explicitly reviewed tenant batch.
 // authorizeTenantWrite must check business ownership for every target.
 func withinTenant(ctx context.Context,pool *pgxpool.Pool,target string,fn func(context.Context)error)error{
@@ -24,12 +29,16 @@ func executor(ctx context.Context,pool *pgxpool.Pool)*pgtx.Writer{
 }
 
 {{if .Writes}}
-type Writer struct{db *pgtx.Writer}
+type Writer struct{db *pgtx.Writer{{if .WriteCodec}}; codec *WriteCodec{{end}}}
 
-func BindWrites(svc *domain.Service,t *pgtx.Transactor){
- svc.BindWrites(func(ctx context.Context,fn func(context.Context,domain.Writes)error)error{
+func BindWrites(svc *domain.Service,{{if .SharedWrites}}pool *pgxpool.Pool{{else}}t *pgtx.Transactor{{end}}{{if .WriteCodec}},codec *WriteCodec{{end}}){ {{if .WriteCodec}}
+ if codec==nil{panic("missing write codec")}{{end}}
+ {{if .SharedWrites}}tenantTx,sharedTx:=pgtx.NewTenant(pool),pgtx.New(pool){{end}}
+ svc.BindWrites(func(ctx context.Context,{{if .SharedWrites}}shared bool,{{end}}fn func(context.Context,domain.Writes)error)error{
+    {{if .SharedWrites}}t:=tenantTx
+    if shared{t=sharedTx}{{end}}
     return t.Atomic(ctx,func(tc context.Context,w *pgtx.Writer)error{
-      return fn(tc,&Writer{db:w})
+      return fn(tc,&Writer{db:w{{if .WriteCodec}},codec:codec{{end}}})
     })
  })
 }

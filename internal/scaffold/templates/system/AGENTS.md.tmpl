@@ -1,6 +1,6 @@
 # {{.Name}} 组合仓库
 
-业务用例、路由和存储都属于域。组合仓库只维护模块选择、配置、部署和组合验收。
+领域写入和存储由对应的域负责。单入口组合仓库可在 `contract/contract.yaml` 声明 `action: read`，通过 `packages[].consumes` 引用契约。使用 `make add OPERATION=GetItem` 生成实现与测试，在 `internal/{{.Name}}/` 补齐。禁止直写领域表。
 
 1. 在 `go.mod` 固定模块版本，在 `.appkit.yml` 的 `modules` 列出模块入口 `path` 和 `postgres` 能力。
 2. 如有远程绑定，使用 `packages[].remotes`。唯一的凭据提供适配点是 `internal/remote/provider.go` 中的 `Lookup`，签名见 AppKit 的 `docs/APPLICATIONS.md`。
@@ -13,3 +13,7 @@
 - `internal_service` 和 `mixed` 使用 `security.service`，检查可信签发方、接收方、公钥与委托范围。
 - 探针 `/healthz`、`/readyz` 公开。pprof 只在受支持的开发或已验证服务身份场景启用。
 - 进程内和远程调用均经过生成的契约边界。跨域编排由发起域负责，禁止跨域共享事务。
+
+## 变更与验证
+
+运行 `make plan` 查看确定性修复计划，审查后用 `make apply PLAN=文件 DIGEST=摘要` 应用。直接修复使用 `make fix`。最后运行 `make verify`。检查失败时用 `appkit check -json` 定位，再用 `appkit rules 编号` 查询依据。

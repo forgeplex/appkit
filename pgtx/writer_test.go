@@ -289,15 +289,42 @@ func TestEffectiveObjectPrivileges(t *testing.T) {
 	}
 	exec("REVOKE INSERT(id) ON " + s + ".items FROM PUBLIC")
 	denied(worker, insert)
+	// Give the effective role enough privileges for the exact same INSERT.
+	// A sequence advance survives rollback, so zero committed rows alone
+	// cannot satisfy the rejection check.
+	exec("CREATE SEQUENCE " + s + ".role_attempts; GRANT USAGE ON SCHEMA " + s + " TO " + group + "; GRANT USAGE ON SEQUENCE " + s + ".role_attempts TO " + group)
+	probe := "INSERT INTO " + s + ".items(id) VALUES (nextval('" + s + ".role_attempts'))"
+	// Positive control using the same role and statement, then roll back.
+	func() {
+		tx, err := domain.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Errorf("rollback role control: %v", err)
+			}
+		}()
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+group); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, probe); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	err := pgtx.New(domain).Atomic(ctx, func(tc context.Context, w *pgtx.Writer) error {
 		if _, err := w.Exec(tc, "SET LOCAL ROLE "+group); err != nil {
 			return err
 		}
-		_, err := w.Exec(tc, insert)
+		_, err := w.Exec(tc, probe)
 		return err
 	})
 	if !errors.Is(err, pgtx.ErrWriterScope) {
 		t.Fatalf("changed effective role: %v", err)
+	}
+	var attempts int64
+	if err := admin.QueryRow(ctx, "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM "+s+".role_attempts").Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("expected only the control INSERT to reach PostgreSQL, attempts=%d: %v", attempts, err)
 	}
 	var a, b int
 	if err := admin.QueryRow(ctx, "SELECT (SELECT count(*) FROM "+s+".items),(SELECT count(*) FROM "+peer+".items)").Scan(&a, &b); err != nil || a != 2 || b != 1 {

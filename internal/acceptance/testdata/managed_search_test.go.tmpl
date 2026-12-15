@@ -1,0 +1,59 @@
+package catalog_test
+
+import (
+	"example.test/catalog"
+	domain "example.test/catalog/internal/catalog"
+	"fmt"
+	"github.com/forgeplex/appkit"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestSearchItems(t *testing.T) {
+	var actor appkit.Actor
+	app := appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log: slog.Default()})}, appkit.ExposeOperations(appkit.OperationBinding{Operation: "catalog.SearchItems", Audience: "user"}), appkit.Security(appkit.SecurityUserFacing),
+		appkit.Middleware(func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if actor.UserID != "" {
+					r = r.WithContext(appkit.WithActor(r.Context(), actor))
+				}
+				h.ServeHTTP(w, r)
+			})
+		}))
+	if err := app.BuildHandlers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/catalog/v1/items/search"
+	const body = `{"text":"private"}`
+	for _, tc := range []struct {
+		perm, url, payload string
+		want               int
+		calls              int64
+	}{
+		{"", path, body, 403, 0},
+		{"catalog:read", path + "?filter=one", body, 422, 0},
+		{"catalog:read", path, `{"text":"private","text":"duplicate"}`, 422, 0},
+		{"catalog:read", path, `{"text":"private","filter":null}`, 422, 0},
+		{"catalog:read", path, body, 200, 1},
+		{"catalog:read", path, body, 200, 2},
+		{"catalog:read", path, `{"text":"private","filter":"one"}`, 200, 3},
+	} {
+		actor = appkit.Actor{UserID: "u", Perms: []string{tc.perm}}
+		req := httptest.NewRequestWithContext(t.Context(), "POST", tc.url, strings.NewReader(tc.payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.want || domain.Reads.Load() != tc.calls || strings.Contains(rec.Body.String(), "private") {
+			t.Fatalf("status=%d want %d calls=%d want %d", rec.Code, tc.want, domain.Reads.Load(), tc.calls)
+		}
+		if tc.want == 200 && rec.Body.String() != `{"data":{"title":"match"}}` {
+			t.Fatal("unexpected projection")
+		}
+	}
+	if strings.Contains(fmt.Sprintf("%#v", domain.SearchItemsInput{Term: "private"}), "private") {
+		t.Fatal("sensitive input logged")
+	}
+}

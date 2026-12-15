@@ -6,15 +6,25 @@
 
 v0.22.0 统一了启动和事务写入，v0.23.0 移除了独立数据库快照工具。两次升级都需要改造使用方。已有独立边界检查的仓库，先由维护者核对[首次接入与破坏性升级](BOUNDARY.md#首次接入与破坏性升级)。应用清单已经是 v2 的仓库也可能需要重新建立基线。
 
-1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `api/http.yaml`、契约或事件文件的版本。
+1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `contract/contract.yaml`、契约或事件文件的版本。
 2. 按下文迁移接口、服务和持久化代码，先对照现有测试保留业务约束。移走已完成迁移的同名手写入口，再运行 `appkit gen app`。生成器不会替你覆盖手写文件。域仓运行 `appkit sync`。数据库域按[迁移说明](GUIDE.md#数据库域升级)清理旧工具后，再生成代码。
-3. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions` 的调用。服务入口统一由 `entry.Main` 接管。PostgreSQL 宿主的安全配置来自 `bootstrap.Options.Security`。宿主集成测试使用 `bootstrap.Postgres(options)(ctx, entry.Flags{})`。
+3. 移除 `bootstrap.Main`、`MainWithSecurity`、`Run`、`RunWithSecurity` 和 `RunOptions` 的调用。服务入口统一由 `entry.Main` 接管。PostgreSQL 宿主的安全配置来自 `bootstrap.Options.Security`。宿主集成测试复用生成的 `withTargetBindings`，确保与命令入口挂载相同的操作。
 4. 删除 `pgtx.From` 调用。生成的命令通过 `Atomic` 获得 `*pgtx.Writer`，交给 sqlc、`outbox.Publish` 和 `audit.Record`。在持久化适配器需要从事务回调取执行器时，使用 `pgtx.Bound(tc, pool)` 并将同一个 `tc` 传给 SQL。失效或错误的事务返回 `ErrWriterScope`。独立查询经 `View` 在只读事务中完成。不要给远程请求包一层数据库事务。
 5. 运行 `make gen`、`GOWORK=off go mod tidy`、`make verify`，在一次性 PostgreSQL 上核对写入、回滚和事件数量。每个嵌套模块独立测试。用已发布版本从干净目录再跑一次，检查生成物无漂移。
 
+### 域的独立契约模块
+
+每个域在 `contract/go.mod` 声明独立模块，路径为根模块路径加 `/contract`。
+仅有权限目录或尚无普通接口的域也遵守此规则。System 不需要为组合查询额外拆分模块。
+已有域迁移时，在 `contract` 目录执行 `go mod init <根模块路径>/contract`，将
+AppKit 依赖固定为根模块使用的版本。在该目录执行 `GOWORK=off go mod tidy` 和
+`GOWORK=off go test -mod=readonly ./...`。已存在的契约模块沿用原路径。
+发布契约后按依赖关系更新提供方与消费方，再分别验证根模块。根目录的
+`go test ./...` 不包含嵌套模块。
+
 ## 一个 Agent 接手一个仓库
 
-先读 `.appkit.yml`、`api/http.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
+先读 `.appkit.yml`、`contract/contract.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
 
 ```sh
 make gen
@@ -22,16 +32,17 @@ make verify
 ```
 
 ```text
-api/http.yaml → 生成 HTTP 适配器 → 具体 Service → 本域接口 → PostgreSQL 适配器 → sqlc
+contract/contract.yaml → 生成 HTTP 适配器 → 具体 Service → 本域接口 → PostgreSQL 适配器 → sqlc
                          Inbox ──→ 同一个写用例
 .appkit.yml   → 依赖许可、实例绑定、模块和宿主 → 每个服务二进制唯一的 main
 ```
 
 | 需求 | 手写位置 |
 |---|---|
-| 增、改、重命名、删除普通 JSON 操作 | `api/http.yaml`、相应的用例与测试 |
+| 增、改、重命名、删除普通 JSON 操作 | `contract/contract.yaml`、相应的用例与测试 |
 | 查询或写入数据库 | 本域接口、`internal/postgres/` 的实现、`db/queries/`，需要改表时追加迁移 |
 | 改变跨域依赖 | `.appkit.yml` 和版本依赖，运行 `appkit sync` 刷新域仓规则，独立审查权限差异 |
+| 新增组合查询 | 单入口 System 的 `contract/contract.yaml` 和 `packages[].consumes`，与域共用 `make add`、用例和测试检查。禁止组合仓持有数据库写入能力。 |
 | 组合已发布域 | System 的 `modules`、依赖版本和运行配置 |
 | 增加远程绑定 | 目标宿主的 `packages[].remotes` 与 `internal/remote/provider.go` |
 
@@ -53,50 +64,48 @@ make verify
 
 ## 一个读取和一个创建操作
 
-在 `catalog` 域中，`api/http.yaml` 采用独立的协议格式版本。下面的输入与[可执行验收](../internal/acceptance/managed_test.go)一致。
+把旧的 `api/http.yaml` 迁入 `contract/contract.yaml`，移除旧文件。两份声明并存会导致生成和检查失败。每个普通操作只声明 `name`、`resource`、`action`、输入、输出、访问策略及所需的校验或事件绑定。删除原有的 `kind`、`method`、`path`、`success` 和 `idempotency`。受管契约不允许并列声明 `methods` 或 `mode`。
+
+迁移现有接口时，先核对调用方与已发布的报文，保留业务约束和权限测试。移除原有普通 Handler、重复 DTO、协议组和手工绑定。逐个核对独立宿主和组合宿主的 [exposure](#宿主开放操作)，包括不应开放的目标。同步修改客户端和测试，读取统一的 `data` 响应。只有契约声明、没有宿主绑定的操作不会注册 HTTP 路由。
+
+普通操作的 HTTP 路径与权限取自 operations。生成独立契约包时，同一声明派生 Service、进程内包装、RPC 客户端、服务端与 RPC OpenAPI。RPC 固定使用 POST /rpc/<domain>/<operation>。契约包本身不会启动服务或注册路由。运行 `make gen` 会同时更新 contract/api 下的 SDK。应用装配与 SDK 共同参与同一文件计划，任一受管文件存在手改时拒绝覆盖或删除。权限、认证及事务仍须在提供方执行。
+
+在 `catalog` 域中，`contract/contract.yaml` 声明普通操作和特殊协议。下面的输入与[可执行验收](../internal/acceptance/managed_test.go)一致。
 
 ```yaml
 version: 1
 operations:
   - name: GetItem
-    method: GET
-    path: /catalog/v1/items/{id}
+    resource: catalog/v1/items
+    action: read
     input: {id: path.id}
     output: [id, title]
     permission: catalog:read
-    success: 200
-    idempotency: none
   - name: CreateItem
-    method: POST
-    path: /catalog/v1/items
+    resource: catalog/v1/items
+    action: create
     input: {id: body.key, title: body.title, code: query.code}
     output: [id, title]
     permission: catalog:create
-    success: 201
-    idempotency: required
     inbox: catalog.item.create.v1
 ```
 
-`name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
+`name` 决定方法、输入和输出类型。`make gen` 生成路由、权限目录、输入和输出类型、字段映射、用例签名检查、模块装配和 `api/http.gen.md`。重命名或删除会清理经校验的旧操作文件。生成器拒绝覆盖被手改的文件。业务实现及测试由开发者同步重命名或删除。
 
-- 路径为 `/<domain>/v<非零主版本>/<资源>`，可追加 `/{id}`。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
-- 当前输入均为必填字符串，来源为 `path.id`、`query.<字段>` 或 POST 的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失字段均拒绝。
-- 输出只允许声明的 Go 原生标量 `string`、`bool`、`int`、`int32`、`int64`、`uint`、`uint32`、`uint64`。私有数据不会因结构体增加字段而自动公开。
-- GET 固定 200 和 `none`。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。POST 要求数据库、200 或 201、`required` 和 `Idempotency-Key`。
+- 声明 `resource: <domain>/v<非零主版本>/<资源>` 与 `action`。由框架决定路径、方法、读写种类和成功状态码。输入键和输出键为小写蛇形命名。`id` 对应 `ID`。无输入时显式写 `input: {}`。
+- 输入默认必填，只读查询可声明可选筛选项，命令和敏感搜索正文可声明可选标量字段和顶层可选对象或数组。路径和查询参数使用字符串，POST、PUT 和 PATCH 正文也允许声明对象和数组，来源为 `path.id`、`query.<字段>` 或支持正文的操作的 `body.<字段>`。查询串上限 8192 字节，请求体上限 1 MiB。请求体必须与声明匹配，有 body 字段时用 `application/json`。多余、重复或缺失必填字段均拒绝。
+- 普通操作只投影声明的字符串、数组和对象。私有数据不会因结构体增加字段而自动公开。
+- 按 ID 读取声明 `action: read`，GET 固定 200。公开读取必须明确 `public: true` 并独立审查。其他操作要求本域 `permission`，同一权限的 `challenge` 设置必须一致。写入要求数据库和 `Idempotency-Key`。create 生成 POST 集合路径，返回 201。read、replace、patch、delete 依次生成 GET、PUT、PATCH、DELETE，路径追加 /{id}。action.approve 生成 POST /{id}/actions/approve，其他业务动作遵循相同格式。除 create 外均返回 200。DELETE 不接收正文。成功响应通过 data 包裹，失败响应保持 RFC 9457。框架按操作种类确定幂等策略。
 - 受保护请求经身份清洗、请求 ID、恢复、日志、追踪、身份验证及路由授权后进入生成的输入解析。业务错误用 `apperr` 返回，框架统一输出 RFC 9457。缺身份、缺权限或解析失败不会进入用例。
 - `tenant: true` 的受保护操作还要求已验证用户的租户与 `callctx` 中的租户一致且非空。标准身份验证器从已经验证的声明填充二者。缺少范围或冲突返回 403。匿名请求仍为 401。公开读取和探针保持原语义。租户 Inbox 使用受信任的投递上下文，事件记录中的租户不能与之冲突，消息体没有授予身份的作用。
-- 受管 POST 在进入对象授权前校验唯一的 `Idempotency-Key`，空值、首尾空白、控制字节、重复或超过 256 字节均拒绝。随后执行当前对象授权，最后才能占键或回放结果。不同业务主体的授权规则由领域实现。受管代码不追加另一层幂等中间件。
+- 受管写操作在进入对象授权前校验唯一的 `Idempotency-Key`，空值、首尾空白、控制字节、重复或超过 256 字节均拒绝。随后执行当前对象授权，最后才能占键或回放结果。不同业务主体的授权规则由领域实现。受管代码不追加另一层幂等中间件。
 
 ### 查询
 
-在 `internal/catalog/item_service.go` 写出输出和业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
+运行 `make add OPERATION=GetItem`，在 `internal/catalog/usecase_getitem.go` 实现业务方法。对象授权属于用例。这里假定拥有读取权限的用户可看目录中所有项目。
 
 ```go
-type GetItemOutput struct {
-    ID, Title, Private string
-}
-
-func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, error) {
+func (s *Service) getItem(ctx context.Context, in GetItemInput) (GetItemOutput, error) {
     return s.store.Item(ctx, in.ID)
 }
 ```
@@ -105,11 +114,11 @@ func (s *Service) GetItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 ### 创建与重试
 
-生成器负责 `(*Service).CreateItem` 的事务入口。领域提供 `CreateItemOutput` 和以下两个签名对应的实现。
+运行 `make add OPERATION=CreateItem` 后，补齐 usecase_createitem.go 和独立测试。生成器负责 `(*Service).CreateItem` 的事务入口。框架生成 `CreateItemOutput`，领域实现以下两个函数。
 
 ```go
 func (s *Service) AuthorizeCreateItem(ctx context.Context, in CreateItemInput) error
-func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOutput, error)
+func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (CreateItemOutput, error)
 ```
 
 1. `AuthorizeCreateItem` 在本次请求回放前执行，可读库。不能确认当前身份、租户和对象访问权时返回错误。写事务内仍需用约束或条件写保护并发变化中的业务前提。
@@ -119,6 +128,91 @@ func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOu
 5. 需要事件入口时填写 `inbox`。投递数据为按用例输入名组成的 JSON，例如 `{"id":"c","title":"Event","code":"ok"}`。事件投递不能继承上游事务，生成入口会在调用授权前拒绝此类投递。每次正常投递先解码并执行相同授权，再以消费者和事件 ID 去重。Inbox 占位、业务和 Outbox 一起提交或回滚。事件必须具有可信来源，不能用载荷自报用户身份。RPC 重试独立遵循契约声明。
 
 完整样例见[领域用例](../internal/acceptance/testdata/managed_item.go.tmpl)、[消费方接口](../internal/acceptance/testdata/managed_store.go.tmpl)、[持久化实现](../internal/acceptance/testdata/managed_postgres.go.tmpl)和[请求、丢失响应与投递测试](../internal/acceptance/testdata/managed_delivery_test.go.tmpl)。其中计数器、模拟身份和故障开关只用于验收。
+
+### 命令需要先读外部进度时
+
+例如，新建订阅只处理创建时刻之后的事件。为创建命令声明 `snapshot: {head_seq: int64}`。框架生成私有的 `createSubscriptionSnapshot`，用例文件补齐以下签名。
+
+```go
+func (s *Service) loadCreateSubscriptionSnapshot(ctx context.Context, in CreateSubscriptionInput) (createSubscriptionSnapshot, error)
+func createSubscription(ctx context.Context, w CommandScope, in CreateSubscriptionInput, snapshot createSubscriptionSnapshot) (CreateSubscriptionOutput, error)
+```
+
+`loadCreateSubscriptionSnapshot` 从已验证的上下文取租户，通过消费方只读端口取事件游标。只允许无副作用、可以重试的读取。生成的 Service 在校验和授权后、进入写事务前传入请求副本。授权和快照各自拿到独立副本，包括可选字段和嵌套数组。只读取该操作需要的字段，禁止记录或转发完整输入。升级时为原有快照方法补上相应的输入参数，未使用时可命名为 `_`。HTTP 请求先执行本次授权和回放判断。命中缓存时不重读游标。继承了事务时拒绝读取，读取失败时不进入写事务。
+
+快照只接受 `int64`、`bool` 和 `string` 字段。禁止与输入名、传输字段名或输出名重名。调用方不能提交快照，SDK 不包含它。读到的值可能随时过期，不能用于替代权限校验、唯一约束或条件写。Inbox 已有自己的事务边界，生成器拒绝给这类命令声明快照。
+
+### 写入前需要本地编码时
+
+已使用协议装配的 PostgreSQL 域需要在存储适配器内对字段进行编码时，在 `.appkit.yml` 声明 `writeCodec: true`。在 `internal/postgres` 定义 `WriteCodec`，在 `internal/module/ports.go` 给 `mod` 增加 `writeCodec *postgres.WriteCodec`，并在 `compose` 中初始化。组装失败通过 `reg.RequireRuntime(err)` 记录。运行和构建处理器会在构造服务前检查，单独迁移无需加载编码器。
+
+同一域同时支持嵌入模式时，只在 PostgreSQL 模式初始化编码器。选择 `Embedded` 时不挂载写接口，也不绑定 PostgreSQL Writer。直接调用未绑定的生成命令会返回不可用错误。PostgreSQL 模式即使关闭 HTTP，启动和构建处理器仍要求编码器。Inbox 仍要求 PostgreSQL。
+
+生成的 `*postgres.Writer` 通过 `w.codec` 访问同一个编码器。编码器只能做本地计算，不得保存连接、事务、上下文或执行外部请求。编码失败返回错误。所有 SQL 和事件仍使用本次命令的 `w.db`。同时运行的命令会共享编码器，实现需要支持并发使用。
+
+### 租户命令需要写共享表时
+
+限已声明 `sharedTables` 且使用受管 PostgreSQL 适配器的非嵌入式租户域。一个受保护命令可以声明
+`sharedWhen: {field: scope, value: global, permission: catalog:manage-global}`。
+把 `scope` 绑定到必填的 `query.scope`，规则为 `{enum: [tenant, global]}`。
+命令还需普通权限，例如 `catalog:manage`。不支持 public、Inbox 或 challenge。
+
+HTTP 在重放前校验当前身份和权限，Service 在快照和事务前复核。租户写继续绑定当前租户。
+共享写同时要求两项权限，保留调用者和审计上下文，数据库不设置租户。已有事务、跨租户读取或身份
+与分区不一致都会被拒绝。禁止在写入途中修改租户。表权限、行策略、审计及事件的归属仍须在
+受限数据库角色下分别验证，包括撤权后重试，以及两种作用域复用同一幂等键时的冲突。
+
+### 管理员代指定租户执行命令
+
+在受管 PostgreSQL 租户域中，只有确实需要代办的命令才声明
+`tenantFrom: {field: owner_id, permission: catalog:delegate}`。
+将 `owner_id` 绑定为 `body.owner_id`，格式由租户主键类型固定。
+UUID 主键必须使用 `{format: uuid}`。使用规范文本主键的域声明
+`{format: tenant_key}`，只接受 2 至 63 个小写 ASCII 字母、数字或连字符，首尾必须为字母或数字。
+两种主键均为必填，保持原值传给数据库。禁止把展示名称或需要查表解析的别名作为租户键。
+空值和全零 UUID 均被拒绝。普通命令继续沿用当前租户。此声明不能与
+`sharedWhen`、快照、Inbox、公开入口、challenge 或嵌入模式组合。
+
+调用者须具备命令权限。目标与调用者租户不同时还须具备独立的本域代办权限。
+HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户检查权限并调用
+`Authorize<操作名>`。这个方法必须是无副作用的授权检查，负责校验该调用者能否代办具体对象。
+已有事务、跨租户读和身份与请求租户不符的情况都会被拒绝。
+
+幂等记录归调用方，目标字段参与请求摘要。仅为当前命令创建带目标租户的事务上下文。
+命令内从 `callctx.From(ctx).TenantID` 读取数据分区，从 `appkit.ActorFrom(ctx)` 获取原始操作者。
+使用 `invalidateLocal` 时，提交成功后按目标租户清理缓存。
+数据库角色、行策略和对象授权须在消费方分别验证。
+
+### 平台操作
+
+非嵌入式 PostgreSQL 租户域使用受管适配器时，可以在平台专属操作声明
+`scope: platform`。例如查看全局任务进度的查询由平台管理员发起。
+
+```yaml
+- name: ReadPipeline
+  resource: catalog/v1/pipelines
+  action: read
+  scope: platform
+  permission: catalog:inspect_pipeline
+  input: {id: path.id}
+  output: [status]
+```
+
+只有携带该权限、用户标识非空、Actor 和 callctx 都没有租户的请求可以进入。
+身份提供方必须保留真实租户，不能为访问平台操作清空租户字段。
+入口拒绝继承事务或跨租户读取标记。平台查询仍须在业务端口内显式选择只读视图，
+声明本身不会开启跨租户读取。平台命令要求声明 `sharedTables`，写入固定使用
+共享表事务。生成器在 HTTP 重放前检查当次权限，Service 再次执行作用域和命令授权。
+不能组合公开入口、challenge、Inbox、`sharedWhen`、`tenantFrom` 或租户缓存失效。
+普通租户操作省略 `scope`，作用域不能由请求指定。
+
+### 提交后清理本进程缓存
+
+对返回必填标量 `id` 的受保护租户命令，声明 `invalidateLocal: true` 后实现私有方法
+`func (s *Service) invalidateReplaceItem(tenant, id string)`（操作名为 ReplaceItem）。
+生成代码在独立事务成功返回后调用一次，只传当前租户和结果 ID。方法应当快速、可重复，只清理本地缓存。
+回滚、提交结果未知、幂等响应重放不会执行此方法。进程可能在提交后退出，缓存仍需过期或重新校验机制。
+可靠业务通知使用事务内 Outbox。共享写、Inbox、公开操作和嵌套事务不支持此声明。
 
 ### 租户域的数据库验收
 
@@ -134,7 +228,7 @@ func createItem(ctx context.Context, w Writes, in CreateItemInput) (CreateItemOu
 
 ## 需要专有协议的接口
 
-普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `api/http.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载。
+普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载和存活探针。
 
 ```yaml
 version: 1
@@ -144,9 +238,16 @@ protocols:
     routes:
       - pattern: GET /catalog/v1/items/{id}/export
         permission: catalog:export
+  - name: Liveness
+    unless: Headless
+    routes: [{pattern: "GET /catalog/ping", public: true}]
 ```
 
 生成器用 Go HTTP 路由规则检查冲突。每条路由必须明确选择公开、权限、内部服务或一对已声明的签名方案与策略。内部服务前缀可以省略方法。只有签名回调能用 `when` 显式开启，`unless` 用于关闭某组入口。关闭的路由也参与静态冲突检查。
+
+按探针实际检查的对象选择声明。进程存活使用 `Liveness`，固定返回 204。依赖就绪使用 `Readiness`，框架从注册表取得本域服务并调用 `Ping(context.Context) error`，成功返回 204，失败返回 503，响应不包含底层错误。两者共用本域公开的 `GET /<domain>/ping`，同一域只能选一个。把原来的 `Ping` 组改为对应保留名，删除手写处理器和绑定，再运行 `appkit gen app`。需要在无 HTTP 模式关闭探针时保留 `unless: Headless` 并在模块选项中提供 `Headless bool`，否则省略这行。
+
+未声明协议或内部 RPC 的普通域由生成器自动选择探针。有 PostgreSQL 时检查依赖，无库时只报告存活。独立域的 `-minimal` 模式只报告存活。契约内单次调用按[单次调用 RPC](GUIDE.md#域内单次调用-rpc)在方法上声明访问要求，探针和这些方法都不需要填写 `Endpoints`。
 
 - `internal/http` 解码报文、调用本域 Service、编码结果。`internal/module/ports.go` 的 `compose` 装配业务依赖，填充生成的 `Endpoints`。处理器缺失或有类型的空值会在 Setup 被拒绝。权限元数据由本域 `protocolPermissions` 声明。路由、访问策略和普通操作由生成器统一挂载。
 - `packages[].provides` 生成类型明确的服务工厂槽，工厂仅返回实现。框架注册并包装一元契约。消费方按 `consumes[].field` 使用生成的解析函数。`optional` 仅允许未提供，构造失败或返回空值都会中止。`nameFrom` 从模块选项取实例名，指定了名字就必须精确找到它。仅使用值类型的包只填 `path`。
@@ -164,7 +265,12 @@ protocols:
 | `Embedded: true`，使用本地存储 | 挂载 | 不挂载 |
 | `Headless: true`，只使用契约或事件 | 不挂载 | 不挂载 |
 
-仅在显式选择本地存储时省去数据库。漏配连接池仍会报错。`Headless` 保留权限目录、契约和事件。声明了 `inbox` 的命令必须使用 PostgreSQL，启动时还要提供总线。框架将读取和写入的挂载条件写入 `api/http.gen.md` 和边界检查结果。宿主的 `appkit.Headless()` 仍会拒绝任何残留的 HTTP 路由。
+仅在显式选择本地存储时省去数据库。漏配连接池仍会报错。`Headless` 保留权限目录、契约和事件。声明了 `inbox` 的命令必须使用 PostgreSQL，启动时还要提供总线。框架将读取和写入的挂载条件写入 `api/http.gen.md` 和边界检查结果。宿主的 `appkit.Headless()` 会拒绝框架监听面上残留的 HTTP 路由。
+
+对已声明内部 RPC 的嵌入域，报告中 `target=RPCMux|Registry` 表示传入 `RPCMux` 时
+由宿主监听，否则走框架 Registry。`unless=RPCMux` 表示选择宿主内部入口时不挂载该操作或协议。
+域级 `Headless` 与 `RPCMux` 同时设置会导致装配失败。应用级 `appkit.Headless()`
+只关闭框架监听，宿主仍需对其独立监听负责。
 
 源码检查能拦住直接绕过生成入口、手写导出契约包装、裸连接池和常见别名。它不替代真实权限检查。协议适配器需用请求回放、拒绝用例和实际数据库事务证明业务行为，尤其要覆盖开关关闭和事务回滚。
 
@@ -250,6 +356,14 @@ adapters:
 
 服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
+在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。迁移命令不安装此回调。
+
+确实需要查看原始请求时，在回调内同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。此时内容未经业务验签，不得作为授权依据。准入阶段不得写业务数据、占用幂等键或重复下游校验。
+
+在 `postgres` 目标的命令包内做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
+
+需要统计业务响应时，在对应的 `postgres` 目标声明 `observeResponse: true`，并在该命令包实现 `func observeResponse(ctx context.Context, e httpserver.Response)`。生成入口将回调放在宿主选项之后。回调在下游正常返回后执行一次，读取 `e.Method`、`e.Path`、`e.Status`。路径不含查询串，必须先归类再作为指标标签。回调应快速返回。外层拒绝、异常退出和接管连接不触发回调。
+
 `adapters` 只授权精确目录，子包不继承。装配负责模块和安全客户端绑定，协议适配器调用服务，独立存储包承担宿主自有数据的读写。`transport` 和 `storage` 必须分包，SQL 文件按目录单独声明。普通域无权使用这些声明。独立发布的 `docs/`、`sdk/` 子模块不得引用宿主、框架或域实现，也不得使用 `replace`。
 
 增加目标、变更授权、修改装配或授权包的生产代码及 SQL，均需由受保护的边界作业验证差异和批准摘要。检查器能识别直接导入和常见调用，无法判断所有间接调用和表的实际归属。宿主的存储授权不包含任何域表权限。仍需为实际进程配置最小权限数据库角色，在一次性数据库上验证可访问及拒绝访问的行为。
@@ -266,3 +380,282 @@ adapters:
 存量 v2 数据库域升级时，先在 SQL 和生成物均未改动的提交上更新工具与依赖。将 Makefile 中 `gen` 目标的 `$(SQLC) generate --no-remote` 换为 `$(APPKIT) gen sqlc`，移除旧 `SQLC` 变量，保留首行 `$(APPKIT) gen app`。这是一次受管构建文件变更，按[独立检查约定](BOUNDARY.md)核对。运行 `make gen` 建立首份记录，然后才改查询。第一次接管只接受与干净重建一致的已有文件。遇到未知或被改动文件时，保留本地差异，在原提交核对并恢复生成物后再生成。回退时一起恢复已验证的依赖、Makefile 与对应生成物。纯读取无库域和组合仓无需此步骤。
 - `make verify` 忽略外层工作区，域仓分别验证根模块与存在的 `contract/`。只在消费方真的改动依赖时扩测。候选契约单独验证，不能替代正式版本。独立批准见[架构边界](BOUNDARY.md)。
 逐仓验证 URL、鉴权、业务结果、重复投递、错误和事务回滚。已应用的 SQL 保持不变，数据结构变更另加迁移。
+
+### 更新命令里的可选对象和数组
+
+在命令正文声明 `details: {optional: true, fields: {label: {}}}` 时，SDK 和用例使用结构体指针。字段缺失对应 nil，出现时校验对象内的字段。显式 `null` 和缺少必填字段的 `{}` 都无效。
+
+在命令正文声明 `tags: {optional: true, items: {}, max_items: 20}`。字段缺失对应 Go 的 `nil` 切片，表示不改动。显式传入 `[]` 对应非 nil 的空切片，可用于清空，`min_items` 大于零时会拒绝。两者的请求指纹不同。显式 `null` 始终无效。Go SDK 使用 `omitzero` 保留区别。敏感数组在数组根声明 `sensitive: true`，元素内字段须全部必填。可选数组只用于命令正文顶层，不能投影到响应。
+
+### 普通操作的字符串输入
+
+迁移时将 `httpserver.DecodeFields` 替换为 `wire.DecodeFields`（导入
+`github.com/forgeplex/appkit/contract/wire`），字段列表改成字段名到 `wire.Rule` 的映射，`httpserver.JSONFields` 第三个参数也使用此映射。重新生成应用和 SDK。
+必填 JSON 字段必须恰好各出现一次，叶节点为非空白字符串，允许字符串 "0"。
+拒绝 null、数字、额外字段、重复键、尾随对象和超过 1 MiB 的正文。
+没有请求参数的 RPC 必须使用空正文。旧的手写协议不自动获得这些检查。
+
+普通操作在首次发现输入错误时停止。每次至多报告一个字段路径，多个错误的报告顺序取决于解码和校验顺序。HTTP 和 RPC 的字段校验失败返回 `application/problem+json`，状态为 422，错误码为 `INVALID_ARGUMENT`。本地调用和 Inbox 返回可由 `apperr.From(err).Problem()` 读取的同类错误。请求体过大、认证失败和业务拒绝另有状态码。
+
+路径使用契约名。例如 `id: body.key` 的错误位置是 `details.field = "id"`，数组下标从零开始，如 `batch.lines[0].cost`。无法定位到已声明字段时允许省略路径，禁止回显未知键和值。客户端按错误码和可选的字段路径处理，不解析错误文案。OpenAPI 中的 `x-appkit-validation: server-authoritative` 表示非 Go 客户端仍须处理服务端校验失败，包括跨字段约束和自定义谓词。
+
+查询实现随操作名首字母小写，例如将原来的 `(*Service).GetItem` 改为
+`(*Service).getItem`。公开方法由框架生成，负责调用前的必填字段检查、
+返回前的输出检查。命令在事务回调内检查输出，失败时业务写入和事件一起回滚。
+HTTP 去重记录可能保留失败响应。同键重复投递不能用于判断业务是否已提交。
+
+### 升级旧的操作 SDK
+
+首次接管旧版生成的 `contract/api` 时，只有生成头的文件无法证明内容未被修改。
+遇到校验和缺失或不符时，先将提示列出的文件备份并移出仓库，再运行
+`appkit gen app`，逐份对比差异。把仍需要的定义迁入契约后重新生成，
+保留手写文件在受管路径之外。不要直接删除目录或给旧文件补签。
+
+### 标量字段规则
+
+在操作内使用 `rules`，键必须是输入或输出字段名。两端同名字段使用同一条规则。
+以下片段适用于含有这些字段的操作。
+
+```yaml
+rules:
+  id: {format: uuid}
+  at: {format: utc}
+  amount: {format: decimal, precision: 18, scale: 2, min: "0.01"}
+  sequence: {format: integer, min: "0", max: "9007199254740993"}
+  title: {min_length: 1, max_length: 50}
+  phase: {enum: [pending, done]}
+```
+
+所有标量值都按字符串传输。UUID 使用小写连字符形式。时间以 UTC 的 RFC3339Nano
+规范形式表示，使用 Z 后缀，去掉小数末尾多余的零。长度按 Unicode 码点计数。
+整数和十进制数拒绝正号、前导零、负零及指数，含符号最多 128 字节。
+十进制总精度最多 38 位，小数最多 18 位，整数部分最多 precision 减 scale 位。
+上下界均包含端点。OpenAPI 的 x-appkit 扩展供其他语言参考，服务端执行最终校验。
+
+输入规则可用 `distinct_from: id` 要求当前字段与另一个输入字段的字符串不同。
+声明 `sensitive: true` 后，该字段只能来自正文，不能声明枚举或作为同名输出。
+包含敏感字段的请求对象通过 fmt 常规格式化和 slog 记录时整体脱敏。
+这项保护不覆盖主动提取字段、手写日志、显式序列化或将值复制到其他字段。
+不要将敏感值写入事件、日志、追踪、文档示例和错误。
+
+输入错误最多返回一个已声明的逻辑字段名（`details.field`），
+不回显字段值或用户提供的未知键。请求格式本身无效时可能不带字段名。
+
+### 自定义输入校验
+
+在契约模块的 `contract.yaml` 操作内，`validate` 只接受一个固定签名的纯函数。
+例如 `validate: 'func(in Input) bool { return in.ID != "reserved" }'`。
+只允许引用本操作输入的 Go 字段名、字符串常量、相等和不等比较、布尔与或非、括号。
+生成器验证函数签名与语法树，只将已验证的返回表达式编译进应用与 Go SDK。
+不支持调用、外部变量、赋值和其他语句。规则在基础校验通过后执行，
+其他语言客户端以服务端校验为准。更新契约并重新生成即可，不需要发新版框架。
+
+
+### 可省略的查询筛选项
+
+在 `read`、`list` 或 `report` 上用 `input: {filter: query.state}` 绑定查询参数，
+在 `rules` 中声明 `filter: {optional: true, enum: [pending, approved]}`。未传时 Go 字段
+为 `nil`，传入时为 `*string`。显式空值、重复参数、非法枚举和 RPC 中的 `null` 都会被拒绝。
+筛选项不得与输出同名，也不能参与 `distinct_from` 或自定义表达式。路径和写操作的查询参数仍必填。
+分页元数据沿用框架默认值。
+
+### 可省略的命令输入
+
+在 POST、PUT 或 PATCH 操作中声明 `input: {note: body.comment}` 和
+`rules: {note: {optional: true, enum: [rush]}}`。HTTP 使用字段 `comment`，
+RPC 和 Inbox 使用 `note`。请求体仍须是 JSON 对象。省略字段时用例收到 nil，
+提供合法值时收到字符串指针。缺失和提供值参与幂等指纹计算，复用同一键更改该字段会被拒绝。
+空串、null、重复字段与非法值均在业务执行前拒绝。可省略的字段限于独立标量，
+包括嵌套对象和数组中每个对象的标量字段。例如
+`lines: {max_items: 100, items: {fields: {sku: {}, memo: {optional: true}}}}`
+允许每行独立省略 memo。数组、对象、数组元素和每行的 sku 仍必填。
+可选字段不能用于路径、与输出同名的输入、跨字段比较或自定义表达式。
+命令正文的顶层敏感标量可以声明 `memo: {optional: true, sensitive: true, max_length: 128}`。省略时为 nil，更新用例可据此保留原值。显式 null、空串、枚举及同名输出均被拒绝。OpenAPI 标为 writeOnly。常规日志会对请求对象整体脱敏，传输和持久化仍由相应的协议及存储策略保护。
+更新操作由用例决定省略字段时如何处理已有值。
+
+### 可省略的输出字段
+
+在 `output` 中显式选择字段，再在 `rules` 里声明可选。例如 `reviewed_at: {format: utc, optional: true}` 表示尚未审核时省略审核时间。生成的 Go 字段类型为 `*string`，`nil` 表示缺失。返回值存在时仍按 UTC 规则验证。HTTP 和 RPC 响应省略缺失的字段，显式 `null` 和空字符串都不合法。嵌套对象和分页行中的标量字段遵循相同规则。数组元素、对象或数组本身不能声明为可选。输入输出共用的字段始终必填。
+
+### 数组和嵌套对象
+
+在 `rules` 中使用 `fields` 声明对象，用 `items` 声明数组元素。每个数组必须指定
+`max_items`（1 至 1000）。省略 `min_items` 时允许空数组，缺失和 null 仍被拒绝。
+最多六层，每个对象最多 64 个字段。输入对象和数组仅用于 POST、PUT 和 PATCH 正文与对应的
+Inbox、RPC 请求。相同规则用于输出。以下规则表示批次中有一至三条明细。
+
+    batch:
+      fields:
+        lines:
+          min_items: 1
+          max_items: 3
+          items:
+            fields:
+              cost: {format: decimal, precision: 8, scale: 2}
+
+业务代码访问生成的 Go 字段，例如 `in.Batch.Lines[0].Cost`。非法值的字段路径为
+`batch.lines[0].cost`。对象键顺序不影响幂等请求摘要，数组元素顺序保留。
+涉及敏感信息时标记整个顶层输入，不能投影该字段。自定义表达式限顶层标量。
+
+### 分页
+
+包含敏感检索条件的只读搜索声明 `action: search`。固定使用 POST 集合路径加
+`/search`，只接收 JSON 正文，要求本域权限和至少一个 `sensitive: true` 字段。
+例如 `input: {term: body.term}` 与 `rules: {term: {sensitive: true}}`。
+成功返回 200。搜索只返回有界的检索结果，不分配写端口、幂等键或 Inbox。
+业务负责限制结果规模，禁止在搜索用例中写入或记录原始条件。
+
+普通列表声明 `action: list`，报表声明 `action: report`。两者均为 GET。
+只声明筛选字段和单行输出字段，分页参数由框架加入。列表使用集合路径，
+报表在集合路径后追加 `/reports/summary`。两者的 HTTP limit 默认 50，
+取值范围 1 至 200。列表接收 cursor，报表接收 page（默认 1），拒绝混用。
+RPC 请求显式提供这些字段，标量都是字符串。
+
+业务实现填充生成的 Items 切片，空结果返回空切片。行类型名为操作名加 Row。
+列表提供 NextCursor，空字符串表示已到末页。报表提供 Total。HTTP 成功响应中
+data 是行数组，pagination 包含 limit 和 next_cursor，或 limit、page 和 total。
+
+HTTP 消费者在检查成功状态和响应大小后，把原始响应字节和实际发送的请求传给
+契约包生成的 `Decode<操作名>Page`。例如 `api.DecodeListItemsPage(raw, req)`。
+请求显式填写生效的 Limit，报表还要填写 Page。解码器核对分页方式、页码、
+行数及每行字段，返回对应 Reply。解码失败时不返回部分数据。
+RPC 客户端仍直接返回 Reply。
+
+### 宿主开放操作
+
+生成契约本身不会开放 HTTP 路由。单程序宿主在 .appkit.yml 的 exposure 下
+显式绑定操作，多程序项目分别在各自的 postgres 目标内声明。例如
+
+    exposure:
+      catalog.GetItem: {audience: user}
+      catalog.CreateItem: {audience: api, scheme: merchant, policy: create}
+      catalog.ReadStatus: {audience: public}
+
+未绑定的普通操作不挂载。public 还需要契约明确允许公开读取。服务调用使用
+`service`。接收方在 `security.service.delegations` 的精确委托项上增加
+`permissions: [catalog:read]`，按 issuer、subject、tenant_id、merchant_id 完整匹配。
+未配置权限的委托仍可用于未声明权限的内部协议，无法访问受权的普通操作和声明权限的租户 RPC。编程式验签器通过
+`ServiceVerifierOptions.OperationPermissions` 提供接收方的权限快照。
+
+生成的服务入口和声明权限的租户 RPC 使用该权限快照构造操作 Actor，服务身份和委托范围仍经独立验证。
+同主体的用户权限与二次验证证明不参与授权。写操作重放范围还包含签发方和商户，
+更新签名密钥不会改变范围。用户路由附带服务凭证时仍按用户处理。
+`api` 要求宿主注册匹配的 scheme 和 policy，身份提供方设置同主体、同租户的 Actor。
+开放清单和公开策略变化进入独立边界比较。迁移时先生成并核对清单，再验证宿主
+实际身份链。独立平台试点见 #199。
+
+普通路由进入 API 身份提供方前，框架限制正文为 1 MiB、查询串为 8192 字节。
+受信提供方负责验证原始字节、时效和防重放，成功后设置主体与 Actor 并保留
+请求的 GetBody。业务解码使用原始正文的独立读取器。受控协议适配器不使用这套缓冲。
+
+### 用例输入
+
+生成的 Service 通过私有字段 `s.inputs` 获取 UTC 时间（Now）、
+UUIDv4（ID）和安全随机字节（Random）。后两者的错误须向上传递。
+同包单测在调用用例前用 `runtimeinput.Fixture(clock, reader)` 设置该字段，
+每个用例独占自己的 reader。重试时复用已持久化的业务 ID 和时间，
+不要依赖重新生成的值。此注入点本身无法阻止手写代码另取时间。
+
+### 聚合
+
+在 `internal/<domain>/aggregate/<name>/aggregate.go` 中声明
+`Aggregate` 接口，包含私有方法 `sealed()` 和领域行为。仅导出 New 和 Restore
+两个返回 `(Aggregate, error)` 的函数。New 校验创建条件，Restore 从存储快照
+恢复并核对不变量，不得再次产生创建事件。实现类型和字段均私有，不嵌入其他结构体。
+同一聚合的行为可拆到同包其他文件。此检查只覆盖聚合目录，接口嵌入与行为正确性仍需测试。
+
+写操作是包内函数，通过生成的 `w CommandScope` 访问事务内写端口及 `w.Inputs`，无需持有整个 Service。迁移时把命令参数类型从 Writes 改为 CommandScope，持久化适配器继续实现 Writes。
+
+### 聚合状态
+
+在聚合的 aggregate.go 同目录声明 state.yaml。例如
+
+```yaml
+axes:
+  - {name: Order, initial: Open, codes: [Open, Done], terminal: [Done]}
+  - {name: Shipment, initial: Held, codes: [Held, Sent], terminal: [Sent]}
+steps:
+  - {action: Finish, guard: Paid, from: [Open, Held], to: [Done, Sent]}
+```
+
+按维度声明顺序填写完整状态组合。运行 `appkit gen app` 后，将私有字段
+`state lifecycle` 初始化为 `initialLifecycle()`。在 aggregate.go 定义私有值类型
+`guardFacts` 和 `func guardPaid(f guardFacts) bool`，由领域行为调用
+`state.applyFinish(f)`。返回 (Transition, bool)，不匹配或守卫拒绝时返回零值和 false，全部维度保持不变。
+图与矩阵在 lifecycle.gen.md。
+
+Guard 只能返回一个基于事实字段的表达式，支持布尔逻辑、整数和字符串比较。禁止调用其他函数、读取包变量、接收通道或赋值。
+
+在 Restore 中以 `restoreLifecycle(key)` 还原已持久化的 `snapshot()`。
+未知或不可达组合返回 false，必须拒绝加载。维度按名称排序，改名或删除编码前须迁移存量记录。
+生成的 lifecycle.gen_test.go 遍历可达组合与所有动作，使用零值事实核对守卫结果。
+领域测试须补充具体业务事实，覆盖守卫两种结果及业务效果。
+
+PostgreSQL 写入以聚合包名为业务表名。例如 item 聚合在消费方 Writes 声明
+`AdvanceItem(context.Context, string, int64, item.Transition) error`。
+命令将成功动作的结果、记录 ID 和读取时的版本交给生成的 Writer，
+任何错误均须返回，放弃当前内存对象。出现冲突时重新读取和授权。
+表需保证 (tenant_id, id) 唯一，使用文本键、文本 lifecycle_state
+和非负 bigint lifecycle_version。无租户时使用空租户键。
+运行时要求 Actor、租户一致性和请求 ID。历史写入 audit_log，
+继承审计保留策略，不自动发布跨域事件。新记录需在创建时保存初始快照与版本。
+
+有状态聚合使用私有字段 `state lifecycle`，仅在 New 和 Restore 的结构体初始化时赋值。
+查询可以读取 lifecycle_state 和 lifecycle_version。db/queries 的 SET 目标禁止使用这两列，
+普通 SQL 的风险豁免标记不适用于状态更新。生成的适配器由事务内的 Writes 端口调用。
+
+### 跨投递的业务事实
+
+Inbox 以事件标识去重。不同事件可能描述同一业务效果，领域应先验证证据并为该效果生成
+稳定的业务键与规范化证据。在当前事务内使用 outbox.ReceiveFact，按租户、消费者及业务键串行判定。
+只持久化必要的已验证字段，不保存原始回调、密钥或身份令牌。证据上限 1 MiB。
+同键不同证据返回 Conflict，原证据保持不变，调用方需记录并处理冲突。
+
+等待补证时返回 Waiting，提交后可由新证据触发 outbox.RecoverFact，按原键读取。
+只有 Applied 携带事务内效果。外部调用必须移出该事务。
+已生效的事实返回 AlreadyApplied，不重做业务效果。Rejected 和主动判定的 Conflict 为终态。
+错误必须返回给事务执行器。迁移用 outbox.FactMigrationSQL 生成，租户域需先安装 TenantScopeSQL。
+事实记录独立于短期 Inbox 清理，当前不自动过期。恢复触发与证据有效性由领域负责。
+
+business_facts 是直接带 tenant_id 的表。主键以该列开头。即使同域存在
+tenantChildren，也只为实际依赖父表的子表配置间接归属，不能把该事实表加入
+共享豁免。启动时使用受限登录角色执行 VerifyTenantRLS，缺少强制行级隔离必须启动失败。
+
+### 离线存储与工作区
+
+宿主在已声明的 internal/localstore 中仅链接选定驱动，调用 localstore.Open，
+从嵌入的 sqlite 或 duckdb 目录加载连续编号的迁移文件（从 000001_init.sql 起）。
+迁移必须支持事务，不得自行提交。启动先核对所有历史版本及校验和。
+以 Store.Atomic 执行单库事务，退出时由宿主 Close。执行器不暴露提交或回滚方法。
+不同数据库的 SQL 分开维护。运行 scripts/test-localstore.sh sqlite 或
+scripts/test-localstore.sh duckdb 独立验收驱动。
+
+工作区由宿主绑定专用目录。Files.Prepare 或 Files.Rename 产生文件计划，
+将 MarshalBinary 的结果写入主事务内的受信任任务记录。事务提交后再调用
+Files.Apply，成功后记录完成。重启后用 RestoreIntent 恢复并重放原计划。
+操作与绝对路径绑定，根目录及其上级必须由宿主控制。只对协作进程提供锁。
+文件内容上限 8 MiB，计划含原始内容，不得写日志。主事务和文件发布分两次完成。
+业务文件的授权、元数据、扫描及对象存储继续由文件域处理。
+
+### 受管任务
+
+PostgreSQL 域在 .appkit.yml 的 jobs 列表声明任务，例如
+`{name: Reconcile, intervalSeconds: 10, timeoutSeconds: 3, backoffSeconds: 5, maxAttempts: 4}`。
+生成后实现 Service.NextReconcile(ctx) (*JobWork, error)，没有到期任务返回 nil。
+宿主通过 Registry.Worker 和数据库锁调度。声明 jobs 的域使用 `Options.DisableWorkers` 控制本模块的生成任务，关闭时不注册调度器。独立的 Outbox relay 和自定义 Worker 有各自的启停条件。锁默认使用业务池，也可由宿主提供 `Options.LockPool`。锁池必须指向所有副本共享的同一数据库，至少允许两条连接。业务读写继续使用 `Options.Pool`。协议装配域在自己的 Options 中提供 `DisableWorkers bool` 和 `LockPool *pgxpool.Pool`。启动与构建处理器会预检任务配置，独立迁移不启动任务。执行回调必须遵守上下文取消。
+Save 按旧 Revision 条件更新并独立提交，在网络调用前持久化 Checking。
+Dispatch 和 Verify 均使用原标识。派发结果未知时只能查证。首次查证等待 backoffSeconds，
+连续查证仍无结论时，间隔逐次翻倍，最长一小时。上例依次等待 5、10、20、40 秒，
+第 4 次查证仍无结论就进入 Dead。重启后沿用已保存的 Checks 和 Next。
+确认可以重试时按派发次数单独计算指数退避。maxAttempts 分别限制派发次数和每次派发后的
+查证次数。人工恢复会清零查证次数，下次调度立即查证，禁止直接重发。这次查证计入次数，
+若仍无结论，从基础间隔开始等待。上例恢复后立即查证，再分别等待 5、10、20 秒查证。
+升级时按业务允许的等待时间复核查证间隔。
+
+长流程的等待条件、步骤顺序、补偿规则及授权由流程所有者维护。聚合状态机只决定自身动作能否发生。
+调度器一次只推进一条到期记录。等待外部信号时先持久化等待条件并归还工作线程，
+不要在事务或执行回调里轮询。补偿动作有自己的稳定标识，保留原始成功事实。
+若补偿已生效但确认丢失，重启后先用同一个标识查证，再决定是否继续。
+
+[任务恢复验收](../internal/acceptance/task_recovery_test.go)用三个宿主依次验证等待、
+收到取消信号后执行补偿、确认丢失后恢复。该样例不提供跨域流程编排服务。

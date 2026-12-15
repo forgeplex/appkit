@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 // claiming to be generated. It is a source policy, not a Go execution sandbox.
 func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 	p := m.Project
+	aggregates := make(map[string]string)
 	issues, err := checkPrograms(dir, p)
 	if err != nil {
 		return nil, err
@@ -55,7 +57,7 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 		if d.Type()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%s: 受管项目不支持符号链接", rel)
 		}
-		if d.Name() == "go.mod" && rel != "go.mod" && !(p.Kind == "domain" && rel == "contract/go.mod") {
+		if d.Name() == "go.mod" && rel != "go.mod" && !((p.Kind == "domain" || m.Composition) && rel == "contract/go.mod") {
 			if len(p.Targets) > 0 && (strings.HasPrefix(rel, "sdk/") || strings.HasPrefix(rel, "docs/")) {
 				b, _, err := workspace.ReadFile(dir, rel, maxFile)
 				if err != nil {
@@ -87,9 +89,20 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 		if err != nil {
 			return err
 		}
-		issues = append(issues, inspectSource(m, rel, src)...)
+		if p.Kind == "domain" && strings.HasPrefix(rel, "internal/"+p.Domain+"/aggregate/") {
+			key := path.Dir(rel) + "/aggregate.go"
+			if aggregates[key] == "" || rel == key {
+				aggregates[key] = rel
+			}
+		}
+		issues = append(issues, inspectFile(m, rel, src, out[path.Dir(rel)+"/lifecycle.gen.go"] != nil)...)
 		return nil
 	})
+	for _, key := range slices.Sorted(maps.Keys(aggregates)) {
+		if aggregates[key] != key {
+			issues = append(issues, Problem{aggregates[key], 1, "缺少聚合构造入口 aggregate.go"})
+		}
+	}
 	return issues, err
 }
 
@@ -122,6 +135,9 @@ func installedPackage(dir, rel string) bool {
 }
 
 func inspectSource(m model, rel string, src []byte) []Problem {
+	return inspectFile(m, rel, src, false)
+}
+func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 	p := m.Project
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
@@ -139,10 +155,16 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 	if f.Name.Name == "main" {
 		report(f.Name, "禁止第二个 main，服务入口由 appkit gen app 唯一生成")
 	}
-	domain := p.Kind == "domain" && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
+	domain := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
+	if domain && p.Kind == "domain" {
+		inspectAggregate(rel, p.Domain, f, report)
+		if hasLifecycle {
+			inspectLifecycle(f, report)
+		}
+	}
 	pg := p.Postgres && strings.HasPrefix(rel, "internal/postgres/")
 	sqlc := pg && strings.HasPrefix(rel, "internal/postgres/sqlc/")
-	contract := p.Kind == "domain" && strings.HasPrefix(rel, "contract/")
+	contract := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "contract/")
 	roles := sourceRoles(m, rel)
 	remote := p.HasRemotes() && rel == "internal/remote/provider.go"
 	switch {
@@ -183,6 +205,9 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 		// project root here would reverse the root -> module dependency.
 		if roles.settings && imp == p.Module+"/internal/module" {
 			continue
+		}
+		if domain && (imp == "os" || imp == "io/ioutil" || imp == "syscall" || imp == "modernc.org/sqlite" || imp == "github.com/duckdb/duckdb-go/v2" || imp == manifest.Framework+"/localstore") {
+			report(spec, "业务文件和数据库由宿主存储端口提供")
 		}
 		if contract || roles.builtin && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
 			continue
@@ -246,6 +271,10 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.GoStmt:
+			if domain {
+				report(x, "领域后台任务必须由宿主调度")
+			}
 		case *ast.Field:
 			if roles.settings {
 				optionTypes[x.Type] = true
@@ -273,11 +302,25 @@ func inspectSource(m model, rel string, src []byte) []Problem {
 			if id != nil && id.Obj == nil {
 				imp = aliases[id.Name]
 			}
+			if domain && imp == "time" && (x.Sel.Name == "Tick" || x.Sel.Name == "NewTicker" || x.Sel.Name == "AfterFunc" || x.Sel.Name == "NewTimer" || x.Sel.Name == "After" || x.Sel.Name == "Sleep") {
+				report(x, "领域后台任务必须由宿主调度")
+			}
+			if imp == manifest.Framework+"/audit" && (x.Sel.Name == "Advance" || x.Sel.Name == "Transition") {
+				report(x.Sel, "状态持久化必须使用生成的 Writer 方法")
+			}
+			if domain && ((imp == "time" && (x.Sel.Name == "Now" || x.Sel.Name == "Since" || x.Sel.Name == "Until")) ||
+				imp == "crypto/rand" || imp == "math/rand" || imp == "math/rand/v2" ||
+				(imp == manifest.Framework+"/runtimeinput" && x.Sel.Name == "Fixture")) {
+				report(x.Sel, "业务时间和随机值必须由 Service 的 s.inputs 提供，Fixture 仅供测试")
+			}
 			if roles.settings && imp == p.Module+"/internal/module" && !optionTypes[x] {
 				report(x.Sel, "配置读取只能引用装配选项的字段类型和结构体字面量")
 			}
 			if imp == p.Module+"/internal/postgres/sqlc" && x.Sel.Name == "New" && !allowedNew[x] {
 				report(x.Sel, "sqlc.New 只能绑定生成的 executor 或 readView")
+			}
+			if p.Kind == "domain" && p.ContractModule(imp) != "" && (x.Sel.Name == "NewHTTPHandler" || x.Sel.Name == "NewHTTPHandlerV2") {
+				report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
 			}
 			if roles.ports && p.ContractModule(imp) != "" && strings.HasPrefix(x.Sel.Name, "WrapService") {
 				report(x.Sel, "契约包装一律由 provides 生成")
@@ -308,7 +351,7 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 		return sel == "New"
 	case manifest.Framework:
 		switch sel {
-		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "Remote", "RemoteNamed", "WithActor", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
+		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "ExposeOperations", "OperationBinding", "Remote", "RemoteNamed", "WithActor", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
 			return true
 		}
 		return registryFunction(sel)
@@ -334,7 +377,7 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 		}
 	}
 	switch sel {
-	case "ListenAndServe", "ListenAndServeTLS", "MountPublic", "MountPermission", "Mount", "ServeHTTP", "BuildHandlers":
+	case "ListenAndServe", "ListenAndServeTLS", "MountOperation", "MountPublic", "MountPermission", "Mount", "ServeHTTP", "BuildHandlers":
 		return true
 	}
 	return false

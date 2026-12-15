@@ -8,11 +8,11 @@ import (
     {{end}}
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/apperr"
-    "github.com/forgeplex/appkit/httpserver"
+    "github.com/forgeplex/appkit/contract/wire"
     "github.com/forgeplex/appkit/tx"
     domain "{{.Module}}/internal/{{.Domain}}"
 )
-{{with .Op}}
+{{with .Op}}{{$op:=.}}
 // Prepare{{.Name}} decodes and authorizes this delivery before the Inbox
 // transaction starts. Only the returned command receives its transaction.
 func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(appkit.EventHandler,error){
@@ -27,16 +27,15 @@ func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(
         return nil,apperr.PermissionDenied("verified delivery tenant required")
     }
     {{end}}
-    {{if .Input}}fields{{else}}_{{end}},err:=httpserver.DecodeFields(evt.Payload,[]string{ {{range $key,$src:=.Input}}"{{$key}}",{{end}} })
+    {{if .Input}}fields{{else}}_{{end}},err:=wire.DecodeFields(evt.Payload,map[string]wire.Rule{ {{range $key,$src:=.Input}}"{{$key}}":{{$op.RuleLiteral $key}},{{end}} })
     if err!=nil{return nil,err}
-    in:=domain.{{.Name}}Input{
-        {{range $key,$src:=.Input}}{{field $key}}:fields["{{$key}}"],
-        {{end}}
-    }
-    if err=svc.Authorize{{.Name}}(ctx,in);err!=nil{return nil,err}
-    return func(tc context.Context,_ appkit.Event)error{
-        _,err:=svc.{{.Name}}(tc,in)
-        return err
-    },nil
+    var in domain.{{.Name}}Input
+    {{range $key,$src:=.Input}}
+    {{if and ($op.Complex $key) (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{if err:=wire.Bind(v,&in.{{field $key}});err!=nil{return nil,err}}
+    {{else if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{field $key}});err!=nil{return nil,err}
+    {{else if (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{in.{{field $key}}=&v}
+    {{else}}in.{{field $key}}=fields["{{$key}}"]{{end}}
+    {{end}}
+    return svc.Prepare{{.Name}}Delivery(ctx,evt.ID,in)
 }
 {{end}}
