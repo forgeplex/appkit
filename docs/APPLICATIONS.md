@@ -539,6 +539,14 @@ RPC 请求显式提供这些字段，标量都是字符串。
 列表提供 NextCursor，空字符串表示已到末页。报表提供 Total。HTTP 成功响应中
 data 是行数组，pagination 包含 limit 和 next_cursor，或 limit、page 和 total。
 
+如果报表还需要返回整个筛选范围的统计值，在 `action: report` 旁声明
+`summary: {count: {format: integer, min: "0"}}`。业务实现填写
+`out.Summary.Count`。HTTP 的 `summary` 与 `data`、`pagination` 同级，
+RPC 回复和 SDK 解码结果通过 `Summary` 访问。声明后每页都必须返回该对象，
+包括没有明细的页。即使行内也有名为 `summary` 的字段，两者仍相互独立。
+业务实现负责使统计值与明细使用相同的筛选条件、可见范围和读取快照。
+变更声明后重新生成并同步升级消费方，旧的严格解码器会拒绝新增字段。
+
 HTTP 消费者在检查成功状态和响应大小后，把原始响应字节和实际发送的请求传给
 契约包生成的 `Decode<操作名>Page`。例如 `api.DecodeListItemsPage(raw, req)`。
 请求显式填写生效的 Limit，报表还要填写 Page。解码器核对分页方式、页码、

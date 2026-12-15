@@ -113,19 +113,26 @@ func PublicScalar[T interface {
 
 // WriteFields serializes only explicitly projected scalar fields.
 func WriteFields(w http.ResponseWriter, status int, values map[string]any) {
-	writeEnvelope(w, status, values, nil)
+	writeEnvelope(w, status, values, nil, nil)
 }
 
 // WritePage is used only by generated list and report handlers.
 func WritePage(w http.ResponseWriter, items any, metadata map[string]string) {
-	writeEnvelope(w, http.StatusOK, items, metadata)
+	writeEnvelope(w, http.StatusOK, items, metadata, nil)
 }
 
-func writeEnvelope(w http.ResponseWriter, status int, values any, metadata map[string]string) {
+// WriteReport sends a generated report with a validated summary for the
+// entire selection. The summary is independent of the current page.
+func WriteReport(w http.ResponseWriter, items any, metadata map[string]string, summary any) {
+	writeEnvelope(w, http.StatusOK, items, metadata, summary)
+}
+
+func writeEnvelope(w http.ResponseWriter, status int, values any, metadata map[string]string, summary any) {
 	data, err := json.Marshal(struct {
 		Data       any               `json:"data"`
 		Pagination map[string]string `json:"pagination,omitempty"`
-	}{values, metadata})
+		Summary    any               `json:"summary,omitempty"`
+	}{values, metadata, summary})
 	if err != nil {
 		apperr.WriteProblem(w, apperr.From(err))
 		return

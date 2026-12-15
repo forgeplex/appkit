@@ -62,6 +62,20 @@ func (o *Operation) paginate() error {
 		o.Rules["page"] = wire.Rule{Format: "integer", Min: "1", Max: "2147483647", Default: "1"}
 		o.Rules["total"] = wire.Rule{Format: "integer", Min: "0", Max: "9223372036854775807"}
 		o.Output = []string{"items", "total"}
+		if o.Summary != nil {
+			if _, exists := o.Input["summary"]; exists {
+				return fmt.Errorf("summary 与报表输入重名")
+			}
+			summary := wire.Rule{Fields: o.Summary}
+			if err := summary.Check(); err != nil {
+				return fmt.Errorf("summary: %w", err)
+			}
+			if err := validateNames(summary); err != nil {
+				return fmt.Errorf("summary: %w", err)
+			}
+			o.Rules["summary"] = summary
+			o.Output = append(o.Output, "summary")
+		}
 	}
 	return nil
 }
@@ -78,19 +92,26 @@ func renderPageDecoder(b *bytes.Buffer, o Operation) {
 		metadata["page"] = o.Rules["page"]
 		metadata["total"] = o.Rules["total"]
 	}
+	summary := ""
+	if o.Summary != nil {
+		summary = `,"summary":` + ruleSource(o.Rules["summary"])
+	}
 	fmt.Fprintf(b, `
 // Decode%[1]sPage validates a successful HTTP response against the sent page request.
 func Decode%[1]sPage(data []byte, req %[1]sRequest)(%[1]sReply,error){
     var zero, out %[1]sReply
     if err:=req.validateInput();err!=nil{return zero,err}
     invalid:=apperr.New("INVALID_OUTPUT",500,"分页响应不符合契约")
-    fields,err:=wire.DecodeReply(data,map[string]wire.Rule{"data":%[2]s,"pagination":%[3]s})
+    fields,err:=wire.DecodeReply(data,map[string]wire.Rule{"data":%[2]s,"pagination":%[3]s%[4]s})
     if err!=nil{return zero,invalid}
     var meta map[string]string
     if wire.Bind(fields["pagination"],&meta)!=nil||meta["limit"]!=req.Limit{return zero,invalid}
     n,err:=strconv.Atoi(req.Limit)
     if err!=nil||wire.Bind(fields["data"],&out.Items)!=nil||len(out.Items)>n{return zero,invalid}
-`, o.Name, ruleSource(o.Rules["items"]), ruleSource(wire.Rule{Fields: metadata}))
+`, o.Name, ruleSource(o.Rules["items"]), ruleSource(wire.Rule{Fields: metadata}), summary)
+	if o.Summary != nil {
+		b.WriteString("if wire.Bind(fields[\"summary\"],&out.Summary)!=nil{return zero,invalid}\n")
+	}
 	if o.Action == "list" {
 		b.WriteString("out.NextCursor=meta[\"next_cursor\"]\n")
 	} else {

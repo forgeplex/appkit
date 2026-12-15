@@ -40,6 +40,7 @@ func TestOperationContract(t *testing.T) {
   - name: ReportReviews
     resource: catalog/v1/reviews
     action: report
+    summary: {accepted: {format: integer, min: "0"}}
     permission: catalog:read
     input: {}
     output: [id, outcome, detail]
@@ -112,6 +113,10 @@ events:
 	}
 	for _, name := range []string{"ListReviewsReply", "ReportReviewsReply"} {
 		page := spec["components"].(map[string]any)["schemas"].(map[string]any)[name].(map[string]any)
+		_, hasSummary := page["properties"].(map[string]any)["summary"]
+		if hasSummary != (name == "ReportReviewsReply") || slices.Contains(page["required"].([]any), any("summary")) != hasSummary {
+			t.Fatal(name, page)
+		}
 		row := page["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
 		detail := row["properties"].(map[string]any)["detail"].(map[string]any)
 		if detail["type"] != "object" || !slices.Equal(detail["required"].([]any), []any{"code"}) {

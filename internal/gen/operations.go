@@ -40,6 +40,7 @@ type Operation struct {
 	Action     string            `yaml:"action"`
 	Validate   string            `yaml:"validate,omitempty"`
 	checked    string
+	Summary    map[string]wire.Rule `yaml:"summary,omitempty"`
 	Rules      map[string]wire.Rule `yaml:"rules,omitempty"`
 	Name       string               `yaml:"name"`
 	Method     string               `yaml:"-"`
@@ -406,6 +407,9 @@ func (o Operation) validate(owner string) error {
 	}
 	if o.Inbox != "" && (!o.Write() || !topicName.MatchString(o.Inbox)) {
 		return fmt.Errorf("inbox 仅限写入且需要有版本的 topic")
+	}
+	if o.Summary != nil && o.Action != "report" {
+		return fmt.Errorf("summary 仅适用于 report")
 	}
 	if o.Input == nil || len(o.Output) == 0 {
 		return fmt.Errorf("必须声明 input 和非空 output")

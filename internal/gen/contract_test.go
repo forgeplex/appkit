@@ -180,3 +180,40 @@ methods:
 		t.Fatal("ordinary methods must not receive operation rules")
 	}
 }
+
+func TestReportSummary(t *testing.T) {
+	const source = `version: 1
+operations:
+  - name: Totals
+    resource: catalog/v1/items
+    action: report
+    permission: catalog:read
+    input: {}
+    output: [summary]
+`
+	for _, tc := range []struct {
+		action, summary string
+		valid           bool
+	}{
+		{"list", "", true}, {"report", "", true}, {"report", "{count: {format: integer}}", true},
+		{"list", "{count: {}}", false}, {"create", "{count: {}}", false},
+		{"report", "{}", false}, {"report", "{bad-name: {}}", false},
+		{"report", "{amount: {format: decimal}}", false}, {"report", "{secret: {sensitive: true}}", false},
+	} {
+		data := strings.Replace(source, "action: report", "action: "+tc.action, 1)
+		if tc.summary != "" {
+			data += "    summary: " + tc.summary + "\n"
+		}
+		doc, err := parseContractSource("contract/contract.yaml", []byte(data))
+		if (err == nil) != tc.valid {
+			t.Fatalf("%s %s: %v", tc.action, tc.summary, err)
+		}
+		if err == nil {
+			op := doc.Operations[0]
+			_, has := op.Rules["summary"]
+			if _, row := op.Rules["items"].Items.Fields["summary"]; !row || has != (tc.summary != "") {
+				t.Fatal(op)
+			}
+		}
+	}
+}
