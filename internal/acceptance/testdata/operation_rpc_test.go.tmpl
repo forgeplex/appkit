@@ -65,7 +65,9 @@ func (*catalog) ListReviews(_ context.Context, in api.ListReviewsRequest) (api.L
 }
 func (c *catalog) ReportReviews(ctx context.Context,_ api.ReportReviewsRequest)(api.ReportReviewsReply,error){
  list,err:=c.ListReviews(ctx,api.ListReviewsRequest{})
- return api.ReportReviewsReply{Items:list.Items,Total:"2"},err
+ out:=api.ReportReviewsReply{Items:list.Items,Total:"2"}
+ out.Summary.Accepted="1"
+ return out,err
 }
 
 func TestOperationBindings(t *testing.T) {
@@ -146,7 +148,7 @@ func TestOperationBindings(t *testing.T) {
              if _,e:=svc.ListReviews(ctx,api.ListReviewsRequest{Limit:"2",Filter:&bad});e==nil{t.Fatal("invalid filter accepted")}
             }
             report,err:=svc.ReportReviews(ctx,api.ReportReviewsRequest{Limit:"2",Page:"1"})
-			if err!=nil||len(report.Items)!=2||report.Items[0].Outcome!=nil||report.Items[1].Outcome==nil||*report.Items[1].Outcome!="accepted"{t.Fatal("report rows",report,err)}
+			if err!=nil||report.Summary.Accepted!="1"||len(report.Items)!=2||report.Items[0].Outcome!=nil||report.Items[1].Outcome==nil||*report.Items[1].Outcome!="accepted"{t.Fatal("report rows",report,err)}
 			for _,page:=range []any{list,report}{
 				body,err:=json.Marshal(page)
 				if err!=nil||!strings.Contains(string(body),`"items":[{"id":"one"},{"detail":{"code":"ok"},"id":"two","outcome":"accepted"}]`){t.Fatal(string(body),err)}

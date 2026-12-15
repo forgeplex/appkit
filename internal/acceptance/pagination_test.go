@@ -30,10 +30,11 @@ operations:
   - name: ReportItems
     resource: catalog/v1/items
     action: report
+    summary: {count: {format: integer, min: "0"}, buckets: {string_map_bytes: 256}}
     permission: catalog:read
     input: {filter: query.state}
-    output: [id, outcome, detail]
-    rules: {filter: {optional: true, enum: [accepted]}, detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true}}
+    output: [id, outcome, detail, summary]
+    rules: {summary: {enum: [row]}, filter: {optional: true, enum: [accepted]}, detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true}}
 `
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(source))
 	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
@@ -50,17 +51,24 @@ func TestGetItem(t *testing.T){
 }`))
 	for _, name := range []string{"ListItems", "ReportItems"} {
 		method := strings.ToLower(name[:1]) + name[1:]
-		extra := "NextCursor:in.Cursor"
+		extra, summary := "NextCursor:in.Cursor", ""
 		if name == "ReportItems" {
 			extra = "Total:in.Page"
+			summary = `out.Items[0].Summary="row"
+ out.Summary.Count="8"
+ out.Summary.Buckets=map[string]string{"ready":"5"}
+ if in.Page=="9"{out.Items=out.Items[:0];out.Total="8"}
+ if in.Page=="10"{out.Summary.Count="-1"}`
 		}
 		base := filepath.Join(dir, "internal/catalog/usecase_"+strings.ToLower(name))
-		write(t, base+".go", []byte(strings.NewReplacer("NAME", name, "METHOD", method, "EXTRA", extra).Replace(`package catalog
+		write(t, base+".go", []byte(strings.NewReplacer("NAME", name, "METHOD", method, "EXTRA", extra, "SUMMARY", summary).Replace(`package catalog
 import "context"
 func(s *Service)METHOD(ctx context.Context,in NAMEInput)(NAMEOutput,error){
  row:=NAMERow{ID:in.Limit,Outcome:in.Filter}
  if in.Filter!=nil{row.Detail=&struct{Code string "json:\"code\""}{Code:"ok"}}
- return NAMEOutput{Items:[]NAMERow{row},EXTRA},nil
+ out:=NAMEOutput{Items:[]NAMERow{row},EXTRA}
+ SUMMARY
+ return out,nil
 }`)))
 		write(t, base+"_test.go", []byte(strings.ReplaceAll(`package catalog
 import "testing"

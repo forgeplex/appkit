@@ -400,6 +400,9 @@ func writeOperation(b *strings.Builder, o operation) {
 	}
 	if o.Paginated() {
 		fmt.Fprintf(b, "- Output data[], pagination (%s)\n", o.Action)
+		if o.Summary != nil {
+			fmt.Fprintf(b, "- Summary: %s\n", strings.Join(slices.Sorted(maps.Keys(o.Summary)), ", "))
+		}
 	} else {
 		fmt.Fprintf(b, "- Output data: %s\n", strings.Join(o.Output, ", "))
 	}
