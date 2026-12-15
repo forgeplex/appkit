@@ -18,7 +18,7 @@ import (
 {{with .Op}}{{$op:=.}}
 var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name}}Output,error)=(*domain.Service).{{.Name}}
 
-{{if .Write}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)error=(*domain.Service).Authorize{{.Name}}{{end}}
+{{if .Write}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
@@ -50,8 +50,12 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
         {{if .Write}}
         if err=domain.Validate{{.Name}}Input(in);err!=nil{httpserver.WriteError(log,w,err);return}
     {{if and .ScopePermission (not .Platform)}}if err=domain.Check{{.Name}}Scope(r.Context(),in);err!=nil{httpserver.WriteError(log,w,err);return}{{end}}
-    {{.CopyInput "authInput"}}
-    if err=svc.Authorize{{.Name}}(r.Context(),authInput);err!=nil{httpserver.WriteError(log,w,err);return}
+    {{if .LookupTenant}}
+    owner,err:=svc.Resolve{{.Name}}Tenant(r.Context(),&in)
+    if err!=nil{httpserver.WriteError(log,w,err);return}
+    fields["@owner"]=owner
+    {{else}}{{.CopyInput "authInput"}}
+    if err=svc.Authorize{{.Name}}(r.Context(),authInput);err!=nil{httpserver.WriteError(log,w,err);return}{{end}}
         replay(w,r,fields,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
         {{end}}
         out,err:=svc.{{.Name}}(r.Context(),in)

@@ -1,6 +1,7 @@
 package {{.Domain}}
 import (
-    "context"
+    "context"{{if .Op.LookupTenant}}
+    "unicode/utf8"{{end}}
  {{if .Op.Inbox}}"sync/atomic"
     "reflect"
     "slices"
@@ -14,7 +15,8 @@ import (
     {{if or .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
-type {{.Name}}Input struct {
+type {{.Name}}Input struct { {{if .LookupTenant}}
+    resolvedTenant string{{end}}
     {{range $key,$source:=.Input}}{{field $key}} {{$op.FieldType $key}}
     {{end}}
 }
@@ -49,7 +51,7 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
     {{range $key,$rule:=.Rules}}{{if $rule.DistinctFrom}}
     if err:=wire.Distinct("{{$key}}",in.{{field $key}},in.{{field $rule.DistinctFrom}});err!=nil{return err}
     {{end}}{{end}}
-    {{if and .Platform .TenantFrom}}if in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"{return apperr.InvalidArgument("目标租户不能为空 UUID")}
+    {{if and .Platform .TenantFrom (not .LookupTenant)}}if in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"{return apperr.InvalidArgument("目标租户不能为空 UUID")}
     {{end}}{{if .Predicate}}if !({{.Predicate}}){return apperr.InvalidArgument("输入不符合契约校验")}{{end}}
     return nil
 }
@@ -112,7 +114,23 @@ func(s *Service) check{{.Name}}Command(ctx context.Context,in {{.Name}}Input)err
     return s.Authorize{{.Name}}(ctx,authInput)
 }
 {{end}}
-// {{.Name}} is the generated entry point for this operation.
+{{if .LookupTenant}}// Resolve{{.Name}}Tenant pins the original owner for the replay fingerprint.
+// Execution checks ownership again before opening the tenant transaction.
+func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Input)(string,error){
+ if err:=Check{{.Name}}Scope(ctx);err!=nil{return "",err}
+ if input==nil{return "",apperr.InvalidArgument("missing input")}
+ in:=*input
+ if err:=Validate{{.Name}}Input(in);err!=nil{return "",err}
+ {{.CopyInput "authInput"}}
+ owner,err:=s.Authorize{{.Name}}(ctx,authInput)
+ if err!=nil{return "",err}
+ if owner==""||owner=="00000000-0000-0000-0000-000000000000"||strings.TrimSpace(owner)!=owner||!utf8.ValidString(owner)||strings.ContainsRune(owner,0)||in.resolvedTenant!=""&&in.resolvedTenant!=owner{
+  return "",apperr.PermissionDenied("invalid tenant command scope")
+ }
+ input.resolvedTenant=owner
+ return owner,nil
+}
+{{end}}// {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
     {{if .Inbox}}
     if err=s.check{{.Name}}Command(ctx,in);err!=nil{return}
@@ -148,8 +166,9 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{end}}
     {{if not .Inbox}}
     // Direct callers also need authorization before any managed work.
-    {{.CopyInput "authInput"}}
-    if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}
+    {{if .LookupTenant}}if _,err=s.Resolve{{.Name}}Tenant(ctx,&in);err!=nil{return}
+    {{else}}{{.CopyInput "authInput"}}
+    if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}{{end}}
     {{end}}
     {{if .Snapshot}}
     {{.CopyInput "snapshotInput"}}
@@ -159,7 +178,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{if .TenantFrom}}
     caller:=ctx
     meta:=callctx.From(ctx)
-    meta.TenantID=in.{{field .TenantFrom.Field}}
+    meta.TenantID=in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}}
     ctx=callctx.With(ctx,meta)
     {{if .InvalidateLocal}}tenant=meta.TenantID{{end}}
     {{end}}
@@ -172,7 +191,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     })
     {{else}}
     err=s.write(ctx,{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
-        {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{field .TenantFrom.Field}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
+        {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
         {{end}}var e error
         out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}

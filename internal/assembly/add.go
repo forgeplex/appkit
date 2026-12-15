@@ -28,7 +28,11 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	var src strings.Builder
 	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n", domain)
 	if o.Write() {
-		fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
+		if o.LookupTenant() {
+			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)(string,error){return \"\",errors.New(\"implement %[1]s ownership check\")}\n", o.Name)
+		} else {
+			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
+		}
 		extra := ""
 		if len(o.Snapshot) > 0 {
 			fmt.Fprintf(&src, "func(s *Service) load%[1]sSnapshot(ctx context.Context,in %[1]sInput)(%[2]sSnapshot,error){return %[2]sSnapshot{},errors.New(\"implement %[1]s snapshot\")}\n", o.Name, o.Command())

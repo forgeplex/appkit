@@ -22,10 +22,11 @@ type SharedSelector struct {
 	Permission string `yaml:"permission"`
 }
 
-// TenantSelector binds a single tenant partition to a validated body UUID.
+// TenantSelector binds a single tenant partition to a validated request field or an authorized object's owner.
 // The actor retains the original tenant, including during the transaction.
 type TenantSelector struct {
-	Field      string `yaml:"field"`
+	Lookup     bool   `yaml:"lookup,omitempty"`
+	Field      string `yaml:"field,omitempty"`
 	Permission string `yaml:"permission"`
 }
 
@@ -105,7 +106,11 @@ func (o Operation) Idempotency() string {
 	return "none"
 }
 func (o Operation) Pattern() string { return o.Method + " " + o.Path }
-func (o Operation) Platform() bool  { return o.Scope == "platform" }
+
+// LookupTenant binds a platform command to the authorized object's owner.
+func (o Operation) LookupTenant() bool { return o.TenantFrom != nil && o.TenantFrom.Lookup }
+
+func (o Operation) Platform() bool { return o.Scope == "platform" }
 
 // SharedWrite selects a shared-table transaction only for an untargeted platform command.
 // A delegated command keeps its platform actor but writes in the specified tenant.
@@ -361,7 +366,12 @@ func (o Operation) validate(owner string) error {
 			return fmt.Errorf("tenantFrom 仅支持无共享选择、Inbox 和 challenge 的受保护命令，须另设本域权限")
 		}
 		r := o.Rules[s.Field]
-		if !strings.HasPrefix(o.Input[s.Field], "body.") || r.Optional || r.Composite() || (r.Format != "uuid" && r.Format != "tenant_key") || r.Default != "" {
+		if s.Lookup {
+			id := o.Rules["id"]
+			if !o.Platform() || s.Field != "" || o.Input["id"] == "" || id.Optional || id.Composite() || id.Default != "" {
+				return fmt.Errorf("tenantFrom.lookup 需要平台命令和必填的对象 id，不能指定 field")
+			}
+		} else if !strings.HasPrefix(o.Input[s.Field], "body.") || r.Optional || r.Composite() || (r.Format != "uuid" && r.Format != "tenant_key") || r.Default != "" {
 			return fmt.Errorf("tenantFrom 需要正文中必填的 uuid 或 tenant_key 字段")
 		}
 	}
