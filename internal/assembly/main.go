@@ -209,7 +209,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
-			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || (o.Platform() && o.Write())
+			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || o.SharedWrite()
 			if extra := o.ScopePermission(); extra != "" {
 				m.Permissions[extra] = false
 			}
@@ -370,7 +370,11 @@ func writeOperation(b *strings.Builder, o operation) {
 		access += " (platform actor only, no tenant)"
 	}
 	if s := o.TenantFrom; s != nil {
-		access += fmt.Sprintf(" + %s when %s differs from caller tenant", s.Permission, s.Field)
+		if o.Platform() {
+			access += fmt.Sprintf(" + %s (required, target tenant from %s)", s.Permission, s.Field)
+		} else {
+			access += fmt.Sprintf(" + %s when %s differs from caller tenant", s.Permission, s.Field)
+		}
 	}
 	if s := o.SharedWhen; s != nil {
 		access += fmt.Sprintf(" + %s when %s=%s (shared tables)", s.Permission, s.Field, s.Value)

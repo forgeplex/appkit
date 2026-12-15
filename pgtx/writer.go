@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/internal/delegation"
 	"github.com/forgeplex/appkit/tx"
 )
 
@@ -63,6 +64,16 @@ func (t *Transactor) Atomic(ctx context.Context, fn func(context.Context, *Write
 			return err
 		}
 		w.atomic = true
+		if w.scope.tenant && !w.scope.readAll {
+			tc = delegation.Bind(tc, w.scope.tenantID, func(c context.Context) bool {
+				// Exec still checks the database role and tenant before every SQL statement.
+				m, ok := c.Value(scopeKey{}).(transactionMarker)
+				cur, has := tx.Value(c).(pgx.Tx)
+				return ok && has && m.frame == w.frame && sameTx(cur, m.handle) &&
+					c.Value(writerKey{}) == w && !w.invalid.Load() && w.frame.live.Load() &&
+					!w.frame.busy.Load() && !tx.ReadsAllTenants(c) && c.Err() == nil
+			})
+		}
 		return fn(tc, w)
 	}
 	if tx.HasTx(ctx) {
