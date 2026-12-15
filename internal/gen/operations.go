@@ -357,8 +357,8 @@ func (o Operation) validate(owner string) error {
 			return fmt.Errorf("tenantBatch 要求独立的本域批处理权限和受保护命令，不能与其他作用域、Inbox、challenge 或缓存失效组合")
 		}
 	}
-	if o.Scope != "" && (!o.Platform() || o.Public || o.Permission == "" || o.Challenge || o.Inbox != "" || o.SharedWhen != nil || o.InvalidateLocal) {
-		return fmt.Errorf("scope 只支持 platform，不能与公开入口、challenge、Inbox、sharedWhen 或租户缓存失效组合")
+	if o.Scope != "" && (!o.Platform() || o.Public || o.Permission == "" || o.Challenge || o.Inbox != "" || o.SharedWhen != nil) {
+		return fmt.Errorf("scope 只支持 platform，不能与公开入口、challenge、Inbox 或 sharedWhen 组合")
 	}
 	if s := o.TenantFrom; s != nil {
 		action, own := strings.CutPrefix(s.Permission, owner+":")
@@ -376,7 +376,7 @@ func (o Operation) validate(owner string) error {
 		}
 	}
 	if o.InvalidateLocal && (!o.Write() || o.Public || o.Inbox != "" || o.SharedWhen != nil || !slices.Contains(o.Output, "id") || o.Complex("id") || o.Rules["id"].Optional) {
-		return fmt.Errorf("invalidateLocal 只支持返回必填标量 id 的租户命令，不支持公开、共享或 Inbox 操作")
+		return fmt.Errorf("invalidateLocal 只支持返回必填标量 id 的受保护命令，不支持公开、sharedWhen 或 Inbox 操作")
 	}
 	if s := o.SharedWhen; s != nil {
 		r := o.Rules[s.Field]

@@ -39,9 +39,11 @@ func TestLookupCommand(t *testing.T) {
 	files := typedFixture(t)
 	delete(files, "catalog_test.go")
 	files[declaration] = tenantProject
-	files[APIFile] = lookupAPI()
+	files[APIFile] = strings.Replace(lookupAPI(), "scope: platform", "scope: platform\n    invalidateLocal: true", 1)
 	const logic = "internal/catalog/logic.go"
 	files[logic] = strings.NewReplacer(
+		"type state struct{}", `type state struct{Invalidated []string}
+ func(s *Service)invalidateCreateItem(tenant,id string){s.Invalidated=append(s.Invalidated,tenant+"/"+id)}`,
 		"import(", "import (\n\"github.com/forgeplex/appkit/callctx\"\n\"github.com/forgeplex/appkit/tx\"\n",
 		"func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}", `var Owner string
  var Lookups int
@@ -102,7 +104,7 @@ func TestLookupCommand(t *testing.T) {
  catalog.Owner="team"
  if request(ctx,"foreign")<400||calls!=0{t.Fatal("foreign object")}
  if request(ctx,"1")!=204||calls!=1{t.Fatal("authorized replay")}
- if request(ctx,"1")!=403||calls!=2||writes!=0{t.Fatal("owner changed between replay and write")}
+ if request(ctx,"1")!=403||calls!=2||writes!=0||len(svc.Invalidated)!=0{t.Fatal("owner changed between replay and write")}
  }
  func TestScope(t *testing.T){
  ctx,pool:=pgtest.TenantDatabase(t,Schema,os.DirFS("../../db/migrations"))
@@ -112,6 +114,8 @@ func TestLookupCommand(t *testing.T) {
  for _,owner:=range []string{"group","internal_group","a"}{
  catalog.Owner=owner
  out,err:=svc.CreateItem(c,catalog.CreateItemInput{ID:"1",Title:"test",Code:"abc"})
+ if len(svc.Invalidated)!=1||svc.Invalidated[0]!=owner+"/1"{t.Fatal(owner,svc.Invalidated)}
+ svc.Invalidated=nil
  if err!=nil||out.Title!="user//"+owner+"/"+owner||callctx.From(c).TenantID!=""{t.Fatal(owner,out,err)}
  }
  }`
