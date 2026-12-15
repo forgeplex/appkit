@@ -385,7 +385,7 @@ adapters:
 
 在命令正文声明 `details: {optional: true, fields: {label: {}}}` 时，SDK 和用例使用结构体指针。字段缺失对应 nil，出现时校验对象内的字段。显式 `null` 和缺少必填字段的 `{}` 都无效。
 
-在命令正文声明 `tags: {optional: true, items: {}, max_items: 20}`。字段缺失对应 Go 的 `nil` 切片，表示不改动。显式传入 `[]` 对应非 nil 的空切片，可用于清空，`min_items` 大于零时会拒绝。两者的请求指纹不同。显式 `null` 始终无效。Go SDK 使用 `omitzero` 保留区别。敏感数组在数组根声明 `sensitive: true`，元素内字段须全部必填。可选数组只用于命令正文顶层，不能投影到响应。
+在命令正文声明 `tags: {optional: true, items: {}, max_items: 20}`。字段缺失对应 Go 的 `nil` 切片，表示不改动。显式传入 `[]` 对应非 nil 的空切片，可用于清空，`min_items` 大于零时会拒绝。两者的请求指纹不同。显式 `null` 始终无效。Go SDK 使用 `omitzero` 保留区别。敏感数组在数组根声明 `sensitive: true`。元素对象中的标量字段可声明 `optional: true`。省略字段和传入 `null` 有不同的校验结果。生成的请求对象整体脱敏，OpenAPI 将数组标记为 `writeOnly`。不能给元素单独标记敏感性，不能将敏感数组投影到响应。可选数组只用于命令正文顶层，不能投影到响应。
 
 ### 普通操作的字符串输入
 
