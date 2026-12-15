@@ -238,7 +238,15 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 
 ## 需要专有协议的接口
 
-普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。下例是 PostgreSQL 域的文件下载和存活探针。
+普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。
+
+每条 `pattern` 都要写明 HTTP 方法和单个路径模式，包括 `internal: true` 的服务调用。
+迁移时将省略方法的声明改成实际使用的方法，例如 `POST /v2/generate`。
+以斜线结尾的路径会匹配整棵子树，生成器拒绝这种声明。
+同一适配器处理多条路径时，在它的 `routes` 中逐条列出并声明访问策略。
+路径可包含单段参数。Go 的 ServeMux 也会将 HEAD 请求匹配到 GET 路由。
+
+下例是 PostgreSQL 域的文件下载和存活探针。
 
 ```yaml
 version: 1

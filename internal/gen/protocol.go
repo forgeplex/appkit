@@ -59,11 +59,11 @@ func (b Binding) Access() string {
 }
 
 var routeName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]*$`)
-var routePattern = regexp.MustCompile(`^((GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) )?/[a-zA-Z0-9_./{}:-]+$`)
+var routePattern = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /[a-zA-Z0-9_./{}:-]+$`)
 
 func (b Binding) validate() error {
-	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || (!strings.Contains(b.Pattern, " ") && !b.Internal) {
-		return fmt.Errorf("invalid protocol route %q", b.Pattern)
+	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || strings.HasSuffix(b.Pattern, "/") {
+		return fmt.Errorf("invalid protocol route %q: declare an HTTP method and a single path without a trailing slash", b.Pattern)
 	}
 	kinds := 0
 	for _, present := range []bool{b.Public, b.Internal, b.Permission != "", b.Scheme != "" || b.Policy != ""} {

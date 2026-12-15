@@ -789,6 +789,37 @@ func TestGeneratedJob(t *testing.T) {
 	run(t, d, "test", "-mod=mod", "./...")
 }
 
+func TestProtocolRequiresMethodAndSinglePath(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(typedProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const spec = `protocols:
+  - name: Stream
+    routes:
+      - {pattern: "%s", internal: true}
+      - {pattern: "POST /stream/{id}/close", internal: true}
+`
+	render := func(pattern string) (map[string][]byte, error) {
+		return Render(p, []byte(ops+readOp+fmt.Sprintf(spec, pattern)))
+	}
+	for _, pattern := range []string{"/stream", "/stream/", "POST /stream/", "GET /stream/{id}/", "POST /stream/./open", "POST /stream/{rest...}"} {
+		if _, err := render(pattern); err == nil || !strings.Contains(err.Error(), pattern) {
+			t.Errorf("expected rejection with route %q, got %v", pattern, err)
+		}
+	}
+	files, err := render("GET /stream/{id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := string(files["internal/module/module.go"])
+	for _, pattern := range []string{"GET /stream/{id}", "POST /stream/{id}/close"} {
+		if !strings.Contains(module, `MountInternalService("`+pattern+`"`) {
+			t.Errorf("missing explicit service binding %q", pattern)
+		}
+	}
+}
+
 func TestLivenessIsFixed(t *testing.T) {
 	p, err := manifest.ParseV2([]byte(typedProject))
 	if err != nil {
