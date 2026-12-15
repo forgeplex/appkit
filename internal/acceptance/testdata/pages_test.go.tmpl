@@ -13,9 +13,9 @@ func TestPages(t *testing.T){
  for _,tc:=range []struct{report bool;query string;code int;body string}{
  {false,"",200,`{"data":[{"id":"50"}],"pagination":{"limit":"50","next_cursor":""}}`},
  {false,"?limit=2&cursor=abc",200,`{"data":[{"id":"2"}],"pagination":{"limit":"2","next_cursor":"abc"}}`},
- {true,"?limit=5&page=3",200,`{"data":[{"id":"5"}],"pagination":{"limit":"5","page":"3","total":"3"},"summary":{"buckets":{"ready":"5"},"count":"8"}}`},
+ {true,"?limit=5&page=3",200,`{"data":[{"id":"5","summary":"row"}],"pagination":{"limit":"5","page":"3","total":"3"},"summary":{"buckets":{"ready":"5"},"count":"8"}}`},
  {false,"?state=accepted",200,`{"data":[{"detail":{"code":"ok"},"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","next_cursor":""}}`},
- {true,"?state=accepted",200,`{"data":[{"detail":{"code":"ok"},"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","page":"1","total":"1"},"summary":{"buckets":{"ready":"5"},"count":"8"}}`},
+ {true,"?state=accepted",200,`{"data":[{"detail":{"code":"ok"},"id":"50","outcome":"accepted","summary":"row"}],"pagination":{"limit":"50","page":"1","total":"1"},"summary":{"buckets":{"ready":"5"},"count":"8"}}`},
  {true,"?state=",422,""},{false,"?state=wrong",422,""},{true,"?state=accepted&state=accepted",422,""},{false,"?filter=accepted",422,""},
  {true,"?limit=1&page=9",200,`{"data":[],"pagination":{"limit":"1","page":"9","total":"8"},"summary":{"buckets":{"ready":"5"},"count":"8"}}`},
  {true,"?limit=1&page=10",500,""},
@@ -48,15 +48,16 @@ func TestGeneratedHTTPPageDecoders(t *testing.T) {
  report:=api.ReportItemsRequest{Limit:"1",Page:"3"}
  body:=read(true)
  summary,err:=api.DecodeReportItemsPage(body,report)
- if err!=nil||summary.Total!="3"||summary.Summary.Count!="8"||summary.Summary.Buckets["ready"]!="5"||len(summary.Items)!=1{t.Fatal(summary,err)}
+ if err!=nil||summary.Total!="3"||summary.Summary.Count!="8"||summary.Summary.Buckets["ready"]!="5"||len(summary.Items)!=1||summary.Items[0].Summary!="row"{t.Fatal(summary,err)}
  if _,err:=api.DecodeReportItemsPage([]byte(strings.Replace(string(body),`"total":"3"`,`"total":"0"`,1)),report);err==nil{t.Fatal("total smaller than row count")}
  empty,err:=api.DecodeListItemsPage([]byte(`{"data":[],"pagination":{"limit":"1","next_cursor":""}}`),list)
  if err!=nil||empty.Items==nil||len(empty.Items)!=0||empty.NextCursor!=""{t.Fatal("empty page",err)}
+ if _,err:=api.DecodeReportItemsPage([]byte(strings.Replace(string(body),`"summary":"row"`,`"summary":"other"`,1)),report);err==nil{t.Fatal("row summary rule lost")}
  emptyReport:=api.ReportItemsRequest{Limit:"1",Page:"9"}
  gotEmpty,err:=api.DecodeReportItemsPage([]byte(`{"data":[],"pagination":{"limit":"1","page":"9","total":"8"},"summary":{"buckets":{},"count":"8"}}`),emptyReport)
  if err!=nil||gotEmpty.Items==nil||len(gotEmpty.Items)!=0||gotEmpty.Summary.Count!="8"{t.Fatal(gotEmpty,err)}
  for _,bad:=range []string{"",`,"summary":null`,`,"summary":{}`,`,"summary":{"count":"-1","buckets":{}}`,`,"summary":{"count":"1","buckets":{},"extra":"x"}`,`,"summary":{"count":"1","count":"2","buckets":{}}`}{
-  raw:=`{"data":[{"id":"ok"}],"pagination":{"limit":"1","page":"3","total":"3"}`+bad+"}"
+  raw:=`{"data":[{"id":"ok","summary":"row"}],"pagination":{"limit":"1","page":"3","total":"3"}`+bad+"}"
   if x,e:=api.DecodeReportItemsPage([]byte(raw),report);e==nil||x.Items!=nil||x.Total!=""||x.Summary.Count!=""{t.Fatal("invalid report",bad,x,e)}
  }
  report.Page="2"

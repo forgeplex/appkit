@@ -33,8 +33,8 @@ operations:
     summary: {count: {format: integer, min: "0"}, buckets: {string_map_bytes: 256}}
     permission: catalog:read
     input: {filter: query.state}
-    output: [id, outcome, detail]
-    rules: {filter: {optional: true, enum: [accepted]}, detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true}}
+    output: [id, outcome, detail, summary]
+    rules: {summary: {enum: [row]}, filter: {optional: true, enum: [accepted]}, detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true}}
 `
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(source))
 	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
@@ -54,7 +54,8 @@ func TestGetItem(t *testing.T){
 		extra, summary := "NextCursor:in.Cursor", ""
 		if name == "ReportItems" {
 			extra = "Total:in.Page"
-			summary = `out.Summary.Count="8"
+			summary = `out.Items[0].Summary="row"
+ out.Summary.Count="8"
  out.Summary.Buckets=map[string]string{"ready":"5"}
  if in.Page=="9"{out.Items=out.Items[:0];out.Total="8"}
  if in.Page=="10"{out.Summary.Count="-1"}`
