@@ -36,6 +36,8 @@ type BatchSelector struct {
 }
 
 type Operation struct {
+	// InvokeMiB bounds the body of an existing, typed V2 capability.
+	InvokeMiB       int             `yaml:"invokeMiB,omitempty"`
 	TenantBatch     *BatchSelector  `yaml:"tenantBatch,omitempty"`
 	Scope           string          `yaml:"scope,omitempty"`
 	TenantFrom      *TenantSelector `yaml:"tenantFrom,omitempty"`
@@ -93,6 +95,9 @@ func (f fieldDef) literal() string {
 	return ruleSource(*f.rule)
 }
 
+func (o Operation) Invocation() bool   { return o.Action == "invoke" }
+func (o Operation) Capability() string { return strings.TrimPrefix(o.Name, "Invoke") }
+
 func (o Operation) Write() bool { return o.Kind == "command" }
 
 func (o Operation) acceptsBody() bool {
@@ -132,6 +137,22 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, o := range doc.Operations {
+		if o.Invocation() {
+			bound := false
+			for _, pkg := range p.Packages {
+				if pkg.Path != p.Module+"/contract/"+p.Domain+"v2" {
+					continue
+				}
+				for _, v := range pkg.Provides {
+					if v.Type == "ServiceV2" && v.Name == "" {
+						bound = true
+					}
+				}
+			}
+			if p.Kind != "domain" || !p.Tenant || !bound {
+				return nil, nil, nil, fmt.Errorf("%s: invoke 需要租户域提供本域 contract/%sv2.ServiceV2", o.Name, p.Domain)
+			}
+		}
 		if o.TenantBatch != nil && (!p.TenantBatch || p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s 需要显式声明 tenantBatch 的受管 PostgreSQL 租户域", o.Name)
 		}
@@ -234,6 +255,11 @@ func prepareOperations(api *contractDoc) error {
 		return err
 	}
 	for _, o := range api.Operations {
+		// Invocations already have a V2 wire contract. Do not publish an empty
+		// second method on the ordinary scalar SDK.
+		if o.Invocation() {
+			continue
+		}
 		m := methodDef{predicate: o.checked, Name: o.Name, Path: "/rpc/" + api.System + "/" + o.Name, Doc: o.Name + " " + o.Kind}
 		for _, name := range slices.Sorted(maps.Keys(o.Input)) {
 			m.Request = append(m.Request, o.contractField(name))
@@ -268,6 +294,10 @@ func (o *Operation) route(owner string) error {
 	o.Success = 200
 	o.Kind = "command"
 	switch o.Action {
+	case "invoke":
+		o.Kind = "invocation"
+		o.Method = "POST"
+		o.Path += "/invoke"
 	case "list", "report":
 		o.Method = "GET"
 		o.Kind = "query"
@@ -351,6 +381,18 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.Invocation() {
+		if !strings.HasPrefix(o.Name, "Invoke") || !opName.MatchString(o.Capability()) || o.Permission != owner+":invoke" || o.InvokeMiB < 1 || o.InvokeMiB > 64 {
+			return fmt.Errorf("invoke 需要 Invoke 开头的能力名、本域 invoke 权限和 1 至 64 的 invokeMiB")
+		}
+		if o.Public || o.Challenge || o.Scope != "" || o.Inbox != "" || o.Validate != "" || o.Input != nil || o.Output != nil || o.Summary != nil || o.Rules != nil || o.Snapshot != nil || o.TenantFrom != nil || o.SharedWhen != nil || o.TenantBatch != nil || o.InvalidateLocal {
+			return fmt.Errorf("invoke 只使用现有 V2 请求和响应类型，不允许其它字段映射、访问策略或写入选项")
+		}
+		return nil
+	}
+	if o.InvokeMiB != 0 {
+		return fmt.Errorf("invokeMiB 仅适用于 invoke")
+	}
 	if batch := o.TenantBatch; batch != nil {
 		action, own := strings.CutPrefix(batch.Permission, owner+":")
 		if !o.Write() || o.Permission == "" || o.Public || o.Inbox != "" || o.Challenge || o.InvalidateLocal || o.SharedWhen != nil || o.TenantFrom != nil || o.Scope != "" || !own || !sharedAction.MatchString(action) || batch.Permission == o.Permission {
