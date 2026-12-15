@@ -180,6 +180,10 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 跨租户流转的审计记录保留原操作人，`meta.tenant` 为写入目标，`meta.actor_tenant` 为原租户
 （平台为空字符串）。只有生成的命令在当前租户写入器的回调内可使用此授权。
 
+单元测试在 `BindWrites` 回调中调用 `apptest.InMemoryWrite[Writes](ctx, fn, fakeWriter)`。
+测试替身只模拟租户选择和回调有效期，无法充当 PostgreSQL 写入器。事务回滚、
+行隔离、审计和事件落库仍须使用受限角色的真实数据库验收。
+
 幂等记录归调用方，目标字段参与请求摘要。仅为当前命令创建带目标租户的事务上下文。
 命令内从 `callctx.From(ctx).TenantID` 读取数据分区，从 `appkit.ActorFrom(ctx)` 获取原始操作者。
 使用 `invalidateLocal` 时，提交成功后按目标租户清理缓存。
