@@ -22,7 +22,7 @@ func TestPlatformTargetDeclaration(t *testing.T) {
 			t.Fatal("missing mandatory delegation permission")
 		}
 	}
-	for _, extra := range []string{"invalidateLocal: true", "challenge: true", "inbox: catalog.item.create.v1", "snapshot: {balance: int64}", selector} {
+	for _, extra := range []string{"invalidateLocal: true", "challenge: true", "inbox: catalog.item.create.v1", selector} {
 		if _, err = Render(p, []byte(strings.Replace(api, targetSelector, targetSelector+"\n    "+extra, 1))); err == nil {
 			t.Errorf("accepted %s", extra)
 		}
@@ -34,16 +34,27 @@ func TestPlatformTargetCommand(t *testing.T) {
 	files := typedFixture(t)
 	delete(files, "catalog_test.go")
 	files[declaration] = tenantProject
-	files[APIFile] = strings.Replace(tenantAPI(), "invalidateLocal: true", "scope: platform", 1)
+	files[APIFile] = strings.Replace(tenantAPI(), "invalidateLocal: true", "scope: platform\n    snapshot: {selected: string}", 1)
 	const logic = "internal/catalog/logic.go"
 	files[logic] = strings.NewReplacer(
-		"import(", "import (\n\"github.com/forgeplex/appkit/callctx\"\n",
+		"import(", "import (\n\"github.com/forgeplex/appkit/callctx\"\n\"github.com/forgeplex/appkit/tx\"\n",
 		"func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}", `func(*Service)AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
  if callctx.From(ctx).TenantID!=""||in.ID=="foreign"{return context.Canceled};return nil}`,
 		"type Writes interface{", "type Writes interface{Scope(context.Context)(string,error);",
-		"func createItem(_ context.Context,_ CommandScope", "func createItem(ctx context.Context,w CommandScope",
-		"return CreateItemOutput{in.ID,in.Title},nil", "scope,err:=w.Scope(ctx);return CreateItemOutput{in.ID,scope},err",
+		"func createItem(_ context.Context,_ CommandScope,in CreateItemInput)", "func createItem(ctx context.Context,w CommandScope,in CreateItemInput,snap createItemSnapshot)",
+		"return CreateItemOutput{in.ID,in.Title},nil", `if snap.Selected!=in.Code || !tx.HasTx(ctx){return CreateItemOutput{},context.Canceled}
+ scope,err:=w.Scope(ctx);return CreateItemOutput{in.ID,scope},err`,
 	).Replace(files[logic])
+	files[logic] += `
+ var Loads int
+ func(*Service)loadCreateItemSnapshot(ctx context.Context,in CreateItemInput)(createItemSnapshot,error){
+ Loads++
+ actor,_:=appkit.ActorFrom(ctx)
+ if actor.UserID!="user"||actor.TenantID!=""||callctx.From(ctx).TenantID!=""||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||in.ID=="fail"{return createItemSnapshot{},context.Canceled}
+ selected:=in.Code
+ in.Code=""
+ return createItemSnapshot{Selected:selected},nil
+ }`
 	files["internal/postgres/target.go"] = `package postgres
  import("context";"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/callctx")
  func(w *Writer)Scope(ctx context.Context)(string,error){
@@ -66,6 +77,7 @@ func TestPlatformTargetCommand(t *testing.T) {
  return appkit.WithActor(callctx.With(ctx,callctx.Meta{TenantID:tenant}),appkit.Actor{UserID:"user",TenantID:tenant,Perms:perms})
  }
  func TestBeforeReplay(t *testing.T){
+ catalog.Loads=0
  svc:=&catalog.Service{}
  writes,replays:=0,0
  svc.BindWrites(func(context.Context,func(context.Context,catalog.Writes)error)error{writes++;return nil})
@@ -86,6 +98,8 @@ func TestPlatformTargetCommand(t *testing.T) {
  for _,c:=range []context.Context{t.Context(),actor(ctx,"",base),actor(ctx,"",extra),actor(ctx,target,base,extra),callctx.With(ctx,callctx.Meta{TenantID:target}),tx.WithReadAllTenants(ctx),tx.With(ctx,1)}{reject(c,"1",target)}
  for _,bad:=range []string{"","invalid","00000000-0000-0000-0000-000000000000"}{reject(ctx,"1",bad)}
  reject(ctx,"foreign",target)
+ if catalog.Loads!=0{t.Fatal("snapshot before authorization or on replay")}
+ if _,err:=svc.CreateItem(ctx,catalog.CreateItemInput{ID:"fail",Title:"test",Code:target});err==nil||writes!=0||catalog.Loads!=1{t.Fatal("snapshot failure must prevent writes")}
  }
  func TestScope(t *testing.T){
  ctx,pool:=pgtest.TenantDatabase(t,Schema,os.DirFS("../../db/migrations"))

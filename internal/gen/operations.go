@@ -332,8 +332,11 @@ func (o Operation) validate(owner string) error {
 	}
 	if s := o.TenantFrom; s != nil {
 		action, own := strings.CutPrefix(s.Permission, owner+":")
-		if !o.Write() || o.Public || o.Inbox != "" || o.Challenge || o.SharedWhen != nil || len(o.Snapshot) != 0 || !own || !sharedAction.MatchString(action) || s.Permission == o.Permission {
-			return fmt.Errorf("tenantFrom 仅支持无共享选择、Inbox、快照和 challenge 的受保护命令，须另设本域权限")
+		if !o.Write() || o.Public || o.Inbox != "" || o.Challenge || o.SharedWhen != nil || !own || !sharedAction.MatchString(action) || s.Permission == o.Permission {
+			return fmt.Errorf("tenantFrom 仅支持无共享选择、Inbox 和 challenge 的受保护命令，须另设本域权限")
+		}
+		if o.Snapshot != nil && !o.Platform() {
+			return fmt.Errorf("tenantFrom 与 snapshot 组合仅支持平台作用域")
 		}
 		r := o.Rules[s.Field]
 		if !strings.HasPrefix(o.Input[s.Field], "body.") || r.Optional || r.Composite() || (r.Format != "uuid" && r.Format != "tenant_key") || r.Default != "" {
