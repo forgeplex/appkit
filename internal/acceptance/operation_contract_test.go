@@ -29,7 +29,7 @@ func TestOperationContract(t *testing.T) {
 		}
 	}
 	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
-	command = strings.NewReplacer("input: {batch:", "input: {memo: body.private_note, details: body.details, tags: body.tags, rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "memo: {optional: true, sensitive: true, max_length: 16}, details: {optional: true, fields: {label: {}}}, tags: {optional: true, sensitive: true, max_items: 2, items: {}}, rows: {max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
+	command = strings.NewReplacer("input: {batch:", "input: {memo: body.private_note, details: body.details, labels: body.labels, tags: body.tags, rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "memo: {optional: true, sensitive: true, max_length: 16}, labels: {optional: true, string_map_bytes: 4}, details: {optional: true, fields: {label: {}}}, tags: {optional: true, sensitive: true, max_items: 2, items: {}}, rows: {max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
 	source := query + command + `  - name: ListReviews
     resource: catalog/v1/reviews
     action: list
@@ -89,6 +89,10 @@ events:
 	memo := create["properties"].(map[string]any)["memo"].(map[string]any)
 	if slices.Contains(create["required"].([]any), any("memo")) || memo["writeOnly"] != true {
 		t.Fatal(memo)
+	}
+	labels := create["properties"].(map[string]any)["labels"].(map[string]any)
+	if slices.Contains(create["required"].([]any), any("labels")) || labels["type"] != "object" || labels["additionalProperties"].(map[string]any)["type"] != "string" || labels["x-appkit-string-map-bytes"] != 4 {
+		t.Fatal(labels)
 	}
 	rowShape := create["properties"].(map[string]any)["rows"].(map[string]any)["items"].(map[string]any)
 	if !slices.Equal(rowShape["required"].([]any), []any{"sku"}) || rowShape["properties"].(map[string]any)["label"] == nil {

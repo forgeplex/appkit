@@ -47,6 +47,10 @@ func (o Operation) CopyInput(name string) string {
 }
 
 func copyShape(b *strings.Builder, path string, r wire.Rule, depth int) {
+	if r.StringMapBytes != 0 {
+		fmt.Fprintf(b, "if %[1]s!=nil{cloned:=make(map[string]string,len(%[1]s));for k,v:=range %[1]s{cloned[k]=v};%[1]s=cloned}\n", path)
+		return
+	}
 	if r.Items != nil {
 		fmt.Fprintf(b, "%[1]s=append(%[1]s[:0:0],%[1]s...)\n", path)
 		var nested strings.Builder
@@ -80,7 +84,7 @@ func hasOptional(r wire.Rule) bool {
 
 func jsonField(key string, r *wire.Rule) string {
 	if r != nil && r.Optional {
-		if r.Items != nil {
+		if r.Items != nil || r.StringMapBytes != 0 {
 			return key + ",omitzero"
 		}
 		return key + ",omitempty"
@@ -89,6 +93,9 @@ func jsonField(key string, r *wire.Rule) string {
 }
 
 func goShape(r wire.Rule) string {
+	if r.StringMapBytes != 0 {
+		return "map[string]string"
+	}
 	if r.Optional && r.Items == nil {
 		r.Optional = false
 		return "*" + goShape(r)
@@ -110,7 +117,7 @@ func goShape(r wire.Rule) string {
 }
 
 func ruleSource(r wire.Rule) string {
-	if !r.Composite() {
+	if !r.Composite() || r.StringMapBytes != 0 {
 		var b strings.Builder
 		b.WriteString("wire.Rule{")
 		value := reflect.ValueOf(r)

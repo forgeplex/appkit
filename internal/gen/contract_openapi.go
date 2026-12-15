@@ -160,6 +160,10 @@ func renderRule(b *bytes.Buffer, indent string, r wire.Rule) {
 	if r.Sensitive && r.Composite() {
 		b.WriteString(indent + "writeOnly: true\n")
 	}
+	if r.StringMapBytes != 0 {
+		fmt.Fprintf(b, "%[1]stype: object\n%[1]sadditionalProperties:\n%[1]s  type: string\n%[1]sx-appkit-string-map-bytes: %[2]d\n", indent, r.StringMapBytes)
+		return
+	}
 	if r.Items != nil {
 		fmt.Fprintf(b, "%stype: array\n%sminItems: %d\n%smaxItems: %d\n%sitems:\n", indent, indent, r.MinItems, indent, r.MaxItems, indent)
 		renderRule(b, indent+"  ", *r.Items)

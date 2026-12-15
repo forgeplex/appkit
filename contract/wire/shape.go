@@ -9,12 +9,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/forgeplex/appkit/apperr"
 )
 
 // Composite is true for a declared object or array.
-func (r Rule) Composite() bool { return r.Fields != nil || r.Items != nil }
+func (r Rule) Composite() bool { return r.Fields != nil || r.Items != nil || r.StringMapBytes != 0 }
 
 func malformed(path string) *apperr.Error {
 	e := apperr.InvalidArgument("字段结构不符合契约")
@@ -62,6 +63,26 @@ func (r Rule) read(d *json.Decoder, path string, reply bool) (any, error) {
 	if tok != json.Delim('{') {
 		return nil, malformed(path)
 	}
+	if r.StringMapBytes != 0 {
+		values := make(map[string]string)
+		remaining := r.StringMapBytes
+		for d.More() {
+			token, e := d.Token()
+			name, ok := token.(string)
+			if _, dup := values[name]; e != nil || !ok || dup {
+				return nil, malformed(path)
+			}
+			var value *string
+			if d.Decode(&value) != nil || value == nil || !consumePair(&remaining, name, *value) {
+				return nil, malformed(path)
+			}
+			values[name] = *value
+		}
+		if end, e := d.Token(); e != nil || end != json.Delim('}') {
+			return nil, malformed(path)
+		}
+		return values, nil
+	}
 	obj := map[string]any{}
 	for d.More() {
 		key, err := d.Token()
@@ -91,6 +112,12 @@ func (r Rule) read(d *json.Decoder, path string, reply bool) (any, error) {
 	return obj, nil
 }
 
+// A string map is data, never a second set of field names. Keep keys out of diagnostics.
+func consumePair(remaining *int, key, value string) bool {
+	*remaining -= len(key) + len(value)
+	return *remaining >= 0 && utf8.ValidString(key) && utf8.ValidString(value) && !strings.ContainsRune(key, 0) && !strings.ContainsRune(value, 0)
+}
+
 // Bind decodes an already checked canonical composite into a generated field.
 func Bind(value string, dst any) error {
 	dec := json.NewDecoder(bytes.NewBufferString(value))
@@ -106,6 +133,18 @@ func (r Rule) Validate(path string, value any) error {
 	return r.validate(path, reflect.ValueOf(value))
 }
 func (r Rule) validate(path string, v reflect.Value) error {
+	if r.StringMapBytes != 0 {
+		if !v.IsValid() || v.Type() != reflect.TypeFor[map[string]string]() || v.IsNil() && !r.Optional {
+			return malformed(path)
+		}
+		remaining := r.StringMapBytes
+		for it := v.MapRange(); it.Next(); {
+			if !consumePair(&remaining, it.Key().String(), it.Value().String()) {
+				return malformed(path)
+			}
+		}
+		return nil
+	}
 	if r.Optional && r.Items != nil && v.Kind() == reflect.Slice && v.IsNil() {
 		return nil
 	}

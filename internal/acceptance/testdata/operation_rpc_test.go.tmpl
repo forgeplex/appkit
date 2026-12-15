@@ -42,6 +42,7 @@ func (c *catalog) CreateItem(_ context.Context, in api.CreateItemRequest) (api.C
 	c.calls.Add(1)
 	if in.Memo!=nil{in.Title="present"}
  if in.Note!=nil{in.Title=*in.Note}
+ if in.Labels!=nil {in.Title=fmt.Sprintf("labels-%d-%s",len(in.Labels),in.Labels["x"])}
  if in.Tags!=nil && in.Details!=nil {in.Title=fmt.Sprintf("%s-%d",in.Details.Label,len(in.Tags))}
  if len(in.Rows)>1 && in.Rows[1].Label!=nil {in.Title=*in.Rows[1].Label}
  return api.CreateItemReply{ID: in.ID, Title: in.Title,Batch:in.Batch}, nil
@@ -178,6 +179,13 @@ func TestOperationBindings(t *testing.T) {
             invalid(apperr.From(idErr).Problem(),"id")
  if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+2{t.Fatalf("distinct: %v",err)}
  req.Pin="secret-value"
+ for _,labels:=range []map[string]string{ {},{"x":"你"},{"":""}}{
+  probe:=req
+  probe.Labels=labels
+  got,err:=svc.CreateItem(ctx,probe)
+  if err!=nil||got.Title!=fmt.Sprintf("labels-%d-%s",len(labels),labels["x"]){t.Fatalf("map presence lost %v %v",got,err)}
+  before++
+ }
  for _,tags:=range [][]string{ {},{"sensitive-tag"}}{
   probe:=req
   probe.Tags=tags
