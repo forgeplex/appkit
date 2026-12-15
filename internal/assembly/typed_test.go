@@ -354,6 +354,76 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
 	run(t, dir, "test", "-mod=mod", "-count=1", "-run", "^TestNonTenantRoleVerification$", "./internal/module")
 }
 
+func TestTypedNonTenantLivenessOnlyRoleImportsContext(t *testing.T) {
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const roleName = "catalog_liveness_app"
+	customAccess := bytes.ReplaceAll(access, []byte(parsed.Roles.Login.Name), []byte(roleName))
+
+	dir := t.TempDir()
+	files := map[string]string{
+		declaration: project + "tenant: false\n",
+		APIFile: empty + `protocols:
+  - name: Liveness
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`,
+		accessFile: string(customAccess),
+		"go.mod":   fmt.Sprintf("module example.org/catalog\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo),
+		"internal/catalog/logic.go": `package catalog
+import "github.com/forgeplex/appkit"
+type state struct{}
+func protocolPermissions() []appkit.PermissionDecl { return nil }
+`,
+		"internal/module/ports.go": `package module
+import (
+	"io/fs"
+	"log/slog"
+	"github.com/forgeplex/appkit"
+	"github.com/jackc/pgx/v5/pgxpool"
+	api "example.org/catalog/internal/http"
+)
+type Options struct {
+	Log  *slog.Logger
+	Pool *pgxpool.Pool
+}
+type mod struct {
+	opts       Options
+	migrations fs.FS
+}
+func (m *mod) compose(_ *appkit.Registry, _ *api.Endpoints) error { return nil }
+`,
+	}
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	modSrc, err := os.ReadFile(filepath.Join(dir, "internal/module/module.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(modSrc, []byte(`"context"`)) ||
+		!bytes.Contains(modSrc, []byte(`func (opts *Options) verifyRole(ctx context.Context) error`)) ||
+		!bytes.Contains(modSrc, []byte(`pgtx.VerifyRole(ctx, opts.Pool, Schema, "`+roleName+`")`)) {
+		t.Fatalf("unexpected generated liveness-only module.go:\n%s", modSrc)
+	}
+	run(t, dir, "build", "-mod=mod", "./internal/module")
+}
+
 func TestTypedProtocolValidation(t *testing.T) {
 	p, err := manifest.ParseV2([]byte(typedProject))
 	if err != nil {

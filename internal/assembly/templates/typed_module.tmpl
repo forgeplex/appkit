@@ -9,7 +9,7 @@ import (
  "github.com/forgeplex/appkit"
  domain "{{.Module}}/internal/{{.Domain}}"
  api "{{.Module}}/internal/http"
- {{if or .HasReadiness .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .Operations .Jobs}}"context"{{end}}
+ {{if or .HasReadiness .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .LoginRole .Operations .Jobs}}"context"{{end}}
  {{if or .HasProtocolAdapters .Operations (and .Embedded .HasRPC)}}"net/http"{{end}}
  {{if .HasProtocolAdapters}}"reflect"{{end}}
  {{if .Writes}}
