@@ -92,15 +92,16 @@ const (
 // Table 是一张表/视图。Comment 为空即「缺说明」，渲染时标注 ⚠——
 // 表的用途属于 schema 设计，写在迁移的 COMMENT ON TABLE 里才会跟着表一起演进。
 type Table struct {
-	Name        string
-	Kind        TableKind
-	Comment     string
-	Columns     []Column
-	Constraints []Constraint
-	Indexes     []Index
-	Triggers    []Trigger
-	ViewDef     string // 仅 view/matview
-	RLS         *RLS   // 开了 RLS 或挂了策略时非 nil（见 RLS）
+	Name         string
+	Kind         TableKind
+	Comment      string
+	Columns      []Column
+	Constraints  []Constraint
+	Indexes      []Index
+	Triggers     []Trigger
+	PartitionKey string // pg_get_partkeydef，逻辑表不枚举轮转的物理分区
+	ViewDef      string // 仅 view/matview
+	RLS          *RLS   // 开了 RLS 或挂了策略时非 nil（见 RLS）
 }
 
 // RLS 是一张表的行级安全状态。租户域的业务表经 pgtx.TenantPolicySQL 挂上
@@ -127,15 +128,16 @@ func (t Table) Framework() bool { return frameworkTables[t.Name] }
 // Column 是一列。Default 为空表示无默认值；
 // Identity 非空时是 "GENERATED ALWAYS AS IDENTITY" 这样的原文子句。
 type Column struct {
-	Name     string
-	Type     string // format_type 的输出，如 numeric(19,4)
-	NotNull  bool
-	Default  string
-	Identity string
-	Comment  string
+	Name      string
+	Type      string // format_type 的输出，如 numeric(19,4)
+	NotNull   bool
+	Default   string
+	Generated string // GENERATED ALWAYS AS (...) STORED 或 VIRTUAL，互斥于 Default
+	Identity  string
+	Comment   string
 }
 
-// ConstraintType 对应 pg_constraint.contype 中本包支持的四种。
+// ConstraintType 对应 pg_constraint.contype 中本包支持的种类。
 type ConstraintType string
 
 const (
@@ -143,6 +145,7 @@ const (
 	ConstraintUnique     ConstraintType = "u"
 	ConstraintForeignKey ConstraintType = "f"
 	ConstraintCheck      ConstraintType = "c"
+	ConstraintExclusion  ConstraintType = "x"
 )
 
 // Constraint 是一条表约束。Def 是 pg_get_constraintdef 的原文——难的部分一律

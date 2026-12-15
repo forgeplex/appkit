@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
 
@@ -285,6 +286,15 @@ func readRelations(ctx context.Context, pool *pgxpool.Pool, schema string) ([]re
 SELECT c.oid, c.relname, c.relkind::text,
        COALESCE(obj_description(c.oid, 'pg_class'), ''),
        c.relispartition, c.relrowsecurity, c.relforcerowsecurity, c.relhassubclass,
+       CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) ELSE '' END,
+       CASE WHEN c.relispartition THEN EXISTS (
+           SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent
+           WHERE i.inhrelid = c.oid AND p.relnamespace = c.relnamespace AND p.relkind = 'p'
+       ) ELSE false END,
+       EXISTS (
+           SELECT 1 FROM pg_inherits i JOIN pg_class ch ON ch.oid = i.inhrelid
+           WHERE i.inhparent = c.oid AND ch.relnamespace <> c.relnamespace
+       ),
        CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid, true) ELSE '' END
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -299,13 +309,13 @@ ORDER BY c.relname`
 	var out []relation
 	for rows.Next() {
 		var (
-			r                      relation
-			kind, viewDef          string
-			partition, rls, forced bool
-			hasSubclasses          bool
+			r                                         relation
+			kind, viewDef                             string
+			partition, rls, forced                    bool
+			hasSubclasses, localParent, externalChild bool
 		)
 		if err := rows.Scan(&r.oid, &r.table.Name, &kind, &r.table.Comment,
-			&partition, &rls, &forced, &hasSubclasses, &viewDef); err != nil {
+			&partition, &rls, &forced, &hasSubclasses, &r.table.PartitionKey, &localParent, &externalChild, &viewDef); err != nil {
 			return nil, fmt.Errorf("读取表清单: %w", err)
 		}
 		switch kind {
@@ -316,7 +326,16 @@ ORDER BY c.relname`
 		case kindRelMat:
 			r.table.Kind, r.table.ViewDef = KindMatView, viewDef
 		case "p":
-			return nil, unsupported(r.table.Name, "分区表")
+			if partition {
+				return nil, unsupported(r.table.Name, "多级分区")
+			}
+			if externalChild {
+				return nil, unsupported(r.table.Name, "跨 schema 分区")
+			}
+			if r.table.PartitionKey == "" {
+				return nil, unsupported(r.table.Name, "缺少分区键")
+			}
+			r.table.Kind = KindTable
 		case "f":
 			return nil, unsupported(r.table.Name, "外部表")
 		case "c":
@@ -326,8 +345,13 @@ ORDER BY c.relname`
 		}
 		switch {
 		case partition:
-			return nil, unsupported(r.table.Name, "分区子表")
-		case hasSubclasses:
+			// 只展示逻辑表。按日期轮转的子分区由运维任务创建，
+			// 其边界、索引和策略不属于父表的文档或漂移检查范围。
+			if !localParent {
+				return nil, unsupported(r.table.Name, "跨 schema 分区")
+			}
+			continue
+		case hasSubclasses && kind != "p":
 			return nil, unsupported(r.table.Name, "表继承")
 		}
 		// RLS 是租户域的常态（pgtx.TenantPolicySQL），如实读取并渲染；
@@ -393,7 +417,13 @@ ORDER BY a.attnum`
 			return fmt.Errorf("读取 %s 的列: %w", r.table.Name, err)
 		}
 		if generated != "" {
-			return unsupported(r.table.Name+"."+c.Name, "生成列")
+			mode := map[string]string{"s": "STORED", "v": "VIRTUAL"}[generated]
+			if mode == "" || c.Default == "" || identity != "" {
+				return unsupported(r.table.Name+"."+c.Name, "未知生成列定义")
+			}
+			// 生成表达式与默认值都存放在 pg_attrdef，不能同时渲染。
+			c.Generated = "GENERATED ALWAYS AS (" + c.Default + ") " + mode
+			c.Default = ""
 		}
 		switch identity {
 		case "a":
@@ -413,7 +443,7 @@ func readConstraints(ctx context.Context, pool *pgxpool.Pool, r *relation,
 SELECT con.conname, con.contype::text, pg_get_constraintdef(con.oid),
        con.confrelid, COALESCE(con.conkey, '{}'), COALESCE(con.confkey, '{}')
 FROM pg_constraint con
-WHERE con.conrelid = $1
+WHERE con.conrelid = $1 AND con.conparentid = 0
 ORDER BY con.conname`
 	rows, err := pool.Query(ctx, q, r.oid)
 	if err != nil {
@@ -434,8 +464,11 @@ ORDER BY con.conname`
 		switch ConstraintType(typ) {
 		case ConstraintPrimaryKey, ConstraintUnique, ConstraintForeignKey, ConstraintCheck:
 			c.Type = ConstraintType(typ)
-		case "x":
-			return unsupported(r.table.Name, "排他约束（EXCLUDE）")
+		case ConstraintExclusion:
+			// 排他约束可以包含表达式，conkey 对应位置为 0。
+			// 保留完整定义，不把表达式当作普通列或唯一键。
+			c.Type = ConstraintExclusion
+			conkey = slices.DeleteFunc(conkey, func(n int16) bool { return n == 0 })
 		default:
 			continue // 't'：外键内部触发器约束等，不属于 schema 表面
 		}
