@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/scaffold"
 )
 
@@ -60,7 +61,7 @@ func TestRulesIndex(t *testing.T) {
 			t.Fatalf("%v %s", err, out.String())
 		}
 	}
-	for i := 1; i <= 19; i++ {
+	for i := 1; i <= 20; i++ {
 		if !seen[fmt.Sprintf("AK%03d", i)] {
 			t.Errorf("missing rule %d", i)
 		}
@@ -109,4 +110,40 @@ func TestCheckReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(archcheck.Layout)
+}
+
+func TestCheckSharedTablesAdvice(t *testing.T) {
+	dir := t.TempDir()
+	if err := scaffold.Domain(scaffold.Options{Name: "catalog", Dir: dir, AppkitVersion: Version()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".appkit.yml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(raw, []byte("\nsharedTables: [items]\n")...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := checkProject([]string{"-dir", dir}, &out); err != nil || !strings.Contains(out.String(), "[AK020 advice] [shared-tables]") {
+		t.Fatalf("text: %v %s", err, out.String())
+	}
+	out.Reset()
+	if err := checkProject([]string{"-dir", dir, "-json"}, &out); err != nil {
+		t.Fatalf("json: %v %s", err, out.String())
+	}
+	var ds []diagnostic
+	if err := json.Unmarshal(out.Bytes(), &ds); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range ds {
+		if d.Rule.ID == archcheck.SharedTables && d.Severity == "advice" && d.File == ".appkit.yml" && strings.Contains(d.Reason, "[shared-tables]") {
+			return
+		}
+	}
+	t.Fatalf("missing sharedTables advice: %s", out.String())
 }

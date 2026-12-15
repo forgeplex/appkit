@@ -1,13 +1,16 @@
 package assembly
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/google/uuid"
 )
 
 const typedProject = project + `packages:
@@ -186,6 +189,273 @@ func finish(tx interface{ Commit() error }) error { return tx.Commit() }`))
 	run(t, dir, "test", "-mod=mod", "-count=1", "-run", "^TestTenantVerification$", "./internal/module")
 }
 
+func TestTypedNonTenantRoleVerification(t *testing.T) {
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleName := "ak_plain_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	customAccess := bytes.ReplaceAll(access, []byte(parsed.Roles.Login.Name), []byte(roleName))
+
+	dir := t.TempDir()
+	files := map[string]string{
+		declaration: typedProject + "tenant: false\n",
+		APIFile:     empty + typedRoutes,
+		accessFile:  string(customAccess),
+		"go.mod":    fmt.Sprintf("module example.org/catalog\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo),
+		"contract/audit/contract.go": `package audit
+ type Service interface {Record()}
+ `,
+		"contract/items/contract.go": `package items
+ import "time"
+ type ServiceV2 interface{Get()string}
+ type TimeoutsV2 struct{Default time.Duration}
+ type wrapper struct{ServiceV2}
+ func(w wrapper)Get()string{return w.ServiceV2.Get()}
+ func WrapServiceV2(s ServiceV2,_ TimeoutsV2)ServiceV2{return wrapper{s}}
+ `,
+		"internal/catalog/logic.go": `package catalog
+ import "github.com/forgeplex/appkit"
+ type state struct{}
+ func protocolPermissions()[]appkit.PermissionDecl{return nil}
+ `,
+		"internal/module/ports.go": `package module
+ import ("context";"io/fs";"net/http";"log/slog"
+ "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/outbox";"github.com/jackc/pgx/v5/pgxpool"
+ "example.org/catalog/contract/items";api "example.org/catalog/internal/http")
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;AuditName string}
+ type mod struct{opts Options;migrations fs.FS}
+ type adapter struct{}
+ func(adapter)Get()string{return "ok"}
+ func(m *mod)compose(r *appkit.Registry,e *api.Endpoints,b *providers)error{
+  b.ProvideItemsServiceV2=func(*appkit.Registry)(items.ServiceV2,error){return adapter{},nil}
+  r.Setup(func(context.Context)error{
+   e.Export=http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){w.Write([]byte("ok"))})
+   return nil
+  })
+  return nil
+ }
+ `,
+		"internal/module/role_test.go": `package module
+ import (
+  "context"
+  "os"
+  "strings"
+  "testing"
+  "time"
+  "github.com/forgeplex/appkit"
+  "github.com/google/uuid"
+  "github.com/jackc/pgx/v5/pgxpool"
+ )
+ func TestNonTenantRoleVerification(t *testing.T) {
+  var opts Options
+  if err := opts.verifyRole(t.Context()); err == nil {
+   t.Fatal("accepted a missing pool")
+  }
+  dsn := os.Getenv("TEST_DATABASE_URL")
+  if dsn == "" {
+   t.Skip("TEST_DATABASE_URL is required for PostgreSQL tests")
+  }
+  ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+  t.Cleanup(cancel)
+  admin, err := pgxpool.New(ctx, dsn)
+  if err != nil {
+   t.Fatal(err)
+  }
+  t.Cleanup(admin.Close)
+
+  dbName := "db_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+  pass := uuid.NewString()
+  const role = "` + roleName + `"
+  if _, err := admin.Exec(ctx, "CREATE ROLE "+role+" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '"+pass+"'"); err != nil {
+   t.Fatal(err)
+  }
+  t.Cleanup(func() {
+   c, stop := context.WithTimeout(context.Background(), 10*time.Second)
+   defer stop()
+   if _, err := admin.Exec(c, "DROP ROLE "+role); err != nil {
+    t.Errorf("role cleanup: %v", err)
+   }
+  })
+  if _, err := admin.Exec(ctx, "CREATE DATABASE "+dbName); err != nil {
+   t.Fatal(err)
+  }
+  t.Cleanup(func() {
+   c, stop := context.WithTimeout(context.Background(), 10*time.Second)
+   defer stop()
+   _, _ = admin.Exec(c, "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)")
+  })
+
+  adminCfg := admin.Config()
+  adminCfg.ConnConfig.Database = dbName
+  dbAdmin, err := pgxpool.NewWithConfig(ctx, adminCfg)
+  if err != nil {
+   t.Fatal(err)
+  }
+  t.Cleanup(dbAdmin.Close)
+  if _, err := dbAdmin.Exec(ctx, "CREATE SCHEMA catalog; CREATE TABLE catalog.items (id text PRIMARY KEY); GRANT USAGE ON SCHEMA catalog TO "+role); err != nil {
+   t.Fatal(err)
+  }
+
+  // Superuser pool must fail both offline verifyRole and startup BuildHandlers.
+  superOpts := Options{Pool: dbAdmin}
+  if err := superOpts.verifyRole(ctx); err == nil || !strings.Contains(err.Error(), "BYPASSRLS") {
+   t.Fatalf("expected superuser rejection, got %v", err)
+  }
+  superApp := appkit.New([]appkit.Module{New(superOpts, nil)}, appkit.SkipMigrations(), appkit.Security(appkit.SecurityMixed))
+  if err := superApp.BuildHandlers(ctx); err == nil || !strings.Contains(err.Error(), "BYPASSRLS") {
+   t.Fatalf("expected setup superuser rejection, got %v", err)
+  }
+
+  // Matching low-privilege login role must pass without tenant RLS.
+  appCfg := admin.Config()
+  appCfg.ConnConfig.Database = dbName
+  appCfg.ConnConfig.User = role
+  appCfg.ConnConfig.Password = pass
+  delete(appCfg.ConnConfig.RuntimeParams, "role")
+  appPool, err := pgxpool.NewWithConfig(ctx, appCfg)
+  if err != nil {
+   t.Fatal(err)
+  }
+  t.Cleanup(appPool.Close)
+  okOpts := Options{Pool: appPool}
+  if err := okOpts.verifyRole(ctx); err != nil {
+   t.Fatalf("expected verifyRole to pass: %v", err)
+  }
+  okApp := appkit.New([]appkit.Module{New(okOpts, nil)}, appkit.SkipMigrations(), appkit.Security(appkit.SecurityMixed))
+  if err := okApp.BuildHandlers(ctx); err != nil {
+   t.Fatalf("expected BuildHandlers to pass: %v", err)
+  }
+ }
+ `,
+	}
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	modSrc, err := os.ReadFile(filepath.Join(dir, "internal/module/module.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(modSrc, []byte(`pgtx.VerifyRole(ctx, opts.Pool, Schema, "`+roleName+`")`)) ||
+		!bytes.Contains(modSrc, []byte("reg.Setup(m.opts.verifyRole)")) ||
+		bytes.Contains(modSrc, []byte("VerifyTenantRLS")) ||
+		bytes.Contains(modSrc, []byte("verifyTenant")) {
+		t.Fatalf("unexpected generated module.go:\n%s", modSrc)
+	}
+	run(t, dir, "test", "-mod=mod", "-count=1", "-run", "^TestNonTenantRoleVerification$", "./internal/module")
+}
+
+func TestTypedNonTenantSharedTablesWithAccess(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	files[declaration] += "tenant: false\nsharedTables: [items]\n"
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[accessFile] = string(access)
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(dir, "internal/module/module.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(src, []byte("reg.Setup(m.opts.verifyTenant)")) ||
+		!bytes.Contains(src, []byte("postgres.TenantIsolation()")) ||
+		bytes.Contains(src, []byte("verifyRole")) {
+		t.Fatalf("unexpected generated module.go:\n%s", src)
+	}
+	run(t, dir, "test", "-mod=mod", "-run", "^$", "./...")
+}
+
+func TestTypedNonTenantLivenessOnlyRoleImportsContext(t *testing.T) {
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := dbaccess.Parse(bytes.NewReader(access))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const roleName = "catalog_liveness_app"
+	customAccess := bytes.ReplaceAll(access, []byte(parsed.Roles.Login.Name), []byte(roleName))
+
+	dir := t.TempDir()
+	files := map[string]string{
+		declaration: project + "tenant: false\n",
+		APIFile: empty + `protocols:
+  - name: Liveness
+    routes: [{pattern: "GET /catalog/ping", public: true}]
+`,
+		accessFile: string(customAccess),
+		"go.mod":   fmt.Sprintf("module example.org/catalog\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo),
+		"internal/catalog/logic.go": `package catalog
+import "github.com/forgeplex/appkit"
+type state struct{}
+func protocolPermissions() []appkit.PermissionDecl { return nil }
+`,
+		"internal/module/ports.go": `package module
+import (
+	"io/fs"
+	"log/slog"
+	"github.com/forgeplex/appkit"
+	"github.com/jackc/pgx/v5/pgxpool"
+	api "example.org/catalog/internal/http"
+)
+type Options struct {
+	Log  *slog.Logger
+	Pool *pgxpool.Pool
+}
+type mod struct {
+	opts       Options
+	migrations fs.FS
+}
+func (m *mod) compose(_ *appkit.Registry, _ *api.Endpoints) error { return nil }
+`,
+	}
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	modSrc, err := os.ReadFile(filepath.Join(dir, "internal/module/module.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(modSrc, []byte(`"context"`)) ||
+		!bytes.Contains(modSrc, []byte(`func (opts *Options) verifyRole(ctx context.Context) error`)) ||
+		!bytes.Contains(modSrc, []byte(`pgtx.VerifyRole(ctx, opts.Pool, Schema, "`+roleName+`")`)) {
+		t.Fatalf("unexpected generated liveness-only module.go:\n%s", modSrc)
+	}
+	run(t, dir, "build", "-mod=mod", "./internal/module")
+}
+
 func TestTypedProtocolValidation(t *testing.T) {
 	p, err := manifest.ParseV2([]byte(typedProject))
 	if err != nil {
@@ -243,6 +513,7 @@ func TestTypedCodeOwnership(t *testing.T) {
 		{ports, `import _ "github.com/forgeplex/appkit/apptest/pgtest"`},
 		{ports, "func run(){ bind:=a.RunTenantCommand; _=bind }"},
 		{ports, `func setup(){ pgtx.VerifyTenantRLS(ctx,pool,"other") }`},
+		{ports, `func setup(){ pgtx.VerifyRole(ctx,pool,"other","app") }`},
 		{ports, "func setup(){ reg.MountPublic(path,handler) }"},
 		{ports, "func setup(){ a.ResolveOptional[billing.Service](r) }"},
 		{ports, "func setup(){ makeHandler:=billing.NewHTTPHandler;makeHandler(service) }"},

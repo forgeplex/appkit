@@ -86,7 +86,7 @@ func New(opts Options,migrations fs.FS)appkit.Module{
         {{else if .HasLiveness}}reg.MountPublic(api.LivenessPattern,api.NewLivenessHandler())
        {{end}}{{template "mountOperations" .}}
         reg.Setup(func(ctx context.Context)error{
-            {{if or .Tenant .Layout.Declared}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}});err!=nil{return err}{{end}}
+            {{if or .Tenant .Layout.Declared}}if err:=pgtx.VerifyTenantRLS(ctx,opts.Pool,Schema,pgtx.TenantTarget({{printf "%q" .LoginRole}}){{if .Layout.Declared}},postgres.TenantIsolation(){{end}});err!=nil{return err}{{else if .LoginRole}}if err:=pgtx.VerifyRole(ctx,opts.Pool,Schema,{{printf "%q" .LoginRole}});err!=nil{return err}{{end}}
             {{if or .HasReadiness .Operations .Jobs}}svc=appkit.MustResolve[*domain.Service](reg){{else if not .Composition}}appkit.MustResolve[*domain.Service](reg){{end}}
             {{if .HasReadiness}}readiness.Bind(api.NewReadinessHandler(svc)){{end}}
            {{template "setupOperations" .}}

@@ -229,10 +229,10 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 在项目声明启用 `tenant` 后，业务表使用 `tenant_id text NOT NULL` 和以它为首列的完整 B-tree 索引。复合主键也可满足要求。分区父表和子表归同一 schema，每张表都要应用租户策略。用追加迁移修复存量表，先做回填和锁预算评估，保留原迁移及校验和。
 
 1. `appkit check` 离线检查可判定的迁移。动态建表或继承分区仍须验库。
-2. 有 `db/access.yaml` 时，生成器读取其中的登录角色。新增、移除或修改声明后运行 `make gen` 和 `make verify`。目标启动时同时核验登录身份、有效角色、RLS 和租户表结构。应用连接须为普通登录角色，迁移使用独立身份。
+2. 有 `db/access.yaml` 时，生成器读取其中的登录角色。新增、移除或修改声明后运行 `make gen` 和 `make verify`。租户目标启动时同时核验登录身份、有效角色、RLS 和租户表结构；非租户 PostgreSQL 目标（省略或 `tenant: false` 且未声明租户表布局）在存在 `db/access.yaml` 时生成 `pgtx.VerifyRole` 启动期角色核验（拒绝 `superuser`/`BYPASSRLS`，验证 `current_user == session_user ==` 声明登录角色，不触发租户 RLS 校验）。应用连接须为普通登录角色，迁移使用独立身份。
 3. 在一次性 PostgreSQL 先应用迁移，再以真实应用身份做[只读权限核验](GUIDE.md#核验实际权限)及行为测试。共享登录身份只能验证该身份的权限并集。要求独立写入权限的目标分别配置身份及连接，System 和 Worker 通过受管接口调用。
 
-使用 `protocols` 的租户域若有独立维护任务，在 `internal/module` 中使用本次任务的 `Options` 调用 `opts.verifyTenant(ctx)`。校验出错立即返回，成功后才向受管 Store 传入同一个 `opts.Pool`。该方法与启动时的 Setup 由同一声明生成，每次都核验实际连接。新任务不复用启动时的检查结果。用独立的受限账号、高权限账号和策略变更后的表测试这条路径。
+使用 `protocols` 的 PostgreSQL 域若有独立维护任务，在 `internal/module` 中使用本次任务的 `Options` 校验连接。租户域或声明了表布局的域调用 `opts.verifyTenant(ctx)`，包括 `tenant: false` 且同时声明了 `sharedTables` 和 `db/access.yaml` 的情况。只有未声明表布局且提供了 `db/access.yaml` 的非租户域才生成 `opts.verifyRole(ctx)`。校验出错立即返回，成功后才向受管 Store 传入同一个 `opts.Pool`。该方法与启动时的 Setup 由同一声明生成，每次都核验实际连接。新任务不复用启动时的检查结果。用独立的受限账号、高权限账号和策略变更后的表测试这条路径。
 
 领域另有对象范围时，用同一可信身份测试缺少范围、同租户跨对象读写、嵌套切换失败后外层不变和回放前重新授权。对象字段和规则由业务方定义。
 
@@ -264,7 +264,7 @@ protocols:
 - 重新生成 V2 契约及所有消费者。`WrapServiceV2` 的第二个参数与 `NewSecureClientV2` 的第三个参数均为 `TimeoutsV2`。未覆盖的策略用零值，长操作用 `<方法名>Timeout`，本地和远端传入相同策略。流式能力独立声明，走生成的本地流或安全传输客户端。不要把流声明为普通远端 RPC。
 - `settings: true` 只开放 `internal/module/settings/options.go` 的 `Load` 配置读取。返回本域 `internal/module.Options`，直接引用装配包中的字段类型和结构体字面量，禁止反向导入根包或调用模块构造函数。连接池、事件总线和日志由框架注入。配置离线 OIDC 验签时，`security.oidc.realms` 下的 `public_key_file` 只接受单个 Ed25519 PKIX 公钥，不能同时配置 JWKS。旧 `authn` 配置会被拒绝。
 - 本域业务实现拥有 `state`，生成器拥有 `Service`。持久化代码在 `internal/postgres`，命令使用 `executor(tc, pool)`。独立只读操作使用 `readView` 的回调参数。分析读取适配器只能在 `internal/postgres/analytics` 使用分析驱动。外部网络和文件传输在数据库事务外完成。
-- 共享表在 `sharedTables` 逐一列出。`sharedRows` 标记允许读取全局行的租户表。`tenantChildren` 每条指定 `table`、`column`、`parent`，通过唯一父键定位所有者。按日分区时加 `dailyPartitions: true`。普通写不得切换租户。经审查的跨租户批处理需声明 `tenantBatch` 并实现 `authorizeTenantWrite`，用已验证业务归属逐个授权。失败使外层事务回滚。
+- 共享表在 `sharedTables` 逐一列出。`sharedRows` 标记允许读取全局行的租户表。`tenantChildren` 每条指定 `table`、`column`、`parent`，通过唯一父键定位所有者。按日分区时加 `dailyPartitions: true`。普通写不得切换租户。经审查的跨租户批处理需声明 `tenantBatch` 并实现 `authorizeTenantWrite`，用已验证业务归属逐个授权。失败使外层事务回滚。取消 `tenant: true` 切为非租户域时，应一并移除 `sharedTables`、`sharedRows`、`tenantChildren` 与 `tenantBatch`；保留 `sharedTables` 仍会触发 `VerifyTenantRLS` 豁免清单校验并由 `appkit check` 提示告警。
 - `embedded: true` 表示声明了嵌入式存储能力。运行时 `Embedded` 与 PostgreSQL 连接池互斥。无库可执行文件仍要独立验证编译依赖。启动与构建处理器在构造前检查运行前提，单独迁移无需运行期业务依赖。
 
 在 `embedded: true` 的域里添加普通操作时，`internal/module.Options` 要提供 `Headless bool`。生成器根据宿主选择的运行模式挂载接口。协议组通过 `unless: Headless` 显式关闭，普通操作自动遵守下表，无需逐个添加开关。

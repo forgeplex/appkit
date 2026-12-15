@@ -251,6 +251,56 @@ func TestManagedPrefixParity(t *testing.T) {
 	}
 }
 
+func TestNonTenantLayoutValidationAndAdvice(t *testing.T) {
+	pgBase := v2base + "postgres: true\ntenant: false\n"
+	for _, extra := range []string{
+		"tenantBatch: true\n",
+		"sharedRows: [records]\n",
+		"tenantChildren:\n  - {table: details, column: record_id, parent: records}\n",
+	} {
+		dir := writeRepo(t, map[string]string{
+			".appkit.yml": pgBase + extra,
+			"go.mod":      v2module,
+		})
+		if _, err := archcheck.LoadConfig(dir); err == nil {
+			t.Fatalf("expected non-tenant declaration to reject %q", extra)
+		}
+	}
+
+	// Backward compatibility: tenant: false + sharedTables remains accepted,
+	// and RunWithAdvice emits non-blocking [shared-tables] advice.
+	dir := writeRepo(t, map[string]string{
+		".appkit.yml":     pgBase + "sharedTables: [records]\n",
+		"go.mod":          v2module,
+		"contract/go.mod": "module github.com/forgeplex/domain-alpha/contract\n\ngo 1.27.4\n",
+		assembly.APIFile:  "version: 1\noperations: []\n",
+	})
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := archcheck.LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("expected sharedTables compatibility on non-tenant domain: %v", err)
+	}
+	vs, advice, err := archcheck.RunWithAdvice(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != 0 {
+		t.Fatalf("unexpected blocking violations: %v", vs)
+	}
+	found := false
+	for _, a := range advice {
+		if a.File == ".appkit.yml" && strings.Contains(a.Msg, "[shared-tables]") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected [shared-tables] advice, got %v", advice)
+	}
+}
+
 func TestTechnicalDependencyOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		file, imp string

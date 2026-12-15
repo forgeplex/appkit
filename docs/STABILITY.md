@@ -37,6 +37,7 @@
 | 现有公开接口 | 行为与限制 |
 |---|---|
 | `cache.NewKeyBuilder(prefix).Key(ctx, segments...) (string, error)` | 取 `callctx` 租户。缺失返回 `ErrNoTenant`，含 NUL 返回 `ErrInvalidKey`。`WithoutTenant` 只允许全局数据使用独立命名空间。原始字符串键不会自动校验。命名空间和键段的结构须固定，完整租户前缀须包含分隔符。 |
+| `cache.NewScopedKeyBuilder(prefix).Key(scope, key, segments...)` / `Prefix(scope, segments...)` | 面向无租户显式对象范围键，不读取 `callctx` 租户；`Key` 要求显式传入非空 `scope` 与至少一个非空非纯空白子段（杜绝不被 `Prefix(scope)` 覆盖的游离根键），空段、纯空白段或含 NUL 返回包装 `ErrInvalidKey` 的错误；`Prefix` 以分隔符结尾以覆盖该作用域全部键并防相邻对象前缀碰撞。 |
 | `cache.New[V](Config[V]) *Cache[V]`、`Get(ctx, key, loader) (V, error)` | 要求 `TTL > 0` 和 `0 ≤ Jitter < TTL`，否则构造时 panic。空加载函数返回 `ErrNilLoader`。`Loader[V]` 返回 `(V, bool, error)`，错误向上传递，false 不存。`Invalidate(key)`、`InvalidatePrefix(prefix) int` 分离正在读的旧请求，禁止其回填。已在等待的调用仍可完成。 |
 | `redis.New[V](*redis.Client, Config[V]) Store[V]`、`Get(ctx, key, loader) (V, error)` | 空客户端或非正 TTL 会 panic，使用至少 1 毫秒。空加载函数返回普通错误。无法读取版本时回源且跳过写入。序列化、写回或比较失败不使已取得的值失效。L1 的 `ErrBackendUnavailable` 不代表此适配器的错误。 |
 | `Invalidate(ctx,key) error`、`BumpAndInvalidate(ctx,key) (int64,error)` | 业务提交后对准确的键调用其中一个，原子递增版本并删除值与索引。`BumpVersion` 只递增。`cache.Version` 是 `int64` 别名。`SetIfVersion(ctx,key,captured,v) (bool,error)` 比较失败返回 false，Redis 写失败包装 `redis.ErrUnavailable`。记录并重试失效，禁止重做业务提交。 |
