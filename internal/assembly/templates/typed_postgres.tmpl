@@ -2,7 +2,8 @@ package postgres
 
 import (
  "context"
- {{if .BatchCommands}}"github.com/forgeplex/appkit/tx"{{end}}
+ {{if .BatchCommands}}"github.com/forgeplex/appkit/tx"
+ "github.com/forgeplex/appkit/apperr"{{end}}
  "github.com/forgeplex/appkit/pgtx"
  "github.com/jackc/pgx/v5/pgxpool"
  {{if .Writes}}
@@ -65,7 +66,10 @@ type BatchWriter struct{
 }
 func bindBatchWriter(ctx context.Context,pool *pgxpool.Pool)*BatchWriter{
  return &BatchWriter{db:executor(ctx,pool),enter:func(c context.Context,target string,fn func(context.Context,domain.BatchWrites)error)error{
-  return withinTenant(c,pool,target,func(tc context.Context)error{
+  return pgtx.WithinTenantBatch(c,pool,target,func(ctx context.Context,id string)error{
+   if err:=authorizeTenantWrite(ctx,id);err!=nil{return apperr.PermissionDenied("invalid tenant command scope").WithCause(err)}
+   return nil
+  },func(tc context.Context)error{
    if fn==nil{return pgtx.ErrWriterScope}
    return fn(tc,bindBatchWriter(tc,pool))
   })

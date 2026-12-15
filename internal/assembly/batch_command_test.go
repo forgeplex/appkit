@@ -88,6 +88,8 @@ func TestBatchCommand(t *testing.T) {
  if err:=first.Record(tc);err!=nil{return err}
  if err:=first.Publish(tc,appkit.Event{Topic:"catalog.item.created.v1"});err!=nil{return err}
  switch in.ID{
+ case "denied":
+ return first.WithinTenant(tc,"blocked",func(context.Context,BatchWrites)error{return nil})
  case "unauthorized":
  _=first.WithinTenant(tc,"blocked",func(context.Context,BatchWrites)error{return nil})
  return nil
@@ -116,7 +118,7 @@ func TestBatchCommand(t *testing.T) {
  }`
 	files["internal/module/batch_test.go"] = `package module
  import(
- "context";"net/http";"net/http/httptest";"os";"strings";"testing"
+ "context";"errors";"github.com/forgeplex/appkit/apperr";"net/http";"net/http/httptest";"os";"strings";"testing"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest/pgtest";"github.com/forgeplex/appkit/idem"
  "github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx"
  "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/internal/http"
@@ -151,9 +153,11 @@ func TestBatchCommand(t *testing.T) {
  svc:=&catalog.Service{}
  postgres.BindWrites(svc,pool)
  c:=actor(ctx,base,extra)
- for _,id:=range []string{"wrong","unauthorized","rollback","commit"}{
+ for _,id:=range []string{"wrong","denied","unauthorized","rollback","commit"}{
  out,err:=svc.CreateItem(c,catalog.CreateItemInput{ID:id,Title:"test",Code:"abc"})
  if (err==nil)!=(id=="commit")||err!=nil&&out.ID!=""{t.Fatal(id,out,err)}
+ if id=="denied"&&(!apperr.Is(err,apperr.CodePermissionDenied)||apperr.From(err).Status()!=http.StatusForbidden||strings.Contains(apperr.From(err).Message(),"canceled")){t.Fatalf("authorization error: %v",err)}
+ if id=="rollback"&&(!errors.Is(err,context.Canceled)||apperr.Is(err,apperr.CodePermissionDenied)){t.Fatalf("callback error: %v",err)}
  var effects,targets,txns,events int
  if e:=pool.QueryRow(ctx,"SELECT count(*),count(distinct tenant),count(distinct xid),(SELECT count(*) FROM catalog.outbox) FROM catalog.seen").Scan(&effects,&targets,&txns,&events);e!=nil{t.Fatal(e)}
  want:=0
