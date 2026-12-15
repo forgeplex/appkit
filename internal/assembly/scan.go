@@ -189,6 +189,9 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 			report(spec, "受管项目生产代码不接受点导入，请显式引用 "+imp)
 		}
 		aliases[name] = imp
+		if manifest.Under(imp, manifest.Framework+"/apptest") {
+			report(spec, "apptest 只能在测试文件使用")
+		}
 		// Analytical storage is a distinct query adapter. No PostgreSQL
 		// handle, sqlc package or framework transactor may cross that boundary.
 		if roles.analytics && (manifest.Under(imp, p.Module+"/internal/postgres") || manifest.Under(imp, "github.com/jackc/pgx") || manifest.Under(imp, manifest.Framework+"/tx")) ||
@@ -351,7 +354,7 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 		return sel == "New"
 	case manifest.Framework:
 		switch sel {
-		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "ExposeOperations", "OperationBinding", "Remote", "RemoteNamed", "WithActor", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
+		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "ExposeOperations", "OperationBinding", "Remote", "RemoteNamed", "WithActor", "RunTenantCommand", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
 			return true
 		}
 		return registryFunction(sel)

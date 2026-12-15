@@ -177,6 +177,12 @@ UUID 主键必须使用 `{format: uuid}`。使用规范文本主键的域声明
 HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户检查权限并调用
 `Authorize<操作名>`。这个方法必须是无副作用的授权检查，负责校验该调用者能否代办具体对象。
 已有事务、跨租户读和身份与请求租户不符的情况都会被拒绝。
+跨租户流转的审计记录保留原操作人，`meta.tenant` 为写入目标，`meta.actor_tenant` 为原租户
+（平台为空字符串）。只有生成的命令在当前租户写入器的回调内可使用此授权。
+
+单元测试在 `BindWrites` 回调中调用 `apptest.InMemoryWrite[Writes](ctx, fn, fakeWriter)`。
+测试替身只模拟租户选择和回调有效期，无法充当 PostgreSQL 写入器。事务回滚、
+行隔离、审计和事件落库仍须使用受限角色的真实数据库验收。
 
 幂等记录归调用方，目标字段参与请求摘要。仅为当前命令创建带目标租户的事务上下文。
 命令内从 `callctx.From(ctx).TenantID` 读取数据分区，从 `appkit.ActorFrom(ctx)` 获取原始操作者。
@@ -201,9 +207,13 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 只有携带该权限、用户标识非空、Actor 和 callctx 都没有租户的请求可以进入。
 身份提供方必须保留真实租户，不能为访问平台操作清空租户字段。
 入口拒绝继承事务或跨租户读取标记。平台查询仍须在业务端口内显式选择只读视图，
-声明本身不会开启跨租户读取。平台命令要求声明 `sharedTables`，写入固定使用
-共享表事务。生成器在 HTTP 重放前检查当次权限，Service 再次执行作用域和命令授权。
-不能组合公开入口、challenge、Inbox、`sharedWhen`、`tenantFrom` 或租户缓存失效。
+声明本身不会开启跨租户读取。写共享表时，平台命令须声明 `sharedTables`，使用共享表事务。
+平台人员代办某一租户的命令时，同时声明 `scope: platform` 与
+`tenantFrom: {field: owner_id, permission: catalog:delegate}`，并按上节绑定目标主键。
+此时两项权限始终必需，调用者和幂等记录仍属于平台，只有受管写事务进入该目标租户。
+`Authorize<操作名>` 须在原平台身份下核对对象和目标的归属，事务内按目标租户重读对象。
+生成器在 HTTP 重放前检查当次权限，Service 再次执行作用域和命令授权。
+平台入口不能组合公开入口、challenge、Inbox、`sharedWhen` 或租户缓存失效。
 普通租户操作省略 `scope`，作用域不能由请求指定。
 
 ### 提交后清理本进程缓存
@@ -385,7 +395,7 @@ adapters:
 
 在命令正文声明 `details: {optional: true, fields: {label: {}}}` 时，SDK 和用例使用结构体指针。字段缺失对应 nil，出现时校验对象内的字段。显式 `null` 和缺少必填字段的 `{}` 都无效。
 
-在命令正文声明 `tags: {optional: true, items: {}, max_items: 20}`。字段缺失对应 Go 的 `nil` 切片，表示不改动。显式传入 `[]` 对应非 nil 的空切片，可用于清空，`min_items` 大于零时会拒绝。两者的请求指纹不同。显式 `null` 始终无效。Go SDK 使用 `omitzero` 保留区别。敏感数组在数组根声明 `sensitive: true`，元素内字段须全部必填。可选数组只用于命令正文顶层，不能投影到响应。
+在命令正文声明 `tags: {optional: true, items: {}, max_items: 20}`。字段缺失对应 Go 的 `nil` 切片，表示不改动。显式传入 `[]` 对应非 nil 的空切片，可用于清空，`min_items` 大于零时会拒绝。两者的请求指纹不同。显式 `null` 始终无效。Go SDK 使用 `omitzero` 保留区别。敏感数组在数组根声明 `sensitive: true`。元素对象中的标量字段可声明 `optional: true`。省略字段和传入 `null` 有不同的校验结果。生成的请求对象整体脱敏，OpenAPI 将数组标记为 `writeOnly`。不能给元素单独标记敏感性，不能将敏感数组投影到响应。可选数组只用于命令正文顶层，不能投影到响应。
 
 ### 普通操作的字符串输入
 

@@ -29,7 +29,7 @@ func TestOperationContract(t *testing.T) {
 		}
 	}
 	command = strings.NewReplacer("rules: {pin:", "rules: {batch: {fields: {lines: {items: {fields: {cost: {format: decimal, precision: 8, scale: 2}}}, min_items: 1, max_items: 3}}}, pin:", "input: {pin:", "input: {batch: body.batch, pin:", "output: [id, title]", "output: [id, title, batch]").Replace(command)
-	command = strings.NewReplacer("input: {batch:", "input: {memo: body.private_note, details: body.details, labels: body.labels, tags: body.tags, rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "memo: {optional: true, sensitive: true, max_length: 16}, labels: {optional: true, string_map_bytes: 4}, details: {optional: true, fields: {label: {}}}, tags: {optional: true, sensitive: true, max_items: 2, items: {}}, rows: {max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
+	command = strings.NewReplacer("input: {batch:", "input: {memo: body.private_note, details: body.details, labels: body.labels, tags: body.tags, rows: body.rows, note: body.comment, batch:", "pin: {sensitive:", "memo: {optional: true, sensitive: true, max_length: 16}, labels: {optional: true, string_map_bytes: 4}, details: {optional: true, fields: {label: {}}}, tags: {optional: true, sensitive: true, max_items: 2, items: {}}, rows: {sensitive: true, max_items: 3, items: {fields: {sku: {}, label: {optional: true, enum: [gift]}}}}, note: {optional: true, enum: [rush]}, pin: {sensitive:").Replace(command)
 	source := query + command + `  - name: ListReviews
     resource: catalog/v1/reviews
     action: list
@@ -94,7 +94,11 @@ events:
 	if slices.Contains(create["required"].([]any), any("labels")) || labels["type"] != "object" || labels["additionalProperties"].(map[string]any)["type"] != "string" || labels["x-appkit-string-map-bytes"] != 4 {
 		t.Fatal(labels)
 	}
-	rowShape := create["properties"].(map[string]any)["rows"].(map[string]any)["items"].(map[string]any)
+	rows := create["properties"].(map[string]any)["rows"].(map[string]any)
+	if rows["writeOnly"] != true || !slices.Contains(create["required"].([]any), any("rows")) {
+		t.Fatal(rows)
+	}
+	rowShape := rows["items"].(map[string]any)
 	if !slices.Equal(rowShape["required"].([]any), []any{"sku"}) || rowShape["properties"].(map[string]any)["label"] == nil {
 		t.Fatal(rowShape)
 	}
@@ -133,10 +137,17 @@ events:
 			t.Fatalf("missing %s execution: %s", binding, logs)
 		}
 	}
+	optionalRows := strings.Replace(source, "rows: {sensitive: true,", "rows: {optional: true, sensitive: true,", 1)
+	if _, err := assembly.Render(p, []byte(optionalRows)); err != nil {
+		t.Fatal(err)
+	}
 	withTag := strings.Replace(source, "input: {filter: query.state}", "input: {filter: query.state, tag: query.tag}", 1)
 	for _, bad := range []string{
 		strings.Replace(source, "tags: body.tags", "tags: query.tags", 1),
-		strings.Replace(source, "tags: {optional: true, sensitive: true, max_items: 2, items: {}}", "tags: {optional: true, sensitive: true, max_items: 2, items: {fields: {id: {optional: true}}}}", 1),
+		strings.Replace(source, "tags: {optional: true, sensitive: true, max_items: 2, items: {}}", "tags: {optional: true, sensitive: true, max_items: 2, items: {fields: {id: {sensitive: true, optional: true}}}}", 1),
+		strings.Replace(source, "rows: body.rows", "rows: query.rows", 1),
+		strings.Replace(source, "output: [id, title, batch]", "output: [id, title, batch, rows]", 1),
+		strings.Replace(optionalRows, "output: [id, title, batch]", "output: [id, title, batch, rows]", 1),
 		strings.Replace(source, "outcome: {optional: true, enum: [accepted]}", "outcome: {optional: true, items: {}, max_items: 2}", 1),
 		strings.Replace(source, "action: list", "action: list\n    validate: 'func(in Input) bool { return in.Filter != \"bad\" }'", 1),
 		strings.Replace(withTag, "rules: {filter:", "rules: {tag: {distinct_from: filter}, filter:", 1),
@@ -152,6 +163,23 @@ events:
 		}
 		if _, err := gen.RenderContractSource("contract.yaml", []byte(bad)); err == nil {
 			t.Error("accepted invalid contract")
+		}
+	}
+}
+
+func TestSensitiveRowCommand(t *testing.T) {
+	p := &manifest.Project{Kind: "domain", Domain: "catalog", Module: "example.test/catalog", Postgres: true}
+	for _, presence := range []string{"", "optional: true, "} {
+		command := strings.Replace(createItem, "input: {id:", "rules: {rows: {"+presence+"sensitive: true, items: {fields: {sku: {}, note: {optional: true}}}, max_items: 3}}\n    input: {rows: body.rows, id:", 1)
+		files, err := assembly.Render(p, []byte(readItem+command))
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := files["internal/catalog/op_createitem.gen.go"]
+		for _, want := range []string{"func (CreateItemInput) String()", "func (CreateItemInput) GoString()", "func (CreateItemInput) LogValue()", "[REDACTED]"} {
+			if !bytes.Contains(op, []byte(want)) {
+				t.Fatalf("request with sensitive rows alone lacks %q", want)
+			}
 		}
 	}
 }

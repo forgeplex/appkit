@@ -108,3 +108,24 @@ func TestOptionalCommandObject(t *testing.T) {
 		}
 	}
 }
+
+func TestSensitiveArrayPresence(t *testing.T) {
+	rows := Rule{Sensitive: true, Optional: true, MaxItems: 2, Items: &Rule{Fields: map[string]Rule{"sku": {}, "note": {Optional: true}}}}
+	if err := rows.Check(); err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]Rule{"rows": rows}
+	seen := map[string]bool{}
+	for _, body := range []string{`{}`, `{"rows":[]}`, `{"rows":[{"sku":"a"}]}`, `{"rows":[{"sku":"a","note":"x"}]}`} {
+		out, err := DecodeFields([]byte(body), fields)
+		if err != nil || seen[out["rows"]] {
+			t.Fatal("lost array or field presence", err)
+		}
+		seen[out["rows"]] = true
+	}
+	for _, body := range []string{`{"rows":null}`, `{"rows":[null]}`, `{"rows":[{"sku":"a","note":null}]}`, `{"rows":[{"sku":"a","note":""}]}`, `{"rows":[{"sku":"a","note":"x","note":"y"}]}`, `{"rows":[{"note":"x"}]}`} {
+		if _, err := DecodeFields([]byte(body), fields); err == nil {
+			t.Fatal("accepted malformed row")
+		}
+	}
+}

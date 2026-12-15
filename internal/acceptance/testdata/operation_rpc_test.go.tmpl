@@ -216,9 +216,12 @@ func TestOperationBindings(t *testing.T) {
  if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+3{t.Fatal("invalid optional input dispatched")}
  note="rush"
  if reply,err:=svc.CreateItem(ctx,req);err!=nil||reply.Title!="rush"||provider.calls.Load()!=before+4{t.Fatal("lost optional input",err)}
- label:="other"
+ label:="private-row-value"
  req.Rows[1].Label=&label
- if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+4{t.Fatal("invalid row dispatched")}
+ buf.Reset()
+ slog.New(slog.NewJSONHandler(&buf,nil)).Info("request","input",req)
+ if strings.Contains(buf.String()+fmt.Sprintf("%+v %#v",req,req),label){t.Fatal("row logged")}
+ if _,err:=svc.CreateItem(ctx,req);!apperr.Is(err,apperr.CodeInvalidArgument)||provider.calls.Load()!=before+4||strings.Contains(err.Error(),label){t.Fatal("invalid row dispatched or exposed")}
  label="gift"
  if reply,err:=svc.CreateItem(ctx,req);err!=nil||reply.Title!="gift"||provider.calls.Load()!=before+5{t.Fatal("lost row label",err)}
  r,e:=svc.GetItem(ctx,api.GetItemRequest{ID:"review"})
