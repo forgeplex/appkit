@@ -373,14 +373,11 @@ func (o Operation) validate(owner string) error {
 			if !o.acceptsBody() || !strings.HasPrefix(o.Input[field], "body.") || slices.Contains(o.Output, field) {
 				return fmt.Errorf("%s: 可选对象或数组仅用于独立的正文输入", field)
 			}
-			if rule.Sensitive && rule.Items != nil && hasOptional(*rule.Items) {
-				return fmt.Errorf("%s: 敏感数组的元素不能包含可选字段", field)
-			}
 		} else if src, input := o.Input[field]; input && hasOptional(rule) {
 			filter := !o.Write() && strings.HasPrefix(src, "query.")
 			body := o.acceptsBody() && strings.HasPrefix(src, "body.")
-			if !(filter || body) || rule.Sensitive && !rule.Optional || slices.Contains(o.Output, field) {
-				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询或请求正文中的标量字段，敏感输入仅允许顶层可选", field)
+			if !(filter || body) || rule.Sensitive && !rule.Optional && rule.Items == nil || slices.Contains(o.Output, field) {
+				return fmt.Errorf("%s: optional 输入仅允许独立的只读查询或请求正文中的标量字段，敏感输入中的可选字段只能是顶层标量或数组元素内的标量", field)
 			}
 		}
 		if rule.Composite() {
