@@ -8,6 +8,7 @@ import (
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/internal/delivery"
 	"github.com/forgeplex/appkit/internal/jobrun"
 	"github.com/forgeplex/appkit/pgtx"
 )
@@ -34,13 +35,16 @@ func Advance(ctx context.Context, w *pgtx.Writer, schema, table string, t Transi
 	}
 	a, ok := appkit.ActorFrom(ctx)
 	m := callctx.From(ctx)
-	// A scheduled callback has a distinct audit source. It cannot grant a
-	// principal, satisfy a permission check or repair an inconsistent actor.
+	// A scheduled job or registered delivery can identify the audit source.
+	// Neither can grant a principal, satisfy a permission check or repair an inconsistent actor.
 	actor, runID := a.UserID, ""
+	var event, topic string
 	if !ok {
 		name, id := jobrun.Current(ctx)
 		if name != "" {
 			actor, runID = "job:"+name, id
+		} else if r, live := delivery.Current(ctx); live {
+			actor, event, topic = "consumer:"+r.Consumer, r.Event, r.Topic
 		}
 	}
 	if actor == "" || m.RequestID == "" || (ok && a.TenantID != m.TenantID) {
@@ -56,9 +60,9 @@ func Advance(ctx context.Context, w *pgtx.Writer, schema, table string, t Transi
  INSERT INTO "` + schema + `".audit_log(actor,action,entity,entity_id,before,after,meta)
  SELECT $6,$7,$8,$9,jsonb_build_object('state',$5::text,'version',$4::bigint),
  jsonb_build_object('state',$1::text,'version',(SELECT lifecycle_version FROM changed)),
- jsonb_strip_nulls(jsonb_build_object('tenant',$10::text,'request',$11::text,'job_run',NULLIF($12::text,'')))
+ jsonb_strip_nulls(jsonb_build_object('tenant',$10::text,'request',$11::text,'job_run',NULLIF($12::text,''),'event',NULLIF($13::text,''),'topic',NULLIF($14::text,'')))
  WHERE EXISTS(SELECT 1 FROM changed)`
-	tag, err := w.Exec(ctx, q, t.After, t.ID, m.TenantID, t.Version, t.Before, actor, t.Action, table, t.ID, m.TenantID, m.RequestID, runID)
+	tag, err := w.Exec(ctx, q, t.After, t.ID, m.TenantID, t.Version, t.Before, actor, t.Action, table, t.ID, m.TenantID, m.RequestID, runID, event, topic)
 	if err != nil {
 		return fmt.Errorf("advance lifecycle: %w", err)
 	}

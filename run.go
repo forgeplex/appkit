@@ -14,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/forgeplex/appkit/callctx"
 	"github.com/forgeplex/appkit/health"
+	"github.com/forgeplex/appkit/internal/delivery"
 	"github.com/forgeplex/appkit/internal/hoststate"
 )
 
@@ -312,12 +314,45 @@ func (a *App) validateConsumers() error {
 	return nil
 }
 
+// Check for typed credentials even when they are incomplete. An invalid
+// principal must not silently become an anonymous delivery.
+func anonymousDelivery(ctx context.Context) bool {
+	_, a := ActorFrom(ctx)
+	_, u := ctx.Value(authPrincipalKey{}).(AuthPrincipal)
+	_, s := ctx.Value(servicePrincipalKey{}).(ServicePrincipal)
+	return !a && !u && !s
+}
+
+func deliveryHandler(c ConsumerReg) EventHandler {
+	return func(ctx context.Context, e Event) error {
+		meta := callctx.FromMap(e.Meta)
+		parent := callctx.From(ctx)
+		if meta.RequestID == "" {
+			meta.RequestID = e.ID
+		}
+		if !anonymousDelivery(ctx) || e.Topic != c.Topic || c.Module == "" || e.ID == "" || meta.TenantID == "" || e.OmitTenant ||
+			parent.TenantID != "" && parent.TenantID != meta.TenantID || parent.RequestID != "" && parent.RequestID != meta.RequestID {
+			return c.Handler(delivery.Without(ctx), e)
+		}
+		name := c.Module
+		if c.Name != "" {
+			name += ":" + c.Name
+		}
+		source := delivery.Receipt{Consumer: name, Topic: c.Topic, Event: e.ID, Tenant: meta.TenantID, Request: meta.RequestID}
+		// Keep tenant selection with the consumer. Only fill the request correlation.
+		parent.RequestID = meta.RequestID
+		scoped, cancel := delivery.Begin(callctx.With(ctx, parent), source, anonymousDelivery)
+		defer cancel()
+		return c.Handler(scoped, e)
+	}
+}
+
 func (a *App) subscribeConsumers() {
 	for _, c := range a.reg.consumers {
 		if c.Name != "" {
-			a.cfg.bus.(NamedSubscriber).SubscribeNamed(c.Name, c.Topic, c.Handler, c.Options)
+			a.cfg.bus.(NamedSubscriber).SubscribeNamed(c.Name, c.Topic, deliveryHandler(c), c.Options)
 		} else {
-			a.cfg.bus.Subscribe(c.Topic, c.Handler)
+			a.cfg.bus.Subscribe(c.Topic, deliveryHandler(c))
 		}
 	}
 }

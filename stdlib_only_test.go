@@ -28,8 +28,14 @@ func TestRootAndTxZeroThirdPartyDeps(t *testing.T) {
 				"github.com/forgeplex/appkit/callctx":            true,
 				"github.com/forgeplex/appkit/health":             true,
 				"github.com/forgeplex/appkit/internal/hoststate": true,
+				"github.com/forgeplex/appkit/internal/delivery":  true,
 				"github.com/forgeplex/appkit/internal/metrics":   true,
 			},
+		},
+		{
+			name:         "delivery audit source",
+			dir:          "internal/delivery",
+			allowedLocal: map[string]bool{"github.com/forgeplex/appkit/callctx": true},
 		},
 		{
 			name:         "tx package",
