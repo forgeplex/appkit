@@ -1495,6 +1495,9 @@ ctx 里预置的 `Actor` / `ServicePrincipal` 以及 `callctx` 的 tenant/caller
 v2 域在 `contract/contract.yaml` 为操作声明 `permission` 和可选的 `challenge`。
 框架生成权限目录、路由绑定及访问策略。显式公开的读取需要独立审查。
 对象授权由领域提供。写请求每次回放之前都重新鉴权，读取在返回数据前校验。
+生成的写 Service 对直接调用也会执行 `Authorize<Name>`，在快照读取、租户切换与写执行器调用之前拒绝未授权的请求。
+HTTP 入口在重放前检查，真正执行命令时 Service 再检查一次。授权方法应当只读、可重复，使用当前身份，不能扣款、发事件或消费一次性凭据。Inbox 每次投递由 Service 在占位前授权，投递事务内只执行已授权的输入副本。
+
 旧仓迁移时保留原有策略并比对行为，特殊协议的底层挂载 API 仅供框架适配器使用。
 ### ③ `user_facing` 组合根挂验签（OIDC）
 
