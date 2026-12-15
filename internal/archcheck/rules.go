@@ -36,6 +36,7 @@ const (
 	AtomicWriter        = "AK017"
 	Gateway             = "AK018"
 	IndependentApproval = "AK019"
+	SharedTables        = "AK020"
 )
 const singlePath = "docs/adr/0194-single-development-path.md"
 
@@ -59,6 +60,7 @@ var rules = []Rule{
 	{AtomicWriter, singlePath, "事务内写入", "运行时守卫与数据库测试", "internal/postgres", "仅向当前写执行器传事务回调上下文", "sqlc.New(w.db)", "pgtx/writer_test.go#TestAtomicWriterDatabaseFacts", "数据库角色与实际效果需单独复验"},
 	{Gateway, "docs/adr/0248-baseline.md", "已认证的服务入口", "运行时守卫与集成测试", "组合宿主", "验签后仍须通过内部服务路由", "examples/catalog", "internal/acceptance/catalog_test.go#TestCatalogExample", "夹具使用临时密钥，未验证部署"},
 	{IndependentApproval, singlePath, "独立边界批准", "受信检查与人工审批", "受保护的合并入口", "固定工具、基线和差异，由独立维护方批准", "docs/BOUNDARY.md", "internal/boundary/boundary_test.go#TestCandidateCannotApproveItself", "仅有本地反例，平台试点待验 #199"},
+	{SharedTables, singlePath, "非租户域共享表声明", "静态提示", ".appkit.yml", "仅需角色校验时移除 sharedTables 并声明 db/access.yaml", "sharedTables: [items]", "internal/cli/rules_test.go#TestCheckSharedTablesAdvice", "不验证实际数据库的 RLS 策略"},
 }
 
 func Rules() []Rule { return slices.Clone(rules) }

@@ -222,7 +222,7 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 2. 有 `db/access.yaml` 时，生成器读取其中的登录角色。新增、移除或修改声明后运行 `make gen` 和 `make verify`。租户目标启动时同时核验登录身份、有效角色、RLS 和租户表结构；非租户 PostgreSQL 目标（省略或 `tenant: false` 且未声明租户表布局）在存在 `db/access.yaml` 时生成 `pgtx.VerifyRole` 启动期角色核验（拒绝 `superuser`/`BYPASSRLS`，验证 `current_user == session_user ==` 声明登录角色，不触发租户 RLS 校验）。应用连接须为普通登录角色，迁移使用独立身份。
 3. 在一次性 PostgreSQL 先应用迁移，再以真实应用身份做[只读权限核验](GUIDE.md#核验实际权限)及行为测试。共享登录身份只能验证该身份的权限并集。要求独立写入权限的目标分别配置身份及连接，System 和 Worker 通过受管接口调用。
 
-使用 `protocols` 的租户域若有独立维护任务，在 `internal/module` 中使用本次任务的 `Options` 调用 `opts.verifyTenant(ctx)`；声明了 `db/access.yaml` 的非租户 PostgreSQL 域对应调用 `opts.verifyRole(ctx)`。校验出错立即返回，成功后才向受管 Store 传入同一个 `opts.Pool`。该方法与启动时的 Setup 由同一声明生成，每次都核验实际连接。新任务不复用启动时的检查结果。用独立的受限账号、高权限账号和策略变更后的表测试这条路径。
+使用 `protocols` 的 PostgreSQL 域若有独立维护任务，在 `internal/module` 中使用本次任务的 `Options` 校验连接。租户域或声明了表布局的域调用 `opts.verifyTenant(ctx)`，包括 `tenant: false` 且同时声明了 `sharedTables` 和 `db/access.yaml` 的情况。只有未声明表布局且提供了 `db/access.yaml` 的非租户域才生成 `opts.verifyRole(ctx)`。校验出错立即返回，成功后才向受管 Store 传入同一个 `opts.Pool`。该方法与启动时的 Setup 由同一声明生成，每次都核验实际连接。新任务不复用启动时的检查结果。用独立的受限账号、高权限账号和策略变更后的表测试这条路径。
 
 领域另有对象范围时，用同一可信身份测试缺少范围、同租户跨对象读写、嵌套切换失败后外层不变和回放前重新授权。对象字段和规则由业务方定义。
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/forgeplex/appkit/internal/dbaccess"
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/google/uuid"
 )
 
 const typedProject = project + `packages:
@@ -201,7 +202,7 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const roleName = "catalog_plain_app"
+	roleName := "ak_plain_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	customAccess := bytes.ReplaceAll(access, []byte(parsed.Roles.Login.Name), []byte(roleName))
 
 	dir := t.TempDir()
@@ -273,12 +274,17 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
 
   dbName := "db_" + strings.ReplaceAll(uuid.NewString(), "-", "")
   pass := uuid.NewString()
-  if _, err := admin.Exec(ctx, "DROP ROLE IF EXISTS catalog_plain_app"); err != nil {
+  const role = "` + roleName + `"
+  if _, err := admin.Exec(ctx, "CREATE ROLE "+role+" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '"+pass+"'"); err != nil {
    t.Fatal(err)
   }
-  if _, err := admin.Exec(ctx, "CREATE ROLE catalog_plain_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '"+pass+"'"); err != nil {
-   t.Fatal(err)
-  }
+  t.Cleanup(func() {
+   c, stop := context.WithTimeout(context.Background(), 10*time.Second)
+   defer stop()
+   if _, err := admin.Exec(c, "DROP ROLE "+role); err != nil {
+    t.Errorf("role cleanup: %v", err)
+   }
+  })
   if _, err := admin.Exec(ctx, "CREATE DATABASE "+dbName); err != nil {
    t.Fatal(err)
   }
@@ -286,7 +292,6 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
    c, stop := context.WithTimeout(context.Background(), 10*time.Second)
    defer stop()
    _, _ = admin.Exec(c, "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)")
-   _, _ = admin.Exec(c, "DROP ROLE IF EXISTS catalog_plain_app")
   })
 
   adminCfg := admin.Config()
@@ -296,7 +301,7 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
    t.Fatal(err)
   }
   t.Cleanup(dbAdmin.Close)
-  if _, err := dbAdmin.Exec(ctx, "CREATE SCHEMA catalog; CREATE TABLE catalog.items (id text PRIMARY KEY); GRANT USAGE ON SCHEMA catalog TO catalog_plain_app;"); err != nil {
+  if _, err := dbAdmin.Exec(ctx, "CREATE SCHEMA catalog; CREATE TABLE catalog.items (id text PRIMARY KEY); GRANT USAGE ON SCHEMA catalog TO "+role); err != nil {
    t.Fatal(err)
   }
 
@@ -313,7 +318,7 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
   // Matching low-privilege login role must pass without tenant RLS.
   appCfg := admin.Config()
   appCfg.ConnConfig.Database = dbName
-  appCfg.ConnConfig.User = "catalog_plain_app"
+  appCfg.ConnConfig.User = role
   appCfg.ConnConfig.Password = pass
   delete(appCfg.ConnConfig.RuntimeParams, "role")
   appPool, err := pgxpool.NewWithConfig(ctx, appCfg)
@@ -352,6 +357,33 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
 		t.Fatalf("unexpected generated module.go:\n%s", modSrc)
 	}
 	run(t, dir, "test", "-mod=mod", "-count=1", "-run", "^TestNonTenantRoleVerification$", "./internal/module")
+}
+
+func TestTypedNonTenantSharedTablesWithAccess(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	files[declaration] += "tenant: false\nsharedTables: [items]\n"
+	access, err := os.ReadFile("../dbaccess/testdata/access.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[accessFile] = string(access)
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(dir, "internal/module/module.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(src, []byte("reg.Setup(m.opts.verifyTenant)")) ||
+		!bytes.Contains(src, []byte("postgres.TenantIsolation()")) ||
+		bytes.Contains(src, []byte("verifyRole")) {
+		t.Fatalf("unexpected generated module.go:\n%s", src)
+	}
+	run(t, dir, "test", "-mod=mod", "-run", "^$", "./...")
 }
 
 func TestTypedNonTenantLivenessOnlyRoleImportsContext(t *testing.T) {
