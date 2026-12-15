@@ -375,7 +375,9 @@ func writeOperation(b *strings.Builder, o operation) {
 		access += fmt.Sprintf(" + %s (required, authorize each tenant in transaction)", s.Permission)
 	}
 	if s := o.TenantFrom; s != nil {
-		if o.Platform() {
+		if o.LookupTenant() {
+			access += fmt.Sprintf(" + %s (required, target tenant from authorized object)", s.Permission)
+		} else if o.Platform() {
 			access += fmt.Sprintf(" + %s (required, target tenant from %s)", s.Permission, s.Field)
 		} else {
 			access += fmt.Sprintf(" + %s when %s differs from caller tenant", s.Permission, s.Field)
