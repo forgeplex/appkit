@@ -493,7 +493,13 @@ RPC 和 Inbox 使用 `note`。请求体仍须是 JSON 对象。省略字段时�
 
 ### 可省略的输出字段
 
-在 `output` 中显式选择字段，再在 `rules` 里声明可选。例如 `reviewed_at: {format: utc, optional: true}` 表示尚未审核时省略审核时间。生成的 Go 字段类型为 `*string`，`nil` 表示缺失。返回值存在时仍按 UTC 规则验证。HTTP 和 RPC 响应省略缺失的字段，显式 `null` 和空字符串都不合法。嵌套对象和分页行中的标量字段遵循相同规则。数组元素、对象或数组本身不能声明为可选。输入输出共用的字段始终必填。
+在 `output` 中显式选择字段，再在 `rules` 里声明可选。例如 `reviewed_at: {format: utc, optional: true}` 表示尚未审核时省略审核时间。生成的 Go 字段类型为 `*string`，`nil` 表示缺失。返回值存在时仍按 UTC 规则验证。HTTP 和 RPC 响应省略缺失的字段，显式 `null` 和空字符串都不合法。嵌套对象和分页行中的标量字段遵循相同规则。输入输出共用的字段始终必填。
+
+操作输出和分页行可以省略整个顶层固定对象。例如在 `output: [id, review]` 中声明
+`review: {optional: true, fields: {decision: {enum: [accepted, rejected]}}}`。
+生成的 Go 字段是结构体指针。没有审核结果时返回 `nil`，响应中省略 `review`。
+有结果时必须提供合法的 `decision`。显式 `null`、缺失必填子字段和未知子字段均会被拒绝。
+对象内的对象、数组元素、输出数组和输出字典仍需提供。是否允许返回审核结果由用例根据当前身份判断。
 
 ### 数组和嵌套对象
 

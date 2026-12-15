@@ -13,22 +13,41 @@ func TestGeneratedPages(t *testing.T) {
 	declare(t, dir, func(data string) string { return data + "\nexposure:\n  catalog.ListItems: {audience: user}\n" })
 	const source = `version: 1
 operations:
+  - name: GetItem
+    resource: catalog/v1/items
+    action: read
+    permission: catalog:read
+    input: {id: path.id}
+    output: [id, detail]
+    rules: {detail: {optional: true, fields: {code: {enum: [ok]}}}}
   - name: ListItems
     resource: catalog/v1/items
     action: list
     permission: catalog:read
     input: {filter: query.state}
-    output: [id, outcome]
-    rules: {filter: {optional: true, enum: [accepted]}, outcome: {optional: true}}
+    output: [id, outcome, detail]
+    rules: {filter: {optional: true, enum: [accepted]}, detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true}}
   - name: ReportItems
     resource: catalog/v1/items
     action: report
     permission: catalog:read
     input: {filter: query.state}
-    output: [id, outcome]
-    rules: {filter: {optional: true, enum: [accepted]}, outcome: {optional: true}}
+    output: [id, outcome, detail]
+    rules: {filter: {optional: true, enum: [accepted]}, detail: {optional: true, fields: {code: {enum: [ok]}}}, outcome: {optional: true}}
 `
 	write(t, filepath.Join(dir, assembly.APIFile), []byte(source))
+	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem.go"), []byte(`package catalog
+import "context"
+func(s *Service)getItem(_ context.Context,in GetItemInput)(GetItemOutput,error){
+ out:=GetItemOutput{ID:in.ID}
+ if in.ID!="missing"{out.Detail=&struct{Code string "json:\"code\""}{Code:in.ID}}
+ return out,nil
+}`))
+	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem_test.go"), []byte(`package catalog
+import "testing"
+func TestGetItem(t *testing.T){
+ if out,err:=new(Service).GetItem(t.Context(),GetItemInput{ID:"bad"});err==nil||out.ID!=""||out.Detail!=nil{t.Fatal("invalid output")}
+}`))
 	for _, name := range []string{"ListItems", "ReportItems"} {
 		method := strings.ToLower(name[:1]) + name[1:]
 		extra := "NextCursor:in.Cursor"
@@ -39,7 +58,9 @@ operations:
 		write(t, base+".go", []byte(strings.NewReplacer("NAME", name, "METHOD", method, "EXTRA", extra).Replace(`package catalog
 import "context"
 func(s *Service)METHOD(ctx context.Context,in NAMEInput)(NAMEOutput,error){
- return NAMEOutput{Items:[]NAMERow{{ID:in.Limit,Outcome:in.Filter}},EXTRA},nil
+ row:=NAMERow{ID:in.Limit,Outcome:in.Filter}
+ if in.Filter!=nil{row.Detail=&struct{Code string "json:\"code\""}{Code:"ok"}}
+ return NAMEOutput{Items:[]NAMERow{row},EXTRA},nil
 }`)))
 		write(t, base+"_test.go", []byte(strings.ReplaceAll(`package catalog
 import "testing"

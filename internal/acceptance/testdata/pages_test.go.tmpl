@@ -14,8 +14,8 @@ func TestPages(t *testing.T){
  {false,"",200,`{"data":[{"id":"50"}],"pagination":{"limit":"50","next_cursor":""}}`},
  {false,"?limit=2&cursor=abc",200,`{"data":[{"id":"2"}],"pagination":{"limit":"2","next_cursor":"abc"}}`},
  {true,"?limit=5&page=3",200,`{"data":[{"id":"5"}],"pagination":{"limit":"5","page":"3","total":"3"}}`},
- {false,"?state=accepted",200,`{"data":[{"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","next_cursor":""}}`},
- {true,"?state=accepted",200,`{"data":[{"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","page":"1","total":"1"}}`},
+ {false,"?state=accepted",200,`{"data":[{"detail":{"code":"ok"},"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","next_cursor":""}}`},
+ {true,"?state=accepted",200,`{"data":[{"detail":{"code":"ok"},"id":"50","outcome":"accepted"}],"pagination":{"limit":"50","page":"1","total":"1"}}`},
  {true,"?state=",422,""},{false,"?state=wrong",422,""},{true,"?state=accepted&state=accepted",422,""},{false,"?filter=accepted",422,""},
  {true,"?cursor=a",422,""},{false,"?page=2",422,""},{true,"?page=0",422,""},{false,"?limit=201",422,""},{false,"?limit=5&limit=1",422,""},
  }{
@@ -54,6 +54,8 @@ func TestGeneratedHTTPPageDecoders(t *testing.T) {
  if _,err=api.DecodeReportItemsPage(body,report);err==nil{t.Fatal("wrong page")}
  if _,err=api.DecodeReportItemsPage(raw,report);err==nil{t.Fatal("list as report")}
  text:=string(raw)
+ detail,err:=api.DecodeListItemsPage([]byte(strings.Replace(text,`"id":"1"`,`"id":"1","detail":{"code":"ok"}`,1)),list)
+ if err!=nil||len(detail.Items)!=1||detail.Items[0].Detail==nil||detail.Items[0].Detail.Code!="ok"{t.Fatal(detail,err)}
  for _,bad:=range []string{
  string(body),
  `{"items":[],"next_cursor":""}`,
@@ -61,11 +63,25 @@ func TestGeneratedHTTPPageDecoders(t *testing.T) {
  strings.Replace(text,`"limit":"1"`,`"limit":"2"`,1),
  strings.Replace(text,`"limit":"1"`,`"limit":"1","limit":"1"`,1),
  strings.Replace(text,`{"id":"1"}`,`{"id":"1"},{"id":"2"}`,1),
+ strings.Replace(text,`"id":"1"`,`"id":"1","detail":null`,1),
+ strings.Replace(text,`"id":"1"`,`"id":"1","detail":{}`,1),
+ strings.Replace(text,`"id":"1"`,`"id":"1","detail":{"code":"wrong"}`,1),
  strings.Replace(text,`"id":"1"`,`"id":null`,1),
  strings.Replace(text,`"id":"1"`,`"id":"1","extra":"x"`,1),
  text+"{}",
  }{
  out,err:=api.DecodeListItemsPage([]byte(bad),list)
  if err==nil||out.Items!=nil||out.NextCursor!=""{t.Fatalf("accepted partial or malformed page: %s",bad)}
+ }
+}
+
+func TestOptionalDetail(t *testing.T) {
+ h:=adapter.NewGetItemHandler(slog.Default(),new(catalog.Service))
+ for id,want:=range map[string]string{"missing":`{"data":{"id":"missing"}}`,"ok":`{"data":{"detail":{"code":"ok"},"id":"ok"}}`}{
+  r:=httptest.NewRequest("GET","/catalog/v1/items/"+id,nil)
+  r.SetPathValue("id",id)
+  w:=httptest.NewRecorder()
+  h.ServeHTTP(w,r)
+  if w.Code!=200||w.Body.String()!=want{t.Fatalf("%s got %d %s",id,w.Code,w.Body.String())}
  }
 }

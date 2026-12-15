@@ -374,8 +374,12 @@ func (o Operation) validate(owner string) error {
 			return fmt.Errorf("%s: %w", field, err)
 		}
 		if rule.Optional && rule.Composite() {
-			if !o.acceptsBody() || !strings.HasPrefix(o.Input[field], "body.") || slices.Contains(o.Output, field) {
-				return fmt.Errorf("%s: 可选对象或数组仅用于独立的正文输入", field)
+			src, input := o.Input[field]
+			output := slices.Contains(o.Output, field)
+			bodyOnly := !output && o.acceptsBody() && strings.HasPrefix(src, "body.")
+			objectOnly := !input && output && rule.Fields != nil
+			if !bodyOnly && !objectOnly {
+				return fmt.Errorf("%s: 可选复合字段仅支持独立的正文输入或固定结构的对象输出", field)
 			}
 		} else if src, input := o.Input[field]; input && hasOptional(rule) {
 			filter := !o.Write() && strings.HasPrefix(src, "query.")
