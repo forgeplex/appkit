@@ -617,16 +617,16 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 	}
 	b.WriteString("components:\n  schemas:\n")
 	for _, typ := range legacy.Types {
-		renderOpenAPISchema(&b, typ.Name, typ.Doc, typ.Fields, nil)
+		renderOpenAPISchema(&b, typ.Name, typ.Doc, typ.Fields, nil, false)
 	}
 	doc.renderPayloadSchemas(&b)
 	for i, method := range doc.Methods {
 		legacyMethod := legacy.Methods[i]
 		if len(method.Request) > 0 {
-			renderOpenAPISchema(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named)
+			renderOpenAPISchema(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named, false)
 		}
 		if len(method.Response) > 0 {
-			renderOpenAPISchema(&b, method.Name+"ResponseV2", method.Name+" V2 response DTO.", legacyMethod.Response, named)
+			renderOpenAPISchema(&b, method.Name+"ResponseV2", method.Name+" V2 response DTO.", legacyMethod.Response, named, true)
 		}
 	}
 	b.WriteString("    Problem:\n      type: object\n      description: RFC 9457 problem+json (apperr.Problem).\n      properties:\n        title:\n          type: string\n        status:\n          type: integer\n        code:\n          type: string\n      required:\n        - title\n        - status\n        - code\n")

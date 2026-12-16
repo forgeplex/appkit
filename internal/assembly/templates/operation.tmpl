@@ -6,7 +6,7 @@ import (
     "reflect"
     "slices"
  {{end}}{{if .Op.Paginated}}"strconv"{{end}}
- {{if .Op.SensitiveInput}}"log/slog"{{end}}
+ {{if or .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
     {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.Confirmation .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.Inbox}}
@@ -30,11 +30,11 @@ type {{.Name}}Output struct {
     {{range .Output}}{{field .}} {{$op.FieldType .}}
     {{end}}
 }
-{{if .Redemption}}
+{{if or .Redemption .SensitiveOutput}}
 func ({{.Name}}Output) String()string{return "[REDACTED]"}
 func ({{.Name}}Output) GoString()string{return "[REDACTED]"}
 func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
-var _ func(*Service,context.Context,string)(*{{.Command}}Grant,error)=(*Service).resolve{{.Name}}Grant
+{{end}}{{if .Redemption}}var _ func(*Service,context.Context,string)(*{{.Command}}Grant,error)=(*Service).resolve{{.Name}}Grant
 {{end}}
 {{if .Write}}
 {{if .Snapshot}}

@@ -60,14 +60,14 @@ func renderOpenAPI(doc *contractDoc) []byte {
 
 	b.WriteString("components:\n  schemas:\n")
 	for _, t := range doc.Types {
-		renderOpenAPISchema(&b, t.Name, t.Doc, t.Fields, nil)
+		renderOpenAPISchema(&b, t.Name, t.Doc, t.Fields, nil, false)
 	}
 	for _, m := range doc.Methods {
 		if len(m.Request) > 0 {
-			renderOpenAPISchema(&b, m.Name+"Request", m.Name+" 的请求 DTO。", m.Request, named)
+			renderOpenAPISchema(&b, m.Name+"Request", m.Name+" 的请求 DTO。", m.Request, named, false)
 		}
 		if len(m.Response) > 0 {
-			renderOpenAPISchema(&b, m.Name+"Reply", m.Name+" 的响应 DTO。", m.Response, named)
+			renderOpenAPISchema(&b, m.Name+"Reply", m.Name+" 的响应 DTO。", m.Response, named, true)
 		}
 	}
 	// Problem 与 apperr.Problem 的 json 字段一一对应。
@@ -97,7 +97,7 @@ func renderOpenAPI(doc *contractDoc) []byte {
 }
 
 // renderOpenAPISchema 渲染 components.schemas 下的一个 object schema。
-func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool) {
+func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool, response bool) {
 	fmt.Fprintf(b, "    %s:\n      type: object\n", name)
 	if doc != "" {
 		fmt.Fprintf(b, "      description: %s\n", strconv.Quote(doc))
@@ -110,7 +110,12 @@ func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, n
 	for _, f := range fields {
 		fmt.Fprintf(b, "        %s:\n", strconv.Quote(f.Name))
 		if f.rule != nil {
-			renderRule(b, "          ", *f.rule)
+			r := *f.rule
+			if response && r.Sensitive {
+				b.WriteString("          readOnly: true\n          x-appkit-sensitive: true\n")
+				r.Sensitive = false
+			}
+			renderRule(b, "          ", r)
 		} else {
 			writeOpenAPIType(b, "          ", f.Type, named)
 		}

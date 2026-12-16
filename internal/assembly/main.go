@@ -61,6 +61,7 @@ type model struct {
 	*manifest.Project
 	Database, Remotes, Writes, Inbox, SharedWrites bool
 	BatchCommands                                  bool
+	ReplayWrites, SingleDelivery                   bool
 	Ping                                           string
 	LoginRole                                      string
 	Modules                                        []manifest.Module
@@ -223,6 +224,8 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
+			m.ReplayWrites = m.ReplayWrites || o.Write() && !o.SensitiveOutput()
+			m.SingleDelivery = m.SingleDelivery || o.SensitiveOutput()
 			m.BatchCommands = m.BatchCommands || o.TenantBatch != nil
 			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || o.SharedWrite()
 			if extra := o.ScopePermission(); extra != "" {
@@ -416,6 +419,9 @@ func writeOperation(b *strings.Builder, o operation) {
 	}
 	if o.Public {
 		access = "public"
+	}
+	if o.SensitiveOutput() {
+		b.WriteString("- Sensitive output delivered once. Replays return a conflict without the original body.\n")
 	}
 	if o.Confirmation != "" {
 		fmt.Fprintf(b, "- Confirmation %s (X-Action-Auth-ID)\n", o.Confirmation)

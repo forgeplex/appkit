@@ -32,6 +32,16 @@ func CheckOperationKey(r *http.Request) error {
 // authorization. The handler uses those fields and receives no second body.
 // Domain uniqueness constraints still protect effects across a post-commit crash.
 func Operation(store *Store, log *slog.Logger) func(http.ResponseWriter, *http.Request, map[string]string, http.Handler) {
+	return operation(store, log, false)
+}
+
+// SingleDeliveryOperation is selected by the generator for confirmed commands
+// with sensitive output. The store retains the execution marker, never the
+// response. The domain must still deduplicate the business command atomically.
+func SingleDeliveryOperation(store *Store, log *slog.Logger) func(http.ResponseWriter, *http.Request, map[string]string, http.Handler) {
+	return operation(store, log, true)
+}
+func operation(store *Store, log *slog.Logger, single bool) func(http.ResponseWriter, *http.Request, map[string]string, http.Handler) {
 	scope := WithKeyScope(func(r *http.Request, _ string) (string, error) {
 		actor, ok := appkit.ActorFrom(r.Context())
 		if !ok || actor.UserID == "" {
@@ -60,6 +70,9 @@ func Operation(store *Store, log *slog.Logger) func(http.ResponseWriter, *http.R
 		})
 		clone := r.WithContext(r.Context())
 		clone.Body, clone.GetBody, clone.ContentLength = http.NoBody, nil, 0
-		Middleware(store, log, WithRequired(), scope, canonical)(next).ServeHTTP(w, clone)
+		if single {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		Middleware(store, log, WithRequired(), scope, canonical, func(c *mwConfig) { c.singleDelivery = single })(next).ServeHTTP(w, clone)
 	}
 }

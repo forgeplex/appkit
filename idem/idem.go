@@ -284,6 +284,7 @@ type Option func(*mwConfig)
 // 函数不可比较，平铺进来会把整个结构变成不可比较类型（相对存量 tag 即
 // incompatible），所以注入函数收在指针后面的 injectedOptions 里。
 type mwConfig struct {
+	singleDelivery  bool
 	maxRequestBytes int64
 	injected        *injectedOptions
 }
@@ -465,11 +466,11 @@ func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handle
 				return
 			}
 			if !claimed {
-				replyExisting(w, existing, hash)
+				replyExisting(w, existing, hash, cfg.singleDelivery)
 				return
 			}
 
-			cw := &captureWriter{ResponseWriter: w, limit: maxCaptureBytes}
+			cw := &captureWriter{ResponseWriter: w, limit: maxCaptureBytes, discard: cfg.singleDelivery}
 			// handler panic 原样上抛（外层 Recover 负责响应）：不走下面的
 			// Complete，记录保持 in_progress，超过 TTL 后由后续重试接管。
 			next.ServeHTTP(cw, r)
@@ -484,13 +485,15 @@ func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handle
 			// 仍有固定上限，避免无限期占住连接。
 			cctx, cancelCleanup := cleanup.Context(r.Context())
 			defer cancelCleanup()
-			if cw.overflow || cw.writeFailed {
-				reason := "响应超过缓存上限"
-				if cw.writeFailed {
-					reason = "响应写出失败或短写"
+			if cw.discard || cw.overflow || cw.writeFailed {
+				if !cw.discard {
+					reason := "响应超过缓存上限"
+					if cw.writeFailed {
+						reason = "响应写出失败或短写"
+					}
+					log.Warn("idem: 响应不可安全回放，标记 executed 终态，不释放 claim",
+						"key", key, "reason", reason)
 				}
-				log.Warn("idem: 响应不可安全回放，标记 executed 终态，不释放 claim",
-					"key", key, "reason", reason)
 				if err := store.MarkExecuted(cctx, key, token, status); err != nil {
 					log.Error("idem: 标记 executed 失败（可能已被接管）", "key", key, "err", err)
 				}
@@ -514,11 +517,11 @@ func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handle
 // replyExisting 处理没抢到 claim 的结局。payload 指纹先于状态判定：同键异
 // payload 是客户端错误，无论现存记录处于什么状态；executed 是已执行但不可回放
 // 的稳定终态，不能当成普通 in-flight 让客户端盲目重试。
-func replyExisting(w http.ResponseWriter, rec *Record, hash []byte) {
+func replyExisting(w http.ResponseWriter, rec *Record, hash []byte, single bool) {
 	switch {
 	case !bytes.Equal(rec.PayloadHash, hash):
 		apperr.WriteProblem(w, errPayloadMismatch)
-	case rec.State == StateCompleted:
+	case rec.State == StateCompleted && !single:
 		for k, vs := range rec.Headers {
 			w.Header()[http.CanonicalHeaderKey(k)] = vs
 		}
@@ -529,7 +532,7 @@ func replyExisting(w http.ResponseWriter, rec *Record, hash []byte) {
 		}
 		w.WriteHeader(status)
 		_, _ = w.Write(rec.Body)
-	case rec.State == StateExecuted:
+	case rec.State == StateExecuted || rec.State == StateCompleted:
 		w.Header().Set(HeaderStatus, StatusExecuted)
 		apperr.WriteProblem(w, errExecuted)
 	default:
@@ -543,6 +546,7 @@ func replyExisting(w http.ResponseWriter, rec *Record, hash []byte) {
 type captureWriter struct {
 	http.ResponseWriter
 	status      int
+	discard     bool
 	buf         bytes.Buffer
 	limit       int
 	overflow    bool
@@ -560,7 +564,7 @@ func (w *captureWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	if !w.overflow {
+	if !w.discard && !w.overflow {
 		if w.buf.Len()+len(b) > w.limit {
 			w.overflow = true
 			w.buf.Reset()

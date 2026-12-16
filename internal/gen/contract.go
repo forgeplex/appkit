@@ -786,7 +786,7 @@ func renderService(doc *contractDoc) []byte {
 	if slices.ContainsFunc(doc.Operations, Operation.Paginated) {
 		b.WriteString("import \"strconv\"\n")
 	}
-	if slices.ContainsFunc(doc.Operations, Operation.SensitiveInput) {
+	if slices.ContainsFunc(doc.Operations, func(o Operation) bool { return o.SensitiveInput() || o.SensitiveOutput() }) {
 		b.WriteString("import \"log/slog\"\n")
 	}
 	if len(doc.Operations) > 0 {
@@ -865,7 +865,7 @@ func renderService(doc *contractDoc) []byte {
 			if len(m.Request) == 0 {
 				continue
 			}
-			if slices.ContainsFunc(doc.Operations, func(o Operation) bool { return o.Name == m.Name && o.Redemption() }) {
+			if slices.ContainsFunc(doc.Operations, func(o Operation) bool { return o.Name == m.Name && (o.Redemption() || o.SensitiveOutput()) }) {
 				fmt.Fprintf(&b, `func(%[1]sReply)String()string{return "[REDACTED]"}
 func(%[1]sReply)GoString()string{return "[REDACTED]"}
 func(%[1]sReply)LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
