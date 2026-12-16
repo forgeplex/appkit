@@ -10,6 +10,7 @@ import (
 
 	"github.com/forgeplex/appkit/internal/archcheck"
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/gen/lifecycle"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/scaffold"
@@ -40,8 +41,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 9 {
-		t.Fatalf("expected API, platform, protocol, domain, system, multi-program, scalar rule, invocation and lifecycle YAML examples, got %d", len(snippets))
+	if len(snippets) != 10 {
+		t.Fatalf("expected API, platform, protocol, domain, system, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -49,6 +50,9 @@ func TestApplicationGuide(t *testing.T) {
 		if !ok {
 			t.Fatal("unterminated example")
 		}
+	}
+	if _, err := gen.RenderContractSource("contract.yaml", []byte(snippets[9])); err != nil {
+		t.Fatalf("capability RPC: %v", err)
 	}
 	if _, err := lifecycle.Parse([]byte(snippets[8])); err != nil {
 		t.Fatal(err)

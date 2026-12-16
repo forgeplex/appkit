@@ -5,6 +5,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
+	"mime"
+	"net/http"
 
 	"github.com/forgeplex/appkit/apperr"
 )
@@ -13,6 +15,27 @@ import (
 // A nil destination denotes a method with no request. Discard dst on error.
 // Ordinary operations use ReadFields for their additional projection rules.
 func ReadUnary(body io.Reader, dst any) error {
+	return readUnary(body, dst, FieldLimit, nil)
+}
+
+// ReadInvocation decodes a generated service capability into its V2 request.
+// Never pass a limit from the network. The generator fixes it per operation.
+func ReadInvocation(r *http.Request, dst any, limitMiB int) error {
+	if r == nil || dst == nil || limitMiB < 1 || limitMiB > 64 || r.URL == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return apperr.InvalidArgument("invalid capability request")
+	}
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		return apperr.InvalidArgument("expected JSON body")
+	}
+	oversize := apperr.New("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, "request body too large")
+	if r.ContentLength > int64(limitMiB)<<20 {
+		return oversize
+	}
+	return readUnary(r.Body, dst, limitMiB<<20, oversize)
+}
+
+func readUnary(body io.Reader, dst any, limit int, oversize error) error {
 	invalid := apperr.InvalidArgument("请求体不符合 RPC 契约")
 	if body == nil {
 		if dst == nil {
@@ -26,8 +49,11 @@ func ReadUnary(body io.Reader, dst any) error {
 		}
 		return nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(body, FieldLimit+1))
-	if err != nil || len(raw) > FieldLimit {
+	raw, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+	if len(raw) > limit && oversize != nil {
+		return oversize
+	}
+	if err != nil || len(raw) > limit {
 		return invalid
 	}
 	raw = bytes.Trim(raw, " \n\t\r")

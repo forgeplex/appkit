@@ -18,6 +18,7 @@ type contractDocV2 struct {
 }
 
 type methodDefV2 struct {
+	InvokeMiB     int        `yaml:"invokeMiB,omitempty"`
 	Permission    string     `yaml:"permission,omitempty"`
 	InternalRPC   string     `yaml:"internalRPC"`
 	Name          string     `yaml:"name"`
@@ -42,6 +43,11 @@ func (m *methodDefV2) UnmarshalYAML(n *yaml.Node) error {
 			if n.Content[i].Value == "permission" {
 				return fmt.Errorf("line %d: permission must not be empty", n.Line)
 			}
+		}
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "invokeMiB" && (m.InvokeMiB < 1 || m.InvokeMiB > 64 || n.Content[i+1].ShortTag() != "!!int") {
+			return fmt.Errorf("line %d: invokeMiB must be an integer from 1 to 64", n.Line)
 		}
 	}
 	m.line = n.Line
@@ -154,6 +160,9 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, m.Kind); err != nil {
 			return nil, err
 		}
+		if m.InvokeMiB != 0 && (m.Kind != "unary" || m.InternalRPC != "service" || m.Idempotent || m.Request != nil || m.Response != nil) {
+			return nil, fmt.Errorf("%s: invokeMiB requires a non-retrying service unary method with existing V2 DTOs", at)
+		}
 		if m.Kind != "unary" && m.Idempotent {
 			return nil, fmt.Errorf("%s: Streaming 方法 %s 不能声明 idempotent；框架不自动重试 Stream", at, m.Name)
 		}
@@ -163,12 +172,12 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		if err := checkFields(sourceName, "方法 "+m.Name+" 的 response", m.Response, named); err != nil {
 			return nil, err
 		}
-		if len(m.Request) > 0 {
+		if m.hasRequest() {
 			if err := reserveV2Name(declared, m.Name+"RequestV2", "request DTO for "+m.Name); err != nil {
 				return nil, fmt.Errorf("%s: %w", at, err)
 			}
 		}
-		if len(m.Response) > 0 {
+		if m.hasResponse() {
 			if err := reserveV2Name(declared, m.Name+"ResponseV2", "response DTO for "+m.Name); err != nil {
 				return nil, fmt.Errorf("%s: %w", at, err)
 			}
@@ -179,11 +188,11 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 				return nil, fmt.Errorf("%s: Unary 方法 %s 不能声明 cursor_field 或 terminal_event", at, m.Name)
 			}
 		case "server_stream":
-			if len(m.Response) == 0 {
+			if !m.hasResponse() {
 				return nil, fmt.Errorf("%s: Server Stream 方法 %s 必须声明 response 事件字段", at, m.Name)
 			}
 		case "bidi_stream":
-			if len(m.Request) == 0 || len(m.Response) == 0 {
+			if !m.hasRequest() || !m.hasResponse() {
 				return nil, fmt.Errorf("%s: Bidi Stream 方法 %s 必须声明 request 与 response 消息字段", at, m.Name)
 			}
 			if m.CursorField != "" {
@@ -250,7 +259,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 				continue
 			}
 			for _, method := range value.Content {
-				if err := checkMappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "internalRPC", "permission", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
+				if err := checkMappingKeys(sourceName, *method, "method", "name", "path", "doc", "kind", "internalRPC", "invokeMiB", "permission", "idempotent", "request", "response", "cursor_field", "terminal_event"); err != nil {
 					return err
 				}
 				for j := 0; j+1 < len(method.Content); j += 2 {
@@ -342,15 +351,18 @@ func v2TypeName(name string, named map[string]bool) string {
 	return name
 }
 
+func (m methodDefV2) hasRequest() bool  { return m.InvokeMiB != 0 || len(m.Request) > 0 }
+func (m methodDefV2) hasResponse() bool { return m.InvokeMiB != 0 || len(m.Response) > 0 }
+
 func v2RequestType(m methodDefV2) string {
-	if len(m.Request) == 0 {
+	if !m.hasRequest() {
 		return "struct{}"
 	}
 	return m.Name + "RequestV2"
 }
 
 func v2ResponseType(m methodDefV2) string {
-	if len(m.Response) == 0 {
+	if !m.hasResponse() {
 		return "struct{}"
 	}
 	return m.Name + "ResponseV2"
@@ -454,10 +466,10 @@ func renderServiceV2(doc *contractDocV2) []byte {
 
 func writeV2UnarySignature(b *bytes.Buffer, m methodDefV2) {
 	request := ""
-	if len(m.Request) > 0 {
+	if m.hasRequest() {
 		request = ", req " + v2RequestType(m)
 	}
-	if len(m.Response) > 0 {
+	if m.hasResponse() {
 		fmt.Fprintf(b, "\t// %s %s\n\t%s(ctx context.Context%s) (%s, error)\n", m.Name, m.Doc, m.Name, request, v2ResponseType(m))
 		return
 	}
@@ -525,9 +537,12 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 		if method.Idempotent {
 			b.WriteString("      x-idempotent: true\n")
 		}
-		if len(method.Request) > 0 && method.Kind != "bidi_stream" || method.Kind == "server_stream" {
+		if method.InvokeMiB > 0 {
+			fmt.Fprintf(&b, "      x-appkit-max-request-bytes: %d\n", method.InvokeMiB<<20)
+		}
+		if method.hasRequest() && method.Kind != "bidi_stream" || method.Kind == "server_stream" {
 			b.WriteString("      requestBody:\n        required: true\n        content:\n          application/json:\n            schema:\n")
-			if len(method.Request) > 0 {
+			if method.hasRequest() {
 				fmt.Fprintf(&b, "              $ref: %s\n", strconv.Quote("#/components/schemas/"+method.Name+"RequestV2"))
 			} else {
 				b.WriteString("              type: object\n")
@@ -537,7 +552,7 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 		switch method.Kind {
 		case "unary":
 			b.WriteString("        \"200\":\n          description: 成功\n")
-			if len(method.Response) > 0 {
+			if method.hasResponse() {
 				b.WriteString("          content:\n            application/json:\n              schema:\n")
 				fmt.Fprintf(&b, "                $ref: %s\n", strconv.Quote("#/components/schemas/"+method.Name+"ResponseV2"))
 			}
@@ -549,7 +564,7 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 		b.WriteString("        default:\n          description: 错误（错误身份 = code 扩展成员）\n          content:\n            application/problem+json:\n              schema:\n                $ref: '#/components/schemas/Problem'\n")
 		if method.Kind != "unary" {
 			b.WriteString("      x-appkit-stream:\n")
-			if len(method.Request) > 0 {
+			if method.hasRequest() {
 				fmt.Fprintf(&b, "        requestMessage: %s\n", strconv.Quote(method.Name+"RequestV2"))
 			}
 			fmt.Fprintf(&b, "        responseMessage: %s\n", strconv.Quote(method.Name+"ResponseV2"))
@@ -567,6 +582,12 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 	}
 	for i, method := range doc.Methods {
 		legacyMethod := legacy.Methods[i]
+		if method.InvokeMiB > 0 {
+			for _, typ := range []string{v2RequestType(method), v2ResponseType(method)} {
+				fmt.Fprintf(&b, "    %s:\n      type: object\n      x-appkit-go-type: %s\n", typ, strconv.Quote(doc.Package+"."+typ))
+			}
+			continue
+		}
 		if len(method.Request) > 0 {
 			renderOpenAPISchema(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named)
 		}

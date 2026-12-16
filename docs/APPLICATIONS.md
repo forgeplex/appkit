@@ -760,3 +760,27 @@ Dispatch 和 Verify 均使用原标识。派发结果未知时只能查证。首
 
 [任务恢复验收](../internal/acceptance/task_recovery_test.go)用三个宿主依次验证等待、
 收到取消信号后执行补偿、确认丢失后恢复。该样例不提供跨域流程编排服务。
+
+### 服务间调用已有的 V2 能力
+
+已有复杂请求与响应的单次能力在本域 V2 契约中使用以下声明。应用仍通过
+`ServiceV2` 提供服务。客户端由 `NewSecureClientV2` 创建。
+
+```yaml
+version: 2
+package: catalogv2
+system: catalog
+methods:
+  - name: Preview
+    path: /v2/preview
+    doc: Generate a preview
+    kind: unary
+    internalRPC: service
+    invokeMiB: 2
+```
+
+契约包必须提供 `PreviewRequestV2` 和 `PreviewResponseV2` 两个结构体。
+请求体上限为 1 到 64 MiB，按操作填写。只能发送 JSON 对象，禁止查询参数、
+重复键、未知字段和 null。此类方法禁止声明自动重试或额外的 request、response。
+生成的 OpenAPI 标出 Go 类型及请求上限，结构体内部字段由 Go 契约定义。
+领域负责校验对象权限、字段语义与输出内容。一般 RPC 继续声明逐字段契约。
