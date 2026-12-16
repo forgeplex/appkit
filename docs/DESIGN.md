@@ -772,7 +772,11 @@ go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走*
 `MountPublic`、`MountAuthenticated`、`MountPermission`、`MountAuthScheme`、
 `MountInternalService`、`MountOperation`、`Mount`、`Handle` 与 `HandleFunc`。
 跳过隐藏目录、vendor、node_modules、testdata 及与当前应用生成结果逐字节一致的文件。
-构建标签和生成注释本身均不能排除文件。包装函数的调用次数、方法值间接调用及
+构建标签和生成注释本身均不能排除文件。
+
+受管 Domain 的手写应用 Go 源码保留上述选择器名。无论是否声明特殊协议，检查器都拒绝直接使用及取方法值。
+这项静态检查按名字匹配，业务字段或方法与注册名重名也会被拒绝。独立契约包另有检查。
+多目标 System 仍按声明的 transport 边界检查，包内注册需要人工分类。包装函数的调用次数、方法值间接调用及
 运行时挂载情况需要结合源码和宿主测试核验。候选数量不可直接当作业务入口数量。
 
 ## 8. 数据与运维约定
