@@ -21,7 +21,7 @@ func TestHostOperationBinding(t *testing.T) {
 		{"downgrade", []OperationBinding{{Operation: "files.Read", Audience: "public"}}, true},
 		{"duplicate", []OperationBinding{user, user}, true},
 		{"incomplete", []OperationBinding{{Operation: "files.Read", Audience: "api"}}, true},
-		{"unregistered", []OperationBinding{{Operation: "files.Read", Audience: "api", Scheme: "merchant", Policy: "read"}}, true},
+		{"unregistered", []OperationBinding{{Operation: "files.Read", Audience: "api", Provider: "gateway", Scheme: "merchant", Policy: "read"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setup := 0
@@ -102,5 +102,72 @@ func TestServiceOperationCannotBorrowUserGrants(t *testing.T) {
 	})).ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", "/read", nil))
 	if w.Code != 204 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestAPIOperationProviderSelection(t *testing.T) {
+	api := OperationBinding{Operation: "items.Submit", Audience: "api", Scheme: "signed", Provider: "gateway", Policy: "send"}
+	other := OperationBinding{Operation: "items.Info", Audience: "public"}
+	for _, tc := range []struct {
+		name, target                      string
+		gateway, policy, success, exposed bool
+	}{
+		{"full", "all", true, true, true, true},
+		{"selected", "items, gateway", true, true, true, true},
+		{"only other provider", "items,backup", false, false, true, false},
+		{"excluded", "items", true, true, true, false},
+		{"missing", "all", false, false, false, false},
+		{"unowned policy", "all", true, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := false
+			var used string
+			provider := func(name string, declare bool) Module {
+				return ModuleFunc(name, func(r *Registry) error {
+					r.AuthScheme(AuthSchemeDecl{Name: "signed", DisplayName: "Signed", Mechanism: "signed"}, func(policy string, next http.Handler) http.Handler {
+						return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+							used = name
+							ctx := WithAuthPrincipal(req.Context(), AuthPrincipal{Scheme: "signed", Policy: policy, SubjectID: "caller", TenantID: "tenant"})
+							next.ServeHTTP(w, req.WithContext(WithActor(ctx, Actor{UserID: "caller", TenantID: "tenant", Perms: []string{"items:send"}})))
+						})
+					})
+					if declare {
+						r.AuthPolicies(AuthPolicyDecl{Scheme: "signed", Code: "send", Name: "Send", Category: "items", Scopes: []string{"items:send"}})
+					}
+					return nil
+				})
+			}
+			items := ModuleFunc("items", func(r *Registry) error {
+				r.Permissions(PermissionDecl{Code: "items:send", Name: "Send", Category: "items"})
+				ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+				r.MountOperation("Submit", "POST /items", "items:send", ok)
+				r.MountOperation("Info", "GET /info", "", ok)
+				r.Setup(func(context.Context) error { setup = true; return nil })
+				return nil
+			})
+			mods := []Module{items, provider("backup", true)}
+			if tc.gateway {
+				mods = append(mods, provider("gateway", tc.policy))
+			}
+			a := New(mods, Target(tc.target), Security(SecurityMixed), ExposeOperations(api, other))
+			if err := a.BuildHandlers(t.Context()); (err == nil) != tc.success || setup != tc.success {
+				t.Fatalf("setup=%v err=%v", setup, err)
+			}
+			if !tc.success {
+				return
+			}
+			code := func(method, path string) int {
+				w := httptest.NewRecorder()
+				a.Handler().ServeHTTP(w, httptest.NewRequest(method, path, nil))
+				return w.Code
+			}
+			if code("GET", "/info") != 204 {
+				t.Fatal("unrelated exposure lost")
+			}
+			got := code("POST", "/items")
+			if tc.exposed && (got != 204 || used != "gateway") || !tc.exposed && (got != 404 || used != "") {
+				t.Fatalf("status=%d via=%q", got, used)
+			}
+		})
 	}
 }

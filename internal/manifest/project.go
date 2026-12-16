@@ -22,6 +22,7 @@ const Org = "github.com/forgeplex/"
 const Framework = Org + "appkit"
 
 type HTTPExposure struct {
+	Provider string `yaml:"provider"`
 	Audience string `yaml:"audience"`
 	Scheme   string `yaml:"scheme"`
 	Policy   string `yaml:"policy"`
@@ -480,6 +481,10 @@ func validateExposure(exposures map[string]HTTPExposure) error {
 		if !regexp.MustCompile(`^[a-z][a-z0-9]*[.][A-Z][a-zA-Z0-9]*$`).MatchString(name) {
 			return fmt.Errorf("exposure 需要 module.Operation")
 		}
+		requiresProvider := b.Audience == "api" || b.Audience == "user" && b.Policy != ""
+		if requiresProvider != (b.Provider != "") || b.Provider != "" && (b.Provider == "all" || !regexp.MustCompile(`^[a-z][a-z0-9_-]*$`).MatchString(b.Provider)) {
+			return fmt.Errorf("exposure %s 签名 API 和带会话策略的用户操作必须指定有效 provider，其他操作不允许指定", name)
+		}
 		switch b.Audience {
 		case "user":
 			if b.Scheme != "" || strings.TrimSpace(b.Policy) != b.Policy {
@@ -490,8 +495,8 @@ func validateExposure(exposures map[string]HTTPExposure) error {
 				return fmt.Errorf("exposure %s service 和 public 不接受认证策略", name)
 			}
 		case "api":
-			if strings.TrimSpace(b.Scheme) == "" || strings.TrimSpace(b.Policy) == "" {
-				return fmt.Errorf("exposure %s 需要 scheme 和 policy", name)
+			if strings.TrimSpace(b.Scheme) == "" || strings.TrimSpace(b.Scheme) != b.Scheme || strings.TrimSpace(b.Policy) == "" || strings.TrimSpace(b.Policy) != b.Policy {
+				return fmt.Errorf("exposure %s 需要有效的 provider、scheme 和 policy", name)
 			}
 		default:
 			return fmt.Errorf("exposure %s 缺少有效 audience", name)

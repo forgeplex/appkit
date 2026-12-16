@@ -92,6 +92,7 @@ type authPolicyKey struct {
 }
 
 type authPolicyReg struct {
+	owners map[string]bool
 	decl   AuthPolicyDecl
 	module string
 }
@@ -186,9 +187,10 @@ func (r *Registry) AuthPolicies(decls ...AuthPolicyDecl) {
 				panic(fmt.Sprintf("appkit: AuthPolicy (%q, %q) 重复声明且定义冲突（模块 %q 与 %q）",
 					d.Scheme, d.Code, prev.module, r.current))
 			}
+			prev.owners[r.current] = true
 			continue
 		}
-		r.authPolicies[key] = authPolicyReg{decl: d, module: r.current}
+		r.authPolicies[key] = authPolicyReg{decl: d, module: r.current, owners: map[string]bool{r.current: true}}
 	}
 }
 
@@ -251,10 +253,18 @@ func (r *Registry) mountAuthSchemeOn(surface, pattern, scheme, policy string, h 
 	})
 }
 
-func (r *Registry) resolveAuthWrapper(module, scheme string) (RouteAuthWrapper, error) {
+func (r *Registry) resolveAuthWrapper(m mountReg) (RouteAuthWrapper, error) {
+	module, scheme := m.module, m.authScheme
 	s, ok := r.authSchemes[scheme]
 	if !ok {
 		return nil, fmt.Errorf("appkit: 模块 %q 绑定了未声明的 AuthScheme %q——请在 Register 阶段用 reg.AuthScheme 声明", module, scheme)
+	}
+	if m.authProvider != "" {
+		w := s.wrappers[m.authProvider]
+		if w == nil || !r.authPolicies[authPolicyKey{scheme: scheme, code: m.authPolicy}].owners[m.authProvider] {
+			return nil, fmt.Errorf("appkit: API provider %q must declare scheme %q and policy %q", m.authProvider, scheme, m.authPolicy)
+		}
+		return w, nil
 	}
 	if w, ok := s.wrappers[module]; ok {
 		return w, nil
@@ -288,7 +298,7 @@ func (r *Registry) validateAuthSchemes() error {
 		if m.surface != "" {
 			routePrefix = fmt.Sprintf("Surface %q 路由 %q", m.surface, m.pattern)
 		}
-		if _, err := r.resolveAuthWrapper(m.module, m.authScheme); err != nil {
+		if _, err := r.resolveAuthWrapper(m); err != nil {
 			return fmt.Errorf("%s: %w", routePrefix, err)
 		}
 		if _, ok := r.authPolicies[authPolicyKey{scheme: m.authScheme, code: m.authPolicy}]; !ok {

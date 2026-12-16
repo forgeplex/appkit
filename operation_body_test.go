@@ -44,7 +44,7 @@ func TestSignedOperationOrder(t *testing.T) {
 		}))
 		return nil
 	})
-	a := New([]Module{module}, Security(SecurityMixed), ExposeOperations(OperationBinding{Operation: "catalog.Create", Audience: "api", Scheme: "signed", Policy: "create"}))
+	a := New([]Module{module}, Security(SecurityMixed), ExposeOperations(OperationBinding{Operation: "catalog.Create", Audience: "api", Provider: "catalog", Scheme: "signed", Policy: "create"}))
 	if err := a.BuildHandlers(t.Context()); err != nil {
 		t.Fatal(err)
 	}

@@ -102,7 +102,7 @@ func TestCommandConfirmationOnce(t *testing.T) {
 
 func TestAPIConfirmationBinding(t *testing.T) {
 	const op = "records.CloseRecord"
-	api := ExposeOperations(OperationBinding{Operation: op, Audience: "api", Scheme: "partner", Policy: "write"})
+	api := ExposeOperations(OperationBinding{Operation: op, Audience: "api", Provider: "records", Scheme: "partner", Policy: "write"})
 	user := ExposeOperations(OperationBinding{Operation: op, Audience: "user"})
 	calls := 0
 	verify := func(ctx context.Context, req ConfirmationRequest) error {

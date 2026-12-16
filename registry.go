@@ -25,7 +25,7 @@ var ErrNotProvided = errors.New("appkit: 依赖未注册")
 // 的惰性解析返回错误，而不是静默构造。冻结后的读取（Resolve 已实例化的绑定）
 // 安全，可在运行期并发调用。
 type Registry struct {
-	userSessions    map[string]func(context.Context, string, string) error
+	userSessions    map[string]sessionPolicy
 	confirmers      []confirmer
 	operations      map[string]OperationBinding
 	boundOperations map[string]bool
@@ -95,15 +95,16 @@ type binding struct {
 }
 
 type mountReg struct {
-	operation  bool
-	surface    string
-	pattern    string
-	handler    http.Handler
-	module     string
-	security   routeSecurity
-	permission string
-	authScheme string
-	authPolicy string
+	operation    bool
+	surface      string
+	pattern      string
+	handler      http.Handler
+	module       string
+	security     routeSecurity
+	permission   string
+	authProvider string
+	authScheme   string
+	authPolicy   string
 }
 
 type namedHook struct {
