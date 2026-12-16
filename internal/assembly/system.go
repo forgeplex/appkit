@@ -205,7 +205,7 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 			if !compose || strings.HasPrefix(sel, "NewClient") {
 				report(x.Sel, "远程调用须在装配层绑定安全客户端")
 			}
-		case imp == "net/http" && (sel == "Server" || sel == "ResponseWriter" || sel == "Serve") || imp == "net" && strings.HasPrefix(sel, "Listen") || unsafeSelector(sel):
+		case imp == "net/http" && (sel == "Server" || sel == "ResponseWriter" || sel == "Serve") || imp == "net" && strings.HasPrefix(sel, "Listen") || routeSelector(sel) || unsafeSelector(sel):
 			firstHTTP = x.Sel
 			if !transport {
 				report(x.Sel, "HTTP 和协议入口只允许在声明的 transport 包")

@@ -68,13 +68,12 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 			if !ok {
 				return true
 			}
-			index := 0
-			switch sel.Sel.Name {
-			case "MountOperation":
-				index = 1
-			case "MountPublic", "MountAuthenticated", "MountPermission", "MountAuthScheme", "MountInternalService", "Mount", "Handle", "HandleFunc":
-			default:
+			if !routeSelector(sel.Sel.Name) {
 				return true
+			}
+			index := 0
+			if sel.Sel.Name == "MountOperation" {
+				index = 1
 			}
 			pos := set.PositionFor(sel.Sel.Pos(), false)
 			site := MountCandidate{File: rel, Line: pos.Line, Column: pos.Column, Call: sel.Sel.Name}

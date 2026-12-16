@@ -70,9 +70,20 @@ func (r roles) supportsImport(imp string) bool {
 	}
 	return false
 }
+
+// Keep the source policy and the direct-call inventory on the same names.
+// The policy also checks method values, which are not direct registrations.
+func routeSelector(sel string) bool {
+	switch sel {
+	case "Handle", "HandleFunc", "MountInternalService", "MountAuthenticated", "MountAuthScheme", "MountPublic", "MountPermission", "MountOperation", "Mount":
+		return true
+	}
+	return false
+}
+
 func unsafeSelector(sel string) bool {
 	switch sel {
-	case "Handle", "HandleFunc", "NewServeMux", "Listen", "ListenAndServe", "ListenAndServeTLS", "ServeTLS", "MountInternalService", "MountAuthenticated", "MountAuthScheme", "MountPublic", "MountPermission", "Mount", "BuildHandlers", "MiddlewareChain", "BindWrites":
+	case "NewServeMux", "Listen", "ListenAndServe", "ListenAndServeTLS", "ServeTLS", "BuildHandlers", "MiddlewareChain", "BindWrites":
 		return true
 	}
 	return false
