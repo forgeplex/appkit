@@ -434,7 +434,9 @@ func writeOperation(b *strings.Builder, o operation) {
 		fmt.Fprintf(b, "- V2 capability `%sRequestV2` → `%sResponseV2` (JSON, up to %d MiB, no automatic retries)\n\n", o.Capability(), o.Capability(), o.InvokeMiB)
 		return
 	}
+	hasBody := false
 	for _, field := range slices.Sorted(maps.Keys(o.Input)) {
+		hasBody = hasBody || strings.HasPrefix(o.Input[field], "body.")
 		rule := o.Rules[field]
 		kind := "string"
 		if o.Complex(field) {
@@ -449,6 +451,13 @@ func writeOperation(b *strings.Builder, o operation) {
 			hint = "optional " + kind
 		}
 		fmt.Fprintf(b, "- %s ← %s (%s)\n", field, o.Input[field], hint)
+	}
+	if o.Write() {
+		if hasBody {
+			b.WriteString("- Send a JSON object with Content-Type application/json even when all body fields are optional.\n")
+		} else {
+			b.WriteString("- Send no request body. Even `{}` is invalid.\n")
+		}
 	}
 	if o.Paginated() {
 		fmt.Fprintf(b, "- Output data[], pagination (%s)\n", o.Action)

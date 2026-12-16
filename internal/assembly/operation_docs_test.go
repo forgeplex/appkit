@@ -30,3 +30,26 @@ func TestOperationDocsDescribeOwnInputsAndDelivery(t *testing.T) {
 	check(list, "query.filter (optional string)", "query.cursor (optional cursor)", "query.limit (default 20)")
 	check(export, "Sensitive output delivered once", "Confirmation reports:export (X-Action-Auth-ID)", "body.command_id (required string)", "body.labels (optional JSON)", "body.parts (required JSON)", "body.note (optional string)")
 }
+
+func TestCommandBodyInstructions(t *testing.T) {
+	const none = "Send no request body. Even `{}` is invalid."
+	const json = "Send a JSON object with Content-Type application/json"
+	for _, tc := range []struct {
+		op   operation
+		want string
+	}{
+		{operation{Name: "Archive", Kind: "command", Method: "POST", Input: map[string]string{"id": "path.id"}}, none},
+		{operation{Name: "Run", Kind: "command", Method: "POST"}, none},
+		{operation{Name: "Edit", Kind: "command", Method: "PATCH", Input: map[string]string{"id": "path.id", "note": "body.note"}, Rules: map[string]wire.Rule{"note": {Optional: true}}}, json},
+		{operation{Name: "InvokeReport", Action: "invoke", Kind: "command", Method: "POST"}, ""},
+		{operation{Name: "GetReport", Kind: "query", Method: "GET"}, ""},
+	} {
+		var doc strings.Builder
+		writeOperation(&doc, tc.op)
+		for _, hint := range []string{none, json} {
+			if strings.Contains(doc.String(), hint) != (hint == tc.want) {
+				t.Errorf("%s: wrong body instructions\n%s", tc.op.Name, doc.String())
+			}
+		}
+	}
+}
