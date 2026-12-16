@@ -284,7 +284,11 @@ func renderResolvedContract(sourceName string, doc *contractDoc) (map[string][]b
 		}
 	}
 	if len(doc.Events) > 0 {
-		events, err := validateEvents(sourceName, eventsDoc{Version: doc.Version, Package: doc.Package, Events: doc.Events})
+		named := map[string]bool{}
+		for _, t := range doc.Types {
+			named[t.Name] = true
+		}
+		events, err := validateEvents(sourceName, eventsDoc{Version: doc.Version, Package: doc.Package, Events: doc.Events, named: named})
 		if err != nil {
 			return nil, err
 		}
@@ -481,6 +485,23 @@ func rejectV2MethodKeys(sourceName string, data []byte) error {
 // checkTypes 校验 types 段并返回命名 DTO 集合（含各方法自动生成的
 // Request/Reply 名——types 不得与它们撞名）。
 func checkTypes(inPath string, doc *contractDoc) (map[string]bool, error) {
+	// An event-only value may omit an empty field. RPC DTOs must retain
+	// the same presence rules even when also referenced by an event.
+	eventOnly := map[string]bool{}
+	for _, ev := range doc.Events {
+		for _, f := range ev.Fields {
+			if name, ok := strings.CutPrefix(f.Type, "[]"); ok {
+				eventOnly[name] = true
+			}
+		}
+	}
+	for _, m := range doc.Methods {
+		for _, fields := range [][]fieldDef{m.Request, m.Response} {
+			for _, f := range fields {
+				delete(eventOnly, strings.TrimLeft(f.Type, "[]"))
+			}
+		}
+	}
 	named := map[string]bool{}
 	for i := range doc.Types {
 		t := &doc.Types[i]
@@ -499,7 +520,7 @@ func checkTypes(inPath string, doc *contractDoc) (map[string]bool, error) {
 			return nil, fmt.Errorf("%s: 类型 %s 没有字段（空 struct 不是契约）", at, t.Name)
 		}
 		// named=nil：命名 DTO 的字段不得再引用命名 DTO，嵌套封顶一层。
-		if err := checkFields(inPath, "类型 "+t.Name, t.Fields, nil); err != nil {
+		if err := checkDTOFields(inPath, "类型 "+t.Name, t.Fields, nil, eventOnly[t.Name]); err != nil {
 			return nil, err
 		}
 	}
@@ -558,12 +579,15 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 // checkFields 校验一组 DTO 字段。named 为可引用的命名 DTO 集合，
 // nil 表示禁止引用（types 段内部）。
 func checkFields(inPath, owner string, fields []fieldDef, named map[string]bool) error {
+	return checkDTOFields(inPath, owner, fields, named, false)
+}
+func checkDTOFields(inPath, owner string, fields []fieldDef, named map[string]bool, eventOnly bool) error {
 	seenField := map[string]string{} // Go 字段名 → 原始名（转换后撞名检测）
 	for j := range fields {
 		f := &fields[j]
 		at := fmt.Sprintf("%s:%d", inPath, f.line)
-		if f.Omit != "" {
-			return fmt.Errorf("%s: omit requires an invocation type", at)
+		if f.Omit != "" && (!eventOnly || f.Omit != "empty" || f.Required) {
+			return fmt.Errorf("%s: invalid omit on %s.%s", at, owner, f.Name)
 		}
 		if !reFieldName.MatchString(f.Name) {
 			return fmt.Errorf("%s: %s 字段名 %q 非法（须匹配 ^[a-z][a-z0-9_]*$）", at, owner, f.Name)
@@ -697,6 +721,9 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 			fmt.Fprintf(b, "\t// %s 必填。\n", goName)
 		}
 		key := jsonField(f.Name, f.rule)
+		if f.Omit == "empty" {
+			key += ",omitempty"
+		}
 		// Preserve nil versus present-empty collections without emitting JSON null.
 		if unaryInput && f.rule == nil && strings.HasPrefix(goType, "[]") {
 			key += ",omitzero"
