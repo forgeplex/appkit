@@ -31,10 +31,18 @@ type confirmer struct {
 	verify  func(context.Context, ConfirmationRequest) error
 }
 
-// ConfirmCommands supplies the host verifier for a declared user command policy.
+// ConfirmCommands supplies the verifier for user commands within the current tenant.
 // A fresh confirmation is required even when replaying an earlier response.
 func ConfirmCommands(policy string, verify func(context.Context, ConfirmationRequest) error) Option {
 	return func(c *appConfig) { c.confirmers = append(c.confirmers, confirmer{policy: policy, verify: verify}) }
+}
+
+// ConfirmPlatformCommands supplies a separate verifier for user commands on
+// platform shared tables. No tenant, API or service identity may be present.
+func ConfirmPlatformCommands(policy string, verify func(context.Context, ConfirmationRequest) error) Option {
+	return func(c *appConfig) {
+		c.confirmers = append(c.confirmers, confirmer{policy: policy, binding: confirmationBinding{platform: true}, verify: verify})
+	}
 }
 
 // ConfirmAPICommands registers a separate verifier for a confirmation policy
@@ -47,12 +55,20 @@ func ConfirmAPICommands(scheme, routePolicy, policy string, verify func(context.
 }
 
 type confirmationBinding struct {
-	api           bool
+	api, platform bool
 	scheme, route string
 }
 
 // A user approval never substitutes for API authentication or vice versa.
 func (b confirmationBinding) credential(ctx context.Context, a Actor) (string, bool) {
+	if b.platform {
+		_, api := AuthPrincipalFrom(ctx)
+		_, service := ServicePrincipalFrom(ctx)
+		return "", !api && !service && a.TenantID == ""
+	}
+	if strings.TrimSpace(a.TenantID) == "" {
+		return "", false
+	}
 	if !b.api {
 		return "", true
 	}
@@ -75,8 +91,9 @@ type CommandConfirmation struct {
 	verify    func(context.Context, ConfirmationRequest) error
 }
 
-// CommandConfirmation resolves only the current module's exposed operation.
-func (r *Registry) CommandConfirmation(name, policy string) CommandConfirmation {
+// CommandConfirmation resolves the current module's exposed operation.
+// The generator supplies the declared write scope ("tenant" or "platform").
+func (r *Registry) CommandConfirmation(name, policy, scope string) CommandConfirmation {
 	r.guardWritable("CommandConfirmation")
 	if !r.registeringModule || r.registered {
 		panic("appkit: CommandConfirmation outside Register")
@@ -87,12 +104,14 @@ func (r *Registry) CommandConfirmation(name, policy string) CommandConfirmation 
 		return CommandConfirmation{}
 	}
 	var binding confirmationBinding
-	switch b.Audience {
-	case "user":
-	case "api":
+	switch {
+	case scope == "platform" && b.Audience == "user":
+		binding.platform = true
+	case scope == "tenant" && b.Audience == "user":
+	case scope == "tenant" && b.Audience == "api":
 		binding = confirmationBinding{api: true, scheme: b.Scheme, route: b.Policy}
 	default:
-		r.RequireRuntime(fmt.Errorf("appkit: %q requires user or API exposure for confirmation", key))
+		r.RequireRuntime(fmt.Errorf("appkit: %q requires a valid confirmation scope and audience", key))
 		return CommandConfirmation{}
 	}
 	var selected *confirmer
@@ -120,7 +139,7 @@ func (c CommandConfirmation) Confirm(r *http.Request, body []byte) (context.Cont
 	a, ok := ActorFrom(ctx)
 	credential, valid := c.binding.credential(ctx, a)
 	ids := r.Header.Values("X-Action-Auth-ID")
-	if c.verify == nil || !valid || !ok || a.UserID == "" || a.TenantID == "" || a.TenantID != callctx.From(ctx).TenantID || len(ids) != 1 || strings.TrimSpace(ids[0]) == "" || strings.Contains(ids[0], ",") {
+	if c.verify == nil || !valid || !ok || strings.TrimSpace(a.UserID) == "" || a.TenantID != callctx.From(ctx).TenantID || len(ids) != 1 || strings.TrimSpace(ids[0]) == "" || strings.Contains(ids[0], ",") {
 		return nil, apperr.PermissionDenied("command confirmation required")
 	}
 	req := ConfirmationRequest{Operation: c.operation, ID: strings.TrimSpace(ids[0]), Method: r.Method, RequestURI: r.URL.RequestURI(), Body: append([]byte(nil), body...)}

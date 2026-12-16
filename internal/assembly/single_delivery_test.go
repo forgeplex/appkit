@@ -21,6 +21,13 @@ func TestSingleDeliveryCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	platform, err := manifest.ParseV2([]byte(sharedProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Render(platform, []byte(strings.Replace(api, spec, "scope: platform\n    "+spec, 1))); err == nil {
+		t.Fatal("accepted platform sensitive output")
+	}
 	for _, change := range [][2]string{
 		{"confirmation: approve_item", ""},
 		{"format: uuid", "format: uuid, optional: true"},

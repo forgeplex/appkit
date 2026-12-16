@@ -516,8 +516,12 @@ func (o Operation) validate(owner string) error {
 		}
 	}
 	action, own := strings.CutPrefix(o.Permission, owner+":")
-	if o.Confirmation != "" && (!fieldName.MatchString(o.Confirmation) || !o.Write() || o.Public || o.Challenge || o.Inbox != "" || o.TenantFrom != nil || o.SharedWhen != nil || o.TenantBatch != nil || o.Scope != "") {
-		return fmt.Errorf("confirmation 仅用于当前租户的用户或 API 命令")
+	if o.Confirmation != "" {
+		current := o.Scope == "" && o.TenantFrom == nil && o.SharedWhen == nil && o.TenantBatch == nil
+		platform := o.SharedWrite() && !o.SensitiveOutput()
+		if !fieldName.MatchString(o.Confirmation) || !o.Write() || o.Public || o.Challenge || o.Inbox != "" || !(current || platform) {
+			return fmt.Errorf("confirmation 仅用于当前租户命令或无敏感输出的平台共享表命令")
+		}
 	}
 	if o.Public && (o.Permission != "" || o.Challenge) || !o.Public && (!own || !fieldName.MatchString(action)) {
 		return fmt.Errorf("显式选择本域 permission 或 public，并仅在权限码上使用 challenge")
