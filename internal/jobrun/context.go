@@ -6,37 +6,63 @@ import (
 	"context"
 	"crypto/rand"
 
-	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/callctx"
 )
 
 type key struct{}
 type run struct {
-	name, id string
-	scope    context.Context
-}
-
-func anonymous(ctx context.Context) bool {
-	_, actor := appkit.ActorFrom(ctx)
-	_, user := appkit.AuthPrincipalFrom(ctx)
-	_, service := appkit.ServicePrincipalFrom(ctx)
-	return !actor && !user && !service
+	anonymous       func(context.Context) bool
+	name, id        string
+	done, callDone  <-chan struct{}
+	tenant, request string
 }
 
 // Scheduled is entered only by the scheduler after acquiring the cluster lock.
-func Scheduled(ctx context.Context, name string, fn func(context.Context) error) error {
+func Scheduled(ctx context.Context, name string, anonymous func(context.Context) bool, fn func(context.Context) error) error {
 	if !anonymous(ctx) {
 		return fn(context.WithValue(ctx, key{}, run{}))
 	}
 	scope, cancel := context.WithCancel(ctx)
 	defer cancel()
-	return fn(context.WithValue(scope, key{}, run{name, rand.Text(), scope}))
+	return fn(context.WithValue(scope, key{}, run{anonymous: anonymous, name: name, id: rand.Text(), done: scope.Done()}))
 }
 
 // Current also checks the original scope when a caller detached cancellation.
 func Current(ctx context.Context) (name, id string) {
 	r, ok := ctx.Value(key{}).(run)
-	if !ok || r.scope == nil || r.scope.Err() != nil || !anonymous(ctx) {
+	if !ok || r.done == nil || ctx.Err() != nil || r.anonymous == nil || !r.anonymous(ctx) {
 		return "", ""
 	}
-	return r.name, r.id
+	if r.callDone != nil {
+		m := callctx.From(ctx)
+		if m.TenantID != r.tenant || m.RequestID != r.request {
+			return "", ""
+		}
+	}
+	select {
+	case <-r.done:
+		return "", ""
+	case <-r.callDone:
+		return "", ""
+	default:
+		return r.name, r.id
+	}
+}
+
+// ForCall attributes only a synchronous local operation. No parent context,
+// user identity, privilege or job payload crosses the contract boundary.
+func ForCall(from, to context.Context) context.Context {
+	r, ok := from.Value(key{}).(run)
+	if !ok || r.callDone != nil || from.Done() == nil || to.Done() == nil {
+		return to
+	}
+	if name, _ := Current(from); name == "" {
+		return to
+	}
+	m := callctx.From(from)
+	if m.RequestID == "" {
+		return to
+	}
+	r.tenant, r.request, r.callDone = m.TenantID, m.RequestID, to.Done()
+	return context.WithValue(to, key{}, r)
 }

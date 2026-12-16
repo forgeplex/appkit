@@ -55,6 +55,43 @@ func TestScheduledTransitionAttribution(t *testing.T) {
 			deny(contract.Firewall(c))
 			deny(appkit.WithActor(c, appkit.Actor{UserID: "user", TenantID: "other"}))
 			detached = context.WithoutCancel(c)
+			if id == "b" {
+				for _, invalid := range []context.Context{
+					detached,
+					callctx.With(c, callctx.Meta{TenantID: "t"}),
+					appkit.WithActor(c, appkit.Actor{TenantID: "t", UserID: "user"}),
+				} {
+					_, err := contract.Call(invalid, "inventory", "finish", time.Second, func(recipient context.Context) (struct{}, error) {
+						// Supplying the expected metadata after the call cannot restore a missing source.
+						deny(callctx.With(recipient, meta))
+						return struct{}{}, nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				var retained context.Context
+				_, err := contract.Call(c, "inventory", "finish", time.Second, func(recipient context.Context) (struct{}, error) {
+					retained = context.WithoutCancel(recipient)
+					if _, ok := appkit.ActorFrom(recipient); ok {
+						t.Fatal("job attribution granted an actor")
+					}
+					deny(callctx.Merge(recipient, callctx.Meta{RequestID: "other"}))
+					deny(callctx.Merge(recipient, callctx.Meta{TenantID: "other"}))
+					if _, err := contract.Call(recipient, "other", "nested", time.Second, func(next context.Context) (struct{}, error) {
+						deny(next)
+						return struct{}{}, nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return struct{}{}, write(recipient, id)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				deny(retained)
+				return nil
+			}
 			if err := write(c, id); err != nil {
 				t.Fatal(err)
 			}
