@@ -420,29 +420,33 @@ func writeOperation(b *strings.Builder, o operation) {
 	if o.Public {
 		access = "public"
 	}
+	if o.Challenge {
+		access += " + challenge"
+	}
+	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency())
 	if o.SensitiveOutput() {
 		b.WriteString("- Sensitive output delivered once. Replays return a conflict without the original body.\n")
 	}
 	if o.Confirmation != "" {
 		fmt.Fprintf(b, "- Confirmation %s (X-Action-Auth-ID)\n", o.Confirmation)
 	}
-	if o.Challenge {
-		access += " + challenge"
-	}
-	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency())
 	if o.Invocation() {
 		fmt.Fprintf(b, "- V2 capability `%sRequestV2` → `%sResponseV2` (JSON, up to %d MiB, no automatic retries)\n\n", o.Capability(), o.Capability(), o.InvokeMiB)
 		return
 	}
 	for _, field := range slices.Sorted(maps.Keys(o.Input)) {
-		hint := "required string"
+		rule := o.Rules[field]
+		kind := "string"
 		if o.Complex(field) {
-			hint = "required JSON"
+			kind = "JSON"
 		}
-		if rule := o.Rules[field]; rule.Default != "" {
+		hint := "required " + kind
+		if rule.Default != "" {
 			hint = "default " + rule.Default
 		} else if rule.Cursor {
 			hint = "optional cursor"
+		} else if rule.Optional {
+			hint = "optional " + kind
 		}
 		fmt.Fprintf(b, "- %s ← %s (%s)\n", field, o.Input[field], hint)
 	}
