@@ -19,11 +19,21 @@ type OperationBinding struct {
 	Policy    string
 }
 
+// UserSessionRequest is an isolated snapshot for a live session check.
+// RemoteAddr is the connection peer. ForwardedFor and RealIP are untrusted
+// header values, in wire order. Only the host knows its trusted proxies.
+type UserSessionRequest struct {
+	Method, Path string
+	RemoteAddr   string
+	ForwardedFor []string
+	RealIP       []string
+}
+
 // UserSessionPolicy registers a host-owned live check for user operations.
 // The check runs after permission verification and before reading the body,
 // including on retries. It can reject a request but cannot replace its actor,
 // change its payload or dispatch the handler.
-func (r *Registry) UserSessionPolicy(name string, check func(ctx context.Context, method, path string) error) {
+func (r *Registry) UserSessionPolicy(name string, check func(ctx context.Context, request UserSessionRequest) error) {
 	r.guardWritable("UserSessionPolicy")
 	if !r.registeringModule || r.registered {
 		panic("appkit: UserSessionPolicy outside Register")
@@ -40,7 +50,7 @@ func (r *Registry) UserSessionPolicy(name string, check func(ctx context.Context
 
 type sessionPolicy struct {
 	provider string
-	verify   func(context.Context, string, string) error
+	verify   func(context.Context, UserSessionRequest) error
 }
 
 func validPolicyName(name string) bool {
@@ -135,7 +145,12 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 					apperr.WriteProblem(w, apperr.Unavailable(nil))
 					return
 				}
-				if err := check(req.Context(), req.Method, req.URL.Path); err != nil {
+				snapshot := UserSessionRequest{
+					Method: req.Method, Path: req.URL.Path, RemoteAddr: req.RemoteAddr,
+					ForwardedFor: slices.Clone(req.Header.Values("X-Forwarded-For")),
+					RealIP:       slices.Clone(req.Header.Values("X-Real-IP")),
+				}
+				if err := check(req.Context(), snapshot); err != nil {
 					apperr.WriteProblem(w, err)
 					return
 				}

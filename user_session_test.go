@@ -11,12 +11,17 @@ import (
 func TestUserPolicyClosesBeforeInput(t *testing.T) {
 	setup, checks, executions := 0, 0, 0
 	allowed := false
-	policy := func(ctx context.Context, method, path string) error {
+	policy := func(ctx context.Context, req UserSessionRequest) error {
 		checks++
 		actor, ok := ActorFrom(ctx)
-		if !ok || actor.UserID != "current" || method != "POST" || path != "/items/1" {
+		if !ok || actor.UserID != "current" || req.Method != "POST" || req.Path != "/items/1" {
 			t.Fatal("unexpected session request")
 		}
+		if req.RemoteAddr != "192.0.2.1:8042" || len(req.ForwardedFor) != 2 || req.ForwardedFor[0] != "192.0.2.5" || req.ForwardedFor[1] != "192.0.2.4, 192.0.2.3" || len(req.RealIP) != 1 || req.RealIP[0] != "192.0.2.2" {
+			t.Fatal("missing or reordered peer information")
+		}
+		req.ForwardedFor[0] = "changed"
+		req.RealIP[0] = "changed"
 		if !allowed {
 			return apperr.PermissionDenied("inactive")
 		}
@@ -73,7 +78,15 @@ func TestUserPolicyClosesBeforeInput(t *testing.T) {
 	}
 	request := func(want int) {
 		w := httptest.NewRecorder()
-		app.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/items/1?extra=private", nil))
+		req := httptest.NewRequest("POST", "/items/1?extra=private", nil)
+		req.RemoteAddr = "192.0.2.1:8042"
+		req.Header.Add("X-Forwarded-For", "192.0.2.5")
+		req.Header.Add("X-Forwarded-For", "192.0.2.4, 192.0.2.3")
+		req.Header.Add("X-Real-IP", "192.0.2.2")
+		app.Handler().ServeHTTP(w, req)
+		if req.Header.Get("X-Forwarded-For") != "192.0.2.5" || req.Header.Get("X-Real-IP") != "192.0.2.2" {
+			t.Fatal("policy modified request headers")
+		}
 		if w.Code != want {
 			t.Fatalf("status=%d expected=%d", w.Code, want)
 		}
