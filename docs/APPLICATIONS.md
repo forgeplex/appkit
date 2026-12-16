@@ -311,6 +311,22 @@ protocols:
 - 共享表在 `sharedTables` 逐一列出。`sharedRows` 标记允许读取全局行的租户表。`tenantChildren` 每条指定 `table`、`column`、`parent`，通过唯一父键定位所有者。按日分区时加 `dailyPartitions: true`。普通写不得切换租户。经审查的跨租户批处理需声明 `tenantBatch` 并实现 `authorizeTenantWrite`，用已验证业务归属逐个授权。失败使外层事务回滚。取消 `tenant: true` 切为非租户域时，应一并移除 `sharedTables`、`sharedRows`、`tenantChildren` 与 `tenantBatch`；保留 `sharedTables` 仍会触发 `VerifyTenantRLS` 豁免清单校验并由 `appkit check` 提示告警。
 - `embedded: true` 表示声明了嵌入式存储能力。运行时 `Embedded` 与 PostgreSQL 连接池互斥。无库可执行文件仍要独立验证编译依赖。启动与构建处理器在构造前检查运行前提，单独迁移无需运行期业务依赖。
 
+### 在无 HTTP 的宿主中使用域契约
+
+单次命令或后台进程需要一个 PostgreSQL 域的契约时，在声明的嵌入宿主中用 `appkit.WithoutHTTP` 包装这个域。即使域声明了探针、普通操作和内部 RPC，宿主也只通过已声明的依赖调用它。无需给域增加配置开关。
+
+```go
+modules := []appkit.Module{appkit.WithoutHTTP(provider), consumer}
+app := appkit.New(modules, appkit.Headless(), appkit.SkipMigrations())
+if err := app.BuildHandlers(ctx); err != nil {
+    return err
+}
+```
+
+这里的数据库已由独立迁移任务准备。`BuildHandlers` 完成预检、依赖解析和 Setup，不启动监听或 Worker。需要运行订阅和后台任务时用 `Start` 并负责关闭。`WithoutHTTP` 只影响包装的模块，保留连接池要求、契约、权限目录和迁移声明。`Headless()` 仍会拒绝默认监听面上残留的路由。`DisableMigrations()` 会拒绝声明迁移的模块。
+
+### 同时支持嵌入式存储的域
+
 在 `embedded: true` 的域里添加普通操作时，`internal/module.Options` 要提供 `Headless bool`。生成器根据宿主选择的运行模式挂载接口。协议组通过 `unless: Headless` 显式关闭，普通操作自动遵守下表，无需逐个添加开关。
 
 | 域选项 | 普通 GET | 普通 POST |

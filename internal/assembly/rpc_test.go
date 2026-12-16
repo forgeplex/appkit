@@ -188,3 +188,60 @@ func TestPublishedRPCBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestWithoutHTTPPostgresContracts(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	files[declaration] = typedProject + "  - path: example.org/catalog/contract/greet\n    provides: [{type: Service}]\nsettings: true\n"
+	files["contract/greet/contract.yaml"] = rpcSource
+	const ports = "internal/module/ports.go"
+	files[ports] = strings.NewReplacer(
+		"Embedded bool;Headless bool;", "",
+		"import (", `import ("example.org/catalog/contract/greet";`,
+		"b.ProvideItemsServiceV2Timeouts.Default", `b.ProvideGreetService=func(*appkit.Registry)(greet.Service,error){return adapter{},nil}
+ b.ProvideItemsServiceV2Timeouts.Default`).Replace(files[ports]) + `
+ func(adapter)Ping(context.Context)error{return nil}
+ func(adapter)Scoped(context.Context)error{return nil}
+ func(adapter)Local(context.Context)error{return nil}
+ `
+	files["catalog_test.go"] = `package catalog
+ import("context";"testing";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool";"example.org/catalog/contract/greet")
+ func TestHeadless(t *testing.T){
+ var bound bool
+ use:=appkit.ModuleFunc("consumer",func(r *appkit.Registry)error{
+  appkit.DeclareDependency[greet.Service](r,appkit.Dependency{})
+  r.Setup(func(ctx context.Context)error{
+   s,e:=appkit.Resolve[greet.Service](r);if e!=nil{return e}
+   bound=true
+   return s.Ping(ctx)
+  })
+  return nil
+ })
+ start:=func(o Options,hide bool)error{
+  var m appkit.Module=Module(o)
+  if hide{m=appkit.WithoutHTTP(m)}
+  a:=appkit.New([]appkit.Module{m,use},appkit.Headless(),appkit.SkipMigrations())
+  if err:=a.BuildHandlers(t.Context());err!=nil{return err}
+  if a.Handler()!=nil||len(a.Routes())!=0{t.Fatal("HTTP routes survived")}
+  return nil
+ }
+ pool:=new(pgxpool.Pool)
+ valid:=Options{Pool:pool,DisableWorkers:true}
+ if err:=start(valid,false);err==nil{t.Fatal("unwrapped HTTP routes accepted")}
+ for _,o:=range []Options{{DisableWorkers:true},{Pool:pool,Missing:true,DisableWorkers:true}}{
+  if err:=start(o,true);err==nil{t.Fatalf("accepted %+v",o)}
+ }
+ bound=false
+ if err:=start(valid,true);err!=nil||!bound{t.Fatal("missing local contract",err)}
+ }
+ `
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	for _, check := range []bool{false, true} {
+		if err := Generate(t.Context(), dir, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, dir, "test", "-mod=mod", "./...")
+}
