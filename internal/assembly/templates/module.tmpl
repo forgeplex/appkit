@@ -30,8 +30,8 @@ type Options struct {
     Log *slog.Logger
     {{if .Postgres}}
     Pool *pgxpool.Pool
-    Bus outbox.Bus {{if .Jobs}}
-    DisableWorkers bool
+    Bus outbox.Bus {{if or .Jobs .Inbox}}
+    DisableWorkers bool{{end}}{{if .Jobs}}
     LockPool *pgxpool.Pool{{end}}
     {{end}}
 }

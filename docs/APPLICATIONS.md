@@ -146,7 +146,7 @@ func createSubscription(ctx context.Context, w CommandScope, in CreateSubscripti
 
 已使用协议装配的 PostgreSQL 域需要在存储适配器内对字段进行编码时，在 `.appkit.yml` 声明 `writeCodec: true`。在 `internal/postgres` 定义 `WriteCodec`，在 `internal/module/ports.go` 给 `mod` 增加 `writeCodec *postgres.WriteCodec`，并在 `compose` 中初始化。组装失败通过 `reg.RequireRuntime(err)` 记录。运行和构建处理器会在构造服务前检查，单独迁移无需加载编码器。
 
-同一域同时支持嵌入模式时，只在 PostgreSQL 模式初始化编码器。选择 `Embedded` 时不挂载写接口，也不绑定 PostgreSQL Writer。直接调用未绑定的生成命令会返回不可用错误。PostgreSQL 模式即使关闭 HTTP，启动和构建处理器仍要求编码器。Inbox 仍要求 PostgreSQL。
+同一域同时支持嵌入模式时，只在 PostgreSQL 模式初始化编码器。选择 `Embedded` 时不挂载写接口，也不绑定 PostgreSQL Writer。直接调用未绑定的生成命令会返回不可用错误。PostgreSQL 模式即使关闭 HTTP，启动和构建处理器仍要求编码器。启用的 Inbox 仍要求 PostgreSQL。
 
 生成的 `*postgres.Writer` 通过 `w.codec` 访问同一个编码器。编码器只能做本地计算，不得保存连接、事务、上下文或执行外部请求。编码失败返回错误。所有 SQL 和事件仍使用本次命令的 `w.db`。同时运行的命令会共享编码器，实现需要支持并发使用。
 
@@ -806,7 +806,7 @@ Files.Apply，成功后记录完成。重启后用 RestoreIntent 恢复并重放
 PostgreSQL 域在 .appkit.yml 的 jobs 列表声明任务，例如
 `{name: Reconcile, intervalSeconds: 10, timeoutSeconds: 3, backoffSeconds: 5, maxAttempts: 4}`。
 生成后实现 Service.NextReconcile(ctx) (*JobWork, error)，没有到期任务返回 nil。
-宿主通过 Registry.Worker 和数据库锁调度。声明 jobs 的域使用 `Options.DisableWorkers` 控制本模块的生成任务，关闭时不注册调度器。独立的 Outbox relay 和自定义 Worker 有各自的启停条件。锁默认使用业务池，也可由宿主提供 `Options.LockPool`。锁池必须指向所有副本共享的同一数据库，至少允许两条连接。业务读写继续使用 `Options.Pool`。协议装配域在自己的 Options 中提供 `DisableWorkers bool` 和 `LockPool *pgxpool.Pool`。启动与构建处理器会预检任务配置，独立迁移不启动任务。执行回调必须遵守上下文取消。
+宿主通过 Registry.Worker 和数据库锁调度。声明 jobs 的域使用 `Options.DisableWorkers` 控制本模块的生成任务，关闭时不注册调度器。声明 Inbox 的域也使用这个开关。只有显式设置 `DisableWorkers: true` 才跳过本模块生成的 Inbox 订阅。该开关不影响 HTTP 写入或其他模块。仅关闭 HTTP 仍会订阅，总线缺失会在启动预检失败。协议装配域声明 Inbox 时须在 Options 中提供同名布尔字段。部署拆分时应验证至少一个工作进程启用了对应订阅。独立的 Outbox relay 和自定义 Worker 有各自的启停条件。锁默认使用业务池，也可由宿主提供 `Options.LockPool`。锁池必须指向所有副本共享的同一数据库，至少允许两条连接。业务读写继续使用 `Options.Pool`。协议装配域在自己的 Options 中提供 `DisableWorkers bool` 和 `LockPool *pgxpool.Pool`。启动与构建处理器会预检任务配置，独立迁移不启动任务。执行回调必须遵守上下文取消。
 Save 按旧 Revision 条件更新并独立提交，在网络调用前持久化 Checking。
 Dispatch 和 Verify 均使用原标识。派发结果未知时只能查证。首次查证等待 backoffSeconds，
 连续查证仍无结论时，间隔逐次翻倍，最长一小时。上例依次等待 5、10、20、40 秒，

@@ -8,11 +8,13 @@
         {{- if $.Embedded}}
         }{{end}}
         {{if .Inbox}}
+        if !opts.DisableWorkers {
         reg.Consumer("{{.Inbox}}",func(ctx context.Context,evt appkit.Event)error{
             command,err:=inbox.Prepare{{.Name}}(ctx,svc,evt)
             if err!=nil{return err}
             return outbox.InboxWithTransactor(opts.Pool,txr,Schema,Schema+".{{.Inbox}}",command)(ctx,evt)
         })
+        }
         {{end}}{{end}}
 {{end}}
 {{define "setupOperations"}}

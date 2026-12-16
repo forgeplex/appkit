@@ -74,7 +74,7 @@ func typedFixture(t *testing.T) map[string]string {
  import ("context";"io/fs";"net/http";"log/slog";"time"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/outbox";"github.com/jackc/pgx/v5/pgxpool"
  "example.org/catalog/contract/items";domain "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http")
- type Options struct{Log *slog.Logger;Pool *pgxpool.Pool; Bus outbox.Bus;AuditName string;Missing bool;SkipHandler bool;TypedNil bool;Embedded bool;Headless bool}
+ type Options struct{Log *slog.Logger;Pool *pgxpool.Pool; Bus outbox.Bus;AuditName string;Missing bool;SkipHandler bool;TypedNil bool;Embedded bool;Headless bool;DisableWorkers bool}
  type mod struct{opts Options;migrations fs.FS}
  type adapter struct{}
  func(adapter)Get()string{return "ok"}
@@ -693,6 +693,19 @@ func TestEmbeddedOperations(t *testing.T) {
    b:=new(subscriber)
    if err:=start(Options{Headless:true,Embedded:true},appkit.Bus(b));err==nil||!strings.Contains(err.Error(),"PostgreSQL"){t.Fatalf("database-free inbox: %v",err)}
    if len(b.topics)!=0{t.Fatal("subscription before preflight")}
+   disabled:=db
+   disabled.DisableWorkers=true
+   if err:=start(disabled);err!=nil{t.Fatalf("disabled inbox needs bus: %v",err)}
+   if err:=start(disabled,appkit.Bus(b));err!=nil{t.Fatal(err)}
+   if err:=start(Options{Embedded:true,Headless:true,DisableWorkers:true});err!=nil{t.Fatalf("disabled embedded inbox: %v",err)}
+   if len(b.topics)!=0{t.Fatal("disabled inbox subscribed")}
+   httpOnly:=appkit.New([]appkit.Module{Module(Options{Pool:db.Pool,DisableWorkers:true})},
+    appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"}),
+    appkit.Security(appkit.SecurityMixed),appkit.SkipMigrations())
+   if err:=httpOnly.BuildHandlers(t.Context());err!=nil{t.Fatalf("HTTP-only host: %v",err)}
+   mounted:=false
+   for _,r:=range httpOnly.Routes(){if r.Pattern=="POST /catalog/v1/items"{mounted=true}}
+   if !mounted{t.Fatal("disabling the inbox removed the HTTP operation")}
    if err:=start(db,appkit.Bus(b));err!=nil{t.Fatal(err)}
    if len(b.topics)!=1||b.topics[0]!="catalog.item.create.v1"{t.Fatalf("subscriptions: %v",b.topics)}
  }
@@ -758,7 +771,7 @@ func TestGeneratedJob(t *testing.T) {
 	files := typedFixture(t)
 	files[declaration] += tasks
 	const ports = "internal/module/ports.go"
-	files[ports] = strings.Replace(files[ports], "type Options struct{", "type Options struct{DisableWorkers bool;LockPool *pgxpool.Pool;", 1)
+	files[ports] = strings.Replace(files[ports], "type Options struct{", "type Options struct{LockPool *pgxpool.Pool;", 1)
 	const fixture = "catalog_test.go"
 	files[fixture] = strings.Replace(files[fixture], "a,err:=build(Options{Pool:pool});", `
  small,err:=pgxpool.New(t.Context(),"postgres://localhost/example?pool_max_conns=1&pool_min_conns=0")
