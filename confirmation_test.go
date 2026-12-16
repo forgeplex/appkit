@@ -27,6 +27,7 @@ func TestCommandConfirmationPreflight(t *testing.T) {
 		{"hidden", true, nil},
 		{"selected", true, []Option{user, valid}},
 		{"missing", false, []Option{user}},
+		{"platform verifier", false, []Option{user, ConfirmPlatformCommands("close_record", func(context.Context, ConfirmationRequest) error { return nil })}},
 		{"nil", false, []Option{user, ConfirmCommands("close_record", nil)}},
 		{"other", false, []Option{user, ConfirmCommands("other", func(context.Context, ConfirmationRequest) error { return nil })}},
 		{"duplicate", false, []Option{user, valid, valid}},
@@ -36,7 +37,7 @@ func TestCommandConfirmationPreflight(t *testing.T) {
 			setup := false
 			m := ModuleFunc("records", func(r *Registry) error {
 				r.Permissions(PermissionDecl{Code: "records:close", Name: "close", Category: "records"})
-				r.CommandConfirmation("CloseRecord", "close_record")
+				r.CommandConfirmation("CloseRecord", "close_record", "tenant")
 				r.MountOperation("CloseRecord", "POST /records/v1/closed", "records:close", http.NotFoundHandler())
 				r.Setup(func(context.Context) error { setup = true; return nil })
 				return nil
@@ -136,7 +137,7 @@ func TestAPIConfirmationBinding(t *testing.T) {
 				r.Permissions(PermissionDecl{Code: "records:close", Name: "Close", Category: "records"})
 				r.AuthScheme(AuthSchemeDecl{Name: "partner", DisplayName: "Partner", Mechanism: "signed"}, func(_ string, h http.Handler) http.Handler { return h })
 				r.AuthPolicies(AuthPolicyDecl{Scheme: "partner", Code: "write", Name: "Write", Category: "records", Scopes: []string{"records:close"}})
-				confirm = r.CommandConfirmation("CloseRecord", "approve")
+				confirm = r.CommandConfirmation("CloseRecord", "approve", "tenant")
 				r.MountOperation("CloseRecord", "POST /records/v1/closed", "records:close", http.NotFoundHandler())
 				r.Setup(func(context.Context) error { setup = true; return nil })
 				return nil
@@ -181,5 +182,73 @@ func TestAPIConfirmationBinding(t *testing.T) {
 	}
 	if calls != 1 || ConsumeConfirmation(approved, op) != nil || ConsumeConfirmation(approved, op) == nil {
 		t.Fatal("expected one confirmation and one use")
+	}
+}
+
+func TestPlatformConfirmation(t *testing.T) {
+	const op = "records.CloseRecord"
+	user := ExposeOperations(OperationBinding{Operation: op, Audience: "user"})
+	api := ExposeOperations(OperationBinding{Operation: op, Audience: "api", Provider: "records", Scheme: "partner", Policy: "write"})
+	checks := 0
+	verify := func(context.Context, ConfirmationRequest) error { checks++; return nil }
+	platform := ConfirmPlatformCommands("close", verify)
+	tenant := ConfirmCommands("close", func(context.Context, ConfirmationRequest) error { t.Fatal("wrong verifier"); return nil })
+	for _, tc := range []struct {
+		name, scope string
+		pass        bool
+		opts        []Option
+	}{
+		{"tenant verifier", "platform", false, []Option{user, tenant}},
+		{"wrong audience", "platform", false, []Option{api, platform, ConfirmAPICommands("partner", "write", "close", verify)}},
+		{"duplicate", "platform", false, []Option{user, platform, platform}},
+		{"unknown scope", "", false, []Option{user, platform, tenant}},
+		{"distinct verifiers", "platform", true, []Option{user, tenant, platform}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c CommandConfirmation
+			setup := false
+			m := ModuleFunc("records", func(r *Registry) error {
+				r.Permissions(PermissionDecl{Code: "records:close", Name: "close", Category: "records"})
+				c = r.CommandConfirmation("CloseRecord", "close", tc.scope)
+				r.MountOperation("CloseRecord", "POST /records/v1/closed", "records:close", http.NotFoundHandler())
+				r.Setup(func(context.Context) error { setup = true; return nil })
+				return nil
+			})
+			app := New([]Module{m}, append([]Option{Security(SecurityMixed)}, tc.opts...)...)
+			if err := app.BuildHandlers(t.Context()); (err == nil) != tc.pass || setup != tc.pass {
+				t.Fatalf("setup=%v err=%v", setup, err)
+			}
+			if !tc.pass {
+				return
+			}
+			ctx := WithActor(t.Context(), Actor{UserID: "u"})
+			request := func(ctx context.Context) (context.Context, error) {
+				req := httptest.NewRequestWithContext(ctx, "POST", "/records/v1/closed", nil)
+				req.Header.Set("X-Action-Auth-ID", "ok")
+				return c.Confirm(req, nil)
+			}
+			badScopes := func(ctx context.Context) []context.Context {
+				tenant := WithActor(ctx, Actor{UserID: "u", TenantID: "t"})
+				return []context.Context{tenant, callctx.With(tenant, callctx.Meta{TenantID: "t"}), callctx.With(ctx, callctx.Meta{TenantID: "t"}),
+					WithServicePrincipal(ctx, ServicePrincipal{Subject: "service"}), WithAuthPrincipal(ctx, AuthPrincipal{Scheme: "api", SubjectID: "u"})}
+			}
+			for _, bad := range badScopes(ctx) {
+				if _, err := request(bad); err == nil {
+					t.Fatal("invalid identity reached verifier")
+				}
+			}
+			approved, err := request(ctx)
+			if err != nil || checks != 1 {
+				t.Fatal(err, checks)
+			}
+			for _, bad := range badScopes(approved) {
+				if ConsumeConfirmation(bad, op) == nil {
+					t.Fatal("confirmation transferred to another scope")
+				}
+			}
+			if ConsumeConfirmation(approved, op) != nil || ConsumeConfirmation(approved, op) == nil {
+				t.Fatal("expected a single use")
+			}
+		})
 	}
 }

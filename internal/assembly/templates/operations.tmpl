@@ -1,7 +1,7 @@
 {{define "mountOperations"}}
         {{range .Operations}}
         var handle{{.Name}} http.Handler{{if .Confirmation}}
-        confirm{{.Name}}:=reg.CommandConfirmation("{{.Name}}","{{.Confirmation}}"){{end}}
+        confirm{{.Name}}:=reg.CommandConfirmation("{{.Name}}","{{.Confirmation}}","{{if .Platform}}platform{{else}}tenant{{end}}"){{end}}
         {{- if $.Embedded}}
         if !opts.Headless{{if .Write}} && !opts.Embedded{{end}} { {{end}}
         // @route {{.Name}}

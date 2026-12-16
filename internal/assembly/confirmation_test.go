@@ -2,6 +2,8 @@ package assembly
 
 import (
 	"github.com/forgeplex/appkit/internal/manifest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -65,7 +67,7 @@ func TestConfirmedCommand(t *testing.T) {
  }
  m:=appkit.ModuleFunc("catalog",func(r *appkit.Registry)error{
  r.Permissions(appkit.PermissionDecl{Code:"catalog:create",Name:"create",Category:"catalog"})
- confirm:=r.CommandConfirmation("CreateItem","approve_item")
+ confirm:=r.CommandConfirmation("CreateItem","approve_item","tenant")
  r.MountOperation("CreateItem","POST /catalog/v1/items","catalog:create",api.NewCreateItemHandler(slog.Default(),svc,replay,confirm))
  return nil
  })
@@ -88,12 +90,36 @@ func TestConfirmedCommand(t *testing.T) {
  if status:=request(raw,"approved");status!=202||writes!=1||calls!=3{t.Fatal("replay did not reauthorize")}
  }
  `
+	testConfirmedProgram(t, files, "tenant")
+	files[declaration] = sharedProject
+	files[APIFile] = strings.Replace(files[APIFile], policy, policy+"\n    scope: platform", 1)
+	files["db/migrations/0002_currencies.sql"] = "CREATE TABLE catalog.currencies (code text PRIMARY KEY);\n"
+	const testFile = "internal/http/confirmation_test.go"
+	files[testFile] = strings.NewReplacer(
+		"tc context.Context,fn", "tc context.Context,shared bool,fn",
+		"writes++;", "if !shared{t.Fatal(\"tenant write selected\")};writes++;",
+		`TenantID:"tenant"`, `TenantID:""`,
+		`"approve_item","tenant"`, `"approve_item","platform"`,
+		"appkit.ConfirmCommands(", "appkit.ConfirmPlatformCommands(",
+	).Replace(files[testFile])
+	testConfirmedProgram(t, files, "platform")
+}
+
+func testConfirmedProgram(t *testing.T, files map[string]string, scope string) {
+	t.Helper()
 	dir := t.TempDir()
 	for name, data := range files {
 		write(t, dir, name, []byte(data))
 	}
 	if err := Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
+	}
+	module, err := os.ReadFile(filepath.Join(dir, "internal/module/module.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(module), `reg.CommandConfirmation("CreateItem", "approve_item", "`+scope+`")`) {
+		t.Fatalf("missing %s binding", scope)
 	}
 	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/http", "./internal/module")
 }

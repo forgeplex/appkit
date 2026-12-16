@@ -22,7 +22,7 @@ func TestPlatformTargetDeclaration(t *testing.T) {
 			t.Fatal("missing mandatory delegation permission")
 		}
 	}
-	for _, extra := range []string{"challenge: true", "inbox: catalog.item.create.v1", selector} {
+	for _, extra := range []string{"confirmation: approve_item", "challenge: true", "inbox: catalog.item.create.v1", selector} {
 		if _, err = Render(p, []byte(strings.Replace(api, targetSelector, targetSelector+"\n    "+extra, 1))); err == nil {
 			t.Errorf("accepted %s", extra)
 		}

@@ -12,6 +12,7 @@ import (
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/callctx"
     {{end}}
+    {{if and .Op.Platform .Op.Confirmation}}"github.com/forgeplex/appkit"{{end}}
     {{if .Op.Redemption}}"github.com/forgeplex/appkit/apperr"{{end}}
     {{if .Op.Write}}"github.com/forgeplex/appkit/idem"{{end}}
     "github.com/forgeplex/appkit/httpserver"
