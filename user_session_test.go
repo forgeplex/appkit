@@ -10,7 +10,11 @@ import (
 
 func TestUserPolicyClosesBeforeInput(t *testing.T) {
 	t.Run("operation", func(t *testing.T) { testPolicyBeforeInput(t, (*Registry).MountOperation) })
-	t.Run("protocol", func(t *testing.T) { testPolicyBeforeInput(t, (*Registry).MountUserProtocol) })
+	t.Run("protocol", func(t *testing.T) {
+		testPolicyBeforeInput(t, func(r *Registry, name, pattern, permission string, h http.Handler) {
+			r.MountUserProtocol(name, pattern, permission, h)
+		})
+	})
 }
 
 func testPolicyBeforeInput(t *testing.T, mount func(*Registry, string, string, string, http.Handler)) {

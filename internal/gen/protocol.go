@@ -30,6 +30,11 @@ func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
 func (p Protocol) Readiness() bool { return p.Name == "Readiness" }
 func (p Protocol) Probe() bool     { return p.Liveness() || p.Readiness() }
 
+// UserBound protocols have exactly one route and one target selection.
+func (p Protocol) UserBound() bool {
+	return p.RPC == "" && len(p.Routes) == 1 && p.Routes[0].Permission != ""
+}
+
 type Binding struct {
 	RPCPermission string `yaml:"-"`
 	TenantRPC     bool   `yaml:"-"`

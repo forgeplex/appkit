@@ -299,7 +299,7 @@ protocols:
 
 生成器用 Go HTTP 路由规则检查冲突。每条路由必须明确选择公开、权限、内部服务或一对已声明的签名方案与策略。只有签名回调能用 `when` 显式开启。`unless` 只能用在不带 `permission` 的协议上。关闭的路由也参与静态冲突检查。
 
-迁移带 `permission` 的协议时，在需要提供该接口的独立域或系统目标的 `exposure` 中加入 `catalog.Export: {audience: user}`，重新生成域和宿主。需要每次验证会话时，和普通用户操作一样填写 `provider` 和 `policy`。未选中的目标不会注册该路径。宿主不能把它改成公开、服务或签名 API 入口。拆分旧的多路径声明时，为每条路径分配单独的协议名并移除 `unless`。
+迁移带 `permission` 的协议时，在需要提供该接口的独立域或系统目标的 `exposure` 中加入 `catalog.Export: {audience: user}`，重新生成域和宿主。需要每次验证会话时，和普通用户操作一样填写 `provider` 和 `policy`。未选中的目标不会注册该路径，初始化时也不要求提供该协议的处理器。已选中的协议缺少处理器或处理器为类型化 nil 时启动失败。宿主不能把它改成公开、服务或签名 API 入口。拆分旧的多路径声明时，为每条路径分配单独的协议名并移除 `unless`。
 
 按探针实际检查的对象选择声明。进程存活使用 `Liveness`，固定返回 204。依赖就绪使用 `Readiness`，框架从注册表取得本域服务并调用 `Ping(context.Context) error`，成功返回 204，失败返回 503，响应不包含底层错误。两者共用本域公开的 `GET /<domain>/ping`，同一域只能选一个。把原来的 `Ping` 组改为对应保留名，删除手写处理器和绑定，再运行 `appkit gen app`。需要在无 HTTP 模式关闭探针时保留 `unless: Headless` 并在模块选项中提供 `Headless bool`，否则省略这行。
 

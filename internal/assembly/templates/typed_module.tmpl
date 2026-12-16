@@ -140,6 +140,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{end}}
  {{end}}
  {{range $g:=.Protocols}}
+ {{if $g.UserBound}}var selected{{$g.Name}} bool{{end}}
  {{if and $.Embedded $.HasRPC (not $g.RPC)}}if rpcMux==nil{ {{end}}
  {{if and $.Embedded $g.RPC}}if rpcEnabled { {{else if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
  {{if $g.Readiness}}
@@ -162,7 +163,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
 
  {{range $b:=$g.Routes}}
  // @route {{$g.Name}}
- {{if and $.Embedded $g.RPC}}rpcTarget{{else}}reg{{end}}.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}UserProtocol({{printf "%q" $g.Name}},{{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $b.TenantRPC}}api.ServiceTenant(&rpc{{$g.RPC}}){{else if $g.RPC}}&rpc{{$g.RPC}}{{else if $g.Readiness}}&readiness{{else if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
+ {{if $g.UserBound}}selected{{$g.Name}} = {{end}}{{if and $.Embedded $g.RPC}}rpcTarget{{else}}reg{{end}}.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}UserProtocol({{printf "%q" $g.Name}},{{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $b.TenantRPC}}api.ServiceTenant(&rpc{{$g.RPC}}){{else if $g.RPC}}&rpc{{$g.RPC}}{{else if $g.Readiness}}&readiness{{else if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
  {{end}}
  {{if or $g.When $g.Unless}} } {{end}}
  {{if and $.Embedded $.HasRPC (not $g.RPC)}} } {{end}}
@@ -173,7 +174,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{range $g:=.Protocols}}{{if or $g.Probe $g.RPC}}{{continue}}{{end}}
  {{if and $.Embedded $.HasRPC}}if rpcMux==nil{ {{end}}
  {{if $g.When}}if m.opts.{{$g.When}} { {{else if $g.Unless}}if !m.opts.{{$g.Unless}} { {{end}}
- if !boundProtocol(bindings.{{$g.Name}}) {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
+ if {{if $g.UserBound}}selected{{$g.Name}} && {{end}}!boundProtocol(bindings.{{$g.Name}}) {return fmt.Errorf("{{$.Domain}}: missing protocol adapter {{$g.Name}}")}
  {{if or $g.When $g.Unless}} } {{end}}
  {{if and $.Embedded $.HasRPC (not $g.RPC)}} } {{end}}
  {{end}}

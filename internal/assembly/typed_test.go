@@ -456,6 +456,37 @@ func (m *mod) compose(_ *appkit.Registry, _ *api.Endpoints) error { return nil }
 	run(t, dir, "build", "-mod=mod", "./internal/module")
 }
 
+func TestUserProtocolSetup(t *testing.T) {
+	dir := t.TempDir()
+	files := typedFixture(t)
+	files[APIFile] = strings.Replace(files[APIFile], typedRoutes, strings.Replace(typedRoutes, "public: true", "permission: catalog:create", 1), 1)
+	files[APIFile] = strings.Replace(files[APIFile], "name: Liveness\n", "name: Liveness\n    unless: Headless\n", 1)
+	files["catalog_test.go"] = `package catalog
+ import ("testing";"strings";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool")
+ func TestOptionalBindings(t *testing.T){
+ for _,selected:=range []bool{false,true}{
+ for _,o:=range []Options{{SkipHandler:true},{TypedNil:true},{}}{
+  o.Headless=!selected
+  o.Pool=new(pgxpool.Pool)
+  opts:=[]appkit.Option{appkit.SkipMigrations(),appkit.Security(appkit.SecurityMixed)}
+  if selected{opts=append(opts,appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.Export",Audience:"user"}))}else{opts=append(opts,appkit.Headless())}
+  a:=appkit.New([]appkit.Module{Module(o)},opts...)
+  err:=a.BuildHandlers(t.Context())
+  if selected&&(o.SkipHandler||o.TypedNil){
+   if err==nil||!strings.Contains(err.Error(),"missing protocol adapter Export"){t.Fatalf("missing adapter: %v",err)}
+  }else if err!=nil{t.Fatal(err)}
+ }
+ }
+ }`
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "test", "-mod=mod", ".")
+}
+
 func TestUserProtocolExposure(t *testing.T) {
 	api := ops + readOp + strings.Replace(typedRoutes, "public: true", "permission: catalog:export", 1)
 	project, err := manifest.ParseV2([]byte(typedProject))
