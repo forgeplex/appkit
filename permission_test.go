@@ -164,3 +164,26 @@ func TestValidatePermBindings(t *testing.T) {
 		t.Fatalf("拼错码应报错并指出模块与码，实际 %v", err)
 	}
 }
+
+func TestPermissionDeclarationAuthorize(t *testing.T) {
+	decl := PermissionDecl{Code: "shop:session", Challenge: true}
+	actor := Actor{UserID: "user", Perms: []string{decl.Code}}
+	if err := decl.Authorize(t.Context()); err == nil {
+		t.Fatal("anonymous request")
+	}
+	if err := decl.Authorize(WithActor(t.Context(), actor)); err == nil {
+		t.Fatal("missing challenge")
+	}
+	actor.StepUpAt = time.Now().Add(-6 * time.Minute)
+	if err := decl.Authorize(WithActor(t.Context(), actor)); err == nil {
+		t.Fatal("expired challenge")
+	}
+	actor.StepUpAt = time.Now()
+	if err := decl.Authorize(WithActor(t.Context(), actor)); err != nil {
+		t.Fatal(err)
+	}
+	actor.Perms = nil
+	if err := decl.Authorize(WithActor(t.Context(), actor)); err == nil {
+		t.Fatal("permission removed")
+	}
+}

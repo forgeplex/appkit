@@ -385,6 +385,29 @@ modules:
 
 ### 多程序宿主
 
+System 自己的组合查询也在 `contract/contract.yaml` 声明。例子中，系统名为
+`shop`，只在需要读取当前会话的程序上声明
+`exposure: {shop.ReadCurrent: {audience: user}}`。生成器为该程序装配组合模块，
+保留宿主原有的模块工厂和错误。没有选中本系统查询的程序、最小模式和独立命令
+均不加载该模块。同一系统的查询共享依赖，宿主须提供组合模块所需的全部服务。
+对领域数据的写入仍由拥有数据的领域执行。
+
+```yaml
+version: 1
+operations:
+  - name: ReadCurrent
+    resource: shop/v1/session
+    action: current
+    input: {}
+    output: [user_id]
+    permission: shop:session
+```
+
+`current` 用于读取当前身份的单一投影，生成上例的 `GET /shop/v1/session`。
+它要求权限和空输入，拒绝公开声明，响应禁止缓存。HTTP 和直接调用生成的 Service 均检查权限快照，
+设置 `challenge: true` 时同时检查二次确认的时间。用例从可信上下文取得当前身份，
+并负责对象授权。按指定对象 ID 查询仍使用 `read`。
+
 普通组合仓只写 `modules`，由生成器装配。需要发布多个可执行程序、嵌入运行时或提供独立命令时，在同一份 `.appkit.yml` 声明 `targets`。每个目标只有一个生成的 `cmd/<name>/main.go`，手写绑定只放在相邻的 `program.go`。所有进程都经过 `entry.Main`。目标列表必须包含主程序，不能同时使用自动 `remotes`。
 
 ```yaml
@@ -393,7 +416,9 @@ kind: system
 system: shop
 module: example.org/shop
 targets:
-  - {name: shop, mode: postgres}
+  - name: shop
+    mode: postgres
+    exposure: {shop.ReadCurrent: {audience: user}}
   - {name: export, mode: command}
 adapters:
   composition: [internal/assembly]

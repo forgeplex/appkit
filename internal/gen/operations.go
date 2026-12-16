@@ -314,6 +314,12 @@ func (o *Operation) route(owner string) error {
 		if o.Action == "report" {
 			o.Path += "/reports/summary"
 		}
+	case "current":
+		if o.Public || len(o.Input) != 0 {
+			return fmt.Errorf("current 需要权限且不接受请求字段")
+		}
+		o.Method = "GET"
+		o.Kind = "query"
 	case "read":
 		o.Method = "GET"
 		o.Path += "/{id}"
@@ -338,7 +344,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "search", "inspect", "redeem", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"current", "read", "list", "report", "search", "inspect", "redeem", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"

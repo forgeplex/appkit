@@ -1,6 +1,7 @@
 package main
 
 import (
+ {{if .TargetComposition}}composition "{{.Module}}/internal/module"{{end}}
  {{if or .Target.Exposure .Target.RequestGuard .Target.ObserveResponse}}"github.com/forgeplex/appkit"{{end}}
  {{if .Target.RequestGuard}}"log/slog"{{end}}{{if or .Target.RequestGuard .Target.ObserveResponse}}
  "github.com/forgeplex/appkit/httpserver"{{end}}
@@ -29,6 +30,15 @@ func main() {
 // withTargetBindings applies this binary's declared HTTP surface and observer.
 // Integration tests that supply their own dependencies use the same bindings.
 func withTargetBindings(opts bootstrap.Options) bootstrap.Options {
+        {{if .TargetComposition}}
+        if modules := opts.Modules; modules != nil {
+           opts.Modules = func(d bootstrap.Deps) ([]appkit.Module,error) {
+               list, err := modules(d)
+               if err != nil || d.IsMinimal() {return list,err}
+               return append(list[:len(list):len(list)], composition.New(composition.Options{Log:d.Log},nil)),nil
+           }
+        }
+        {{end}}
         {{if or .Target.Exposure .Target.ObserveResponse}}
         previous:=opts.AppOptions
         opts.AppOptions=func(d bootstrap.Deps)[]appkit.Option{

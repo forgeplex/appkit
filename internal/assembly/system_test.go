@@ -290,3 +290,119 @@ func TestResponseObservationOnlyForPostgres(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetComposition(t *testing.T) {
+	dir := systemFixture(t)
+	targets := strings.Replace(fleet, "tasks: true}", "tasks: true, exposure: {shop.ReadItem: {audience: public}, shop.ReadCurrent: {audience: user}}}\n  - {name: plain, mode: postgres}", 1)
+	write(t, dir, declaration, []byte(targets))
+	write(t, dir, "cmd/plain/program.go", []byte(`package main
+ import("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
+ func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}
+ `))
+	const spec = `version: 1
+operations:
+- name: ReadItem
+  resource: shop/v1/items
+  action: read
+  input: {id: path.id}
+  output: [id]
+  public: true
+- name: ReadCurrent
+  resource: shop/v1/session
+  action: current
+  input: {}
+  permission: shop:session
+  output: [id]
+- name: ReadHidden
+  resource: shop/v1/hidden
+  action: read
+  input: {id: path.id}
+  output: [id]
+  public: true
+`
+	for _, bad := range []string{
+		strings.Replace(spec, "permission: shop:session", "public: true", 1),
+		strings.Replace(spec, "input: {}", "input: {user_id: query.user_id}", 1),
+	} {
+		write(t, dir, APIFile, []byte(bad))
+		if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), "current") {
+			t.Fatalf("invalid current projection: %v", err)
+		}
+	}
+	write(t, dir, APIFile, []byte(spec))
+	write(t, dir, "internal/shop/usecase_readcurrent.go", []byte(`package shop
+ import "context"
+ func(*Service) readCurrent(context.Context,ReadCurrentInput)(ReadCurrentOutput,error){
+   return ReadCurrentOutput{ID:"current"},nil
+ }`))
+	for _, name := range []string{"Item", "Hidden"} {
+		write(t, dir, "internal/shop/usecase_read"+strings.ToLower(name)+".go", []byte(strings.ReplaceAll(`package shop
+  import "context"
+  func(*Service) readNAME(_ context.Context, in ReadNAMEInput)(ReadNAMEOutput,error){
+   return ReadNAMEOutput{ID:in.ID},nil
+  }`, "NAME", name)))
+	}
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo)))
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "cmd/shop/target_test.go", []byte(`package main
+ import(
+ "testing"
+ "errors"
+ "net/http/httptest"
+ domain "example.org/shop/internal/shop"
+ api "example.org/shop/internal/http"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/bootstrap"
+ "github.com/jackc/pgx/v5/pgxpool"
+ )
+ func TestTarget(t *testing.T){
+ svc:=new(domain.Service)
+ if _,err:=svc.ReadCurrent(t.Context(),domain.ReadCurrentInput{});err==nil{t.Fatal("direct call requires identity")}
+ actor:=appkit.Actor{UserID:"user",Perms:[]string{"shop:session"}}
+ if out,err:=svc.ReadCurrent(appkit.WithActor(t.Context(),actor),domain.ReadCurrentInput{});err!=nil||out.ID!="current"{t.Fatal(out,err)}
+ request:=httptest.NewRequest("GET","/shop/v1/session",nil).WithContext(appkit.WithActor(t.Context(),actor))
+ response:=httptest.NewRecorder()
+ api.NewReadCurrentHandler(nil,svc).ServeHTTP(response,request)
+ if response.Code!=200||response.Header().Get("Cache-Control")!="no-store"{t.Fatal(response.Code,response.Header())}
+ var failure error
+ original:=bootstrap.Options{Modules:func(bootstrap.Deps)([]appkit.Module,error){
+  return []appkit.Module{appkit.ModuleFunc("other",func(*appkit.Registry)error{return nil})},failure
+ }}
+ opts:=withTargetBindings(original)
+ full:=bootstrap.Deps{Pool:&pgxpool.Pool{}}
+ mods,err:=opts.Modules(full)
+ if err!=nil||len(mods)!=2{t.Fatal(err,len(mods))}
+ a:=appkit.New(mods,append(opts.AppOptions(full),appkit.Security(appkit.SecurityMixed))...)
+ if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+ for path,want:=range map[string]int{"/shop/v1/items/abc":200,"/shop/v1/hidden/abc":404,"/shop/v1/session":401}{
+ rec:=httptest.NewRecorder()
+ a.Handler().ServeHTTP(rec,httptest.NewRequest("GET",path,nil))
+ if rec.Code!=want{t.Fatal(path,rec.Code,rec.Body.String())}
+ }
+ if got,err:=opts.Modules(bootstrap.Deps{});err!=nil||len(got)!=1{t.Fatal("minimal",err)}
+ failure=errors.New("module unavailable")
+ if got,err:=opts.Modules(full);!errors.Is(err,failure)||len(got)!=1{t.Fatal("assembly error",err)}
+ if withTargetBindings(bootstrap.Options{}).Modules!=nil{t.Fatal("missing factory was hidden")}
+ }`))
+	run(t, dir, "mod", "tidy")
+	run(t, dir, "test", "-mod=readonly", "./cmd/...")
+	for _, target := range []string{"plain", "inventory-cli", "editor"} {
+		b, err := os.ReadFile(filepath.Join(dir, "cmd", target, "main.go"))
+		if err != nil || strings.Contains(string(b), "internal/module") {
+			t.Fatal(target, err)
+		}
+	}
+	write(t, dir, declaration, []byte(strings.Replace(targets, "shop.ReadItem", "shop.Unknown", 1)))
+	if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), "shop.Unknown") {
+		t.Fatalf("unknown query: %v", err)
+	}
+}
