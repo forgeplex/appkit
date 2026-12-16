@@ -27,7 +27,9 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	base := UseCase{Name: o.Name, Write: o.Write()}.Base(domain)
 	var src strings.Builder
 	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n", domain)
-	if o.Write() {
+	if o.Redemption() {
+		fmt.Fprintf(&src, "type %[1]sGrant struct{}\nfunc(s *Service)resolve%[2]sGrant(ctx context.Context,token string)(*%[1]sGrant,error){return nil,errors.New(\"implement grant resolution\")}\nfunc(s *Service)%[1]s(ctx context.Context,grant *%[1]sGrant,in %[2]sInput)", o.Command(), o.Name)
+	} else if o.Write() {
 		if o.LookupTenant() {
 			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)(string,error){return \"\",errors.New(\"implement %[1]s ownership check\")}\n", o.Name)
 		} else {

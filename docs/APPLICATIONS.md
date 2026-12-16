@@ -784,3 +784,19 @@ methods:
 重复键、未知字段和 null。此类方法禁止声明自动重试或额外的 request、response。
 生成的 OpenAPI 标出 Go 类型及请求上限，结构体内部字段由 Go 契约定义。
 领域负责校验对象权限、字段语义与输出内容。一般 RPC 继续声明逐字段契约。
+
+### 公开凭证兑换
+
+持有业务凭证才能发起的多阶段操作使用 `action: redeem`，名称以 `Redeem` 开头。
+声明 `public: true` 并由宿主单独开放。固定地址为 `POST /<resource>/redeem`。
+普通写入仍需业务权限。只读取凭证对应的内容时使用 `inspect`。
+
+仅从 JSON 正文接收参数。必填字符串 `token` 和 `attempt_key` 都要标为敏感字段，
+最大长度分别为 4096 和 128。响应禁止缓存，输入与输出在格式化时脱敏。
+禁止使用查询串和 `Idempotency-Key`。不得依赖 HTTP 结果缓存保存或重放一次性凭证。
+
+例如 `RedeemItem` 每次先调用 `resolveRedeemItemGrant(ctx, token)`，
+仅在返回有效的 `*redeemItemGrant` 时调用 `redeemItem(ctx, grant, in)`。
+解析方法检查凭证的对象范围、有效期和撤销状态。域在受管写入阶段复核当前授权，
+按对象与尝试编号原子占用并检查请求一致性。远端调用置于事务之外。
+验证并发重复提交、提交后响应丢失、撤权和上游超时恢复后再开放。

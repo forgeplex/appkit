@@ -816,6 +816,12 @@ func renderService(doc *contractDoc) []byte {
 			if len(m.Request) == 0 {
 				continue
 			}
+			if slices.ContainsFunc(doc.Operations, func(o Operation) bool { return o.Name == m.Name && o.Redemption() }) {
+				fmt.Fprintf(&b, `func(%[1]sReply)String()string{return "[REDACTED]"}
+func(%[1]sReply)GoString()string{return "[REDACTED]"}
+func(%[1]sReply)LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
+`, m.Name)
+			}
 			if slices.ContainsFunc(m.Request, func(f fieldDef) bool { return f.rule != nil && f.rule.Sensitive }) {
 				fmt.Fprintf(&b, `func(%[1]sRequest)String()string{return "[REDACTED]"}
 func(%[1]sRequest)GoString()string{return "[REDACTED]"}
