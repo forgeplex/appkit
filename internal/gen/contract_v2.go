@@ -10,11 +10,12 @@ import (
 )
 
 type contractDocV2 struct {
-	Version int           `yaml:"version"`
-	Package string        `yaml:"package"`
-	System  string        `yaml:"system"`
-	Types   []typeDef     `yaml:"types"`
-	Methods []methodDefV2 `yaml:"methods"`
+	payloads []typeDef
+	Version  int           `yaml:"version"`
+	Package  string        `yaml:"package"`
+	System   string        `yaml:"system"`
+	Types    []typeDef     `yaml:"types"`
+	Methods  []methodDefV2 `yaml:"methods"`
 }
 
 type methodDefV2 struct {
@@ -75,6 +76,10 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		return nil, fmt.Errorf("%s: methods 为空，没有可生成的内容", sourceName)
 	}
 
+	allTypes := doc.Types
+	if err := doc.prepareInvocations(sourceName); err != nil {
+		return nil, err
+	}
 	legacy := &contractDoc{Types: doc.Types}
 	named, err := checkTypes(sourceName, legacy)
 	if err != nil {
@@ -114,7 +119,7 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 	if hasServerStream {
 		declared["StreamSenderV2"] = "V2 Server Stream sender interface"
 	}
-	for _, typ := range doc.Types {
+	for _, typ := range allTypes {
 		if err := reserveV2Name(declared, typ.Name+"V2", "type "+typ.Name); err != nil {
 			return nil, fmt.Errorf("%s:%d: %w", sourceName, typ.line, err)
 		}
@@ -161,7 +166,7 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 			return nil, err
 		}
 		if m.InvokeMiB != 0 && (m.Kind != "unary" || m.InternalRPC != "service" || m.Idempotent || m.Request != nil || m.Response != nil) {
-			return nil, fmt.Errorf("%s: invokeMiB requires a non-retrying service unary method with existing V2 DTOs", at)
+			return nil, fmt.Errorf("%s: invokeMiB requires a non-retrying service unary method with named request and response types", at)
 		}
 		if m.Kind != "unary" && m.Idempotent {
 			return nil, fmt.Errorf("%s: Streaming 方法 %s 不能声明 idempotent；框架不自动重试 Stream", at, m.Name)
@@ -172,12 +177,12 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		if err := checkFields(sourceName, "方法 "+m.Name+" 的 response", m.Response, named); err != nil {
 			return nil, err
 		}
-		if m.hasRequest() {
+		if m.InvokeMiB == 0 && m.hasRequest() {
 			if err := reserveV2Name(declared, m.Name+"RequestV2", "request DTO for "+m.Name); err != nil {
 				return nil, fmt.Errorf("%s: %w", at, err)
 			}
 		}
-		if m.hasResponse() {
+		if m.InvokeMiB == 0 && m.hasResponse() {
 			if err := reserveV2Name(declared, m.Name+"ResponseV2", "response DTO for "+m.Name); err != nil {
 				return nil, fmt.Errorf("%s: %w", at, err)
 			}
@@ -240,7 +245,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 				continue
 			}
 			for _, typ := range value.Content {
-				if err := checkMappingKeys(sourceName, *typ, "type", "name", "doc", "fields"); err != nil {
+				if err := checkMappingKeys(sourceName, *typ, "type", "name", "doc", "fields", "alias"); err != nil {
 					return err
 				}
 				for j := 0; j+1 < len(typ.Content); j += 2 {
@@ -248,7 +253,7 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 						continue
 					}
 					for _, field := range typ.Content[j+1].Content {
-						if err := checkMappingKeys(sourceName, *field, "field", "name", "type", "required"); err != nil {
+						if err := checkMappingKeys(sourceName, *field, "field", "name", "type", "required", "omit"); err != nil {
 							return err
 						}
 					}
@@ -394,7 +399,10 @@ func renderServiceV2(doc *contractDocV2) []byte {
 	b.WriteString(header)
 	fmt.Fprintf(&b, "package %s\n\n", doc.Package)
 	b.WriteString("import (\n\t\"context\"\n")
-	if legacy.usesTime() {
+	if doc.payloadUses("number") {
+		b.WriteString("\t\"encoding/json\"\n")
+	}
+	if legacy.usesTime() || doc.payloadUses("timestamp") {
 		b.WriteString("\t\"time\"\n")
 	}
 	if hasV2BidiStream(doc) {
@@ -409,6 +417,7 @@ func renderServiceV2(doc *contractDocV2) []byte {
 	for _, typ := range legacy.Types {
 		named[typ.Name] = true
 	}
+	doc.renderPayloads(&b)
 	// Shared DTOs also appear in responses. Keep request-only tags off them.
 	for _, typ := range legacy.Types {
 		renderStruct(&b, typ.Name, typ.Doc, typ.Fields, named, false)
@@ -580,14 +589,9 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 	for _, typ := range legacy.Types {
 		renderOpenAPISchema(&b, typ.Name, typ.Doc, typ.Fields, nil)
 	}
+	doc.renderPayloadSchemas(&b)
 	for i, method := range doc.Methods {
 		legacyMethod := legacy.Methods[i]
-		if method.InvokeMiB > 0 {
-			for _, typ := range []string{v2RequestType(method), v2ResponseType(method)} {
-				fmt.Fprintf(&b, "    %s:\n      type: object\n      x-appkit-go-type: %s\n", typ, strconv.Quote(doc.Package+"."+typ))
-			}
-			continue
-		}
 		if len(method.Request) > 0 {
 			renderOpenAPISchema(&b, method.Name+"RequestV2", method.Name+" V2 request DTO.", legacyMethod.Request, named)
 		}

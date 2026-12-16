@@ -34,6 +34,7 @@ func (e *eventDef) UnmarshalYAML(n *yaml.Node) error {
 }
 
 type fieldDef struct {
+	Omit     string `yaml:"omit,omitempty"`
 	rule     *wire.Rule
 	Name     string `yaml:"name"`
 	Type     string `yaml:"type"`
@@ -137,6 +138,9 @@ func validateEvents(inPath string, doc eventsDoc) (*eventsDoc, error) {
 		for j := range ev.Fields {
 			f := &ev.Fields[j]
 			fat := fmt.Sprintf("%s:%d", inPath, f.line)
+			if f.Omit != "" {
+				return nil, fmt.Errorf("%s: omit requires an invocation type", fat)
+			}
 			if !reFieldName.MatchString(f.Name) {
 				return nil, fmt.Errorf("%s: 事件 %s 字段名 %q 非法（须匹配 ^[a-z][a-z0-9_]*$）", fat, ev.Name, f.Name)
 			}

@@ -41,9 +41,9 @@ type contractDoc struct {
 	Methods []methodDef `yaml:"methods"`
 }
 
-// typeDef 是命名 DTO（List 类响应的元素类型，如 Entry）。字段仅允许
-// 标量/标量数组——嵌套封顶一层，递归引用与拓扑排序就此不存在。
+// typeDef 是命名 DTO。普通契约嵌套封顶一层，V2 单次能力在 prepareInvocations 校验。
 type typeDef struct {
+	Alias  string     `yaml:"alias,omitempty"`
 	Name   string     `yaml:"name"`
 	Doc    string     `yaml:"doc"`
 	Fields []fieldDef `yaml:"fields"`
@@ -485,6 +485,9 @@ func checkTypes(inPath string, doc *contractDoc) (map[string]bool, error) {
 	for i := range doc.Types {
 		t := &doc.Types[i]
 		at := fmt.Sprintf("%s:%d", inPath, t.line)
+		if t.Alias != "" {
+			return nil, fmt.Errorf("%s: aliases require an invocation response", at)
+		}
 		if !reEventName.MatchString(t.Name) {
 			return nil, fmt.Errorf("%s: 类型名 %q 非法（须为导出 CamelCase，匹配 ^[A-Z][A-Za-z0-9]*$）", at, t.Name)
 		}
@@ -559,6 +562,9 @@ func checkFields(inPath, owner string, fields []fieldDef, named map[string]bool)
 	for j := range fields {
 		f := &fields[j]
 		at := fmt.Sprintf("%s:%d", inPath, f.line)
+		if f.Omit != "" {
+			return fmt.Errorf("%s: omit requires an invocation type", at)
+		}
 		if !reFieldName.MatchString(f.Name) {
 			return fmt.Errorf("%s: %s 字段名 %q 非法（须匹配 ^[a-z][a-z0-9_]*$）", at, owner, f.Name)
 		}
