@@ -61,9 +61,9 @@ func execute(ctx context.Context,args []string)error{fmt.Println(args);return ct
 
 func TestGeneratedSystemPrograms(t *testing.T) {
 	dir := systemFixture(t)
-	targets := strings.Replace(fleet, "  - {name: shop, mode: postgres, tasks: true}", `  - {name: shop, mode: postgres, tasks: true, observeResponse: true, exposure: {catalog.ReadItem: {audience: user}}}
+	targets := strings.Replace(fleet, "  - {name: shop, mode: postgres, tasks: true}", `  - {name: shop, mode: postgres, tasks: true, observeResponse: true, exposurePresets: {read: reader}, exposure: {catalog.ReadItem: {audience: user}, catalog.Full: {audience: user}, catalog.Export: {audience: api, provider: primary, scheme: signed, policy: export}}}
   - {name: observer, mode: postgres, observeResponse: true}
-  - {name: reader, mode: postgres, exposure: {catalog.ReadItem: {audience: user}}}
+  - {name: reader, mode: postgres, exposure: {catalog.ReadItem: {audience: user}, catalog.Export: {audience: api, provider: regional, scheme: signed, policy: export}}}
   - {name: plain, mode: postgres}`, 1)
 	write(t, dir, declaration, []byte(targets))
 	for _, name := range []string{"observer", "reader", "plain"} {
@@ -113,6 +113,8 @@ func TestGeneratedBindings(t *testing.T) {
  m:=appkit.ModuleFunc("catalog",func(r *appkit.Registry)error{
   r.Permissions(appkit.PermissionDecl{Code:"catalog:read",Name:"Read",Category:"catalog"})
   r.MountOperation("ReadItem","GET /read","catalog:read",http.NotFoundHandler())
+  r.MountOperation("Export","GET /export","catalog:read",http.NotFoundHandler())
+  r.MountOperation("Full","GET /full","catalog:read",http.NotFoundHandler())
   r.MountOperation("Hidden","GET /hidden","catalog:read",http.NotFoundHandler())
   return nil
  })
@@ -121,20 +123,31 @@ func TestGeneratedBindings(t *testing.T) {
   calls++
   return []appkit.Option{appkit.Security(appkit.SecurityMixed)}
  }}
- for i:=1;i<=2;i++{
-  opts:=withTargetBindings(original)
+ for i,target:=range []string{"all"," read ","catalog,other",""}{
+  opts:=withTargetBindings(original,target)
   extra:=opts.AppOptions(bootstrap.Deps{Pool:&pgxpool.Pool{}})
-  if calls!=i||len(extra)!=3{t.Fatal("expected host options, observer and exposure exactly once")}
-  a:=appkit.New([]appkit.Module{m},extra...)
+  if calls!=i+1||len(extra)!=3{t.Fatal("expected host options, observer and exposure exactly once")}
+  name:="primary"
+  if target==" read "{name="regional"}
+  provider:=appkit.ModuleFunc(name,func(r *appkit.Registry)error{
+    r.AuthScheme(appkit.AuthSchemeDecl{Name:"signed",DisplayName:"Signed",Mechanism:"signed"},func(policy string,next http.Handler)http.Handler{
+       return http.HandlerFunc(func(w http.ResponseWriter,_ *http.Request){w.WriteHeader(403)})
+    })
+    r.AuthPolicies(appkit.AuthPolicyDecl{Scheme:"signed",Code:"export",Name:"Export",Category:"catalog",Scopes:[]string{"catalog:read"}})
+    return nil
+  })
+  a:=appkit.New([]appkit.Module{m,provider},extra...)
   if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
-  for path,want:=range map[string]int{"/read":401,"/hidden":404}{
+  full:=401
+  if target==" read "{full=404}
+  for path,want:=range map[string]int{"/read":401,"/full":full,"/export":403,"/hidden":404}{
    rec:=httptest.NewRecorder()
    a.Handler().ServeHTTP(rec,httptest.NewRequest("GET",path,nil))
    if rec.Code!=want{t.Fatal(path,rec.Code)}
   }
  }
- minimal:=withTargetBindings(original).AppOptions(bootstrap.Deps{})
- if calls!=3||len(minimal)!=2{t.Fatal("minimal must retain host options and observer only")}
+ minimal:=withTargetBindings(original,"read").AppOptions(bootstrap.Deps{})
+ if calls!=5||len(minimal)!=2{t.Fatal("minimal must retain host options and observer only")}
  a:=appkit.New(nil,minimal...)
  if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
  rec:=httptest.NewRecorder()
@@ -293,7 +306,7 @@ func TestResponseObservationOnlyForPostgres(t *testing.T) {
 
 func TestTargetComposition(t *testing.T) {
 	dir := systemFixture(t)
-	targets := strings.Replace(fleet, "tasks: true}", "tasks: true, exposure: {shop.ReadItem: {audience: public}, shop.ReadCurrent: {audience: user}}}\n  - {name: plain, mode: postgres}", 1)
+	targets := strings.Replace(fleet, "tasks: true}", "tasks: true, exposurePresets: {browse: plain}, exposure: {catalog.ReadItem: {audience: user}, shop.ReadItem: {audience: public}, shop.ReadCurrent: {audience: user}}}\n  - {name: plain, mode: postgres, exposure: {catalog.ReadItem: {audience: user}}}", 1)
 	targets = strings.Replace(targets, "requestGuard: true}", "requestGuard: true, exposure: {shop.ReadCurrent: {audience: user}}}\n  - {name: offline, mode: embedded, requestGuard: true, exposure: {catalog.ReadItem: {audience: user}}}", 1)
 	for _, invalid := range []string{
 		strings.Replace(targets, "requestGuard: true, exposure", "requestGuard: false, exposure", 1),
@@ -375,6 +388,7 @@ operations:
  import(
  "testing"
  "errors"
+ "net/http"
  "net/http/httptest"
  domain "example.org/shop/internal/shop"
  api "example.org/shop/internal/http"
@@ -393,10 +407,12 @@ operations:
  if response.Code!=200||response.Header().Get("Cache-Control")!="no-store"{t.Fatal(response.Code,response.Header())}
  var failure error
  original:=bootstrap.Options{Modules:func(bootstrap.Deps)([]appkit.Module,error){
-  return []appkit.Module{appkit.ModuleFunc("other",func(*appkit.Registry)error{return nil})},failure
+  return []appkit.Module{appkit.ModuleFunc("catalog",func(r *appkit.Registry)error{r.Permissions(appkit.PermissionDecl{Code:"catalog:read",Name:"Read",Category:"catalog"});r.MountOperation("ReadItem","GET /read","catalog:read",http.NotFoundHandler());return nil})},failure
  }}
- opts:=withTargetBindings(original)
+ opts:=withTargetBindings(original,"all")
  full:=bootstrap.Deps{Pool:&pgxpool.Pool{}}
+ subset,err:=withTargetBindings(original,"browse").Modules(full)
+ if err!=nil||len(subset)!=1{t.Fatal("unselected composition",err,len(subset))}
  mods,err:=opts.Modules(full)
  if err!=nil||len(mods)!=2{t.Fatal(err,len(mods))}
  a:=appkit.New(mods,append(opts.AppOptions(full),appkit.Security(appkit.SecurityMixed))...)
@@ -409,7 +425,7 @@ operations:
  if got,err:=opts.Modules(bootstrap.Deps{});err!=nil||len(got)!=1{t.Fatal("minimal",err)}
  failure=errors.New("module unavailable")
  if got,err:=opts.Modules(full);!errors.Is(err,failure)||len(got)!=1{t.Fatal("assembly error",err)}
- if withTargetBindings(bootstrap.Options{}).Modules!=nil{t.Fatal("missing factory was hidden")}
+ if withTargetBindings(bootstrap.Options{},"all").Modules!=nil{t.Fatal("missing factory was hidden")}
  }`))
 	write(t, dir, "cmd/editor/target_test.go", []byte(`package main
  import(

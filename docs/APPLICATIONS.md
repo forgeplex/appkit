@@ -487,6 +487,15 @@ adapters:
 | 单次命令 `command` | `execute(context.Context, []string) error` | 传入去掉程序名的参数并统一处理退出错误，不引入驱动 |
 | 嵌入现有进程 `embedded` | `execute(context.Context, []string) error` | 保留宿主的参数协议，允许在装配包构造受管运行时 |
 
+同一个主程序也可按预设运行已经声明的子程序入口。例如，主程序 `shop` 和子程序
+`shop-reader` 均为 `postgres` 目标，在主程序声明
+`exposurePresets: {read: shop-reader}` 后，`-target read` 只使用
+`shop-reader.exposure`。子程序只能从主程序选取操作，受众、认证方案和策略必须相同，
+提供这些策略的模块可以不同。预设名必须是单个命令名，保留 `all`，不允许嵌套或重复指向。
+映射变更需要独立审查。主程序仍负责按同一参数装配模块和总线，保留自己的观测回调。
+未匹配预设的参数继续使用主程序声明并按实际模块筛选，最小模式不开放这些入口。
+自行提供测试依赖时，配置预设的主程序使用生成的 `withTargetBindings(opts, run.Target)`。
+
 服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
 在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。迁移命令不安装此回调。

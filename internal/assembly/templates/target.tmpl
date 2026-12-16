@@ -8,6 +8,7 @@ import (
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if eq .Target.Mode "postgres"}}
     "context"
+    {{if .Target.ExposurePresets}}"strings"{{end}}
     {{if .Target.Tasks}}"flag"{{end}}
     "github.com/forgeplex/appkit/bootstrap"
     {{end}}
@@ -20,7 +21,7 @@ func main() {
         {{if .Target.Tasks}}if done, err := operation(ctx, f); done || err != nil { return err }{{end}}
         opts, err := options(f)
         if err != nil { return err }
-        return bootstrap.Postgres(withTargetBindings(opts))(ctx, f)
+        return bootstrap.Postgres(withTargetBindings(opts{{if .Target.ExposurePresets}}, f.Target{{end}}))(ctx, f)
     }))
     {{else}}
     entry.Main(entry.Command(execute))
@@ -29,9 +30,23 @@ func main() {
 {{if eq .Target.Mode "postgres"}}
 // withTargetBindings applies this binary's declared HTTP surface and observer.
 // Integration tests that supply their own dependencies use the same bindings.
-func withTargetBindings(opts bootstrap.Options) bootstrap.Options {
+func withTargetBindings(opts bootstrap.Options{{if .Target.ExposurePresets}}, target string{{end}}) bootstrap.Options {
+        {{if .Target.ExposurePresets}}
+        var exposure appkit.Option
+        {{if .TargetComposition}}var includeComposition bool{{end}}
+        switch strings.TrimSpace(target) {
+        {{range $role,$child := .ExposurePresets}}
+        case {{printf "%q" $role}}:
+           exposure={{template "targetExposure" $child}}
+           {{if $.TargetComposition}}includeComposition={{$child.TargetComposition}}{{end}}
+        {{end}}
+        default:
+           exposure={{template "targetExposure" .}}
+           {{if .TargetComposition}}includeComposition=true{{end}}
+        }
+        {{end}}
         {{if .TargetComposition}}
-        if modules := opts.Modules; modules != nil {
+        if modules := opts.Modules; modules != nil{{if .Target.ExposurePresets}} && includeComposition{{end}} {
            opts.Modules = func(d bootstrap.Deps) ([]appkit.Module,error) {
                list, err := modules(d)
                if err != nil || d.IsMinimal() {return list,err}
@@ -47,7 +62,7 @@ func withTargetBindings(opts bootstrap.Options) bootstrap.Options {
            {{if .Target.ObserveResponse}}extra=append(extra, appkit.Middleware(httpserver.ObserveResponse(observeResponse))){{end}}
            {{if .Target.Exposure}}// Minimal has its own modules and no data plane.
            if !d.IsMinimal() {
-           extra=append(extra,{{template "targetExposure" .}})
+           extra=append(extra,{{if .Target.ExposurePresets}}exposure{{else}}{{template "targetExposure" .}}{{end}})
            }{{end}}
            return extra
         }

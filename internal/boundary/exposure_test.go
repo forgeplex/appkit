@@ -63,3 +63,35 @@ func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},ni
 		})
 	}
 }
+
+func TestExposurePresetReview(t *testing.T) {
+	fixture := func(selected string) string {
+		t.Helper()
+		d := t.TempDir()
+		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + "targets:\n"
+		for _, name := range []string{"alpha", "north", "south"} {
+			config += "- name: " + name + "\n  mode: postgres\n  exposure: {catalog.Read: {audience: api, provider: " + name + ", scheme: signed, policy: read}}\n"
+			if name == "alpha" {
+				config += "  exposurePresets: {region: " + selected + "}\n"
+			}
+			write(t, d, "cmd/"+name+"/program.go", `package main
+import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
+func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}
+`)
+		}
+		write(t, d, ".appkit.yml", config)
+		write(t, d, "go.mod", mod)
+		if err := assembly.Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	r, err := Compare(ctx, fixture("north"), fixture("south"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := strings.Join(r.Changes, "\n")
+	if r.Require("") == nil || r.Require(r.Digest) != nil || !strings.Contains(changes, "- 访问 HTTP alpha/预设 region north") || !strings.Contains(changes, "+ 访问 HTTP alpha/预设 region south") {
+		t.Fatal(changes)
+	}
+}
