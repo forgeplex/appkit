@@ -40,8 +40,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 8 {
-		t.Fatalf("expected API, platform, protocol, domain, system, multi-program scalar rule and lifecycle YAML examples, got %d", len(snippets))
+	if len(snippets) != 9 {
+		t.Fatalf("expected API, platform, protocol, domain, system, multi-program, scalar rule, invocation and lifecycle YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -50,8 +50,19 @@ func TestApplicationGuide(t *testing.T) {
 			t.Fatal("unterminated example")
 		}
 	}
-	if _, err := lifecycle.Parse([]byte(snippets[7])); err != nil {
+	if _, err := lifecycle.Parse([]byte(snippets[8])); err != nil {
 		t.Fatal(err)
+	}
+	capability, err := manifest.ParseV2([]byte(snippets[3] + `  - path: github.com/forgeplex/catalog/contract/catalogv2
+    provides:
+      - type: ServiceV2
+tenant: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assembly.Render(capability, []byte(snippets[7])); err != nil {
+		t.Fatalf("invocation: %v", err)
 	}
 	if snippets[0] != readItem+createItem {
 		t.Fatal("GUIDE API and executable acceptance use different inputs")

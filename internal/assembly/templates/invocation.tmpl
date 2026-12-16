@@ -1,0 +1,34 @@
+package {{.Domain}}
+
+import (
+ "context"
+ "strings"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/apperr"
+ "github.com/forgeplex/appkit/callctx"
+ "github.com/forgeplex/appkit/tx"
+ capability "{{.Module}}/contract/{{.Domain}}v2"
+)
+
+{{with .Op}}
+type {{.Name}}Input = capability.{{.Capability}}RequestV2
+type {{.Name}}Output = capability.{{.Capability}}ResponseV2
+
+func Check{{.Name}}Scope(ctx context.Context) error {
+ actor,ok:=appkit.ActorFrom(ctx)
+ if !ok || strings.TrimSpace(actor.UserID)=="" || strings.TrimSpace(actor.TenantID)=="" ||
+     actor.TenantID!=callctx.From(ctx).TenantID || tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){
+     return apperr.PermissionDenied("invalid invocation scope")
+ }
+ return ctx.Err()
+}
+
+// {{.Name}} calls the external capability once without inheriting a transaction.
+func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)({{.Name}}Output,error){
+ if err:=Check{{.Name}}Scope(ctx);err!=nil{
+    var zero {{.Name}}Output
+    return zero,err
+ }
+ return s.{{.Command}}(ctx,in)
+}
+{{end}}

@@ -1,0 +1,14 @@
+package http
+
+import (
+ "log/slog"
+ "net/http"
+ "github.com/forgeplex/appkit/httpserver"
+ domain "{{.Module}}/internal/{{.Domain}}"
+)
+
+{{with .Op}}
+func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service)http.Handler{
+ return httpserver.Invocation(log,{{.InvokeMiB}},domain.Check{{.Name}}Scope,svc.{{.Name}})
+}
+{{end}}

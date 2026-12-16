@@ -589,6 +589,32 @@ HTTP 消费者在检查成功状态和响应大小后，把原始响应字节和
 行数及每行字段，返回对应 Reply。解码失败时不返回部分数据。
 RPC 客户端仍直接返回 Reply。
 
+### 调用已有的外部能力
+
+租户域已提供本域 `contract/<domain>v2.ServiceV2` 时，一次请求、一次响应的外部能力使用
+`invoke`。普通读取、状态写入和需要业务回执的操作仍分别使用查询和命令。
+例如下列声明在宿主选中后生成 `POST /catalog/v1/previews/invoke`。
+
+```yaml
+version: 1
+operations:
+  - name: InvokePreview
+    resource: catalog/v1/previews
+    action: invoke
+    permission: catalog:invoke
+    invokeMiB: 2
+```
+
+名称去掉 `Invoke` 后决定本域 V2 包的 `PreviewRequestV2` 和 `PreviewResponseV2`。
+生成的 Service 调用私有方法 `(*Service).invokePreview(ctx, in)`，不再生成一份标量 RPC。
+响应放在 `data` 中。能力契约必须只包含允许对外展示的字段，业务校验由用例负责。
+HTTP 要求 `application/json` 和单个对象，不接受查询参数、重复键、未声明的结构体字段或尾随数据。
+`invokeMiB` 必填，取值 1 到 64，超限返回 413。
+
+HTTP 读取请求体前和 Service 进入用例前均检查身份、租户一致性与域的 `invoke` 权限，
+拒绝已有事务和跨租户读取上下文。框架只分派一次，不自动重试或保存回执。
+外部执行结果未知时，由能力提供方的查询或对账机制确认结果。不要在调用上游期间持有数据库事务。
+
 ### 宿主开放操作
 
 生成契约本身不会开放 HTTP 路由。单程序宿主在 .appkit.yml 的 exposure 下

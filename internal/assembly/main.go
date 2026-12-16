@@ -159,7 +159,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			}
 			for _, v := range pkg.Provides {
 				if m.IsOperationProvider(pkg.Path, v.Type) {
-					if len(ops) == 0 {
+					if !slices.ContainsFunc(ops, func(o operation) bool { return !o.Invocation() }) {
 						return model{}, fmt.Errorf("contract/api.Service 需要声明操作")
 					}
 					// The SDK and the local implementation are derived from these same operations.
@@ -318,10 +318,14 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	for _, o := range m.Operations {
 		m.Op = o
 		name := "op_" + strings.ToLower(o.Name) + ".gen.go"
-		if err := add("operation", domain+name); err != nil {
+		business, transport := "operation", "http"
+		if o.Invocation() {
+			business, transport = "invocation", "invocation_http"
+		}
+		if err := add(business, domain+name); err != nil {
 			return nil, err
 		}
-		if err := add("http", "internal/http/"+name); err != nil {
+		if err := add(transport, "internal/http/"+name); err != nil {
 			return nil, err
 		}
 		if o.Inbox != "" {
@@ -393,6 +397,10 @@ func writeOperation(b *strings.Builder, o operation) {
 		access += " + challenge"
 	}
 	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency())
+	if o.Invocation() {
+		fmt.Fprintf(b, "- V2 capability `%sRequestV2` → `%sResponseV2` (JSON, up to %d MiB, no automatic retries)\n\n", o.Capability(), o.Capability(), o.InvokeMiB)
+		return
+	}
 	for _, field := range slices.Sorted(maps.Keys(o.Input)) {
 		hint := "required string"
 		if o.Complex(field) {
