@@ -778,8 +778,12 @@ API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据�
 选中时只接受该模块提供的策略。没有会话策略的用户操作不填写 `provider`。
 在 sessions 模块的 Register 中用
 `reg.UserSessionPolicy("active_session", check)` 注册唯一的检查函数。
-`check(ctx context.Context, method, path string) error` 在用户权限验证后、解码前执行，
-每次请求都会重新检查，包括命中幂等回执的重试。检查时只传路径，不传查询参数和正文。
+`check(ctx context.Context, req appkit.UserSessionRequest) error` 在用户权限验证后、解码前执行，
+每次请求都会重新检查，包括命中幂等回执的重试。使用早期开发版的宿主将原来的
+`method, path` 参数改为从 `req.Method`、`req.Path` 读取，再重新编译。
+快照包含连接对端 `RemoteAddr` 及单独复制的 `ForwardedFor`、`RealIP` 请求头值，
+保留同名字段的顺序。快照不含查询串、正文、Cookie 或认证头。代理头本身不可信，
+宿主需按自身的可信代理配置校验来源。不要在日志中输出整个快照。
 返回错误即拒绝请求。单个操作的策略变更进入边界比对。
 用户策略不接受 `scheme`，API 身份继续按签名方案和对应策略核验。
 
