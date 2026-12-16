@@ -41,8 +41,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 10 {
-		t.Fatalf("expected API, platform, protocol, domain, system, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
+	if len(snippets) != 11 {
+		t.Fatalf("expected API, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -51,10 +51,10 @@ func TestApplicationGuide(t *testing.T) {
 			t.Fatal("unterminated example")
 		}
 	}
-	if _, err := gen.RenderContractSource("contract.yaml", []byte(snippets[9])); err != nil {
+	if _, err := gen.RenderContractSource("contract.yaml", []byte(snippets[10])); err != nil {
 		t.Fatalf("capability RPC: %v", err)
 	}
-	if _, err := lifecycle.Parse([]byte(snippets[8])); err != nil {
+	if _, err := lifecycle.Parse([]byte(snippets[9])); err != nil {
 		t.Fatal(err)
 	}
 	capability, err := manifest.ParseV2([]byte(snippets[3] + `  - path: github.com/forgeplex/catalog/contract/catalogv2
@@ -65,25 +65,29 @@ tenant: true
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assembly.Render(capability, []byte(snippets[7])); err != nil {
+	if _, err := assembly.Render(capability, []byte(snippets[8])); err != nil {
 		t.Fatalf("invocation: %v", err)
 	}
 	if snippets[0] != readItem+createItem {
 		t.Fatal("GUIDE API and executable acceptance use different inputs")
 	}
-	for i, kind := range []string{"domain", "system", "system"} {
-		p, err := manifest.ParseV2([]byte(snippets[i+3]))
+	for i, idx := range []int{3, 4, 6} {
+		kind := []string{"domain", "system", "system"}[i]
+		p, err := manifest.ParseV2([]byte(snippets[idx]))
 		if err != nil || p == nil || p.Kind != kind {
 			t.Fatalf("%s declaration: %v", kind, err)
 		}
 		if (i == 2) != (len(p.Targets) > 0) {
-			t.Fatalf("unexpected targets in example %d: %v", i+3, p.Targets)
+			t.Fatalf("unexpected targets in example %d: %v", idx, p.Targets)
 		}
 		var api []byte
+		if len(p.Targets) > 0 {
+			api = []byte(snippets[5])
+		}
 		if kind == "domain" {
 			api = []byte(snippets[0])
 			query := strings.Replace(readItem, "output: [id, title]", "output: [id, title, at, amount, sequence, phase]", 1)
-			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[6]), "\n", "\n    ") + "\n"
+			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[7]), "\n", "\n    ") + "\n"
 			if _, err := assembly.Render(p, []byte(query)); err != nil {
 				t.Fatalf("scalar rules: %v", err)
 			}

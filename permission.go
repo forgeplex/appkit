@@ -141,18 +141,9 @@ func (r *Registry) Require(code string, h http.Handler) http.Handler {
 	r.guardWritable(fmt.Sprintf("Require(%q)", code))
 	r.permBindings = append(r.permBindings, permBinding{code: code, module: r.current})
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		actor, ok := ActorFrom(req.Context())
-		if !ok || actor.UserID == "" {
-			apperr.WriteProblem(w, apperr.Unauthenticated("authentication required"))
-			return
-		}
-		if !slices.Contains(actor.Perms, code) {
-			apperr.WriteProblem(w, apperr.PermissionDenied("permission denied").WithDetail("required", code))
-			return
-		}
-		if d, ok := r.permDecls[code]; ok && d.decl.Challenge &&
-			time.Since(actor.StepUpAt) > stepUpMaxAge {
-			apperr.WriteProblem(w, apperr.StepUpRequired("step-up authentication required").WithDetail("required", code))
+		decl := r.permDecls[code].decl
+		if err := decl.Authorize(req.Context()); err != nil {
+			apperr.WriteProblem(w, err)
 			return
 		}
 		h.ServeHTTP(w, req)
@@ -167,6 +158,23 @@ func (r *Registry) validatePermBindings() error {
 			return fmt.Errorf("appkit: 模块 %q 绑定了未声明的权限码 %q——在 Register 阶段用 reg.Permissions 声明",
 				b.module, b.code)
 		}
+	}
+	return nil
+}
+
+// Authorize checks the authenticated actor against this permission and
+// its step-up requirement. Generated services use the same declaration
+// as HTTP dispatch. The declaration must come from the application.
+func (d PermissionDecl) Authorize(ctx context.Context) error {
+	actor, ok := ActorFrom(ctx)
+	if !ok || actor.UserID == "" {
+		return apperr.Unauthenticated("authentication required")
+	}
+	if d.Code == "" || !slices.Contains(actor.Perms, d.Code) {
+		return apperr.PermissionDenied("permission denied").WithDetail("required", d.Code)
+	}
+	if d.Challenge && time.Since(actor.StepUpAt) > stepUpMaxAge {
+		return apperr.StepUpRequired("step-up authentication required").WithDetail("required", d.Code)
 	}
 	return nil
 }

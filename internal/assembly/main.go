@@ -113,9 +113,6 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs) (model, error) {
 	m := model{Project: p, Modules: p.Modules, packages: packages}
 	if p.Kind == "system" && api != nil {
-		if len(p.Targets) > 0 {
-			return model{}, fmt.Errorf("组合查询需要单一应用入口")
-		}
 		copy := *p
 		copy.Domain = p.System
 		m.Project = &copy
@@ -137,6 +134,22 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		if !m.Composition {
 			m.Ping = p.Domain
 			m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
+		}
+		if m.Composition {
+			local := make(map[string]bool, len(ops))
+			for _, op := range ops {
+				if op.Kind != "query" {
+					return model{}, fmt.Errorf("system 只允许组合查询，%s 应由领域执行", op.Name)
+				}
+				local[p.System+"."+op.Name] = true
+			}
+			for _, target := range p.Targets {
+				for name := range target.Exposure {
+					if strings.HasPrefix(name, p.System+".") && !local[name] {
+						return model{}, fmt.Errorf("目标 %s 引用了未声明的组合查询 %s", target.Name, name)
+					}
+				}
+			}
 		}
 		m.SDK = sdk
 		m.Operations = ops
@@ -255,6 +268,15 @@ func (m model) HasProtocolAdapters() bool {
 	return slices.ContainsFunc(m.Protocols, func(p protocol) bool { return p.RPC == "" && !p.Probe() })
 }
 
+// TargetComposition keeps the System's dependencies out of binaries that
+// serve only domain operations, as well as command-only programs.
+func (m model) TargetComposition() bool {
+	return m.Composition && slices.ContainsFunc(m.Operations, func(o operation) bool {
+		_, ok := m.Target.Exposure[m.System+"."+o.Name]
+		return ok
+	})
+}
+
 func (m model) renderFiles() (map[string][]byte, error) {
 	p := m.Project
 	out := map[string][]byte{}
@@ -274,9 +296,11 @@ func (m model) renderFiles() (map[string][]byte, error) {
 				return nil, err
 			}
 		}
-		return out, nil
-	}
-	if err := add("main", "cmd/"+p.Service()+"/main.go"); err != nil {
+		if !m.Composition {
+			return out, nil
+		}
+		m.Target = manifest.Target{}
+	} else if err := add("main", "cmd/"+p.Service()+"/main.go"); err != nil {
 		return nil, err
 	}
 	if p.Kind == "system" && !m.Composition {

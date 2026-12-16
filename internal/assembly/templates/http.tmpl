@@ -23,7 +23,7 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-        {{if .GrantRequired}}w.Header().Set("Cache-Control","no-store")
+        {{if or .GrantRequired (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
         {{end}}{{if .Redemption}}
         if len(r.Header.Values("Idempotency-Key"))!=0||r.URL.RawQuery!=""||r.URL.ForceQuery {
             httpserver.WriteError(log,w,apperr.InvalidArgument("use body.attempt_key only"))
