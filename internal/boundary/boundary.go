@@ -165,6 +165,10 @@ func repositoryInput(rel string) bool {
 		strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql")
 }
 
+func exposurePolicy(e manifest.HTTPExposure) string {
+	return fmt.Sprintf("audience=%q provider=%q scheme=%q policy=%q", e.Audience, e.Provider, e.Scheme, e.Policy)
+}
+
 func snapshot(root string) (*state, error) {
 	project, err := projectDir(root)
 	if err != nil {
@@ -191,11 +195,11 @@ func snapshot(root string) (*state, error) {
 	}
 	for _, target := range p.Targets {
 		for key, exposure := range target.Exposure {
-			s["访问 HTTP "+target.Name+"/"+key] = fmt.Sprintf("%q %q %q", exposure.Audience, exposure.Scheme, exposure.Policy)
+			s["访问 HTTP "+target.Name+"/"+key] = exposurePolicy(exposure)
 		}
 	}
 	for key, exposure := range p.Exposure {
-		s["访问 HTTP "+key] = fmt.Sprintf("%q %q %q", exposure.Audience, exposure.Scheme, exposure.Policy)
+		s["访问 HTTP "+key] = exposurePolicy(exposure)
 	}
 	for pattern, access := range managedApp.Access {
 		key := "访问 " + pattern
