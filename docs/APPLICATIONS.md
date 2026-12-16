@@ -328,6 +328,28 @@ protocols:
 
 源码检查能拦住直接绕过生成入口、手写导出契约包装、裸连接池和常见别名。它不替代真实权限检查。协议适配器需用请求回放、拒绝用例和实际数据库事务证明业务行为，尤其要覆盖开关关闭和事务回滚。
 
+### 共享事件字段
+
+在 `contract/<包名>/contract.yaml` 的 `events` 中声明主题和字段。多个主题共享同一载荷时，
+用 YAML 锚点复用字段清单，生成器为每个主题分别生成类型、`Event()` 方法和解析函数。
+
+    events:
+      - name: Sent
+        topic: delivery.sent.v1
+        fields: &outcome
+          - {name: id, type: string, required: true}
+          - {name: labels, type: "[]string"}
+          - {name: attributes, type: "map[string]string", omit: empty}
+          - {name: at, type: "*timestamp", omit: empty}
+      - name: Failed
+        topic: delivery.failed.v1
+        fields: *outcome
+
+共享包的事件字段还支持 `int` 和本包 `types` 声明的对象数组。使用 `omit: empty`
+在编码时省略空值，可空时间必须声明该选项。该标记也适用于仅供事件使用的对象字段，
+与 RPC 共用的对象保持普通契约的规则。解析函数校验主题和必填字符串，
+其他业务规则由接收用例校验。仅发布事件无需提供服务。
+
 ## 跨域调用与组合
 
 域仓 `.appkit.yml` 示例只授权两个完整包。第一个包只有类型，第二个包需要指定服务。

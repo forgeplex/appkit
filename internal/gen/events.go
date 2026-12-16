@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/forgeplex/appkit/contract/wire"
 	yaml "go.yaml.in/yaml/v3"
@@ -12,6 +13,7 @@ import (
 
 // eventsDoc 是 events.yaml 的顶层 schema。
 type eventsDoc struct {
+	named   map[string]bool
 	Version int        `yaml:"version"`
 	Package string     `yaml:"package"`
 	Events  []eventDef `yaml:"events"`
@@ -103,6 +105,27 @@ func parseEventsSource(inPath string, data []byte) (*eventsDoc, error) {
 	return validateEvents(inPath, doc)
 }
 
+// Published event fields may reference contract-local DTOs. Keep the
+// scalar set shared with RPC and the standalone event tool unchanged.
+func (doc *eventsDoc) fieldType(t string) string {
+	if typ, ok := goTypes[t]; ok {
+		return typ
+	}
+	if doc.named == nil {
+		return ""
+	}
+	switch t {
+	case "int", "[]string", "map[string]string":
+		return t
+	case "*timestamp":
+		return "*time.Time"
+	}
+	if name, ok := strings.CutPrefix(t, "[]"); ok && doc.named[name] {
+		return t
+	}
+	return ""
+}
+
 func validateEvents(inPath string, doc eventsDoc) (*eventsDoc, error) {
 	if doc.Version != 1 {
 		return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", inPath, doc.Version)
@@ -138,14 +161,14 @@ func validateEvents(inPath string, doc eventsDoc) (*eventsDoc, error) {
 		for j := range ev.Fields {
 			f := &ev.Fields[j]
 			fat := fmt.Sprintf("%s:%d", inPath, f.line)
-			if f.Omit != "" {
-				return nil, fmt.Errorf("%s: omit requires an invocation type", fat)
+			if (f.Omit != "" && (doc.named == nil || f.Omit != "empty" || f.Required)) || (f.Type == "*timestamp" && f.Omit != "empty") {
+				return nil, fmt.Errorf("%s: invalid omit on event field %s", fat, f.Name)
 			}
 			if !reFieldName.MatchString(f.Name) {
 				return nil, fmt.Errorf("%s: 事件 %s 字段名 %q 非法（须匹配 ^[a-z][a-z0-9_]*$）", fat, ev.Name, f.Name)
 			}
-			if _, ok := goTypes[f.Type]; !ok {
-				return nil, fmt.Errorf("%s: 事件 %s 字段 %q 类型 %q 不支持（仅允许 string|int64|bool|decimal|timestamp）", fat, ev.Name, f.Name, f.Type)
+			if doc.fieldType(f.Type) == "" {
+				return nil, fmt.Errorf("%s: 事件 %s 字段 %q 类型 %q 不支持", fat, ev.Name, f.Name, f.Type)
 			}
 			if f.Required && f.Type != "string" {
 				return nil, fmt.Errorf("%s: 事件 %s 字段 %q：required 仅支持 string 字段（其余类型无可判定的空值）", fat, ev.Name, f.Name)
@@ -167,7 +190,7 @@ func renderEvents(doc *eventsDoc) []byte {
 	usesTime := false
 	for _, ev := range doc.Events {
 		for _, f := range ev.Fields {
-			if f.Type == "timestamp" {
+			if f.Type == "timestamp" || f.Type == "*timestamp" {
 				usesTime = true
 			}
 		}
@@ -193,7 +216,11 @@ func renderEvents(doc *eventsDoc) []byte {
 			if f.Type == "decimal" {
 				fmt.Fprintf(&b, "\t// %s 是十进制数字符串：用 money.Parse 解析，全系统禁 float 金额。\n", goName)
 			}
-			fmt.Fprintf(&b, "\t%s %s `json:%q`\n", goName, goTypes[f.Type], f.Name)
+			tag := f.Name
+			if f.Omit == "empty" {
+				tag += ",omitempty"
+			}
+			fmt.Fprintf(&b, "\t%s %s `json:%q`\n", goName, doc.fieldType(f.Type), tag)
 		}
 		b.WriteString("}\n\n")
 
