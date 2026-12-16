@@ -148,14 +148,22 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 	report := func(n ast.Node, message string) {
 		problems = append(problems, Problem{rel, fset.PositionFor(n.Pos(), false).Line, message})
 	}
+	owner := p.Domain
+	if p.Kind == "system" {
+		owner = p.System
+	}
+	domain := owner != "" && strings.HasPrefix(rel, "internal/"+owner+"/")
+	// File-backed test evidence is isolated from production imports.
+	testEvidence := len(p.Targets) != 0 && manifest.Under(path.Dir(rel), testSupportDir(p))
 	if len(p.Targets) != 0 {
 		inspectSystem(p, rel, f, report)
-		return problems
+		if !domain || len(problems) != 0 {
+			return problems
+		}
 	}
 	if f.Name.Name == "main" {
 		report(f.Name, "禁止第二个 main，服务入口由 appkit gen app 唯一生成")
 	}
-	domain := (p.Kind == "domain" || m.Composition) && strings.HasPrefix(rel, "internal/"+p.Domain+"/")
 	if domain && p.Kind == "domain" {
 		inspectAggregate(rel, p.Domain, f, report)
 		if hasLifecycle {
@@ -209,7 +217,7 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 		if roles.settings && imp == p.Module+"/internal/module" {
 			continue
 		}
-		if domain && (imp == "os" || imp == "io/ioutil" || imp == "syscall" || imp == "modernc.org/sqlite" || imp == "github.com/duckdb/duckdb-go/v2" || imp == manifest.Framework+"/localstore") {
+		if domain && (imp == "os" && !testEvidence || imp == "io/ioutil" || imp == "syscall" || imp == "modernc.org/sqlite" || imp == "github.com/duckdb/duckdb-go/v2" || imp == manifest.Framework+"/localstore") {
 			report(spec, "业务文件和数据库由宿主存储端口提供")
 		}
 		if contract || roles.builtin && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
