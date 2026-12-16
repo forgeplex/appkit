@@ -56,12 +56,22 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 		if err != nil {
 			return fmt.Errorf("%s: 无法解析 HTTP 注册候选", rel)
 		}
+		httpNames := make(map[string]string)
+		for _, spec := range file.Imports {
+			if path, _ := strconv.Unquote(spec.Path.Value); path == "net/http" {
+				name := "http"
+				if spec.Name != nil {
+					name = spec.Name.Name
+				}
+				httpNames[name] = path
+			}
+		}
 		ast.Inspect(file, func(node ast.Node) bool {
 			c, ok := node.(*ast.CallExpr)
 			if !ok || len(c.Args) < 2 {
 				return true
 			}
-			id, call, method := mountCall(c)
+			id, call, method := mountCall(c, httpNames)
 			if id == nil {
 				return true
 			}
@@ -80,7 +90,7 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 
 // mountCall reports each syntactic site once. Only known framework and mux
 // selectors may expose their name. Local registration functions are arbitrary.
-func mountCall(c *ast.CallExpr) (*ast.Ident, string, string) {
+func mountCall(c *ast.CallExpr, httpNames map[string]string) (*ast.Ident, string, string) {
 	f := ast.Unparen(c.Fun)
 	switch x := f.(type) {
 	case *ast.IndexExpr:
@@ -99,25 +109,26 @@ func mountCall(c *ast.CallExpr) (*ast.Ident, string, string) {
 			if id.Name == "MountOperation" {
 				index = 1
 			}
-			return id, id.Name, patternMethod(literalPrefix(c.Args[index]))
+			return id, id.Name, patternMethod(mountPrefix(c.Args[index], httpNames), true)
 		}
 	default:
 		return nil, "", ""
 	}
-	first := literalPrefix(c.Args[0])
-	if method := patternMethod(first); method != "" {
-		return id, "wrapper", method
-	}
+	first := mountPrefix(c.Args[0], httpNames)
 	// Split verb/path arguments can also be outbound calls. Limit this
 	// heuristic to conventional registration names.
 	name := strings.ToLower(id.Name)
-	if strings.HasPrefix(name, "mount") || strings.HasPrefix(name, "register") {
+	registration := strings.HasPrefix(name, "mount") || strings.HasPrefix(name, "register")
+	if method := patternMethod(first, registration); method != "" {
+		return id, "wrapper", method
+	}
+	if registration {
 		if strings.HasPrefix(first, "/") {
 			return id, "wrapper", ""
 		}
 		// A path and a handler must follow a separate method.
 		for i := 0; i < 2 && i+2 < len(c.Args); i++ {
-			if method := httpVerb(literalString(c.Args[i])); method != "" {
+			if method := httpVerb(mountAtom(c.Args[i], httpNames)); method != "" {
 				return id, "wrapper", method
 			}
 		}
@@ -125,14 +136,32 @@ func mountCall(c *ast.CallExpr) (*ast.Ident, string, string) {
 	return nil, "", ""
 }
 
-func literalPrefix(expr ast.Expr) string {
+// Inspect only the leading operands. A method selector needs the next
+// literal to distinguish MethodGet+" /items" from MethodGet+suffix.
+func mountPrefix(expr ast.Expr, httpNames map[string]string) string {
+	var next ast.Expr
 	for {
 		b, ok := ast.Unparen(expr).(*ast.BinaryExpr)
 		if !ok || b.Op != token.ADD {
-			return literalString(expr)
+			first := mountAtom(expr, httpNames)
+			if next != nil && httpVerb(first) != "" {
+				return first + literalString(next)
+			}
+			return first
 		}
-		expr = b.X
+		expr, next = b.X, b.Y
 	}
+}
+
+func mountAtom(expr ast.Expr, httpNames map[string]string) string {
+	pkg, name := importedType(ast.Unparen(expr), httpNames)
+	if pkg == "net/http" {
+		switch name {
+		case "MethodGet", "MethodPost", "MethodPut", "MethodPatch", "MethodDelete", "MethodOptions", "MethodHead", "MethodConnect", "MethodTrace":
+			return strings.ToUpper(name[len("Method"):])
+		}
+	}
+	return literalString(expr)
 }
 
 func literalString(expr ast.Expr) string {
@@ -147,9 +176,9 @@ func literalString(expr ast.Expr) string {
 	return value
 }
 
-func patternMethod(value string) string {
-	method, _, found := strings.Cut(value, " /")
-	if !found {
+func patternMethod(value string, registration bool) string {
+	method, rest, found := strings.Cut(value, " ")
+	if !found || !(strings.HasPrefix(rest, "/") || registration && rest == "") {
 		return ""
 	}
 	return httpVerb(method)
