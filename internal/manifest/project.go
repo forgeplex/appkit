@@ -241,8 +241,8 @@ func (p Project) validate() error {
 		return err
 	}
 	for _, target := range p.Targets {
-		if len(target.Exposure) > 0 && target.Mode != "postgres" {
-			return fmt.Errorf("只有 HTTP 程序可以声明 exposure")
+		if len(target.Exposure) > 0 && target.Mode != "postgres" && !(target.Mode == "embedded" && target.RequestGuard) {
+			return fmt.Errorf("exposure 只允许 postgres 或声明 requestGuard 的 embedded 目标")
 		}
 		if err := validateExposure(target.Exposure); err != nil {
 			return err

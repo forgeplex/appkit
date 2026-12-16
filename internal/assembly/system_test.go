@@ -294,7 +294,25 @@ func TestResponseObservationOnlyForPostgres(t *testing.T) {
 func TestTargetComposition(t *testing.T) {
 	dir := systemFixture(t)
 	targets := strings.Replace(fleet, "tasks: true}", "tasks: true, exposure: {shop.ReadItem: {audience: public}, shop.ReadCurrent: {audience: user}}}\n  - {name: plain, mode: postgres}", 1)
+	targets = strings.Replace(targets, "requestGuard: true}", "requestGuard: true, exposure: {shop.ReadCurrent: {audience: user}}}\n  - {name: offline, mode: embedded, requestGuard: true, exposure: {catalog.ReadItem: {audience: user}}}", 1)
+	for _, invalid := range []string{
+		strings.Replace(targets, "requestGuard: true, exposure", "requestGuard: false, exposure", 1),
+		strings.Replace(targets, "mode: command}", "mode: command, exposure: {shop.ReadItem: {audience: public}}}", 1),
+	} {
+		if _, err := manifest.ParseV2([]byte(invalid)); err == nil || !strings.Contains(err.Error(), "exposure") {
+			t.Fatalf("unbound exposure: %v", err)
+		}
+	}
 	write(t, dir, declaration, []byte(targets))
+	write(t, dir, "cmd/offline/program.go", []byte(`package main
+    import "context"
+    func execute(context.Context,[]string) error{return nil}`))
+	write(t, dir, "cmd/offline/target_test.go", []byte(`package main
+    import ("testing";"log/slog";"strings";"github.com/forgeplex/appkit")
+    func TestUnboundDomain(t *testing.T){
+      app:=newHTTPApp(nil,slog.Default(),nil,appkit.Security(appkit.SecurityUserFacing))
+      if err:=app.BuildHandlers(t.Context());err==nil||!strings.Contains(err.Error(),"catalog.ReadItem"){t.Fatal(err)}
+    }`))
 	write(t, dir, "cmd/plain/program.go", []byte(`package main
  import("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
  func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}
@@ -393,9 +411,49 @@ operations:
  if got,err:=opts.Modules(full);!errors.Is(err,failure)||len(got)!=1{t.Fatal("assembly error",err)}
  if withTargetBindings(bootstrap.Options{}).Modules!=nil{t.Fatal("missing factory was hidden")}
  }`))
+	write(t, dir, "cmd/editor/target_test.go", []byte(`package main
+ import(
+ "context"
+ "log/slog"
+ "net/http"
+ "net/http/httptest"
+ "testing"
+ "github.com/forgeplex/appkit"
+ )
+ func TestEmbedded(t *testing.T){
+ calls:=0
+ guard:=func(w http.ResponseWriter,r *http.Request)context.Context{
+   calls++
+   switch r.Header.Get("Mode"){
+   case "reject":w.WriteHeader(429);return nil
+   case "missing":return r.Context()
+   case "deny":return appkit.WithActor(r.Context(),appkit.Actor{UserID:"user"})
+   }
+   return appkit.WithActor(r.Context(),appkit.Actor{UserID:"user",Perms:[]string{"shop:session"}})
+ }
+ modules:=make([]appkit.Module,1,2)
+ modules[0]=appkit.ModuleFunc("other",func(*appkit.Registry)error{return nil})
+ app:=newHTTPApp(modules,slog.Default(),guard,appkit.Security(appkit.SecurityUserFacing))
+ if modules[:2][1]!=nil{t.Fatal("mutated caller modules")}
+ if err:=app.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+ for i,c:=range []struct{path,mode string; want int}{
+ {"/shop/v1/session","reject",429},
+ {"/shop/v1/session","missing",401},
+ {"/shop/v1/session","deny",403},
+ {"/shop/v1/session","allow",200},
+ {"/shop/v1/items/abc","allow",404},
+ {"/shop/v1/hidden/abc","allow",404},
+ }{
+ req:=httptest.NewRequest("GET",c.path,nil)
+ req.Header.Set("Mode",c.mode)
+ rec:=httptest.NewRecorder()
+ app.Handler().ServeHTTP(rec,req)
+ if rec.Code!=c.want||calls!=i+1{t.Fatal(c,rec.Code,calls,rec.Body.String())}
+ }
+ }`))
 	run(t, dir, "mod", "tidy")
 	run(t, dir, "test", "-mod=readonly", "./cmd/...")
-	for _, target := range []string{"plain", "inventory-cli", "editor"} {
+	for _, target := range []string{"plain", "inventory-cli", "offline"} {
 		b, err := os.ReadFile(filepath.Join(dir, "cmd", target, "main.go"))
 		if err != nil || strings.Contains(string(b), "internal/module") {
 			t.Fatal(target, err)
