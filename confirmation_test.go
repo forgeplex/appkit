@@ -99,3 +99,87 @@ func TestCommandConfirmationOnce(t *testing.T) {
 		t.Fatal("authorized calls", admitted.Load())
 	}
 }
+
+func TestAPIConfirmationBinding(t *testing.T) {
+	const op = "records.CloseRecord"
+	api := ExposeOperations(OperationBinding{Operation: op, Audience: "api", Scheme: "partner", Policy: "write"})
+	user := ExposeOperations(OperationBinding{Operation: op, Audience: "user"})
+	calls := 0
+	verify := func(ctx context.Context, req ConfirmationRequest) error {
+		calls++
+		principal, _ := AuthPrincipalFrom(ctx)
+		if principal.CredentialID != "a" || req.ID != "once" || req.Operation != op || string(req.Body) != "input" {
+			t.Fatal("unexpected confirmation")
+		}
+		return nil
+	}
+	valid := ConfirmAPICommands("partner", "write", "approve", verify)
+	unrelated := ConfirmCommands("approve", func(context.Context, ConfirmationRequest) error { t.Fatal("wrong verifier"); return nil })
+	var confirm CommandConfirmation
+	for _, tc := range []struct {
+		name string
+		pass bool
+		opts []Option
+	}{
+		{"user verifier", false, []Option{api, unrelated}},
+		{"api verifier", false, []Option{user, valid}},
+		{"other scheme", false, []Option{api, ConfirmAPICommands("alternate", "write", "approve", verify)}},
+		{"other policy", false, []Option{api, ConfirmAPICommands("partner", "read", "approve", verify)}},
+		{"absent", false, []Option{api}},
+		{"nil", false, []Option{api, ConfirmAPICommands("partner", "write", "approve", nil)}},
+		{"duplicate", false, []Option{api, valid, valid}},
+		{"selected", true, []Option{api, unrelated, valid}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := false
+			m := ModuleFunc("records", func(r *Registry) error {
+				r.Permissions(PermissionDecl{Code: "records:close", Name: "Close", Category: "records"})
+				r.AuthScheme(AuthSchemeDecl{Name: "partner", DisplayName: "Partner", Mechanism: "signed"}, func(_ string, h http.Handler) http.Handler { return h })
+				r.AuthPolicies(AuthPolicyDecl{Scheme: "partner", Code: "write", Name: "Write", Category: "records", Scopes: []string{"records:close"}})
+				confirm = r.CommandConfirmation("CloseRecord", "approve")
+				r.MountOperation("CloseRecord", "POST /records/v1/closed", "records:close", http.NotFoundHandler())
+				r.Setup(func(context.Context) error { setup = true; return nil })
+				return nil
+			})
+			app := New([]Module{m}, append([]Option{Security(SecurityMixed)}, tc.opts...)...)
+			if err := app.BuildHandlers(t.Context()); (err == nil) != tc.pass || setup != tc.pass {
+				t.Fatalf("setup=%v err=%v", setup, err)
+			}
+		})
+	}
+	if calls != 0 {
+		t.Fatal("confirmation during setup")
+	}
+	ctx := WithActor(callctx.With(t.Context(), callctx.Meta{TenantID: "t"}), Actor{TenantID: "t", UserID: "u"})
+	p := AuthPrincipal{SubjectID: "u", TenantID: "t", CredentialID: "a", Scheme: "partner", Policy: "write"}
+	req := httptest.NewRequest("POST", "/records/v1/closed", nil)
+	req.Header.Set("X-Action-Auth-ID", "once")
+	approved, err := confirm.Confirm(req.WithContext(WithAuthPrincipal(ctx, p)), []byte("input"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*AuthPrincipal){
+		func(p *AuthPrincipal) { *p = AuthPrincipal{} },
+		func(p *AuthPrincipal) { p.CredentialID = " " },
+		func(p *AuthPrincipal) { p.SubjectID = "other" },
+		func(p *AuthPrincipal) { p.TenantID = "other" },
+		func(p *AuthPrincipal) { p.Scheme = "other" },
+		func(p *AuthPrincipal) { p.Policy = "read" },
+	} {
+		bad := p
+		mutate(&bad)
+		if _, err := confirm.Confirm(req.WithContext(WithAuthPrincipal(ctx, bad)), nil); err == nil {
+			t.Fatal("invalid principal approved")
+		}
+		if ConsumeConfirmation(WithAuthPrincipal(approved, bad), op) == nil {
+			t.Fatal("invalid principal consumed proof")
+		}
+	}
+	p.CredentialID = "b"
+	if ConsumeConfirmation(WithAuthPrincipal(approved, p), op) == nil {
+		t.Fatal("same subject, different credential")
+	}
+	if calls != 1 || ConsumeConfirmation(approved, op) != nil || ConsumeConfirmation(approved, op) == nil {
+		t.Fatal("expected one confirmation and one use")
+	}
+}
