@@ -35,6 +35,7 @@ import (
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/callctx"
 	"github.com/forgeplex/appkit/internal/delivery"
+	"github.com/forgeplex/appkit/internal/jobrun"
 	"github.com/forgeplex/appkit/internal/metrics"
 	"github.com/forgeplex/appkit/tx"
 )
@@ -91,6 +92,7 @@ func Call[T any](ctx context.Context, system, method string, timeout time.Durati
 	// An active registered delivery can identify its originating consumer for
 	// auditing only. Never turn an existing caller into a background actor.
 	cctx = delivery.ForCall(ctx, cctx)
+	cctx = jobrun.ForCall(ctx, cctx)
 
 	tracer := otel.Tracer("appkit/contract")
 	cctx, span := tracer.Start(cctx, system+"."+method,

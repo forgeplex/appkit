@@ -30,6 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/internal/jobrun"
 	"github.com/forgeplex/appkit/internal/metrics"
 )
@@ -96,12 +97,19 @@ func loop(ctx context.Context, interval time.Duration, tick func(context.Context
 	}
 }
 
+func anonymous(ctx context.Context) bool {
+	_, actor := appkit.ActorFrom(ctx)
+	_, user := appkit.AuthPrincipalFrom(ctx)
+	_, service := appkit.ServicePrincipalFrom(ctx)
+	return !actor && !user && !service
+}
+
 // runOnce 执行一轮：抢锁、跑、记日志。任何失败都不向上传播——
 // 周期任务的正确失败姿势是等下一轮重试。
 func runOnce(ctx context.Context, pool *pgxpool.Pool, t Task, log *slog.Logger) {
 	start := time.Now()
 	err := WithLock(ctx, pool, t.Name, func(locked context.Context) error {
-		return jobrun.Scheduled(locked, t.Name, t.Run)
+		return jobrun.Scheduled(locked, t.Name, anonymous, t.Run)
 	})
 	outcome := metrics.OutcomeError
 	switch {
