@@ -18,6 +18,29 @@ type OperationBinding struct {
 	Policy    string
 }
 
+// UserSessionPolicy registers a host-owned live check for user operations.
+// The check runs after permission verification and before reading the body,
+// including on retries. It can reject a request but cannot replace its actor,
+// change its payload or dispatch the handler.
+func (r *Registry) UserSessionPolicy(name string, check func(ctx context.Context, method, path string) error) {
+	r.guardWritable("UserSessionPolicy")
+	if !r.registeringModule || r.registered {
+		panic("appkit: UserSessionPolicy outside Register")
+	}
+	if !validSessionPolicy(name) || check == nil || r.userSessions[name] != nil {
+		r.RequireRuntime(fmt.Errorf("appkit: invalid or repeated user session policy %q", name))
+		return
+	}
+	if r.userSessions == nil {
+		r.userSessions = make(map[string]func(context.Context, string, string) error)
+	}
+	r.userSessions[name] = check
+}
+
+func validSessionPolicy(name string) bool {
+	return name != "" && strings.TrimSpace(name) == name
+}
+
 // ExposeOperations is the host's explicit allowlist, independent of module selection.
 func ExposeOperations(bindings ...OperationBinding) Option {
 	snapshot := slices.Clone(bindings)
@@ -38,7 +61,12 @@ func (r *Registry) configureOperations(bindings []OperationBinding) {
 			return
 		}
 		switch b.Audience {
-		case "user", "service", "public":
+		case "user":
+			if b.Scheme != "" || b.Policy != "" && !validSessionPolicy(b.Policy) {
+				r.operationErr = fmt.Errorf("appkit: unexpected user session policy for %q", b.Operation)
+				return
+			}
+		case "service", "public":
 			if b.Scheme != "" || b.Policy != "" {
 				r.operationErr = fmt.Errorf("appkit: unexpected API policy for %q", b.Operation)
 				return
@@ -80,6 +108,21 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 	before := len(r.mounts)
 	switch b.Audience {
 	case "user":
+		if b.Policy != "" {
+			next := h
+			h = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				check := r.userSessions[b.Policy]
+				if check == nil {
+					apperr.WriteProblem(w, apperr.Unavailable(nil))
+					return
+				}
+				if err := check(req.Context(), req.Method, req.URL.Path); err != nil {
+					apperr.WriteProblem(w, err)
+					return
+				}
+				next.ServeHTTP(w, req)
+			})
+		}
 		r.MountPermission(pattern, permission, h)
 	case "service":
 		r.MountInternalService(pattern, b.bindActor(r.Require(permission, h)))
@@ -105,6 +148,9 @@ func (a *App) validateOperations() error {
 		module, _, _ := strings.Cut(b.Operation, ".")
 		if a.cfg.target != "all" && a.cfg.target != "" && !slices.ContainsFunc(strings.Split(a.cfg.target, ","), func(t string) bool { return strings.TrimSpace(t) == module }) {
 			continue
+		}
+		if b.Audience == "user" && b.Policy != "" && r.userSessions[b.Policy] == nil {
+			return fmt.Errorf("appkit: operation %q has no user session policy %q", b.Operation, b.Policy)
 		}
 		if !r.boundOperations[b.Operation] {
 			return fmt.Errorf("appkit: unbound HTTP operation %q", b.Operation)

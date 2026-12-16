@@ -302,6 +302,7 @@ func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (appkit.Act
 			jwt.SigningMethodEdDSA.Alg(),
 		}),
 		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
 		jwt.WithTimeFunc(v.now),
 	}
 	if v.skew > 0 {
@@ -366,6 +367,9 @@ func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (appkit.Act
 		Perms:    slices.Clone(claims.Permissions),
 	}
 	now := v.now()
+	if claims.IssuedAt != nil {
+		actor.IssuedAt = claims.IssuedAt.Time
+	}
 	if claims.AuthTime != nil {
 		if *claims.AuthTime <= 0 {
 			return appkit.Actor{}, time.Time{}, errors.New("token auth_time must be positive")

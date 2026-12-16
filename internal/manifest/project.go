@@ -481,9 +481,13 @@ func validateExposure(exposures map[string]HTTPExposure) error {
 			return fmt.Errorf("exposure 需要 module.Operation")
 		}
 		switch b.Audience {
-		case "user", "service", "public":
+		case "user":
+			if b.Scheme != "" || strings.TrimSpace(b.Policy) != b.Policy {
+				return fmt.Errorf("exposure %s 用户策略只接受有效 policy 名称", name)
+			}
+		case "service", "public":
 			if b.Scheme != "" || b.Policy != "" {
-				return fmt.Errorf("exposure %s 仅 api 可绑定认证策略", name)
+				return fmt.Errorf("exposure %s service 和 public 不接受认证策略", name)
 			}
 		case "api":
 			if strings.TrimSpace(b.Scheme) == "" || strings.TrimSpace(b.Policy) == "" {
