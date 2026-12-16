@@ -85,3 +85,82 @@ func TestRoundTrip(t *testing.T){
 	}
 	runTransportFixture(t, dir)
 }
+
+func TestServiceEventsV2(t *testing.T) {
+	const service = `version: 2
+package: fixture
+system: fixture
+types:
+  - name: Item
+    fields: [{name: id, type: string}]
+methods:
+  - name: Lookup
+    kind: unary
+    doc: Look up an item
+    path: /v2/lookup
+    response: [{name: item, type: Item}]
+`
+	const events = `events:
+  - name: Updated
+    topic: item.updated
+    fields: &payload
+      - {name: items, type: "[]Item"}
+  - name: Replaced
+    topic: item.replaced
+    fields: *payload
+`
+	for _, pair := range [][2]string{
+		{"[]Item", "[]ItemV2"}, {"[]Item", "[]Missing"}, {"Updated", "Item"}, {"Updated", "LookupResponse"}, {"Updated", "Service"},
+		{"name: Updated", "name: Updated, typo: true"}, {"name: items", "name: items, typo: true"},
+		{"item.replaced", "item.updated"}, {"name: Replaced", "name: Updated"},
+	} {
+		if _, err := RenderPublishedPackage("contract.yaml", []byte(service+strings.Replace(events, pair[0], pair[1], 1)), "fixture"); err == nil {
+			t.Errorf("accepted %q", pair)
+		}
+	}
+	dir := newTransportFixture(t)
+	source := filepath.Join(t.TempDir(), "contract.yaml")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(source, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(service + events)
+	if err := Contract(source, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckContract(source, dir); err != nil {
+		t.Fatal(err)
+	}
+	test := filepath.Join(dir, "event_test.go")
+	if err := os.WriteFile(test, []byte(`package fixture
+import "testing"
+func TestEvent(t *testing.T){
+ event,err:=(UpdatedV2{Items:[]ItemV2{{ID:"a"}}}).Event()
+ if err!=nil||event.Topic!="item.updated"{t.Fatal(event,err)}
+ if _,err:=ParseReplacedV2(event);err==nil{t.Fatal("wrong topic")}
+ got,err:=ParseUpdatedV2(event)
+ if err!=nil||len(got.Items)!=1||got.Items[0].ID!="a"{t.Fatal(got,err)}
+}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runTransportFixture(t, dir)
+	if err := os.Remove(test); err != nil {
+		t.Fatal(err)
+	}
+	write(service)
+	if err := CheckContract(source, dir); err == nil {
+		t.Fatal("undetected obsolete events")
+	}
+	if err := Contract(source, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, v2EventsFile)); !os.IsNotExist(err) {
+		t.Fatal("stale V2 events", err)
+	}
+	if err := CheckContract(source, dir); err != nil {
+		t.Fatal(err)
+	}
+}
