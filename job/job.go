@@ -128,6 +128,7 @@ func runOnce(ctx context.Context, pool *pgxpool.Pool, t Task, log *slog.Logger) 
 // 锁是 Postgres 的 session 级 advisory lock，绑定在一条从池里借出的连接上：
 // fn 执行期间这条连接不可用于其它查询（fn 内部的查询照常从池里另借），
 // 因此 fn 里别做无限期阻塞的事。进程崩溃时连接断开，Postgres 自动放锁。
+// 无法确认抢锁结果或解锁失败时丢弃连接，防止会话锁随连接回到池里。
 func WithLock(ctx context.Context, pool *pgxpool.Pool, name string, fn func(context.Context) error) error {
 	if name == "" {
 		return errors.New("job: 锁名不能为空")
@@ -138,13 +139,26 @@ func WithLock(ctx context.Context, pool *pgxpool.Pool, name string, fn func(cont
 	if err != nil {
 		return fmt.Errorf("job: 取连接（任务 %q）: %w", name, err)
 	}
-	defer conn.Release()
+	// 只有确认会话未持锁才能复用。即使查询返回取消错误，服务端也可能已经加锁。
+	reusable := false
+	defer func() {
+		if reusable {
+			conn.Release()
+			return
+		}
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := conn.Hijack().Close(closeCtx); err != nil {
+			slog.Default().Warn("job: 关闭任务锁连接失败", "job", name, "err", err)
+		}
+	}()
 
 	var got bool
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&got); err != nil {
 		return fmt.Errorf("job: 抢锁（任务 %q）: %w", name, err)
 	}
 	if !got {
+		reusable = true
 		return ErrLocked
 	}
 	defer func() {
@@ -152,11 +166,12 @@ func WithLock(ctx context.Context, pool *pgxpool.Pool, name string, fn func(cont
 		// 等连接断开才放锁，下一轮平白多等一次。
 		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if _, err := conn.Exec(uctx, "SELECT pg_advisory_unlock($1)", key); err != nil {
-			// 放不掉也不致命：连接归还前 Postgres 会随会话结束释放。
-			slog.Default().Warn("job: 释放任务锁失败（连接断开时会自动释放）",
-				"job", name, "err", err)
+		var released bool
+		if err := conn.QueryRow(uctx, "SELECT pg_advisory_unlock($1)", key).Scan(&released); err != nil || !released {
+			slog.Default().Warn("job: 未确认任务锁已释放，丢弃连接", "job", name, "err", err)
+			return
 		}
+		reusable = true
 	}()
 
 	return fn(ctx)

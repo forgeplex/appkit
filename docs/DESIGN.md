@@ -733,7 +733,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 表有说明（`COMMENT ON TABLE`） | 缺的表在 `db/SCHEMA.md` 表清单里标 ⚠ 缺说明并给出该补的那一句；`appkit schema -check` 在 CI 里逐表打 `::warning` 注解 | ▲ 软约束：不阻断 CI（刻意的，存量仓库不会突然红），且 `db/SCHEMA.md` 带 `linguist-generated` 在 PR diff 里默认折叠——⚠ 没人主动打开就看不见，::warning 注解是让它浮出水面的那一半 |
 | 长驻任务死了必被发现 | `Registry.Worker` 托管：异常退出上报主循环并触发关停；需要资源生命周期的组件用 `ManagedService`（Critical/Optional、Ready、反序 Drain/Close） | ★ API 设计级 |
 | ctx 只能传白名单元数据 | `callctx.Meta` 是具名字段的 struct 而非 map，防火墙剥值后只放回它 | ★ 编译器级：塞不进去 |
-| 周期任务多副本不重跑、后台协程托管 | `job.Every` 用 Postgres advisory lock（session 级，连接断开自动释放）；`forbidigo` 禁裸 `time.NewTicker/Tick`，`appkit-lint:nogoroutine` 禁生产代码裸 `go` 语句（有界并发可 `//appkit:ignore nogoroutine -- <理由>`） | ▲ API 设计级 + CI 级：绕过需显式带理由豁免 |
+| 周期任务多副本不重跑、后台协程托管 | `job.Every` 用 Postgres 会话级 advisory lock，抢锁结果不明或无法确认释放时丢弃连接。锁随连接断开释放，业务仍需处理重复执行；`forbidigo` 禁裸 `time.NewTicker/Tick`，`appkit-lint:nogoroutine` 禁生产代码裸 `go` 语句（有界并发可 `//appkit:ignore nogoroutine -- <理由>`） | ▲ API 设计级 + CI 级：绕过需显式带理由豁免 |
 | 指标基数不失控 | 标签值只能是稳定契约名或 `internal/metrics` 收敛过的枚举；Stream transport/direction/outcome 固定，错误码过框架白名单，未知塌缩为 `other`；SQL 动词同样过白名单 | ▲ API 设计级：业务传不进框架指标，但自建 meter 仍可自伤 |
 | 已死的 ctx 不落到实现上 | `contract.Call` 在进 fn 前查 `ctx.Err()`——跨网络时这种调用本来就发不出去 | ★ 运行时级：两种形态由构造一致 |
 | 两种部署形态语义一致 | `apptest.Conform` / `apptest.ConformWithMeta` 让同一批用例跑过每个绑定，比对错误码/返回值/边界语义。`appkit check` 对注册契约的域检查是否存在调用任一入口的 Go 测试 | ▲ 机检只覆盖存在第二种部署形态的契约（`contract.yaml` 有非 `inprocess` 声明或无法判定时）；`mode: inprocess` 的契约没有 remote 形态，不要求也不许用相同绑定凑数；实际覆盖仍由测试证明 |
