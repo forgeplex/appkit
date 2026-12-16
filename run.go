@@ -405,7 +405,7 @@ func (a *App) mountRoutesIntoMux(mux *http.ServeMux, surface string, dry bool) (
 		}
 		h := m.handler
 		if !dry && m.security == routeAuthScheme {
-			wrap, wrapErr := a.reg.resolveAuthWrapper(m.module, m.authScheme)
+			wrap, wrapErr := a.reg.resolveAuthWrapper(m)
 			if wrapErr != nil {
 				if surface != "" {
 					return false, fmt.Errorf("Surface %q 路由 %q: %w", surface, m.pattern, wrapErr)

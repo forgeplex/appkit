@@ -160,10 +160,13 @@ func TestGeneratedMinimalExposure(t *testing.T) {
 	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo)))
 	output, err := Render(&manifest.Project{Kind: "system", System: "shop",
 		Modules:  []manifest.Module{{Path: "example.org/shop/sample", Postgres: true}},
-		Exposure: map[string]manifest.HTTPExposure{"sample.ReadItem": {Audience: "user"}},
+		Exposure: map[string]manifest.HTTPExposure{"sample.ReadItem": {Audience: "user"}, "sample.CreateItem": {Audience: "api", Provider: "gateway", Scheme: "signed", Policy: "write"}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(output["cmd/shop/main.go"]), `Provider: "gateway"`) {
+		t.Fatal("generated system lost provider")
 	}
 	write(t, dir, "main.go", output["cmd/shop/main.go"])
 	write(t, dir, "sample/module.go", []byte(`package sample

@@ -14,6 +14,7 @@ import (
 type OperationBinding struct {
 	Operation string
 	Audience  string
+	Provider  string // Required for API and user session policies. Names the policy owner.
 	Scheme    string
 	Policy    string
 }
@@ -27,17 +28,22 @@ func (r *Registry) UserSessionPolicy(name string, check func(ctx context.Context
 	if !r.registeringModule || r.registered {
 		panic("appkit: UserSessionPolicy outside Register")
 	}
-	if !validSessionPolicy(name) || check == nil || r.userSessions[name] != nil {
+	if !validPolicyName(name) || check == nil || r.userSessions[name].verify != nil {
 		r.RequireRuntime(fmt.Errorf("appkit: invalid or repeated user session policy %q", name))
 		return
 	}
 	if r.userSessions == nil {
-		r.userSessions = make(map[string]func(context.Context, string, string) error)
+		r.userSessions = make(map[string]sessionPolicy)
 	}
-	r.userSessions[name] = check
+	r.userSessions[name] = sessionPolicy{provider: r.current, verify: check}
 }
 
-func validSessionPolicy(name string) bool {
+type sessionPolicy struct {
+	provider string
+	verify   func(context.Context, string, string) error
+}
+
+func validPolicyName(name string) bool {
 	return name != "" && strings.TrimSpace(name) == name
 }
 
@@ -47,22 +53,32 @@ func ExposeOperations(bindings ...OperationBinding) Option {
 	return func(c *appConfig) { c.operations = append(c.operations, snapshot...) }
 }
 
-func (r *Registry) configureOperations(bindings []OperationBinding) {
+func operationTarget(target, module string) bool {
+	return target == "all" || strings.TrimSpace(target) == "" || slices.ContainsFunc(strings.Split(target, ","), func(name string) bool { return strings.TrimSpace(name) == module })
+}
+func (r *Registry) configureOperations(bindings []OperationBinding, target string) {
 	r.operations = map[string]OperationBinding{}
 	r.boundOperations = map[string]bool{}
+	seen := map[string]bool{}
 	for _, b := range bindings {
 		module, op, ok := strings.Cut(b.Operation, ".")
 		if !ok || module == "" || op == "" || strings.Contains(op, ".") {
 			r.operationErr = fmt.Errorf("appkit: invalid operation %q", b.Operation)
 			return
 		}
-		if _, ok := r.operations[b.Operation]; ok {
+		if seen[b.Operation] {
 			r.operationErr = fmt.Errorf("appkit: duplicate operation binding %q", b.Operation)
+			return
+		}
+		seen[b.Operation] = true
+		requiresProvider := b.Audience == "api" || b.Audience == "user" && b.Policy != ""
+		if requiresProvider != (b.Provider != "") || b.Provider != "" && (b.Provider == "all" || validateBindingName(b.Provider) != nil || strings.Contains(b.Provider, ".")) {
+			r.operationErr = fmt.Errorf("appkit: invalid policy provider for operation %q", b.Operation)
 			return
 		}
 		switch b.Audience {
 		case "user":
-			if b.Scheme != "" || b.Policy != "" && !validSessionPolicy(b.Policy) {
+			if b.Scheme != "" || b.Policy != "" && !validPolicyName(b.Policy) {
 				r.operationErr = fmt.Errorf("appkit: unexpected user session policy for %q", b.Operation)
 				return
 			}
@@ -72,13 +88,16 @@ func (r *Registry) configureOperations(bindings []OperationBinding) {
 				return
 			}
 		case "api":
-			if strings.TrimSpace(b.Scheme) == "" || strings.TrimSpace(b.Policy) == "" {
-				r.operationErr = fmt.Errorf("appkit: missing API scheme or policy for %q", b.Operation)
+			if !validPolicyName(b.Scheme) || !validPolicyName(b.Policy) {
+				r.operationErr = fmt.Errorf("appkit: invalid API provider, scheme or policy for %q", b.Operation)
 				return
 			}
 		default:
 			r.operationErr = fmt.Errorf("appkit: unknown audience for %q", b.Operation)
 			return
+		}
+		if requiresProvider && !operationTarget(target, b.Provider) {
+			continue
 		}
 		r.operations[b.Operation] = b
 	}
@@ -111,7 +130,7 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 		if b.Policy != "" {
 			next := h
 			h = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				check := r.userSessions[b.Policy]
+				check := r.userSessions[b.Policy].verify
 				if check == nil {
 					apperr.WriteProblem(w, apperr.Unavailable(nil))
 					return
@@ -133,6 +152,7 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 	}
 	if len(r.mounts) > before {
 		r.mounts[before].operation = true
+		r.mounts[before].authProvider = b.Provider
 	}
 }
 
@@ -146,10 +166,10 @@ func (a *App) validateOperations() error {
 	}
 	for _, b := range a.cfg.operations {
 		module, _, _ := strings.Cut(b.Operation, ".")
-		if a.cfg.target != "all" && a.cfg.target != "" && !slices.ContainsFunc(strings.Split(a.cfg.target, ","), func(t string) bool { return strings.TrimSpace(t) == module }) {
+		if _, selected := r.operations[b.Operation]; !selected || !operationTarget(a.cfg.target, module) {
 			continue
 		}
-		if b.Audience == "user" && b.Policy != "" && r.userSessions[b.Policy] == nil {
+		if b.Audience == "user" && b.Policy != "" && r.userSessions[b.Policy].provider != b.Provider {
 			return fmt.Errorf("appkit: operation %q has no user session policy %q", b.Operation, b.Policy)
 		}
 		if !r.boundOperations[b.Operation] {

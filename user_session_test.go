@@ -40,12 +40,12 @@ func TestUserPolicyClosesBeforeInput(t *testing.T) {
 			next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), actor)))
 		})
 	})
-	bind := OperationBinding{Operation: "catalog.Change", Audience: "user", Policy: "current"}
+	bind := OperationBinding{Operation: "catalog.Change", Audience: "user", Provider: "sessions", Policy: "current"}
 	build := func(b OperationBinding, modules ...Module) (*App, error) {
 		a := New(modules, Security(SecurityMixed), login, ExposeOperations(b))
 		return a, a.BuildHandlers(t.Context())
 	}
-	for _, names := range [][]Module{{usecase}, {provider("a"), provider("b"), usecase}} {
+	for _, names := range [][]Module{{usecase}, {provider("wrong"), usecase}, {provider("a"), provider("b"), usecase}} {
 		if _, err := build(bind, names...); err == nil || setup != 0 {
 			t.Fatal("missing or duplicate live policy passed preflight", err)
 		}
@@ -57,6 +57,16 @@ func TestUserPolicyClosesBeforeInput(t *testing.T) {
 			t.Fatal("accepted user policy on", audience)
 		}
 	}
+	split := New([]Module{usecase}, Target("catalog"), Security(SecurityMixed), login, ExposeOperations(bind))
+	if err := split.BuildHandlers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	split.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/items/1", nil))
+	if w.Code != 404 || setup != 1 || executions != 0 || checks != 0 {
+		t.Fatalf("unexpected split route %d", w.Code)
+	}
+	setup = 0
 	app, err := build(bind, usecase, provider("sessions"))
 	if err != nil || setup != 1 {
 		t.Fatal(err, setup)

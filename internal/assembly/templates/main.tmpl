@@ -40,7 +40,7 @@ func remotes()[]appkit.Option{
 {{if .Exposure}}
 func exposures()appkit.Option{
  return appkit.ExposeOperations(
- {{range $name,$b:=.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
+ {{range $name,$b:=.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},{{if $b.Provider}}Provider:{{printf "%q" $b.Provider}},{{end}}Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
  {{end}})
 }
 {{end}}

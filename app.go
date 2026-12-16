@@ -163,7 +163,7 @@ func New(modules []Module, opts ...Option) *App {
 		cfg.logger = slog.Default()
 	}
 	reg := newRegistry()
-	reg.configureOperations(cfg.operations)
+	reg.configureOperations(cfg.operations, cfg.target)
 	reg.confirmers = cfg.confirmers
 	return &App{
 		cfg: cfg, reg: reg, modules: modules,

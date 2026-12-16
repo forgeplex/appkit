@@ -735,11 +735,21 @@ API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据�
 
     exposure:
       catalog.GetItem: {audience: user}
-      catalog.CreateItem: {audience: api, scheme: merchant, policy: create}
+      catalog.CreateItem: {audience: api, provider: gateway, scheme: merchant, policy: create}
       catalog.ReadStatus: {audience: public}
 
+签名 API 的 `provider` 必填，取注册认证方案和路由策略的模块名。
+升级已有项目时，在每个 API 开放声明中补上该字段并重新生成。
+显式选择模块子集时，只有业务模块与认证模块都在目标中才开放该操作。
+例如只选择 `catalog` 时仍保留上例的用户和公开路由，签名写入路由返回 404。
+全量运行或选中认证模块时，缺少对应的方案或策略会在启动预检时报错。
+即使另一个模块注册了同名方案，框架也只调用指定模块的认证包装器。
+
 用户操作需要实时核对会话状态时，宿主在同一行声明
-`catalog.GetItem: {audience: user, policy: active_session}`，在宿主模块的 Register 中用
+`catalog.GetItem: {audience: user, provider: sessions, policy: active_session}`。
+已有会话策略也要补上 `provider`。显式子集排除该模块时不挂载该操作，
+选中时只接受该模块提供的策略。没有会话策略的用户操作不填写 `provider`。
+在 sessions 模块的 Register 中用
 `reg.UserSessionPolicy("active_session", check)` 注册唯一的检查函数。
 `check(ctx context.Context, method, path string) error` 在用户权限验证后、解码前执行，
 每次请求都会重新检查，包括命中幂等回执的重试。检查时只传路径，不传查询参数和正文。
