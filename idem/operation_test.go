@@ -141,3 +141,61 @@ func TestServiceOperationReplayScope(t *testing.T) {
 		t.Fatalf("business calls %d", calls)
 	}
 }
+
+func TestSingleDeliveryOperation(t *testing.T) {
+	pool, store := testStore(t)
+	ctx := appkit.WithActor(t.Context(), appkit.Actor{UserID: "u", TenantID: "t"})
+	log := slog.New(slog.DiscardHandler)
+	single, normal := SingleDeliveryOperation(store, log), Operation(store, log)
+	calls := 0
+	request := func(key, value string, once bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/items", nil)
+		r.Header.Set(HeaderKey, key)
+		w := httptest.NewRecorder()
+		serve := single
+		if !once {
+			serve = normal
+		}
+		serve(w, r, map[string]string{"field": value}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if once {
+				cw, ok := w.(*captureWriter)
+				if !ok || !cw.discard {
+					t.Fatal("response capture enabled")
+				}
+			}
+			w.Header().Set("X-Receipt", "fixture")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("first-only"))
+		}))
+		if once && w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("missing cache control")
+		}
+		return w
+	}
+	w := request("first", "one", true)
+	if w.Code != 201 || w.Body.String() != "first-only" {
+		t.Fatal("first delivery")
+	}
+	var markers int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+store.tbl+" WHERE state='executed' AND status=201 AND body IS NULL AND headers IS NULL").Scan(&markers); err != nil || markers != 1 {
+		t.Fatalf("stored markers=%d err=%v", markers, err)
+	}
+	check := func(key string) {
+		w := request(key, "one", true)
+		if w.Code != 409 || w.Header().Get(HeaderStatus) != StatusExecuted || w.Header().Get("X-Receipt") != "" || strings.Contains(w.Body.String(), "first-only") {
+			t.Fatal("replayed restricted result")
+		}
+	}
+	check("first")
+	if request("first", "two", true).Code != 422 || calls != 1 {
+		t.Fatal("changed payload or executed twice")
+	}
+	if request("old", "one", false).Code != 201 {
+		t.Fatal("old result")
+	}
+	check("old")
+	if calls != 2 {
+		t.Fatal("executed again")
+	}
+}

@@ -290,9 +290,13 @@ func (o Operation) HasOptionalOutput() bool {
 	return slices.ContainsFunc(o.Output, func(name string) bool { return o.Rules[name].Optional })
 }
 
+func (o Operation) SensitiveOutput() bool {
+	return slices.ContainsFunc(o.Output, func(name string) bool { return o.Rules[name].Sensitive })
+}
+
 func (o Operation) SensitiveInput() bool {
-	for _, rule := range o.Rules {
-		if rule.Sensitive {
+	for field := range o.Input {
+		if o.Rules[field].Sensitive {
 			return true
 		}
 	}
@@ -467,7 +471,15 @@ func (o Operation) validate(owner string) error {
 		}
 		rule := o.Rules[field]
 		if rule.Sensitive {
-			if !strings.HasPrefix(o.Input[field], "body.") || slices.Contains(o.Output, field) || rule.Enum != nil {
+			if slices.Contains(o.Output, field) {
+				id := o.Rules["command_id"]
+				confirmed := o.Confirmation != "" && o.Write()
+				identified := o.Input["command_id"] == "body.command_id" && !id.Optional && id.Format == "uuid"
+				bounded := !rule.Composite() && rule.Enum == nil && rule.Format == "" && rule.MaxLength >= 1 && rule.MaxLength <= 65536
+				if !confirmed || !identified || !bounded || o.Input[field] != "" {
+					return fmt.Errorf("%s: 敏感输出需要逐笔确认、必填的 body.command_id UUID 和独立的有界字符串", field)
+				}
+			} else if !strings.HasPrefix(o.Input[field], "body.") || rule.Enum != nil {
 				return fmt.Errorf("%s: 敏感字段只可来自正文，不可枚举或投影", field)
 			}
 		}
@@ -565,6 +577,9 @@ func (o Operation) validate(owner string) error {
 	}
 	keys = map[string]bool{}
 	for _, field := range o.Output {
+		if o.SensitiveOutput() && slices.Contains([]string{"String", "GoString", "LogValue"}, OperationField(field)) {
+			return fmt.Errorf("敏感输出与脱敏方法同名 %q", field)
+		}
 		if !fieldName.MatchString(field) || keys[OperationField(field)] {
 			return fmt.Errorf("无效或重复的输出字段 %q", field)
 		}
