@@ -9,10 +9,10 @@ import (
  {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "inspect") .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or (eq .Op.Action "inspect") .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or (eq .Op.Action "inspect") .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.GrantRequired .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct { {{if .LookupTenant}}
@@ -30,6 +30,12 @@ type {{.Name}}Output struct {
     {{range .Output}}{{field .}} {{$op.FieldType .}}
     {{end}}
 }
+{{if .Redemption}}
+func ({{.Name}}Output) String()string{return "[REDACTED]"}
+func ({{.Name}}Output) GoString()string{return "[REDACTED]"}
+func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
+var _ func(*Service,context.Context,string)(*{{.Command}}Grant,error)=(*Service).resolve{{.Name}}Grant
+{{end}}
 {{if .Write}}
 {{if .Snapshot}}
 type {{.Command}}Snapshot struct{
@@ -138,9 +144,9 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
 }
 
 func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    {{else}}{{if eq .Action "inspect"}}
+    {{else}}{{if .GrantRequired}}
     if _,ok:=appkit.ActorFrom(ctx);ok||callctx.From(ctx).TenantID!=""||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx){
-       return out,apperr.PermissionDenied("independent public lookup required")
+       return out,apperr.PermissionDenied("independent public operation required")
     }
     {{else if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
@@ -206,6 +212,12 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{if .InvalidateLocal}}
     if err==nil{s.invalidate{{.Name}}({{if not .SharedWrite}}tenant,{{end}}out.ID)}
     {{end}}
+    {{else if .Redemption}}
+    grant,e:=s.resolve{{.Name}}Grant(ctx,in.Token)
+    if e!=nil{return out,e}
+    if grant==nil{return out,apperr.PermissionDenied("invalid grant")}
+    out,err=s.{{.Command}}(ctx,grant,in)
+    if err==nil{err=validate(out)}
     {{else}}
     out,err=s.{{.Command}}(ctx,in)
     if err==nil{err=validate(out)}

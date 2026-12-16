@@ -1,0 +1,67 @@
+package catalog_test
+
+import (
+	"context"
+	"example.test/catalog"
+	domain "example.test/catalog/internal/catalog"
+	"fmt"
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/tx"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestRedeemItem(t *testing.T) {
+	app := appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log: slog.Default()})},
+		appkit.ExposeOperations(appkit.OperationBinding{Operation: "catalog.RedeemItem", Audience: "public"}), appkit.Security(appkit.SecurityUserFacing))
+	if err := app.BuildHandlers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	input := domain.RedeemItemInput{Token: "private", AttemptKey: "attempt", Choice: "small"}
+	if strings.Contains(fmt.Sprintf("%#v", input), "private") {
+		t.Fatal("logged token")
+	}
+	for _, ctx := range []context.Context{
+		appkit.WithActor(t.Context(), appkit.Actor{UserID: "actor"}),
+		callctx.With(t.Context(), callctx.Meta{TenantID: "tenant"}),
+		tx.With(t.Context(), struct{}{}), tx.WithReadAllTenants(t.Context()),
+	} {
+		if _, err := new(domain.Service).RedeemItem(ctx, input); err == nil {
+			t.Fatal("accepted ambient authority")
+		}
+	}
+	const path = "/catalog/v1/items/redeem"
+	const body = `{"token":"private","attempt_key":"attempt","choice":"small"}`
+	for _, tc := range []struct {
+		url, body, key string
+		want           int
+	}{
+		{path, `{"token":"private","choice":"small"}`, "", 422},
+		{path, body, "other", 422},
+		{path + "?extra=x", body, "", 422},
+		{path, strings.Replace(body, "private", "invalid", 1), "", 403},
+		{path, body, "", 200},
+		{path, body, "", 403},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), "POST", tc.url, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.key != "" {
+			req.Header.Set("Idempotency-Key", tc.key)
+		}
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.want || strings.Contains(rec.Body.String(), "private") || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(tc.want, rec.Code, rec.Body.String())
+		}
+		if tc.want == 200 && !strings.Contains(rec.Body.String(), `"receipt":"accepted"`) {
+			t.Fatal(rec.Body.String())
+		}
+	}
+	if strings.Contains(fmt.Sprintf("%#v", domain.RedeemItemOutput{Receipt: "secret"}), "secret") {
+		t.Fatal("logged output")
+	}
+
+}

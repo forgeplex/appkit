@@ -95,8 +95,12 @@ func (f fieldDef) literal() string {
 	return ruleSource(*f.rule)
 }
 
-func (o Operation) Invocation() bool   { return o.Action == "invoke" }
-func (o Operation) Capability() string { return strings.TrimPrefix(o.Name, "Invoke") }
+// Redemption binds an opaque grant to a durable domain attempt. It has no
+// HTTP replay cache and must resolve the grant again on every delivery.
+func (o Operation) Redemption() bool    { return o.Action == "redeem" }
+func (o Operation) GrantRequired() bool { return o.Action == "inspect" || o.Redemption() }
+func (o Operation) Invocation() bool    { return o.Action == "invoke" }
+func (o Operation) Capability() string  { return strings.TrimPrefix(o.Name, "Invoke") }
 
 func (o Operation) Write() bool { return o.Kind == "command" }
 
@@ -105,6 +109,9 @@ func (o Operation) acceptsBody() bool {
 }
 
 func (o Operation) Idempotency() string {
+	if o.Redemption() {
+		return "attempt_key"
+	}
 	if o.Write() {
 		return "required"
 	}
@@ -246,6 +253,9 @@ func prepareOperations(api *contractDoc) error {
 		slices.Sort(o.Output)
 	}
 	for _, o := range api.Operations {
+		if o.Redemption() && names["resolve"+strings.ToLower(o.Name)+"grant"] {
+			return fmt.Errorf("operation conflicts with grant resolver")
+		}
 		if o.Write() && names["authorize"+strings.ToLower(o.Name)] {
 			return fmt.Errorf("操作名与 %s 的授权方法冲突", o.Name)
 		}
@@ -308,6 +318,10 @@ func (o *Operation) route(owner string) error {
 		o.Method = "GET"
 		o.Path += "/{id}"
 		o.Kind = "query"
+	case "redeem":
+		o.Method = "POST"
+		o.Path += "/redeem"
+		o.Kind = "redemption"
 	case "inspect":
 		o.Method = "POST"
 		o.Path += "/inspect"
@@ -324,7 +338,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "search", "inspect", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "search", "inspect", "redeem", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -497,10 +511,21 @@ func (o Operation) validate(owner string) error {
 	}
 	keys, sources := map[string]bool{}, map[string]bool{}
 	sensitive := o.SensitiveInput()
-	if o.Action == "inspect" {
+	if o.Redemption() {
+		key := o.Rules["attempt_key"]
+		if !strings.HasPrefix(o.Name, "Redeem") || o.Name == "Redeem" || o.Input["attempt_key"] != "body.attempt_key" || key.Optional || key.MaxLength < 1 || key.MaxLength > 128 || !key.Sensitive || o.Complex("attempt_key") || key.Format != "" {
+			return fmt.Errorf("redeem requires a Redeem name and a bounded sensitive body.attempt_key")
+		}
+		for _, name := range o.Output {
+			if slices.Contains([]string{"String", "GoString", "LogValue"}, OperationField(name)) {
+				return fmt.Errorf("redeem output name conflicts with redaction")
+			}
+		}
+	}
+	if o.GrantRequired() {
 		r := o.Rules["token"]
-		if !o.Public || len(o.Input) != 1 || o.Input["token"] != "body.token" || !r.Sensitive || r.Optional || o.Complex("token") || r.Format != "" || r.MaxLength < 1 || r.MaxLength > 4096 {
-			return fmt.Errorf("inspect 只接受 public 和必填的敏感 body.token 字符串，max_length 必须在 1 到 4096 之间")
+		if !o.Public || (!o.Redemption() && len(o.Input) != 1) || o.Input["token"] != "body.token" || !r.Sensitive || r.Optional || o.Complex("token") || r.Format != "" || r.MaxLength < 1 || r.MaxLength > 4096 {
+			return fmt.Errorf("%s 只接受 public 和必填的敏感 body.token 字符串，max_length 必须在 1 到 4096 之间", o.Action)
 		}
 	}
 	if o.Action == "search" && (o.Public || !sensitive) {
@@ -514,8 +539,8 @@ func (o Operation) validate(owner string) error {
 		if !fieldName.MatchString(field) || keys[OperationField(field)] || !fieldName.MatchString(key) || sources[src] {
 			return fmt.Errorf("无效或重复的输入映射 %q → %q", field, src)
 		}
-		if o.Action == "search" && loc != "body" {
-			return fmt.Errorf("search 只允许正文输入")
+		if (o.Action == "search" || o.Redemption()) && loc != "body" {
+			return fmt.Errorf("%s 只允许正文输入", o.Action)
 		}
 		if !(loc == "query" || src == "path.id" || o.acceptsBody() && loc == "body") {
 			return fmt.Errorf("输入来源 %q 不可用", src)
