@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 // Problem 是 RFC 9457 (application/problem+json) 响应体。
@@ -28,11 +30,48 @@ func (e *Error) Problem() Problem {
 	}
 }
 
+const retryAfterKey = "retry_after_seconds"
+
+// WithRetryAfter 在 429 错误副本中记录等待时间，向上取整到秒。
+// 非正时长清除该提示。其他 HTTP 状态保持原样。
+func (e *Error) WithRetryAfter(delay time.Duration) *Error {
+	if e.status != http.StatusTooManyRequests {
+		return e
+	}
+	if delay <= 0 {
+		c := e.clone()
+		delete(c.details, retryAfterKey)
+		return c
+	}
+	return e.WithDetail(retryAfterKey, int64((delay-1)/time.Second)+1)
+}
+
+func retryAfterSeconds(value any) int64 {
+	// WithRetryAfter 写入 int64，通过 FromProblem 解码后为 float64。
+	const maxSeconds = int64((1<<63-1)/time.Second) + 1
+	switch n := value.(type) {
+	case int64:
+		if n > 0 && n <= maxSeconds {
+			return n
+		}
+	case float64:
+		if n > 0 && n <= float64(maxSeconds) && float64(int64(n)) == n {
+			return int64(n)
+		}
+	}
+	return 0
+}
+
 // WriteProblem 把 err 规范化后写为 problem+json 响应。
 // 服务端出口统一走这里，保证响应形态唯一。
 func WriteProblem(w http.ResponseWriter, err error) {
 	p := From(err).Problem()
 	w.Header().Set("Content-Type", "application/problem+json")
+	if p.Status == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "" {
+		if seconds := retryAfterSeconds(p.Details[retryAfterKey]); seconds > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+		}
+	}
 	w.WriteHeader(p.Status)
 	_ = json.NewEncoder(w).Encode(p)
 }
