@@ -689,7 +689,15 @@ HTTP 读取请求体前和 Service 进入用例前均检查身份、租户一致
 
 对需要用户确认具体请求的命令，在操作中声明 `confirmation: approve_item`。宿主通过
 `appkit.ConfirmCommands("approve_item", verify)` 提供唯一的核验函数。未开放该操作时
-不要求核验器。开放时只允许 `audience: user`，缺少核验器或注册多次都会在运行预检时报错。
+不要求核验器。这是 `audience: user` 对应的核验器。
+
+独立签名 API 使用同一份命令声明和确认流程。对于 `audience: api`，宿主通过
+`appkit.ConfirmAPICommands(scheme, routePolicy, confirmation, verify)` 绑定核验器。
+前三个值分别取自开放声明的 `scheme`、`policy` 和操作的 `confirmation`。
+预检要求当前入口恰好有一个匹配的核验器。用户、不同 API 认证方案和不同路由策略之间不能互用。
+API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据，
+核实本次确认属于该凭据和本次请求。普通身份认证成功本身不构成逐笔确认。
+生成的 Service 在消费标记时再次核对认证方案、路由策略、主体、租户和非空凭据标识。
 
 客户端每次请求都发送一个 `X-Action-Auth-ID` 和常规的 `Idempotency-Key`。
 通过身份、权限、输入和对象授权检查后，生成的处理器调用
