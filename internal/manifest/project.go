@@ -334,7 +334,7 @@ func (p Project) validate() error {
 		}
 	}
 	seen = map[string]bool{}
-	fields := map[string]bool{}
+	fields := map[string]bool{"DeclaredPermissions": p.Kind == "system"}
 	for _, pkg := range p.Packages {
 		base := p.ContractModule(pkg.Path)
 		if module.CheckImportPath(pkg.Path) != nil || base == "" || base == pkg.Path || seen[pkg.Path] {
