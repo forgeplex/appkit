@@ -30,16 +30,16 @@ type AdapterBinding struct {
 	Unless     string `json:"unless,omitempty"`
 }
 
-// InspectDeclarations uses the generator's input resolution without rendering
-// code, loading application packages or inferring exposure from HTTP paths.
-func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterBinding, error) {
+// InspectDeclarations uses the generator's input resolution and compares source files
+// with fresh output. No application package is loaded or executed.
+func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterBinding, []MountCandidate, error) {
 	api, _, err := applicationInput(dir, p)
 	if err != nil {
-		return Inventory{}, nil, err
+		return Inventory{}, nil, nil, err
 	}
 	m, _, err := resolveWorkspace(dir, p, api)
 	if err != nil {
-		return Inventory{}, nil, err
+		return Inventory{}, nil, nil, err
 	}
 	var counts Inventory
 	var adapters []AdapterBinding
@@ -85,5 +85,13 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 		}
 	}
 	counts.AdapterBindings = len(adapters)
-	return counts, adapters, nil
+	generated, err := m.renderFiles()
+	if err != nil {
+		return Inventory{}, nil, nil, err
+	}
+	sites, err := mountCandidates(dir, generated)
+	if err != nil {
+		return Inventory{}, nil, nil, err
+	}
+	return counts, adapters, sites, nil
 }

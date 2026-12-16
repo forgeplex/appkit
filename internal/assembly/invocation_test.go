@@ -72,7 +72,7 @@ func TestInvocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	counts, _, err := InspectDeclarations(dir, p)
+	counts, _, _, err := InspectDeclarations(dir, p)
 	if err != nil || counts.Invocations != 1 || counts.Reads != 1 || counts.Writes != 1 {
 		t.Fatal(counts, err)
 	}
