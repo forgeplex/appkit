@@ -417,6 +417,9 @@ func writeOperation(b *strings.Builder, o operation) {
 	if o.Public {
 		access = "public"
 	}
+	if o.Confirmation != "" {
+		fmt.Fprintf(b, "- Confirmation %s (X-Action-Auth-ID)\n", o.Confirmation)
+	}
 	if o.Challenge {
 		access += " + challenge"
 	}

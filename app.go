@@ -21,6 +21,7 @@ type App struct {
 }
 
 type appConfig struct {
+	confirmers        []confirmer
 	operations        []OperationBinding
 	target            string
 	httpAddr          string
@@ -163,6 +164,7 @@ func New(modules []Module, opts ...Option) *App {
 	}
 	reg := newRegistry()
 	reg.configureOperations(cfg.operations)
+	reg.confirmers = cfg.confirmers
 	return &App{
 		cfg: cfg, reg: reg, modules: modules,
 		runtime:      &appRuntime{serverErr: make(chan error, 1)},

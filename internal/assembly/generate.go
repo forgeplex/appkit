@@ -140,6 +140,9 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	for _, o := range m.Operations {
 		report.UseCases = append(report.UseCases, UseCase{Name: o.Name, Write: o.Write()})
 		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
+		if o.Confirmation != "" {
+			access += " confirmation=" + o.Confirmation
+		}
 		if o.Public {
 			access = "public"
 		}

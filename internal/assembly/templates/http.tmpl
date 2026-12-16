@@ -1,7 +1,9 @@
 package http
 
 import (
-    "context"
+    "context"{{if .Op.Confirmation}}
+    "bytes"
+    "io"{{end}}
     "log/slog"
     "net/http"
     {{if and .Tenant (not .Op.Public) (not .Op.Platform)}}
@@ -21,7 +23,7 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 {{if .Write}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
 
-func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}) http.Handler {
+func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
         {{if or .GrantRequired (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
         {{end}}{{if .Redemption}}
@@ -42,7 +44,12 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
         {{if .Write}}
         if err:=idem.CheckOperationKey(r);err!=nil{httpserver.WriteError(log,w,err);return}
         {{end}}
-        {{if .Input}}fields{{else if .Write}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,map[string]string{
+        {{if .Confirmation}}var original bytes.Buffer
+        if r.Body!=nil{
+            r=r.WithContext(r.Context())
+            r.Body=io.NopCloser(io.TeeReader(r.Body,&original))
+        }
+        {{end}}{{if .Input}}fields{{else if .Write}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,map[string]string{
             {{range $key,$src:=.Input}}"{{$key}}":"{{$src}}",
             {{end}}
         },map[string]wire.Rule{ {{range $key,$src:=.Input}}"{{$key}}":{{$op.RuleLiteral $key}},{{end}} })
@@ -63,7 +70,10 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Write}},repla
     fields["@owner"]=owner
     {{else}}{{.CopyInput "authInput"}}
     if err=svc.Authorize{{.Name}}(r.Context(),authInput);err!=nil{httpserver.WriteError(log,w,err);return}{{end}}
-        replay(w,r,fields,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+        {{if .Confirmation}}confirmed,err:=confirm.Confirm(r,original.Bytes())
+        if err!=nil{httpserver.WriteError(log,w,err);return}
+        r=r.WithContext(confirmed)
+        {{end}}replay(w,r,fields,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
         {{end}}
         out,err:=svc.{{.Name}}(r.Context(),in)
         if err!=nil{httpserver.WriteError(log,w,err);return}
