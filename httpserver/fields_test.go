@@ -89,3 +89,26 @@ func TestBodyAliasProblemBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandBodyPresence(t *testing.T) {
+	for _, tc := range []struct {
+		optionalField bool
+		body          string
+		ok            bool
+	}{
+		{false, "", true}, {false, "{}", false}, {false, "null", false}, {false, " ", false},
+		{true, "", false}, {true, "{}", true}, {true, "null", false},
+	} {
+		fields := map[string]string{"id": "path.id"}
+		if tc.optionalField {
+			fields["note"] = "body.note"
+		}
+		r := httptest.NewRequest("POST", "/items/k/actions/archive", strings.NewReader(tc.body))
+		r.SetPathValue("id", "k")
+		r.Header.Set("Content-Type", "application/json")
+		got, err := httpserver.JSONFields(r, fields, map[string]wire.Rule{"note": {Optional: true}})
+		if (err == nil) != tc.ok || tc.ok && got["id"] != "k" {
+			t.Errorf("%+v: got %v, err %v", tc, got, err)
+		}
+	}
+}
