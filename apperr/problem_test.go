@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forgeplex/appkit/apperr"
 )
@@ -137,5 +138,51 @@ func TestFromProblemParseFailure(t *testing.T) {
 				t.Errorf("Message() = %q, want %q", got.Message(), http.StatusText(tt.status))
 			}
 		})
+	}
+}
+
+func TestRateLimitRetryAfter(t *testing.T) {
+	base := apperr.New("COOLDOWN", 429, "please wait")
+	limited := base.WithRetryAfter(time.Second + 1)
+	raw, err := json.Marshal(limited.Problem())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := apperr.FromProblem(http.StatusTooManyRequests, raw)
+	for _, tc := range []struct {
+		name         string
+		err          error
+		preset, want string
+	}{
+		{"base", base, "", ""},
+		{"round up", limited, "", "2"},
+		{"exact", base.WithRetryAfter(time.Second), "", "1"},
+		{"subsecond", base.WithRetryAfter(time.Nanosecond), "", "1"},
+		{"max", base.WithRetryAfter(1<<63 - 1), "", "9223372037"},
+		{"remote", remote, "", "2"},
+		{"clear", limited.WithRetryAfter(0), "", ""},
+		{"negative", limited.WithRetryAfter(-1), "", ""},
+		{"other status", apperr.New("OTHER", 409, "conflict").WithRetryAfter(time.Second), "", ""},
+		{"existing header", limited, "3", "3"},
+		{"text", base.WithDetail("retry_after_seconds", "5\r\nX-Test: true"), "", ""},
+		{"fraction", base.WithDetail("retry_after_seconds", 1.5), "", ""},
+		{"overflow", base.WithDetail("retry_after_seconds", 1e40), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			if tc.preset != "" {
+				rec.Header().Set("Retry-After", tc.preset)
+			}
+			apperr.WriteProblem(rec, tc.err)
+			if got := rec.Result().Header.Get("Retry-After"); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if rec.Code != apperr.From(tc.err).Status() {
+				t.Fatal(rec.Code)
+			}
+		})
+	}
+	if limited.Details()["retry_after_seconds"] != int64(2) || base.Details()["retry_after_seconds"] != nil {
+		t.Fatal("mutation")
 	}
 }
