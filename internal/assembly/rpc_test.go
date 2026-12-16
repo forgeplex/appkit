@@ -136,8 +136,8 @@ func testPublishedRPC(t *testing.T, v2 bool) {
 	if !strings.Contains(docs, "host `RPCMux`") || !strings.Contains(docs, "does not disable the host listener") {
 		t.Fatal(docs)
 	}
-	c, adapters, err := InspectDeclarations(d, p)
-	if err != nil || c.RPCBindings != 2 || c.AdapterBindings != 0 || len(adapters) != 0 {
+	c, adapters, sites, err := InspectDeclarations(d, p)
+	if err != nil || len(sites) != 0 || c.RPCBindings != 2 || c.AdapterBindings != 0 || len(adapters) != 0 {
 		t.Fatal(c, err)
 	}
 	run(t, d, "test", "-mod=mod", "./...")

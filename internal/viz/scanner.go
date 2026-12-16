@@ -651,11 +651,12 @@ func analyzeRepo(
 	}
 
 	repo.Declarations = &DeclarationReport{Repo: repo.Name}
-	if counts, adapters, err := assembly.InspectDeclarations(dir, cfg); err != nil {
+	if counts, adapters, sites, err := assembly.InspectDeclarations(dir, cfg); err != nil {
 		repo.Declarations.Error = err.Error()
 	} else {
 		repo.Declarations.Counts = &counts
 		repo.Declarations.Adapters = adapters
+		repo.Declarations.MountCandidates = sites
 	}
 	parseGoMod(filepath.Join(dir, "go.mod"), &repo, localModuleSet, externalMap)
 

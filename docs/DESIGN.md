@@ -615,7 +615,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 单次调用契约的内部 RPC | 域内完整 V1 或 V2 unary 契约方法显式声明 `internalRPC` 后才挂载精确 POST 路径。生成器解析已包装的无名 Service 或 ServiceV2，租户模式校验委托。独立与嵌入宿主使用同一份生成绑定。嵌入入口清除传入身份后验签。域与系统手写代码引用契约包的 NewHTTPHandler 或 NewHTTPHandlerV2 会报错 | ▲ 生成、运行时与静态检查。签名与委托策略由宿主身份提供方验证。源码规则检查直接 selector，无法证明任意手写代理的行为 |
 | 域内发布包 | 每个 `contract/<包名>/contract.yaml` 由 `gen app` 统一生成，包名须与目录一致，操作只能来自根声明。保存的计划绑定契约目录成员和输入字节 | ▲ 生成与静态检查。按路径与摘要防止误覆盖，只核对声明派生的产物，不证明实际消费者通过测试 |
 | 域的独立契约模块 | AK003 要求域拥有 `contract/go.mod` 并匹配域模块路径加 `/contract`。系统不强制拆分 | ▲ 静态检查。依赖闭包、发布版本与真实消费者通过独立构建验证 |
-| 契约声明盘点 | `appkit viz -lint -category declaration -strict` 复用生成器的项目解析，逐项目区分普通读写、Inbox、协议适配器、生成 RPC 与探活。JSON 逐条列出手写绑定及声明的访问条件。显式请求此类别时拒绝增量、空集合和未找到的项目 | ▲ 静态声明，需另核对工作区分母、生成漂移、实际装配及协议例外 |
+| 契约声明盘点 | `appkit viz -lint -category declaration -strict` 复用生成器的项目解析，逐项目区分普通读写、Inbox、协议适配器、生成 RPC 与探活。JSON 逐条列出手写绑定及声明的访问条件。另列源码注册候选 mountCandidates，详见下文。显式请求此类别时拒绝增量、空集合和未找到的项目 | ▲ 静态声明，需另核对工作区分母、生成漂移、实际装配及协议例外 |
 | 每副本内存批处理 | job/batch.Drain 由宿主 Worker 同步调用，按首项等待时限或数量刷新，停止生产后在同一关停期限内排空 | ▲ 运行时协作式取消，回调需遵守上下文。内存队列没有崩溃恢复，关键业务效果必须经过持久化路径 |
 | PostgreSQL 宿主准入 | 身份校验后运行唯一 Admission，错误终止分发，框架负责已登记的释放回调，按需读取原报文副本 | ▲ 运行时和生成检查。准入不能替代路由授权、报文验签或对象授权，静态检查只覆盖直接装配 |
 | HTTP 响应观测 | postgres 目标声明 observeResponse，由生成入口在宿主选项后绑定一次，只传上下文、方法、路径和状态码 | ▲ 生成、编译与运行时。仅覆盖到达该层且正常返回的请求，不含连接接管、外层拒绝和异常退出。指标标签由使用方控制 |
@@ -760,6 +760,20 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 逃生舱（防止约束被政治性推翻）：带理由的 `//nolint`（nolintlint 强制）、
 go-arch-lint 的存量违规"技术债合法化"清单、跨域报表/对账走**事件驱动读模型**
 （官方模式，而不是放开跨 schema JOIN）。
+
+### 源码注册候选
+
+执行 `appkit viz -lint -category declaration -strict`，逐项目对照契约绑定与
+`mount-candidates`。JSON 的 `mountCandidates` 给出文件、行列、调用名和可识别的
+字面量 HTTP 方法。每个位置只计一次。相同路由在多个目标里注册会有多个位置。
+动态路径与非 HTTP 的同名调用需要人工分类。候选本身不改变检查结论。
+
+扫描覆盖 Domain 与 System 下非测试 Go 文件中的直接选择器调用
+`MountPublic`、`MountAuthenticated`、`MountPermission`、`MountAuthScheme`、
+`MountInternalService`、`MountOperation`、`Mount`、`Handle` 与 `HandleFunc`。
+跳过隐藏目录、vendor、node_modules、testdata 及与当前应用生成结果逐字节一致的文件。
+构建标签和生成注释本身均不能排除文件。包装函数的调用次数、方法值间接调用及
+运行时挂载情况需要结合源码和宿主测试核验。候选数量不可直接当作业务入口数量。
 
 ## 8. 数据与运维约定
 

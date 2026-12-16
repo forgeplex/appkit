@@ -328,10 +328,11 @@ type UnifiedLintSummary struct {
 }
 
 type DeclarationReport struct {
-	Adapters []assembly.AdapterBinding `json:"adapters,omitempty"`
-	Repo     string                    `json:"repo"`
-	Counts   *assembly.Inventory       `json:"counts,omitempty"`
-	Error    string                    `json:"error,omitempty"`
+	MountCandidates []assembly.MountCandidate `json:"mountCandidates,omitempty"`
+	Adapters        []assembly.AdapterBinding `json:"adapters,omitempty"`
+	Repo            string                    `json:"repo"`
+	Counts          *assembly.Inventory       `json:"counts,omitempty"`
+	Error           string                    `json:"error,omitempty"`
 }
 
 type UnifiedLintReport struct {
