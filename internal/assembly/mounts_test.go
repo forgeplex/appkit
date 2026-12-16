@@ -1,0 +1,72 @@
+package assembly
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestWrapperPatterns(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "routes.go", []byte(`package routes
+ func bind(){
+   //line spoof.go:101
+   (add)("POST /private",permission,handler)
+   mountZone("PUT /private/"+id+"-state",permission,handler)
+   mount(reg, "GET", root+"/sensitive", perm, fn)
+   register[Input]( "DELETE", path, handler)
+   guard.MountProtected("/sensitive",mode,fn)
+   reg.MountPublic("GET /private",fn)
+   fmt.Printf("POST /private")
+   http.NewRequest("GET","/sensitive",nil)
+   client.Do(ctx, "PUT", "/sensitive",data)
+   fn("custom /private",handler)
+   add("GET "+path,handler)
+ }
+ `))
+	got, err := mountCandidates(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 6 {
+		t.Fatalf("%+v", got)
+	}
+	for i, want := range []string{"POST", "PUT", "GET", "DELETE", "", "GET"} {
+		if got[i].Line != 4+i || got[i].Method != want || (i < 5 && got[i].Call != "wrapper") || (i == 5 && got[i].Call != "MountPublic") {
+			t.Fatalf("%d: %+v", i, got[i])
+		}
+	}
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"private", "sensitive", "Protected", "Zone", "spoof", "permission", "handler"} {
+		if strings.Contains(string(b), s) {
+			t.Fatal("report contains argument, identifier or directive", s)
+		}
+	}
+}
+
+func TestWrapperOnlyFile(t *testing.T) {
+	dir := t.TempDir()
+	const path = "bindings.go"
+	body := []byte(`package routes
+func bind() {
+//line not-real.go:111
+    bindLocal("GET /item", h)
+}`)
+	write(t, dir, path, body)
+	got, err := mountCandidates(dir, map[string][]byte{path: body})
+	if err != nil || len(got) > 0 {
+		t.Fatalf("generated %v %v", got, err)
+	}
+	got, err = mountCandidates(dir, nil)
+	if err != nil || len(got) != 1 || got[0] != (MountCandidate{File: path, Line: 4, Column: 5, Call: "wrapper", Method: "GET"}) {
+		t.Fatalf("local %v %v", got, err)
+	}
+	write(t, dir, "z.go", []byte("package routes\nfunc broken(){ bindLocal("))
+	got, err = mountCandidates(dir, nil)
+	if err == nil || len(got) != 0 {
+		t.Fatalf("partial inventory %v %v", got, err)
+	}
+}

@@ -51,9 +51,6 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 		if body, ok := generated[rel]; ok && bytes.Equal(body, src) {
 			return nil
 		}
-		if !bytes.Contains(src, []byte("Mount")) && !bytes.Contains(src, []byte("Handle")) {
-			return nil
-		}
 		set := token.NewFileSet()
 		file, err := parser.ParseFile(set, rel, src, parser.SkipObjectResolution)
 		if err != nil {
@@ -64,20 +61,12 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 			if !ok || len(c.Args) < 2 {
 				return true
 			}
-			sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
-			if !ok {
+			id, call, method := mountCall(c)
+			if id == nil {
 				return true
 			}
-			if !routeSelector(sel.Sel.Name) {
-				return true
-			}
-			index := 0
-			if sel.Sel.Name == "MountOperation" {
-				index = 1
-			}
-			pos := set.PositionFor(sel.Sel.Pos(), false)
-			site := MountCandidate{File: rel, Line: pos.Line, Column: pos.Column, Call: sel.Sel.Name}
-			site.Method = literalHTTPMethod(c.Args[index])
+			pos := set.PositionFor(id.Pos(), false)
+			site := MountCandidate{File: rel, Line: pos.Line, Column: pos.Column, Call: call, Method: method}
 			sites = append(sites, site)
 			return true
 		})
@@ -89,16 +78,84 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 	return sites, nil
 }
 
-func literalHTTPMethod(expr ast.Expr) string {
+// mountCall reports each syntactic site once. Only known framework and mux
+// selectors may expose their name. Local registration functions are arbitrary.
+func mountCall(c *ast.CallExpr) (*ast.Ident, string, string) {
+	f := ast.Unparen(c.Fun)
+	switch x := f.(type) {
+	case *ast.IndexExpr:
+		f = ast.Unparen(x.X)
+	case *ast.IndexListExpr:
+		f = ast.Unparen(x.X)
+	}
+	var id *ast.Ident
+	switch x := f.(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.SelectorExpr:
+		id = x.Sel
+		if routeSelector(id.Name) {
+			index := 0
+			if id.Name == "MountOperation" {
+				index = 1
+			}
+			return id, id.Name, patternMethod(literalPrefix(c.Args[index]))
+		}
+	default:
+		return nil, "", ""
+	}
+	first := literalPrefix(c.Args[0])
+	if method := patternMethod(first); method != "" {
+		return id, "wrapper", method
+	}
+	// Split verb/path arguments can also be outbound calls. Limit this
+	// heuristic to conventional registration names.
+	name := strings.ToLower(id.Name)
+	if strings.HasPrefix(name, "mount") || strings.HasPrefix(name, "register") {
+		if strings.HasPrefix(first, "/") {
+			return id, "wrapper", ""
+		}
+		// A path and a handler must follow a separate method.
+		for i := 0; i < 2 && i+2 < len(c.Args); i++ {
+			if method := httpVerb(literalString(c.Args[i])); method != "" {
+				return id, "wrapper", method
+			}
+		}
+	}
+	return nil, "", ""
+}
+
+func literalPrefix(expr ast.Expr) string {
+	for {
+		b, ok := ast.Unparen(expr).(*ast.BinaryExpr)
+		if !ok || b.Op != token.ADD {
+			return literalString(expr)
+		}
+		expr = b.X
+	}
+}
+
+func literalString(expr ast.Expr) string {
 	lit, ok := ast.Unparen(expr).(*ast.BasicLit)
 	if !ok || lit.Kind != token.STRING {
 		return ""
 	}
 	value, err := strconv.Unquote(lit.Value)
-	method, _, found := strings.Cut(value, " /")
-	if err != nil || !found {
+	if err != nil {
 		return ""
 	}
+	return value
+}
+
+func patternMethod(value string) string {
+	method, _, found := strings.Cut(value, " /")
+	if !found {
+		return ""
+	}
+	return httpVerb(method)
+}
+
+func httpVerb(method string) string {
 	switch method {
 	case "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "CONNECT", "TRACE":
 		return method
