@@ -559,6 +559,13 @@ Inbox、RPC 请求。相同规则用于输出。以下规则表示批次中有�
 
 ### 分页
 
+仅凭不透明令牌读取单个公开投影时，声明 `action: inspect`、`public: true`、
+`input: {token: body.token}` 和 `rules: {token: {sensitive: true, max_length: 512}}`。
+宿主必须显式开放公开面。生成的 POST 路径是集合路径加 `/inspect`。
+令牌只经 JSON 正文传入，长度上限由契约设定，最大 4096 字符。响应禁止缓存。
+Service 拒绝已有用户身份、租户和事务。用例负责核对令牌对应对象、有效期及撤销状态，
+只返回获准公开的字段。过期状态可以在读取时计算，持久化状态变更仍走命令。
+
 包含敏感检索条件的只读搜索声明 `action: search`。固定使用 POST 集合路径加
 `/search`，只接收 JSON 正文，要求本域权限和至少一个 `sensitive: true` 字段。
 例如 `input: {term: body.term}` 与 `rules: {term: {sensitive: true}}`。
