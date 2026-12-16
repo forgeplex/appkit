@@ -10,6 +10,7 @@ import (
 )
 
 type contractDocV2 struct {
+	Events   []eventDef `yaml:"events,omitempty"`
 	payloads []typeDef
 	Version  int           `yaml:"version"`
 	Package  string        `yaml:"package"`
@@ -234,12 +235,41 @@ func validateContractV2Keys(sourceName string, data []byte) error {
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		root = *root.Content[0]
 	}
-	if err := checkMappingKeys(sourceName, root, "contract", "version", "package", "system", "types", "methods"); err != nil {
+	if err := checkMappingKeys(sourceName, root, "contract", "version", "package", "system", "types", "methods", "events"); err != nil {
 		return err
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		key, value := root.Content[i].Value, root.Content[i+1]
 		switch key {
+		case "events":
+			if value.Kind != yaml.SequenceNode || len(value.Content) == 0 {
+				return fmt.Errorf("%s:%d: events requires a non-empty sequence", sourceName, value.Line)
+			}
+			for _, event := range value.Content {
+				if err := checkMappingKeys(sourceName, *event, "event", "name", "topic", "fields"); err != nil {
+					return err
+				}
+				for j := 0; j+1 < len(event.Content); j += 2 {
+					if event.Content[j].Value != "fields" {
+						continue
+					}
+					fields := event.Content[j+1]
+					if fields.Kind == yaml.AliasNode {
+						fields = fields.Alias
+					}
+					if fields.Kind != yaml.SequenceNode {
+						return fmt.Errorf("%s:%d: event fields must be a sequence", sourceName, fields.Line)
+					}
+					for _, field := range fields.Content {
+						if field.Kind != yaml.MappingNode {
+							return fmt.Errorf("%s:%d: invalid event field", sourceName, field.Line)
+						}
+						if err := checkMappingKeys(sourceName, *field, "event field", "name", "type", "required", "omit"); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		case "types":
 			if value.Kind != yaml.SequenceNode {
 				continue
@@ -601,4 +631,35 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 	}
 	b.WriteString("    Problem:\n      type: object\n      description: RFC 9457 problem+json (apperr.Problem).\n      properties:\n        title:\n          type: string\n        status:\n          type: integer\n        code:\n          type: string\n      required:\n        - title\n        - status\n        - code\n")
 	return b.Bytes()
+}
+
+// Render event types in the same V2 namespace as the service. The topic
+// stays exactly as declared, including any independently versioned suffix.
+func (d *contractDocV2) renderEvents(source string) ([]byte, error) {
+	names := d.namedTypes()
+	events := eventsDoc{Version: 1, Package: d.Package, named: map[string]bool{}}
+	for name := range names {
+		events.named[name+"V2"] = true
+	}
+	for _, event := range d.Events {
+		if !reEventName.MatchString(event.Name) {
+			return nil, fmt.Errorf("%s:%d: invalid event name %q", source, event.line, event.Name)
+		}
+		event.Name += "V2"
+		event.Fields = append([]fieldDef(nil), event.Fields...)
+		for i, f := range event.Fields {
+			if ref, ok := strings.CutPrefix(f.Type, "[]"); ok && ref != "string" {
+				if !names[ref] {
+					return nil, fmt.Errorf("%s:%d: unknown event item type %s", source, f.line, ref)
+				}
+				event.Fields[i].Type = "[]" + ref + "V2"
+			}
+		}
+		events.Events = append(events.Events, event)
+	}
+	validated, err := validateEvents(source, events)
+	if err != nil {
+		return nil, err
+	}
+	return formatGo(source, renderEvents(validated))
 }

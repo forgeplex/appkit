@@ -11,10 +11,15 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
+const v2EventsFile = "contract_events_v2.gen.go"
+
 // A stream schema owns a separate set of filenames. Unknown files never
 // participate in the plan, even if they carry an AppKit generated header.
 func RetiredContractFiles(files map[string][]byte) []string {
 	if _, ok := files["service_v2.gen.go"]; ok {
+		if _, keep := files[v2EventsFile]; !keep {
+			return []string{v2EventsFile}
+		}
 		return nil
 	}
 	var retired []string
@@ -30,7 +35,7 @@ func RetiredContractFiles(files map[string][]byte) []string {
 // Each domain package has one source, so switching schema versions also retires
 // the previous transport files.
 func PublishedOutput(name string) bool {
-	return slices.Contains(contractV2Filenames, name) || slices.Contains(RetiredContractFiles(nil), name)
+	return name == v2EventsFile || slices.Contains(contractV2Filenames, name) || slices.Contains(RetiredContractFiles(nil), name)
 }
 
 // PlanContractOutputs binds every output read to the resulting plan. Source

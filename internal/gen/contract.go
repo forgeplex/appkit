@@ -245,6 +245,15 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 			}
 			files[name] = formatted
 		}
+		if len(doc.Events) > 0 {
+			files[v2EventsFile], err = doc.renderEvents(sourceName)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkPackageNames(sourceName, files); err != nil {
+				return nil, err
+			}
+		}
 		return files, nil
 	}
 	if version != 1 {
@@ -298,21 +307,8 @@ func renderResolvedContract(sourceName string, doc *contractDoc) (map[string][]b
 		}
 	}
 	if len(doc.Errors)+len(doc.Events) > 0 {
-		names := map[string]string{}
-		for _, name := range contractOutputFilenames(files) {
-			if !strings.HasSuffix(name, ".go") {
-				continue
-			}
-			f, err := parser.ParseFile(token.NewFileSet(), name, files[name], 0)
-			if err != nil {
-				return nil, err
-			}
-			for _, id := range slices.Sorted(maps.Keys(f.Scope.Objects)) {
-				if prev, ok := names[id]; ok {
-					return nil, fmt.Errorf("%s: %s 和 %s 重复定义 %s", sourceName, prev, name, id)
-				}
-				names[id] = name
-			}
+		if err := checkPackageNames(sourceName, files); err != nil {
+			return nil, err
 		}
 	}
 	if doc.Operations != nil {
@@ -321,6 +317,26 @@ func renderResolvedContract(sourceName string, doc *contractDoc) (map[string][]b
 		}
 	}
 	return files, nil
+}
+
+func checkPackageNames(sourceName string, files map[string][]byte) error {
+	names := map[string]string{}
+	for _, name := range contractOutputFilenames(files) {
+		if !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, files[name], 0)
+		if err != nil {
+			return err
+		}
+		for _, id := range slices.Sorted(maps.Keys(f.Scope.Objects)) {
+			if prev, ok := names[id]; ok {
+				return fmt.Errorf("%s: %s 和 %s 重复定义 %s", sourceName, prev, name, id)
+			}
+			names[id] = name
+		}
+	}
+	return nil
 }
 
 func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
