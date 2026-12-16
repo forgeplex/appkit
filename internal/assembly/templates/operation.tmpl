@@ -9,7 +9,7 @@ import (
  {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.Confirmation .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
     {{if or .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
     {{if or .Op.GrantRequired .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
@@ -138,7 +138,8 @@ func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Inpu
 }
 {{end}}// {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    {{if eq .Action "current"}}
+    {{if .Confirmation}}if err=appkit.ConsumeConfirmation(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
+    {{end}}{{if or .Confirmation (eq .Action "current")}}
     if err=(appkit.PermissionDecl{Code:"{{.Permission}}",Challenge:{{.Challenge}}}).Authorize(ctx);err!=nil{return}
     {{end}}{{if .Inbox}}
     if err=s.check{{.Name}}Command(ctx,in);err!=nil{return}

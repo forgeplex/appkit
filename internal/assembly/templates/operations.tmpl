@@ -1,6 +1,7 @@
 {{define "mountOperations"}}
         {{range .Operations}}
-        var handle{{.Name}} http.Handler
+        var handle{{.Name}} http.Handler{{if .Confirmation}}
+        confirm{{.Name}}:=reg.CommandConfirmation("{{.Name}}","{{.Confirmation}}"){{end}}
         {{- if $.Embedded}}
         if !opts.Headless{{if .Write}} && !opts.Embedded{{end}} { {{end}}
         // @route {{.Name}}
@@ -20,6 +21,6 @@
 {{define "setupOperations"}}
             {{if .Writes}}replay:=idem.Operation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}
             {{range .Operations}}
-            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if .Write}},replay{{end}})
+            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if .Write}},replay{{end}}{{if .Confirmation}},confirm{{.Name}}{{end}})
             {{end}}
 {{end}}

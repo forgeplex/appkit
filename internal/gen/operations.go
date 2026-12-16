@@ -36,6 +36,7 @@ type BatchSelector struct {
 }
 
 type Operation struct {
+	Confirmation string `yaml:"confirmation,omitempty"`
 	// InvokeMiB bounds the body of an existing, typed V2 capability.
 	InvokeMiB       int             `yaml:"invokeMiB,omitempty"`
 	TenantBatch     *BatchSelector  `yaml:"tenantBatch,omitempty"`
@@ -168,6 +169,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		}
 		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: tenantFrom 需要带有受管 PostgreSQL 适配器的非嵌入式租户域", o.Name)
+		}
+		if o.Confirmation != "" && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded) {
+			return nil, nil, nil, fmt.Errorf("%s: confirmation 需要 PostgreSQL 租户域", o.Name)
 		}
 		if o.InvalidateLocal && (p.Kind != "domain" || !p.Tenant || !p.Postgres || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: invalidateLocal 需要带有受管适配器的 PostgreSQL 租户域", o.Name)
@@ -409,7 +413,7 @@ func (o Operation) validate(owner string) error {
 		if !strings.HasPrefix(o.Name, "Invoke") || !opName.MatchString(o.Capability()) || o.Permission != owner+":invoke" || o.InvokeMiB < 1 || o.InvokeMiB > 64 {
 			return fmt.Errorf("invoke 需要 Invoke 开头的能力名、本域 invoke 权限和 1 至 64 的 invokeMiB")
 		}
-		if o.Public || o.Challenge || o.Scope != "" || o.Inbox != "" || o.Validate != "" || o.Input != nil || o.Output != nil || o.Summary != nil || o.Rules != nil || o.Snapshot != nil || o.TenantFrom != nil || o.SharedWhen != nil || o.TenantBatch != nil || o.InvalidateLocal {
+		if o.Public || o.Confirmation != "" || o.Challenge || o.Scope != "" || o.Inbox != "" || o.Validate != "" || o.Input != nil || o.Output != nil || o.Summary != nil || o.Rules != nil || o.Snapshot != nil || o.TenantFrom != nil || o.SharedWhen != nil || o.TenantBatch != nil || o.InvalidateLocal {
 			return fmt.Errorf("invoke 只使用现有 V2 请求和响应类型，不允许其它字段映射、访问策略或写入选项")
 		}
 		return nil
@@ -500,6 +504,9 @@ func (o Operation) validate(owner string) error {
 		}
 	}
 	action, own := strings.CutPrefix(o.Permission, owner+":")
+	if o.Confirmation != "" && (!fieldName.MatchString(o.Confirmation) || !o.Write() || o.Public || o.Challenge || o.Inbox != "" || o.TenantFrom != nil || o.SharedWhen != nil || o.TenantBatch != nil || o.Scope != "") {
+		return fmt.Errorf("confirmation 仅用于当前租户的用户命令")
+	}
 	if o.Public && (o.Permission != "" || o.Challenge) || !o.Public && (!own || !fieldName.MatchString(action)) {
 		return fmt.Errorf("显式选择本域 permission 或 public，并仅在权限码上使用 challenge")
 	}
