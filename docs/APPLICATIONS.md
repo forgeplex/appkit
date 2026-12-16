@@ -786,7 +786,7 @@ Dispatch 和 Verify 均使用原标识。派发结果未知时只能查证。首
 [任务恢复验收](../internal/acceptance/task_recovery_test.go)用三个宿主依次验证等待、
 收到取消信号后执行补偿、确认丢失后恢复。该样例不提供跨域流程编排服务。
 
-### 服务间调用已有的 V2 能力
+### 服务间调用 V2 能力
 
 已有复杂请求与响应的单次能力在本域 V2 契约中使用以下声明。应用仍通过
 `ServiceV2` 提供服务。客户端由 `NewSecureClientV2` 创建。
@@ -795,6 +795,13 @@ Dispatch 和 Verify 均使用原标识。派发结果未知时只能查证。首
 version: 2
 package: catalogv2
 system: catalog
+types:
+  - name: PreviewRequest
+    fields: [{name: parts, type: "[]Part"}]
+  - name: Part
+    fields: [{name: text, type: string}]
+  - name: PreviewResponse
+    fields: [{name: summary, type: string}]
 methods:
   - name: Preview
     path: /v2/preview
@@ -804,10 +811,19 @@ methods:
     invokeMiB: 2
 ```
 
-契约包必须提供 `PreviewRequestV2` 和 `PreviewResponseV2` 两个结构体。
+在 `types` 声明方法名加 `Request` 和 `Response` 的两个类型。
+生成器同时写出 `PreviewRequestV2`、`PreviewResponseV2` 与 OpenAPI 字段。
+升级时把手写 DTO 迁入 YAML 并删除原声明。多个响应共用同一个结构时可写
+`{name: PreviewResponse, alias: Result}`，其中 `Result` 须在本文件声明字段。
+
 请求体上限为 1 到 64 MiB，按操作填写。只能发送 JSON 对象，禁止查询参数、
 重复键、未知字段和 null。此类方法禁止声明自动重试或额外的 request、response。
-生成的 OpenAPI 标出 Go 类型及请求上限，结构体内部字段由 Go 契约定义。
+
+能力专用类型支持 `string`、`bool`、`int`、`int64`、`timestamp`、`number` 和具名对象。
+`number` 用 `json.Number` 保存 JSON 数字，金额仍走十进制字符串。字段可以加一层
+`[]`、`map[string]` 或 `*`，对象引用禁止循环，最多 30 层。指针字段须声明
+`omit: empty` 或 `omit: zero`，分别对应 Go 的 `omitempty` 和 `omitzero`。
+普通方法和流方法共用的类型仍遵守原有的单层字段规则。
 领域负责校验对象权限、字段语义与输出内容。一般 RPC 继续声明逐字段契约。
 
 ### 公开凭证兑换

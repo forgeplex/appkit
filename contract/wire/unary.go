@@ -2,8 +2,10 @@ package wire
 
 import (
 	"bytes"
+	legacy "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -32,10 +34,24 @@ func ReadInvocation(r *http.Request, dst any, limitMiB int) error {
 	if r.ContentLength > int64(limitMiB)<<20 {
 		return oversize
 	}
-	return readUnary(r.Body, dst, limitMiB<<20, oversize)
+	return readUnary(r.Body, dst, limitMiB<<20, oversize, invocationNumbers)
 }
 
-func readUnary(body io.Reader, dst any, limit int, oversize error) error {
+// encoding/json.Number also accepts quoted numeric strings. Invocation
+// schemas declare JSON numbers, preserving the original decimal spelling.
+var invocationNumbers = json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *legacy.Number) error {
+	token, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	if token.Kind() != jsontext.KindNumber {
+		return errors.New("expected JSON number")
+	}
+	*dst = legacy.Number(token.String())
+	return nil
+}))
+
+func readUnary(body io.Reader, dst any, limit int, oversize error, opts ...json.Options) error {
 	invalid := apperr.InvalidArgument("请求体不符合 RPC 契约")
 	if body == nil {
 		if dst == nil {
@@ -74,7 +90,7 @@ func readUnary(body io.Reader, dst any, limit int, oversize error) error {
 	}
 	// v2 matches names exactly and rejects duplicate members and invalid UTF-8.
 	// Never forward decoder errors that can contain caller-controlled values.
-	if err := json.Unmarshal(raw, dst, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(raw, dst, append(opts, json.RejectUnknownMembers(true))...); err != nil {
 		return invalid
 	}
 	return nil
