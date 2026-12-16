@@ -113,6 +113,28 @@ func (r *Registry) configureOperations(bindings []OperationBinding, target strin
 	}
 }
 
+// MountUserProtocol binds a generated permission-protected wire adapter.
+// The target must select the protocol by name. Its identity source cannot
+// be changed to an API key or a service by the host. Only a selected
+// protocol requires a concrete handler during Setup.
+func (r *Registry) MountUserProtocol(name, pattern, permission string, h http.Handler) bool {
+	r.guardWritable("MountUserProtocol")
+	if !r.registeringModule || r.registered {
+		panic("appkit: MountUserProtocol outside Register")
+	}
+	key := r.current + "." + name
+	b, ok := r.operations[key]
+	if !ok {
+		return false
+	}
+	if b.Audience != "user" || permission == "" {
+		r.RequireRuntime(fmt.Errorf("appkit: protocol %q requires a user binding and permission", key))
+		return false
+	}
+	r.MountOperation(name, pattern, permission, h)
+	return r.boundOperations[key]
+}
+
 // MountOperation registers only explicitly exposed operations. The host
 // selects the identity source, never the business permission.
 func (r *Registry) MountOperation(name, pattern, permission string, h http.Handler) {

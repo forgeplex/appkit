@@ -30,6 +30,11 @@ func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
 func (p Protocol) Readiness() bool { return p.Name == "Readiness" }
 func (p Protocol) Probe() bool     { return p.Liveness() || p.Readiness() }
 
+// UserBound protocols have exactly one route and one target selection.
+func (p Protocol) UserBound() bool {
+	return p.RPC == "" && len(p.Routes) == 1 && p.Routes[0].Permission != ""
+}
+
 type Binding struct {
 	RPCPermission string `yaml:"-"`
 	TenantRPC     bool   `yaml:"-"`
@@ -123,6 +128,9 @@ func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error
 		for _, b := range group.Routes {
 			if err := b.validate(); err != nil {
 				return err
+			}
+			if b.Permission != "" && (len(group.Routes) != 1 || group.Unless != "") {
+				return fmt.Errorf("%s: permission 协议只允许一条路由，由目标 exposure 控制开放", group.Name)
 			}
 			if group.When != "" && b.Scheme == "" {
 				return fmt.Errorf("%s: only a signed callback can be conditional", b.Pattern)

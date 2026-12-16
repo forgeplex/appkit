@@ -101,6 +101,7 @@ func PermissionCatalog() []appkit.PermissionDecl {
 
 func Register(reg *appkit.Registry) {
 	mgmt := reg.Surface("mgmtd")
+	mgmt.MountUserProtocol("Download","GET /api/v2/exports/{id}",PermUsersRead,http.HandlerFunc(handleUsers))
 	// @route List users
 	mgmt.MountPermission("GET /api/v2/users", PermUsersRead, http.HandlerFunc(handleUsers))
 	// @route Current operator
@@ -140,11 +141,12 @@ func handleSync(w http.ResponseWriter, r *http.Request)    {}
 	if repo.Surfaces[0].Name != "authd" || repo.Surfaces[0].Addr != ":8081" || repo.Surfaces[0].RouteCount != 5 {
 		t.Fatalf("unexpected authd surface info: %+v", repo.Surfaces[0])
 	}
-	if repo.Surfaces[1].Name != "mgmtd" || repo.Surfaces[1].Addr != ":8082" || repo.Surfaces[1].RouteCount != 5 {
+	if repo.Surfaces[1].Name != "mgmtd" || repo.Surfaces[1].Addr != ":8082" || repo.Surfaces[1].RouteCount != 6 {
 		t.Fatalf("unexpected mgmtd surface info: %+v", repo.Surfaces[1])
 	}
 
 	// Both surfaces mounted GET /metrics — must NOT collide or deduplicate!
+	var protocol bool
 	var metricsSurfaces []string
 	ids := map[string]bool{}
 	for _, rt := range repo.Routes {
@@ -152,9 +154,15 @@ func handleSync(w http.ResponseWriter, r *http.Request)    {}
 			t.Fatalf("duplicate RouteInfo.ID %q", rt.ID)
 		}
 		ids[rt.ID] = true
+		if rt.Pattern == "/api/v2/exports/{id}" {
+			protocol = rt.Surface == "mgmtd" && rt.Method == "GET" && rt.Security == "permission" && rt.Permission == "users:read"
+		}
 		if rt.Pattern == "/metrics" {
 			metricsSurfaces = append(metricsSurfaces, rt.Surface)
 		}
+	}
+	if !protocol {
+		t.Fatal("missing user protocol or permission")
 	}
 	if len(metricsSurfaces) != 2 {
 		t.Fatalf("expected GET /metrics on both authd and mgmtd, got %v", metricsSurfaces)

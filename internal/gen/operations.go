@@ -182,6 +182,14 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 	}
 	for _, g := range doc.Protocols {
 		for _, route := range g.Routes {
+			if route.Permission != "" {
+				if p.Kind != "domain" {
+					return nil, nil, nil, fmt.Errorf("%s: permission 协议只能由域提供", g.Name)
+				}
+				if b, ok := p.Exposure[p.Domain+"."+g.Name]; ok && b.Audience != "user" {
+					return nil, nil, nil, fmt.Errorf("%s: permission 协议只能使用 user 受众", g.Name)
+				}
+			}
 			if !g.Probe() && p.Kind == "domain" && route.Pattern == "GET /"+p.Domain+"/ping" {
 				return nil, nil, nil, fmt.Errorf("域探针必须选择 Liveness 或 Readiness")
 			}
