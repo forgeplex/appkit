@@ -86,6 +86,11 @@ func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(as
 	}
 }
 
+// Support packages live below the same business root and have no adapter
+// privileges. Only _test.go files (not part of the production scan) may
+// import them. In particular the host cannot install a test helper.
+func testSupportDir(p *manifest.Project) string { return "internal/" + p.System + "/testsupport" }
+
 func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast.Node, string)) {
 	systemBindings(p, rel, f, report)
 	dir := path.Dir(rel)
@@ -102,6 +107,9 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		}
 		if s.Name != nil {
 			name = s.Name.Name
+		}
+		if manifest.Under(imp, p.Module+"/"+testSupportDir(p)) {
+			report(s, "测试辅助包仅允许由 _test.go 导入")
 		}
 		if name == "." {
 			report(s, "受管项目不接受点导入")

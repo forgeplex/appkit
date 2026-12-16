@@ -90,6 +90,9 @@ func (p Project) validateTargets() error {
 			if strings.HasPrefix(v, "cmd/") && !strings.HasPrefix(v, "cmd/internal/") && !seen[strings.TrimPrefix(v, "cmd/")] {
 				return fmt.Errorf("adapters 引用了未声明的命令 %q", v)
 			}
+			if Under(v, "internal/"+p.System) {
+				return fmt.Errorf("业务目录 %q 不能声明为适配器", v)
+			}
 			if g.name == "storage" && slices.Contains(p.Adapters.Transport, v) {
 				return fmt.Errorf("transport 与 storage 必须在不同的包 %q", v)
 			}

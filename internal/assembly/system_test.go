@@ -406,3 +406,89 @@ operations:
 		t.Fatalf("unknown query: %v", err)
 	}
 }
+
+func TestTargetBusinessBoundary(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(fleet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []string{"", `version: 1
+operations:
+- name: ReadItem
+  resource: shop/v1/items
+  action: read
+  input: {id: path.id}
+  output: [id]
+  public: true
+`} {
+		var api []byte
+		if spec != "" {
+			api = []byte(spec)
+		}
+		m, err := resolve(p, api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rel := range []string{"internal/shop/sample.go", "internal/shop/detail/sample.go"} {
+			for _, example := range []struct{ src, hint string }{
+				{`import clock "time"; var now=clock.Now`, "s.inputs"},
+				{`import file "os"; var read=file.ReadFile`, "宿主存储"},
+				{`import app "github.com/forgeplex/appkit"; var set=app.WithActor`, "WithActor"},
+				{`import h "net/http"; var call=h.Get`, "net/http"},
+			} {
+				got := inspectSource(m, rel, []byte("package sample\n"+example.src))
+				if len(got) == 0 || !strings.Contains(got[0].Message, example.hint) {
+					t.Errorf("composition=%t %s %s: %+v", m.Composition, rel, example.hint, got)
+				}
+			}
+			if got := inspectSource(m, rel, []byte(`package sample
+import "time"
+func before(a,b time.Time)bool{return a.Before(b)}`)); len(got) != 0 {
+				t.Fatal(got)
+			}
+		}
+	}
+	for _, role := range []string{"composition", "storage", "transport"} {
+		for _, dir := range []string{"internal/shop", "internal/shop/nested"} {
+			src := strings.Replace(fleet, "adapters:\n", "adapters:\n  composition: ["+dir+"]\n", 1)
+			if role != "composition" {
+				src = strings.Replace(fleet, role+": [", role+": ["+dir+", ", 1)
+			}
+			if _, err := manifest.ParseV2([]byte(src)); err == nil || !strings.Contains(err.Error(), "业务") {
+				t.Errorf("%s %s: %v", role, dir, err)
+			}
+		}
+	}
+}
+
+func TestBusinessTestEvidence(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(fleet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := resolve(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const evidence = "internal/shop/testsupport/trace/log.go"
+	if got := inspectSource(m, evidence, []byte(`package trace
+ import "os"
+ var appendRecord=os.OpenFile`)); len(got) != 0 {
+		t.Fatal(got)
+	}
+	for _, rel := range []string{"internal/shop/create.go", "cmd/shop/server.go", "internal/web/api.go", evidence} {
+		got := inspectSource(m, rel, []byte(`package example
+  import _ "example.org/shop/internal/shop/testsupport/trace"`))
+		if len(got) == 0 || !strings.Contains(got[len(got)-1].Message, "_test.go") {
+			t.Fatalf("%s: %+v", rel, got)
+		}
+	}
+	for _, rel := range []string{"internal/shop/testsupport2/log.go", "internal/shop/deeper/testsupport/log.go"} {
+		if got := inspectSource(m, rel, []byte(`package trace;import "os";var open=os.Open`)); len(got) == 0 {
+			t.Fatal(rel)
+		}
+	}
+	if got := inspectSource(m, evidence, []byte(`package trace;import "time";var now=time.Now`)); len(got) == 0 {
+		t.Fatal("test support inherited unrelated privileges")
+	}
+}
