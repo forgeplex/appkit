@@ -70,3 +70,42 @@ func bind() {
 		t.Fatalf("partial inventory %v %v", got, err)
 	}
 }
+
+func TestMountMethodConstants(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "routes.go", []byte(`package routes
+import web "net/http"
+import fake "example.org/other"
+func bind() {
+    mount(web.MethodGet, "/private", h)
+    registerLocal(reg, (web.MethodDelete), url, h)
+    mux.HandleFunc(web.MethodPatch+" /private/"+id, h)
+    reg.MountPublic("POST "+prefix+"/private", h)
+    mountLocal(web.MethodHead+" "+prefix, h)
+    mount(fake.MethodGet, "/private", h)
+    mount(web.MethodUnknown, "/private", h)
+    mount(web.MethodGet, "/private")
+    web.NewRequest(web.MethodGet, "/private", nil)
+    client.Do(ctx, web.MethodGet, "/private", nil)
+    add(web.MethodGet+path, h)
+}`))
+	write(t, dir, "second.go", []byte(`package routes
+import "net/http"
+func bindMore() {
+    mount(web.MethodGet, "/private", h)
+    mount(http.MethodOptions, "/private", h)
+}`))
+	got, err := mountCandidates(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"GET", "DELETE", "PATCH", "POST", "HEAD", "OPTIONS"}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i, m := range want {
+		if got[i].Method != m || (i < 5 && got[i].Line != 5+i) || (i == 5 && got[i].Line != 5) {
+			t.Fatalf("%d: %+v", i, got[i])
+		}
+	}
+}
