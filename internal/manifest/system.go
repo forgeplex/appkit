@@ -15,6 +15,7 @@ import (
 type Target struct {
 	ObserveResponse bool                    `yaml:"observeResponse"`
 	RequestGuard    bool                    `yaml:"requestGuard"`
+	ExposurePresets map[string]string       `yaml:"exposurePresets"`
 	Exposure        map[string]HTTPExposure `yaml:"exposure"`
 	Name            string                  `yaml:"name"`
 	Mode            string                  `yaml:"mode"`
@@ -71,6 +72,30 @@ func (p Project) validateTargets() error {
 			}
 		default:
 			return fmt.Errorf("targets.%s 需要指定 postgres、command 或 embedded 模式", v.Name)
+		}
+	}
+	for _, target := range p.Targets {
+		if target.ExposurePresets == nil {
+			continue
+		}
+		if target.Name != p.System || target.Mode != "postgres" || len(target.ExposurePresets) == 0 {
+			return fmt.Errorf("exposurePresets 仅允许 postgres 主程序声明非空映射")
+		}
+		used := map[string]bool{}
+		for role, name := range target.ExposurePresets {
+			sibling, ok := p.TargetIn("cmd/" + name)
+			if !commandName.MatchString(role) || role == "all" || !ok || name == target.Name || used[name] || sibling.Mode != "postgres" || len(sibling.Exposure) == 0 {
+				return fmt.Errorf("exposurePresets.%s 必须指向独立且不重复的 postgres HTTP 子程序 %q", role, name)
+			}
+			used[name] = true
+			for op, binding := range sibling.Exposure {
+				base, exists := target.Exposure[op]
+				// The selected modules may supply a different implementation of the same policy.
+				base.Provider = binding.Provider
+				if !exists || base != binding {
+					return fmt.Errorf("exposurePresets.%s 不能新增操作或改变访问策略 %s", role, op)
+				}
+			}
 		}
 	}
 	if !seen[p.System] {

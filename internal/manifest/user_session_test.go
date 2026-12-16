@@ -1,6 +1,9 @@
 package manifest
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestUserSessionPolicy(t *testing.T) {
 	for _, tc := range []struct {
@@ -31,6 +34,42 @@ func TestAPIProvider(t *testing.T) {
 	for _, aud := range []string{"user", "service", "public"} {
 		if validateExposure(map[string]HTTPExposure{"items.Send": {Audience: aud, Provider: "gateway"}}) == nil {
 			t.Errorf("accepted %s", aud)
+		}
+	}
+}
+
+func TestExposurePresets(t *testing.T) {
+	const signed = "catalog.Read: {audience: api, provider: primary, scheme: signed, policy: read}"
+	const child = "catalog.Read: {audience: api, provider: regional, scheme: signed, policy: read}"
+	const valid = `version: 2
+kind: system
+system: shop
+module: example.org/shop
+targets:
+- {name: shop, mode: postgres, exposurePresets: {region: reader}, exposure: {` + signed + `}}
+- {name: reader, mode: postgres, exposure: {` + child + `}}
+- {name: empty, mode: postgres}
+- {name: worker, mode: command}
+- {name: embedded, mode: embedded, requestGuard: true, exposure: {` + child + `}}
+`
+	if _, err := ParseV2([]byte(valid)); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range [][2]string{
+		{"{region: reader}", "{}"}, {"region: reader", "region: shop"},
+		{"region: reader", "all: reader"}, {"region: reader", "'a,b': reader"},
+		{"region: reader", "region: unknown"}, {"region: reader", "region: empty"},
+		{"region: reader", "region: worker"}, {"region: reader", "region: embedded"},
+		{"region: reader", "region: reader, twin: reader"},
+		{"name: reader,", "name: reader, exposurePresets: {nested: shop},"},
+		{child, "catalog.Read: {audience: public}"},
+		{child, strings.Replace(child, "signed", "token", 1)},
+		{child, strings.Replace(child, "policy: read", "policy: list", 1)},
+		{child, strings.Replace(child, "catalog.Read", "catalog.List", 1)},
+	} {
+		input := strings.Replace(valid, change[0], change[1], 1)
+		if _, err := ParseV2([]byte(input)); err == nil || !strings.Contains(err.Error(), "exposurePresets") {
+			t.Fatalf("%q: %v", change, err)
 		}
 	}
 }

@@ -194,6 +194,9 @@ func snapshot(root string) (*state, error) {
 		return nil, fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
 	}
 	for _, target := range p.Targets {
+		for role, name := range target.ExposurePresets {
+			s["访问 HTTP "+target.Name+"/预设 "+role] = name
+		}
 		for key, exposure := range target.Exposure {
 			s["访问 HTTP "+target.Name+"/"+key] = exposurePolicy(exposure)
 		}

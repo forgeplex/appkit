@@ -271,6 +271,18 @@ func (m model) HasProtocolAdapters() bool {
 	return slices.ContainsFunc(m.Protocols, func(p protocol) bool { return p.RPC == "" && !p.Probe() })
 }
 
+// ExposurePresets projects each validated sibling onto the same System model.
+// Templates iterate the map in sorted role order.
+func (m model) ExposurePresets() map[string]model {
+	presets := make(map[string]model, len(m.Target.ExposurePresets))
+	for role, name := range m.Target.ExposurePresets {
+		child := m
+		child.Target, _ = m.TargetIn("cmd/" + name)
+		presets[role] = child
+	}
+	return presets
+}
+
 // TargetComposition keeps the System's dependencies out of binaries that
 // serve only domain operations, as well as command-only programs.
 func (m model) TargetComposition() bool {
