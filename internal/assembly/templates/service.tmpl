@@ -1,6 +1,7 @@
 package {{.Domain}}
 
 import (
+ {{if .Composition}}"github.com/forgeplex/appkit"{{end}}
  {{if .Jobs}}"github.com/forgeplex/appkit/job"{{end}}
  "github.com/forgeplex/appkit/runtimeinput"
     "context"
@@ -9,6 +10,7 @@ import (
 )
 
 type Dependencies struct {
+    {{if .Composition}}DeclaredPermissions []appkit.PermissionDecl{{end}}
     {{range $i,$pkg:=.Packages}}{{range .Consumes}}{{.Field}} c{{$i}}.{{.Type}}
     {{end}}{{end}}
 }

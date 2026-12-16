@@ -69,6 +69,7 @@ func New(opts Options,migrations fs.FS)appkit.Module{
         appkit.Provide(reg,func(r *appkit.Registry)(*domain.Service,error){
 
             var deps domain.Dependencies
+            {{if .Composition}}deps.DeclaredPermissions = r.PermissionDecls(){{end}}
             {{range $i,$pkg:=.Packages}}{{range .Consumes}}
             {
                 v,{{if .Optional}}_,{{end}}err:=appkit.Resolve{{if .Optional}}Optional{{end}}{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](r{{if .Name}},"{{.Name}}"{{end}})
