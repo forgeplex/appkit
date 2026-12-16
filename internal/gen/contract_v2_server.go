@@ -78,13 +78,17 @@ func renderV2HTTPHandler(b *bytes.Buffer, doc *contractDocV2) {
 			continue
 		}
 		fmt.Fprintf(b, "\tmux.HandleFunc(%q, func(w http.ResponseWriter, r *http.Request) {\n", "POST "+m.Path)
-		renderUnaryDecode(b, v2RequestType(m), len(m.Request) > 0)
+		if m.InvokeMiB > 0 {
+			fmt.Fprintf(b, "var req %s\nif err:=wire.ReadInvocation(r,&req,%d);err!=nil{apperr.WriteProblem(w,err);return}\n", v2RequestType(m), m.InvokeMiB)
+		} else {
+			renderUnaryDecode(b, v2RequestType(m), m.hasRequest())
+		}
 		call := "svc." + m.Name + "(r.Context()"
-		if len(m.Request) > 0 {
+		if m.hasRequest() {
 			call += ", req"
 		}
 		call += ")"
-		if len(m.Response) > 0 {
+		if m.hasResponse() {
 			fmt.Fprintf(b, "\t\treply, err := %s\n\t\tif err != nil { apperr.WriteProblem(w, err); return }\n\t\twriteJSONV2(w, reply)\n", call)
 		} else {
 			fmt.Fprintf(b, "\t\tif err := %s; err != nil { apperr.WriteProblem(w, err); return }\n\t\twriteJSONV2(w, struct{}{})\n", call)
@@ -108,7 +112,7 @@ func renderV2SSEHandlers(b *bytes.Buffer, doc *contractDocV2) {
 		fmt.Fprintf(b, "// New%sSSEHandlerV2 builds the POST + SSE adapter for %s. Mount the returned handler through a classified Registry route.\nfunc New%sSSEHandlerV2(cfg httpserver.SSEConfig, svc StreamingServiceV2) (http.Handler, error) {\n", m.Name, m.Path, m.Name)
 		fmt.Fprintf(b, "\tcfg.System, cfg.Method = %q, %q\n", doc.System, m.Name)
 		fmt.Fprintf(b, "\treturn httpserver.NewSSEHandler[%s, %s](cfg, func(ctx context.Context, cursor string, peer contract.Stream[httpserver.SSEEvent[%s], %s]) error {\n", reqType, respType, respType, reqType)
-		if len(m.Request) > 0 {
+		if m.hasRequest() {
 			b.WriteString("\t\treq, err := peer.Recv(ctx)\n\t\tif err != nil { return err }\n")
 		} else {
 			b.WriteString("\t\t_, err := peer.Recv(ctx)\n\t\tif err != nil { return err }\n")
@@ -119,7 +123,7 @@ func renderV2SSEHandlers(b *bytes.Buffer, doc *contractDocV2) {
 			cursorFn = "cursorFn"
 		}
 		callArgs := "ctx, cursor"
-		if len(m.Request) > 0 {
+		if m.hasRequest() {
 			callArgs += ", req"
 		}
 		fmt.Fprintf(b, "\t\treturn svc.%s(%s, sseSenderAdapterV2[%s, %s]{peer: peer, cursor: %s})\n\t})\n}\n\n", m.Name, callArgs, respType, reqType, cursorFn)

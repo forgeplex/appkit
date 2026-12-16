@@ -56,7 +56,7 @@ func renderV2SSEClient(b *bytes.Buffer, doc *contractDocV2) {
 		}
 		request, response := v2RequestType(m), v2ResponseType(m)
 		param, arg := "", "struct{}{}"
-		if len(m.Request) > 0 {
+		if m.hasRequest() {
 			param, arg = ", req "+request, "req"
 		}
 		fmt.Fprintf(b, "// Dial%sSSEV2 opens the secure remote receive-only Server Stream for %s.\n// cfg.LastEventID is the application-owned resume cursor; this client does not reconnect or replay.\nfunc Dial%sSSEV2(ctx context.Context, address string, cfg httpserver.SSEClientConfig, secure contract.SecureClientOptions%s) (contract.ServerStream[httpserver.SSEEvent[%s]], error) {\n", m.Name, m.Path, m.Name, param, response)
@@ -79,7 +79,7 @@ func renderV2WebSocketClient(b *bytes.Buffer, doc *contractDocV2) {
 
 func hasV2UnaryRequest(doc *contractDocV2) bool {
 	for _, m := range doc.Methods {
-		if m.Kind == "unary" && len(m.Request) > 0 {
+		if m.Kind == "unary" && m.hasRequest() {
 			return true
 		}
 	}
@@ -111,11 +111,11 @@ func renderV2UnaryWrapper(b *bytes.Buffer, doc *contractDocV2) {
 		}
 		request := ""
 		callArg := ""
-		if len(m.Request) > 0 {
+		if m.hasRequest() {
 			request = ", req " + v2RequestType(m)
 			callArg = ", req"
 		}
-		if len(m.Response) > 0 {
+		if m.hasResponse() {
 			resp := v2ResponseType(m)
 			fmt.Fprintf(b, "func (w wrappedServiceV2) %s(ctx context.Context%s) (%s, error) {\n", m.Name, request, resp)
 			fmt.Fprintf(b, "\treturn %s, w.limits.limit(w.limits.%sTimeout), func(ctx context.Context) (%s, error) { return w.inner.%s(ctx%s) })\n}\n\n", unaryCall(doc.System, m.Name, m.Permission), m.Name, resp, m.Name, callArg)
@@ -140,15 +140,15 @@ func renderV2HTTPClient(b *bytes.Buffer, doc *contractDocV2) {
 
 func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV2, encoder string) {
 	request := ""
-	if len(m.Request) > 0 {
+	if m.hasRequest() {
 		request = ", req " + v2RequestType(m)
 	}
 	resultType := v2ResponseType(m)
-	if len(m.Response) == 0 {
+	if !m.hasResponse() {
 		resultType = "struct{}"
 	}
 	call := fmt.Sprintf("contract.Call(ctx, %q, %q, c.limits.limit(c.limits.%sTimeout), func(ctx context.Context) (%s, error) {\n", doc.System, m.Name, m.Name, resultType)
-	if len(m.Request) > 0 {
+	if m.hasRequest() {
 		fmt.Fprintf(b, "func (c *ClientV2) %s(ctx context.Context%s) %s {\n", m.Name, request, v2UnaryResult(m))
 		fmt.Fprintf(b, "\tcall := func() (%s, error) {\n\t\treturn %s", resultType, call)
 		fmt.Fprintf(b, "\t\tbody, err := %s\n\t\tif err != nil { return %s{}, apperr.Internal(err) }\n\t\threq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+%q, bytes.NewReader(body))\n", encoder, resultType, m.Path)
@@ -159,12 +159,12 @@ func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV
 	}
 	fmt.Fprintf(b, "\t\tif err != nil { return %s{}, apperr.Internal(err) }\n\t\threq.Header.Set(\"Content-Type\", \"application/json\")\n\t\treturn doV2[%s](c.hc, hreq)\n\t})\n\t}\n", resultType, resultType)
 	if m.Idempotent {
-		if len(m.Response) == 0 {
+		if !m.hasResponse() {
 			b.WriteString("\t_, err := retryUnavailableV2(ctx, call)\n\treturn err\n}\n\n")
 		} else {
 			b.WriteString("\treturn retryUnavailableV2(ctx, call)\n}\n\n")
 		}
-	} else if len(m.Response) == 0 {
+	} else if !m.hasResponse() {
 		b.WriteString("\t_, err := call()\n\treturn err\n}\n\n")
 	} else {
 		b.WriteString("\treturn call()\n}\n\n")
@@ -172,7 +172,7 @@ func renderV2UnaryClientMethod(b *bytes.Buffer, doc *contractDocV2, m methodDefV
 }
 
 func v2UnaryResult(m methodDefV2) string {
-	if len(m.Response) == 0 {
+	if !m.hasResponse() {
 		return "error"
 	}
 	return "(" + v2ResponseType(m) + ", error)"
@@ -217,7 +217,7 @@ func renderV2LocalStreamingClient(b *bytes.Buffer, doc *contractDocV2) {
 		case "server_stream":
 			request := ""
 			arg := ""
-			if len(m.Request) > 0 {
+			if m.hasRequest() {
 				request = ", req " + v2RequestType(m)
 				arg = ", req"
 			}
