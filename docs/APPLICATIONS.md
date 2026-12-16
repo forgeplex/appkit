@@ -716,6 +716,19 @@ HTTP 读取请求体前和 Service 进入用例前均检查身份、租户一致
       catalog.CreateItem: {audience: api, scheme: merchant, policy: create}
       catalog.ReadStatus: {audience: public}
 
+用户操作需要实时核对会话状态时，宿主在同一行声明
+`catalog.GetItem: {audience: user, policy: active_session}`，在宿主模块的 Register 中用
+`reg.UserSessionPolicy("active_session", check)` 注册唯一的检查函数。
+`check(ctx context.Context, method, path string) error` 在用户权限验证后、解码前执行，
+每次请求都会重新检查，包括命中幂等回执的重试。检查时只传路径，不传查询参数和正文。
+返回错误即拒绝请求。单个操作的策略变更进入边界比对。
+用户策略不接受 `scheme`，API 身份继续按签名方案和对应策略核验。
+
+OIDC 验证器检查令牌提供的 `iat` 是否超前于允许时钟偏差，并通过
+`appkit.ActorFrom(ctx)` 返回的 `IssuedAt` 提供签发时间。令牌没有该声明时返回零值。
+需要按时间判断会话是否已撤销的策略必须处理缺少签发时间的情况。
+签发时间不代表用户完成二次验证的时间。
+
 未绑定的普通操作不挂载。public 还需要契约明确允许公开读取。服务调用使用
 `service`。接收方在 `security.service.delegations` 的精确委托项上增加
 `permissions: [catalog:read]`，按 issuer、subject、tenant_id、merchant_id 完整匹配。

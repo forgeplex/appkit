@@ -64,6 +64,9 @@ type Actor struct {
 	Perms []string
 	// StepUpAt 是最近一次已验证 step-up 证明的签发时刻；零值 = 无证明。
 	StepUpAt time.Time
+	// IssuedAt 是已验证用户令牌的签发时刻。令牌没有 iat 时保留零值。
+	// 需要实时撤销判定的会话策略应拒绝缺少该证据的请求。
+	IssuedAt time.Time
 }
 
 type actorKey struct{}

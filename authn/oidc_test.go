@@ -164,7 +164,7 @@ func TestOIDCVerifierMultiRealmAndJWKS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify realm A: %v", err)
 	}
-	if actorA.UserID != "user-a" || actorA.TenantID != "org-demo-1" ||
+	if !actorA.IssuedAt.Equal(now) || actorA.UserID != "user-a" || actorA.TenantID != "org-demo-1" ||
 		!slices.Equal(actorA.Perms, []string{"files:download", "ledger:read"}) ||
 		!actorA.StepUpAt.Equal(time.Unix(authTime, 0)) {
 		t.Fatalf("unexpected actor A: %+v", actorA)
@@ -253,10 +253,15 @@ func TestOIDCVerifierRejections(t *testing.T) {
 		return c
 	}
 
+	actor, err := v.Verify(t.Context(), makeTok(ecKey, "k1", "at+jwt", base(nil)))
+	if err != nil || !actor.IssuedAt.IsZero() {
+		t.Fatalf("unexpected issued-at value for token without iat: %v", err)
+	}
 	cases := []struct {
 		name string
 		raw  string
 	}{
+		{"future-issued", makeTok(ecKey, "k1", "at+jwt", base(map[string]any{"iat": now.Add(30 * time.Minute).Unix()}))},
 		{"wrong-key", makeTok(otherKey, "k1", "at+jwt", base(nil))},
 		{"unknown-kid", makeTok(ecKey, "k-missing", "at+jwt", base(nil))},
 		{"unknown-issuer", makeTok(ecKey, "k1", "at+jwt", base(map[string]any{"iss": "https://evil.example.com/"}))},
