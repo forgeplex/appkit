@@ -9,10 +9,10 @@ import (
  {{if .Op.SensitiveInput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "inspect") .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or (eq .Op.Action "inspect") .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or (eq .Op.Action "inspect") .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct { {{if .LookupTenant}}
@@ -138,7 +138,11 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
 }
 
 func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    {{else}}{{if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
+    {{else}}{{if eq .Action "inspect"}}
+    if _,ok:=appkit.ActorFrom(ctx);ok||callctx.From(ctx).TenantID!=""||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx){
+       return out,apperr.PermissionDenied("independent public lookup required")
+    }
+    {{else if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
     validate:=func(out {{.Name}}Output)error{

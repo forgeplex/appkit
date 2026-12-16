@@ -308,6 +308,10 @@ func (o *Operation) route(owner string) error {
 		o.Method = "GET"
 		o.Path += "/{id}"
 		o.Kind = "query"
+	case "inspect":
+		o.Method = "POST"
+		o.Path += "/inspect"
+		o.Kind = "query"
 	case "search":
 		o.Method = "POST"
 		o.Path += "/search"
@@ -320,7 +324,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "search", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"read", "list", "report", "search", "inspect", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -493,6 +497,12 @@ func (o Operation) validate(owner string) error {
 	}
 	keys, sources := map[string]bool{}, map[string]bool{}
 	sensitive := o.SensitiveInput()
+	if o.Action == "inspect" {
+		r := o.Rules["token"]
+		if !o.Public || len(o.Input) != 1 || o.Input["token"] != "body.token" || !r.Sensitive || r.Optional || o.Complex("token") || r.Format != "" || r.MaxLength < 1 || r.MaxLength > 4096 {
+			return fmt.Errorf("inspect 只接受 public 和必填的敏感 body.token 字符串，max_length 必须在 1 到 4096 之间")
+		}
+	}
 	if o.Action == "search" && (o.Public || !sensitive) {
 		return fmt.Errorf("search 需要本域 permission 和敏感正文输入")
 	}
