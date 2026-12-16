@@ -1885,9 +1885,16 @@ func extractModuleWiring(
 						subTopicSet[topic] = true
 					}
 				}
-			case "MountPublic", "MountInternalService", "MountInternal", "MountPermission", "MountAuth", "Mount", "MountAuthenticated", "MountAuthScheme":
-				if len(call.Args) >= 1 {
-					rawPat, ok := resolveStringExpr(call.Args[0], pf.pkg, constMap)
+			case "MountUserProtocol", "MountPublic", "MountInternalService", "MountInternal", "MountPermission", "MountAuth", "Mount", "MountAuthenticated", "MountAuthScheme":
+				args := call.Args
+				if method == "MountUserProtocol" {
+					if len(args) != 4 {
+						break
+					}
+					args = args[1:]
+				}
+				if len(args) >= 1 {
+					rawPat, ok := resolveStringExpr(args[0], pf.pkg, constMap)
 					if !ok {
 						break
 					}
@@ -1906,55 +1913,55 @@ func extractModuleWiring(
 					switch method {
 					case "MountPublic":
 						sec = "public"
-						if len(call.Args) >= 2 {
-							handlerExpr = shortHandlerName(fset, call.Args[1])
+						if len(args) >= 2 {
+							handlerExpr = shortHandlerName(fset, args[1])
 						}
 					case "MountInternalService", "MountInternal":
 						sec = "internal-service"
 						handlerExpr = "contract.HTTPHandler"
-						if len(call.Args) >= 2 {
-							if hName := shortHandlerName(fset, call.Args[1]); hName != "" && !strings.Contains(hName, "NewHTTPHandler") {
+						if len(args) >= 2 {
+							if hName := shortHandlerName(fset, args[1]); hName != "" && !strings.Contains(hName, "NewHTTPHandler") {
 								handlerExpr = hName
 							}
 						}
 					case "MountAuth", "MountAuthenticated":
 						sec = "auth"
-						if len(call.Args) >= 2 {
-							handlerExpr = shortHandlerName(fset, call.Args[1])
+						if len(args) >= 2 {
+							handlerExpr = shortHandlerName(fset, args[1])
 						}
-					case "MountPermission":
+					case "MountPermission", "MountUserProtocol":
 						sec = "permission"
-						if len(call.Args) >= 2 {
-							permRaw = exprString(fset, call.Args[1])
-							if v, ok := resolveStringExpr(call.Args[1], pf.pkg, constMap); ok {
+						if len(args) >= 2 {
+							permRaw = exprString(fset, args[1])
+							if v, ok := resolveStringExpr(args[1], pf.pkg, constMap); ok {
 								perm = v
 							} else {
 								perm = permRaw
 							}
 						}
-						if len(call.Args) >= 3 {
-							handlerExpr = shortHandlerName(fset, call.Args[2])
+						if len(args) >= 3 {
+							handlerExpr = shortHandlerName(fset, args[2])
 						}
 					case "MountAuthScheme":
 						sec = "api-auth"
-						if len(call.Args) >= 2 {
-							authSchemeRaw = exprString(fset, call.Args[1])
-							if v, ok := resolveStringExpr(call.Args[1], pf.pkg, constMap); ok {
+						if len(args) >= 2 {
+							authSchemeRaw = exprString(fset, args[1])
+							if v, ok := resolveStringExpr(args[1], pf.pkg, constMap); ok {
 								authScheme = v
 							}
 						}
-						if len(call.Args) >= 3 {
-							authPolicyRaw = exprString(fset, call.Args[2])
-							if v, ok := resolveStringExpr(call.Args[2], pf.pkg, constMap); ok {
+						if len(args) >= 3 {
+							authPolicyRaw = exprString(fset, args[2])
+							if v, ok := resolveStringExpr(args[2], pf.pkg, constMap); ok {
 								authPolicy = v
 							}
 						}
-						if len(call.Args) >= 4 {
-							handlerExpr = shortHandlerName(fset, call.Args[3])
+						if len(args) >= 4 {
+							handlerExpr = shortHandlerName(fset, args[3])
 						}
 					default:
-						if len(call.Args) >= 2 {
-							handlerExpr = shortHandlerName(fset, call.Args[1])
+						if len(args) >= 2 {
+							handlerExpr = shortHandlerName(fset, args[1])
 						}
 					}
 					rkey := surfaceName + "|" + sec + "|" + httpMethod + "|" + cleanPat + "|" + perm + "|" + authScheme + "|" + authPolicy + "|" + authSchemeRaw + "|" + authPolicyRaw

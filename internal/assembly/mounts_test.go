@@ -94,12 +94,13 @@ import "net/http"
 func bindMore() {
     mount(web.MethodGet, "/private", h)
     mount(http.MethodOptions, "/private", h)
+    reg.MountUserProtocol("Content","PUT /files/{id}","files:upload",h)
 }`))
 	got, err := mountCandidates(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"GET", "DELETE", "PATCH", "POST", "HEAD", "OPTIONS"}
+	want := []string{"GET", "DELETE", "PATCH", "POST", "HEAD", "OPTIONS", "PUT"}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v", got)
 	}

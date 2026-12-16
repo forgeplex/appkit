@@ -9,6 +9,11 @@ import (
 )
 
 func TestUserPolicyClosesBeforeInput(t *testing.T) {
+	t.Run("operation", func(t *testing.T) { testPolicyBeforeInput(t, (*Registry).MountOperation) })
+	t.Run("protocol", func(t *testing.T) { testPolicyBeforeInput(t, (*Registry).MountUserProtocol) })
+}
+
+func testPolicyBeforeInput(t *testing.T, mount func(*Registry, string, string, string, http.Handler)) {
 	setup, checks, executions := 0, 0, 0
 	allowed := false
 	policy := func(ctx context.Context, req UserSessionRequest) error {
@@ -29,7 +34,7 @@ func TestUserPolicyClosesBeforeInput(t *testing.T) {
 	}
 	usecase := ModuleFunc("catalog", func(r *Registry) error {
 		r.Permissions(PermissionDecl{Code: "catalog:write", Name: "Write", Category: "catalog"})
-		r.MountOperation("Change", "POST /items/{id}", "catalog:write", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mount(r, "Change", "POST /items/{id}", "catalog:write", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			executions++
 			w.WriteHeader(201)
 		}))
@@ -103,5 +108,49 @@ func TestUserPolicyClosesBeforeInput(t *testing.T) {
 	request(403)
 	if checks != 3 || executions != 1 {
 		t.Fatal("expected a fresh decision for every authorized request", checks, executions)
+	}
+}
+
+func TestUserProtocolSelection(t *testing.T) {
+	for _, audience := range []string{"", "user", "public", "service", "api"} {
+		t.Run("audience="+audience, func(t *testing.T) {
+			setup := false
+			mod := ModuleFunc("catalog", func(r *Registry) error {
+				r.Permissions(PermissionDecl{Code: "catalog:export", Name: "Export", Category: "catalog"})
+				r.MountUserProtocol("Export", "GET /export", "catalog:export", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Fatal("entered protected adapter") }))
+				r.Setup(func(context.Context) error { setup = true; return nil })
+				return nil
+			})
+			var bindings []OperationBinding
+			if audience != "" {
+				b := OperationBinding{Operation: "catalog.Export", Audience: audience}
+				if audience == "api" {
+					b.Scheme = "signed"
+					b.Provider = "catalog"
+					b.Policy = "read"
+				}
+				bindings = append(bindings, b)
+			}
+			a := New([]Module{mod}, Security(SecurityMixed), ExposeOperations(bindings...))
+			err := a.BuildHandlers(t.Context())
+			if audience != "" && audience != "user" {
+				if err == nil || setup {
+					t.Fatal("non-user protocol reached setup", err)
+				}
+				return
+			}
+			if err != nil || !setup {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			a.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/export", nil))
+			want := http.StatusUnauthorized
+			if audience == "" {
+				want = http.StatusNotFound
+			}
+			if w.Code != want {
+				t.Fatalf("got %d, want %d", w.Code, want)
+			}
+		})
 	}
 }

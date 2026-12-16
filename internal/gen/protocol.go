@@ -124,6 +124,9 @@ func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error
 			if err := b.validate(); err != nil {
 				return err
 			}
+			if b.Permission != "" && (len(group.Routes) != 1 || group.Unless != "") {
+				return fmt.Errorf("%s: permission 协议只允许一条路由，由目标 exposure 控制开放", group.Name)
+			}
 			if group.When != "" && b.Scheme == "" {
 				return fmt.Errorf("%s: only a signed callback can be conditional", b.Pattern)
 			}

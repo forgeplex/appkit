@@ -162,7 +162,7 @@ func(m *mod)Register(reg *appkit.Registry)error{
 
  {{range $b:=$g.Routes}}
  // @route {{$g.Name}}
- {{if and $.Embedded $g.RPC}}rpcTarget{{else}}reg{{end}}.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}Permission({{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $b.TenantRPC}}api.ServiceTenant(&rpc{{$g.RPC}}){{else if $g.RPC}}&rpc{{$g.RPC}}{{else if $g.Readiness}}&readiness{{else if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
+ {{if and $.Embedded $g.RPC}}rpcTarget{{else}}reg{{end}}.Mount{{if $b.Internal}}InternalService({{printf "%q" $b.Pattern}},{{else if $b.Public}}Public({{printf "%q" $b.Pattern}},{{else if $b.Scheme}}AuthScheme({{printf "%q" $b.Pattern}},{{printf "%q" $b.Scheme}},{{printf "%q" $b.Policy}},{{else}}UserProtocol({{printf "%q" $g.Name}},{{printf "%q" $b.Pattern}},{{printf "%q" $b.Permission}},{{end}}{{if $b.TenantRPC}}api.ServiceTenant(&rpc{{$g.RPC}}){{else if $g.RPC}}&rpc{{$g.RPC}}{{else if $g.Readiness}}&readiness{{else if $g.Liveness}}api.NewLivenessHandler(){{else}}protocolHandler(&handlers.{{$g.Name}}){{end}})
  {{end}}
  {{if or $g.When $g.Unless}} } {{end}}
  {{if and $.Embedded $.HasRPC (not $g.RPC)}} } {{end}}

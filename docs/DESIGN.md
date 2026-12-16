@@ -625,6 +625,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 受管 System 的 internal 包 | 组合业务放在 internal/<system> 下，沿用业务包依赖限制。AK004 与审批摘要共用 Go 适配器目录匹配，禁止公共包及按层拆包 | ▲ 精确到目录，子包不继承，SQL 目录不授权 Go 实现。声明远端绑定时单独放行 internal/remote/provider.go 和同目录测试文件。独立审批另见 #199 |
 | 生成操作的服务授权 | 接收方验签与精确委托权限，服务入口独立构造 Actor 并执行 Require。写操作按服务签发方、主体、租户与商户隔离重放 | ▲ 运行时。动态权限由受信任的接收方提供，服务凭证不授予用户路由权限 |
 | 主程序按启动预设开放 HTTP | `exposurePresets` 复用指定子程序的操作子集，只允许更换策略提供模块，映射纳入独立差异检查 | ★ 声明与生成。▲ 运行时继续检查所选模块与策略归属，宿主负责选择模块和总线，实际身份校验由提供方执行 |
+| 带 permission 的协议入口 | ★ 生成器要求每个协议名只绑定一条路径。▲ MountUserProtocol 复用目标的 exposure、权限与会话检查，未选中时不注册，非 user 绑定在 Setup 前拒绝 | 外部会话策略由宿主声明，二进制内容和对象授权仍由领域验证 |
 | 普通操作 HTTP 开放 | 宿主 exposure、生成 MountOperation、启动预检和独立差异检查 | ▲ 默认不挂载，身份提供方与平台审批仍需外部验证（#199） |
 | 普通操作字符串输入 | HTTP 正文、Inbox、受管 RPC 共用 contract/wire，SDK 和生成用例入口按契约验证输入输出，命令提交前验证输出 | ▲ 生成代码与运行时，必填字符串、受限数组、固定对象和按 UTF-8 字节总量限制的字符串字典，包内直接调用未导出实现不经过入口 |
 | 普通操作独立实现和测试 | AK015 从已解析操作核对专属文件、实现函数、同名测试与失败断言 | ▲ 语法检查无法证明断言有意义，仍须编译并运行用例 |
@@ -778,7 +779,7 @@ HTTP 方法。每个位置只计一次。相同路由在多个目标里注册会
 
 扫描覆盖 Domain 与 System 下非测试 Go 文件中的直接选择器调用
 `MountPublic`、`MountAuthenticated`、`MountPermission`、`MountAuthScheme`、
-`MountInternalService`、`MountOperation`、`Mount`、`Handle` 与 `HandleFunc`。
+`MountInternalService`、`MountOperation`、`MountUserProtocol`、`Mount`、`Handle` 与 `HandleFunc`。
 跳过隐藏目录、vendor、node_modules、testdata 及与当前应用生成结果逐字节一致的文件。
 构建标签和生成注释本身均不能排除文件。
 

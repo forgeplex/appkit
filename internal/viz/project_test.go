@@ -87,6 +87,8 @@ protocols:
     unless: Headless
     routes:
       - {pattern: "GET /catalog/export", public: true}
+  - name: Download
+    routes:
       - {pattern: "GET /catalog/download", permission: catalog:read}
   - name: Liveness
     routes: [{pattern: "GET /catalog/ping", public: true}]
@@ -109,12 +111,12 @@ protocols:
 		t.Fatalf("filter %+v", filtered)
 	}
 	c := filtered.Declarations[0].Counts
-	if c == nil || c.Reads != 1 || c.Writes != 1 || c.Inboxes != 1 || c.LivenessBindings != 1 || c.AdapterBindings != 3 || c.AdapterGroups != 2 {
+	if c == nil || c.Reads != 1 || c.Writes != 1 || c.Inboxes != 1 || c.LivenessBindings != 1 || c.AdapterBindings != 3 || c.AdapterGroups != 3 {
 		t.Fatalf("counts %+v", c)
 	}
 	a := filtered.Declarations[0].Adapters
-	if len(a) != 3 || a[0].Group != "Export" || a[0].Pattern != "GET /catalog/download" || a[0].Permission != "catalog:read" || a[0].Unless != "Headless" || a[0].Public ||
-		a[1].Pattern != "GET /catalog/export" || !a[1].Public ||
+	if len(a) != 3 || a[0].Group != "Download" || a[0].Pattern != "GET /catalog/download" || a[0].Permission != "catalog:read" || a[0].Unless != "" || a[0].Public ||
+		a[1].Group != "Export" || a[1].Unless != "Headless" || a[1].Pattern != "GET /catalog/export" || !a[1].Public ||
 		a[2].Group != "Signed" || a[2].Scheme != "gateway" || a[2].Policy != "callback" || a[2].When != "EnableCallback" {
 		t.Fatalf("unexpected adapter inventory: %+v", a)
 	}

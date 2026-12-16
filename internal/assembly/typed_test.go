@@ -456,6 +456,33 @@ func (m *mod) compose(_ *appkit.Registry, _ *api.Endpoints) error { return nil }
 	run(t, dir, "build", "-mod=mod", "./internal/module")
 }
 
+func TestUserProtocolExposure(t *testing.T) {
+	api := ops + readOp + strings.Replace(typedRoutes, "public: true", "permission: catalog:export", 1)
+	project, err := manifest.ParseV2([]byte(typedProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render(project, []byte(api))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(files["internal/module/module.go"], []byte(`reg.MountUserProtocol("Export", "GET /catalog/export", "catalog:export",`)) {
+		t.Fatal("adapter must use the target allowlist")
+	}
+	for _, bad := range []string{
+		strings.Replace(api, "Export", "Export\n    unless: DisableExport", 1),
+		strings.Replace(api, "catalog:export}]", "catalog:export}, {pattern: 'GET /catalog/raw', public: true}]", 1),
+	} {
+		if _, err := Render(project, []byte(bad)); err == nil {
+			t.Fatal("ambiguous exposure")
+		}
+	}
+	project.Exposure = map[string]manifest.HTTPExposure{"catalog.Export": {Audience: "service"}}
+	if _, err := Render(project, []byte(api)); err == nil {
+		t.Fatal("machine identity used for user protocol")
+	}
+}
+
 func TestTypedProtocolValidation(t *testing.T) {
 	p, err := manifest.ParseV2([]byte(typedProject))
 	if err != nil {
