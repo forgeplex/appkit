@@ -127,6 +127,10 @@ func (r *Registry) MountUserProtocol(name, pattern, permission string, h http.Ha
 	if !ok {
 		return false
 	}
+	if r.userQueriesOnly[r.current] {
+		r.RequireRuntime(fmt.Errorf("appkit: protocol %q is not a user query", key))
+		return false
+	}
 	if b.Audience != "user" || permission == "" {
 		r.RequireRuntime(fmt.Errorf("appkit: protocol %q requires a user binding and permission", key))
 		return false
@@ -155,6 +159,11 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 		r.RequireRuntime(fmt.Errorf("operation %q audience conflicts with permission", key))
 		return
 	}
+	queryOnly := r.userQueriesOnly[r.current]
+	if queryOnly && (b.Audience != "user" || b.Policy == "" || !strings.HasPrefix(pattern, "GET /")) {
+		r.RequireRuntime(fmt.Errorf("appkit: %q requires a session-bound user GET operation", key))
+		return
+	}
 	r.boundOperations[key] = true
 	before := len(r.mounts)
 	switch b.Audience {
@@ -179,7 +188,12 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 				next.ServeHTTP(w, req)
 			})
 		}
-		r.MountPermission(pattern, permission, h)
+		if queryOnly {
+			// Keep other mounts suppressed, including those made during Setup.
+			r.appendMount("", pattern, r.Require(permission, h), routePermission, permission)
+		} else {
+			r.MountPermission(pattern, permission, h)
+		}
 	case "service":
 		r.MountInternalService(pattern, b.bindActor(r.Require(permission, h)))
 	case "api":

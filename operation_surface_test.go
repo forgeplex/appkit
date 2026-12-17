@@ -171,3 +171,93 @@ func TestAPIOperationProviderSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestUserQueriesOnly(t *testing.T) {
+	checked := 0
+	sessions := ModuleFunc("sessions", func(r *Registry) error {
+		r.UserSessionPolicy("portal", func(_ context.Context, _ UserSessionRequest) error { checked++; return nil })
+		r.MountPublic("GET /elsewhere", http.NotFoundHandler())
+		return nil
+	})
+	selected := OperationBinding{Operation: "files.Read", Audience: "user", Provider: "sessions", Policy: "portal"}
+	for _, tc := range []struct {
+		name, method string
+		binding      OperationBinding
+		protocol, ok bool
+	}{
+		{"read", "GET", selected, false, true},
+		{"omitted", "GET", OperationBinding{}, false, true},
+		{"protocol", "GET", selected, true, false},
+		{"write", "POST", selected, false, false},
+		{"missing-session", "GET", OperationBinding{Operation: "files.Read", Audience: "user"}, false, false},
+		{"service", "GET", OperationBinding{Operation: "files.Read", Audience: "service"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := 0
+			h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+			files := ModuleFunc("files", func(r *Registry) error {
+				r.Permissions(PermissionDecl{Code: "files:read", Name: "Read", Category: "files"})
+				if tc.protocol {
+					r.MountUserProtocol("Read", "GET /read", "files:read", h)
+				} else {
+					r.MountOperation("Read", tc.method+" /read", "files:read", h)
+				}
+				r.MountInternalService("POST /internal", h)
+				r.MountPermission("GET /legacy", "files:read", h)
+				r.MountPublic("GET /public", h)
+				r.Setup(func(context.Context) error { setup++; r.MountPublic("GET /late", h); return nil })
+				return nil
+			})
+			var actor Actor
+			opts := []Option{Security(SecurityMixed), Middleware(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), actor)))
+				})
+			})}
+			if tc.binding.Operation != "" {
+				opts = append(opts, ExposeOperations(tc.binding))
+			}
+			a := New([]Module{sessions, UserQueriesOnly(files)}, opts...)
+			err := a.BuildHandlers(t.Context())
+			if !tc.ok {
+				if err == nil || setup != 0 {
+					t.Fatalf("invalid binding reached setup: %d %v", setup, err)
+				}
+				return
+			}
+			if err != nil || setup != 1 {
+				t.Fatalf("setup %d: %v", setup, err)
+			}
+			for _, r := range []struct{ method, path string }{{"POST", "/internal"}, {"GET", "/legacy"}, {"GET", "/public"}, {"GET", "/late"}} {
+				w := httptest.NewRecorder()
+				a.Handler().ServeHTTP(w, httptest.NewRequest(r.method, r.path, nil))
+				if w.Code != 404 {
+					t.Fatal(r.path, w.Code)
+				}
+			}
+			for _, perms := range [][]string{nil, {"files:read"}} {
+				w := httptest.NewRecorder()
+				actor = Actor{UserID: "u", TenantID: "t", Perms: perms}
+				a.Handler().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", "/read", nil))
+				want := 404
+				if tc.name == "read" {
+					want = 403
+					if len(perms) > 0 {
+						want = 204
+					}
+				}
+				if w.Code != want {
+					t.Fatal(w.Code, want)
+				}
+			}
+			for _, nested := range []Module{WithoutHTTP(UserQueriesOnly(files)), UserQueriesOnly(WithoutHTTP(files))} {
+				if err := New([]Module{sessions, nested}, opts...).BuildHandlers(t.Context()); err == nil {
+					t.Fatal("nested restrictions accepted")
+				}
+			}
+		})
+	}
+	if checked != 1 {
+		t.Fatal("session checks", checked)
+	}
+}

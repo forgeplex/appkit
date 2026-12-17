@@ -61,23 +61,43 @@ func ModuleFunc(name string, register func(reg *Registry) error) Module {
 // 契约边界、权限目录、迁移、订阅和生命周期，不接入该模块的默认或具名
 // HTTP 路由、Surface 中间件及 HTTP 认证方案。不会改变其他模块或监听配置。
 // 无默认 HTTP 监听时仍须显式使用 Headless。
-func WithoutHTTP(m Module) Module {
+func WithoutHTTP(m Module) Module { return restrictHTTP(m, false) }
+
+// UserQueriesOnly embeds a module whose only HTTP surface is its selected,
+// permission-protected GET operations with an explicit user session policy.
+// This limits HTTP exposure. It does not constrain SQL, workers or local contracts.
+func UserQueriesOnly(m Module) Module { return restrictHTTP(m, true) }
+
+func restrictHTTP(m Module, queries bool) Module {
 	if nilValue(m) {
 		return nil
 	}
 	name := m.Name()
+	mode := "WithoutHTTP"
+	if queries {
+		mode = "UserQueriesOnly"
+	}
 	return ModuleFunc(name, func(r *Registry) error {
 		if !r.registeringModule || r.current != name {
-			return fmt.Errorf("appkit: WithoutHTTP(%q) 只能作为独立模块注册", name)
+			return fmt.Errorf("appkit: %s(%q) 只能作为独立模块注册", mode, name)
 		}
 		// Remote 和总线生命周期使用内部归属名，不能被单个宿主模块屏蔽。
 		if name == "remote" || name == "appkit-bus" {
-			return fmt.Errorf("appkit: WithoutHTTP 不接受保留模块名 %q", name)
+			return fmt.Errorf("appkit: %s 不接受保留模块名 %q", mode, name)
 		}
 		if r.withoutHTTP == nil {
 			r.withoutHTTP = make(map[string]bool)
 		}
+		if r.withoutHTTP[name] && (queries || r.userQueriesOnly[name]) {
+			return fmt.Errorf("appkit: conflicting HTTP restrictions for %q", name)
+		}
 		r.withoutHTTP[name] = true
+		if queries {
+			if r.userQueriesOnly == nil {
+				r.userQueriesOnly = make(map[string]bool)
+			}
+			r.userQueriesOnly[name] = true
+		}
 		return m.Register(r)
 	})
 }
