@@ -2,6 +2,7 @@ package apptest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -40,4 +41,22 @@ func UserConfirmation(t testing.TB, operation, scope string, verify func(context
 		t.Fatal(err)
 	}
 	return binding
+}
+
+// ConfirmRequest lets a domain test exercise a bound verifier without importing
+// HTTP packages. Supply the exact method, origin-form target, action ID and
+// payload. The caller must already have an actor and the correct scope.
+func ConfirmRequest(ctx context.Context, binding appkit.CommandConfirmation, method, target, actionID string, body []byte) (context.Context, error) {
+	if !testing.Testing() {
+		panic("apptest: ConfirmRequest outside test")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	if method == "" || !strings.HasPrefix(target, "/") || req.URL.RequestURI() != target || req.URL.Host != "" {
+		return nil, errors.New("apptest: expected a method and exact origin-form request target")
+	}
+	req.Header.Set("X-Action-Auth-ID", actionID)
+	return binding.Confirm(req, body)
 }
