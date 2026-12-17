@@ -38,7 +38,8 @@ func ConfirmCommands(policy string, verify func(context.Context, ConfirmationReq
 }
 
 // ConfirmPlatformCommands supplies a separate verifier for user commands on
-// platform shared tables. No tenant, API or service identity may be present.
+// platform shared tables or an explicit tenant named in the confirmed body.
+// The caller must have no tenant, API or service identity.
 func ConfirmPlatformCommands(policy string, verify func(context.Context, ConfirmationRequest) error) Option {
 	return func(c *appConfig) {
 		c.confirmers = append(c.confirmers, confirmer{policy: policy, binding: confirmationBinding{platform: true}, verify: verify})

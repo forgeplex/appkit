@@ -526,9 +526,10 @@ func (o Operation) validate(owner string) error {
 	action, own := strings.CutPrefix(o.Permission, owner+":")
 	if o.Confirmation != "" {
 		current := o.Scope == "" && o.TenantFrom == nil && o.SharedWhen == nil && o.TenantBatch == nil
-		platform := o.SharedWrite() && !o.SensitiveOutput()
+		// The verifier sees the original request, not the result of an owner lookup.
+		platform := o.Platform() && !o.LookupTenant() && !o.SensitiveOutput()
 		if !fieldName.MatchString(o.Confirmation) || !o.Write() || o.Public || o.Challenge || o.Inbox != "" || !(current || platform) {
-			return fmt.Errorf("confirmation 仅用于当前租户命令或无敏感输出的平台共享表命令")
+			return fmt.Errorf("confirmation 仅用于当前租户命令或无敏感输出的平台命令（共享表或正文指定单个租户）")
 		}
 	}
 	if o.Public && (o.Permission != "" || o.Challenge) || !o.Public && (!own || !fieldName.MatchString(action)) {

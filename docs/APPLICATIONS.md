@@ -741,13 +741,14 @@ API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据�
 业务失败不会撤销已消费的确认。此标记不能代替跨进程的身份验证或持久化的确认存储。
 
 当前租户的 PostgreSQL 命令使用上述用户或 API 核验器。
-声明 `scope: platform` 的共享表命令也可使用 `confirmation`，限用户入口。
+声明 `scope: platform` 的共享表命令和正文指定单一目标的 `tenantFrom.field` 命令也可使用 `confirmation`，限用户入口。
+后者必须同时持有操作和代办权限，确认正文必须包含目标租户。以原平台身份完成授权和逐笔确认后，只有写事务进入目标租户。
 宿主通过 `appkit.ConfirmPlatformCommands(policy, verify)` 绑定平台核验器。
 平台核验器须将批准记录绑定到操作、平台用户、方法、请求目标和正文。
 即使策略同名，平台、租户与 API 的核验器也不能互用。平台命令拒绝租户身份、
 服务和 API 主体，不支持敏感输出。修改声明后运行 `appkit gen app` 更新装配。
 
-逐笔确认不能与 `challenge`、公开入口、嵌入模式、Inbox、代办其他租户、
+逐笔确认不能与 `challenge`、公开入口、嵌入模式、Inbox、租户用户代办、按对象查询归属的 `tenantFrom.lookup`、
 按输入选择共享表或跨租户批量写入组合。
 
 测试生成的用户入口时，可用 `apptest.UserConfirmation(t, "catalog.CreateItem", "tenant", verify)`
