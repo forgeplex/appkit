@@ -9,10 +9,10 @@ import (
  {{if or .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.Confirmation .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.GrantRequired .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.GrantRequired .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or .Op.Independent .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Independent .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct { {{if .LookupTenant}}
@@ -30,13 +30,15 @@ type {{.Name}}Output struct {
     {{range .Output}}{{field .}} {{$op.FieldType .}}
     {{end}}
 }
-{{if or .Redemption .SensitiveOutput}}
+{{if or .BodyAttempt .SensitiveOutput}}
 func ({{.Name}}Output) String()string{return "[REDACTED]"}
 func ({{.Name}}Output) GoString()string{return "[REDACTED]"}
 func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
 {{end}}{{if .Redemption}}var _ func(*Service,context.Context,string)(*{{.Command}}Grant,error)=(*Service).resolve{{.Name}}Grant
 {{end}}
-{{if .Write}}
+{{if .Intake}}
+var _ func({{.Name}}Input)({{.Name}}Input,error)={{.Command}}
+{{else if .Write}}
 {{if .Snapshot}}
 type {{.Command}}Snapshot struct{
     {{range $key,$typ:=.Snapshot}}{{field $key}} {{$typ}}
@@ -147,7 +149,9 @@ func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}O
 }
 
 func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    {{else}}{{if .GrantRequired}}
+    {{else}}{{if .Intake}}
+    if _,ok:=appkit.ServicePrincipalFrom(ctx);ok||callctx.From(ctx).Caller!=""{return out,apperr.PermissionDenied("independent public operation required")}
+    {{end}}{{if .Independent}}
     if _,ok:=appkit.ActorFrom(ctx);ok||callctx.From(ctx).TenantID!=""||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx){
        return out,apperr.PermissionDenied("independent public operation required")
     }
@@ -168,7 +172,20 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
         {{end}}
         return nil
     }
-    {{if .Write}}
+    {{if .Intake}}
+    // The normalizer receives no services, ambient identity or writer.
+    prepared,e:={{.Command}}(in)
+    if e!=nil{return out,e}
+    if prepared.AttemptKey!=in.AttemptKey{return out,apperr.InvalidArgument("attempt key changed")}
+    if err=Validate{{.Name}}Input(prepared);err!=nil{return}
+    if s.write==nil{return out,apperr.Unavailable(nil)}
+    err=s.write(ctx,true,func(tc context.Context,w Writes)error{
+        var e error
+        out,e=w.Store{{.Name}}(tc,prepared)
+        if e!=nil{return e}
+        return validate(out)
+    })
+    {{else if .Write}}
     if {{if .TenantBatch}}s.batch{{else}}s.write{{end}}==nil{return out,apperr.Unavailable(nil)}
     {{if and .InvalidateLocal (not .Platform)}}
     tenant:=callctx.From(ctx).TenantID

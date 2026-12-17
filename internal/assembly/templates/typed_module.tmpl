@@ -12,7 +12,7 @@ import (
  {{if or .HasReadiness .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .LoginRole .Operations .Jobs}}"context"{{end}}
  {{if or .HasProtocolAdapters .Operations (and .Embedded .HasRPC)}}"net/http"{{end}}
  {{if .HasProtocolAdapters}}"reflect"{{end}}
- {{if .Writes}}
+ {{if or .ReplayWrites .SingleDelivery}}
  "github.com/forgeplex/appkit/idem"
  {{end}}
  {{if or .Writes .Tenant .Layout.Declared .LoginRole}}"github.com/forgeplex/appkit/pgtx"{{end}}

@@ -26,8 +26,13 @@ func (u UseCase) Base(domain string) string {
 func starter(o operation, domain string) ([]workspace.Change, error) {
 	base := UseCase{Name: o.Name, Write: o.Write()}.Base(domain)
 	var src strings.Builder
-	fmt.Fprintf(&src, "package %s\nimport (\"context\"; \"errors\")\n", domain)
-	if o.Redemption() {
+	fmt.Fprintf(&src, "package %s\nimport \"errors\"\n", domain)
+	if !o.Intake() {
+		src.WriteString("import \"context\"\n")
+	}
+	if o.Intake() {
+		fmt.Fprintf(&src, "func %s(in %sInput)(%sInput,error){return %sInput{},errors.New(\"implement %s\")}\n", o.Command(), o.Name, o.Name, o.Name, o.Name)
+	} else if o.Redemption() {
 		fmt.Fprintf(&src, "type %[1]sGrant struct{}\nfunc(s *Service)resolve%[2]sGrant(ctx context.Context,token string)(*%[1]sGrant,error){return nil,errors.New(\"implement grant resolution\")}\nfunc(s *Service)%[1]s(ctx context.Context,grant *%[1]sGrant,in %[2]sInput)", o.Command(), o.Name)
 	} else if o.Write() {
 		if o.LookupTenant() {
@@ -44,7 +49,9 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	} else {
 		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Command(), o.Name)
 	}
-	fmt.Fprintf(&src, "(%[1]sOutput,error){return %[1]sOutput{},errors.New(\"implement %[1]s\")}\n", o.Name)
+	if !o.Intake() {
+		fmt.Fprintf(&src, "(%[1]sOutput,error){return %[1]sOutput{},errors.New(\"implement %[1]s\")}\n", o.Name)
+	}
 	impl, err := format.Source([]byte(src.String()))
 	if err != nil {
 		return nil, err
