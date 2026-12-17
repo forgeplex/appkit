@@ -41,6 +41,7 @@ type Registry struct {
 
 	// 按当前模块归属筛选，覆盖 Register、构造函数和 Setup 三个声明时机。
 	withoutHTTP        map[string]bool
+	userQueriesOnly    map[string]bool
 	mounts             []mountReg
 	surfaceMiddlewares map[string][]surfaceMiddlewareReg
 	setups             []namedHook
@@ -191,6 +192,10 @@ func (r *Registry) mountOn(surface, pattern string, h http.Handler, security rou
 	if r.withoutHTTP[r.current] {
 		return
 	}
+	r.appendMount(surface, pattern, h, security, permission)
+}
+
+func (r *Registry) appendMount(surface, pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.mounts = append(r.mounts, mountReg{
 		surface: surface, pattern: pattern, handler: h, module: r.current,
 		security: security, permission: permission,
