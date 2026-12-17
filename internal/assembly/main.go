@@ -224,7 +224,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
-			m.ReplayWrites = m.ReplayWrites || o.Write() && !o.SensitiveOutput()
+			m.ReplayWrites = m.ReplayWrites || o.ReplayWrite() && !o.SensitiveOutput()
 			m.SingleDelivery = m.SingleDelivery || o.SensitiveOutput()
 			m.BatchCommands = m.BatchCommands || o.TenantBatch != nil
 			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || o.SharedWrite()

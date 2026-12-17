@@ -103,6 +103,13 @@ func (o Operation) GrantRequired() bool { return o.Action == "inspect" || o.Rede
 func (o Operation) Invocation() bool    { return o.Action == "invoke" }
 func (o Operation) Capability() string  { return strings.TrimPrefix(o.Name, "Invoke") }
 
+// Intake accepts an anonymous form. It has a single generated store call,
+// no general command scope and no actor-keyed HTTP response cache.
+func (o Operation) Intake() bool      { return o.Action == "intake" }
+func (o Operation) ReplayWrite() bool { return o.Write() && !o.Intake() }
+func (o Operation) BodyAttempt() bool { return o.Intake() || o.Redemption() }
+func (o Operation) Independent() bool { return o.Intake() || o.GrantRequired() }
+
 func (o Operation) Write() bool { return o.Kind == "command" }
 
 func (o Operation) acceptsBody() bool {
@@ -110,7 +117,7 @@ func (o Operation) acceptsBody() bool {
 }
 
 func (o Operation) Idempotency() string {
-	if o.Redemption() {
+	if o.BodyAttempt() {
 		return "attempt_key"
 	}
 	if o.Write() {
@@ -125,9 +132,11 @@ func (o Operation) LookupTenant() bool { return o.TenantFrom != nil && o.TenantF
 
 func (o Operation) Platform() bool { return o.Scope == "platform" }
 
-// SharedWrite selects a shared-table transaction only for an untargeted platform command.
+// SharedWrite selects a shared-table transaction for an intake or untargeted platform command.
 // A delegated command keeps its platform actor but writes in the specified tenant.
-func (o Operation) SharedWrite() bool { return o.Platform() && o.Write() && o.TenantFrom == nil }
+func (o Operation) SharedWrite() bool {
+	return o.Intake() || o.Platform() && o.Write() && o.TenantFrom == nil
+}
 
 func (o Operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Name[1:] }
 
@@ -163,6 +172,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		}
 		if o.TenantBatch != nil && (!p.TenantBatch || p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s 需要显式声明 tenantBatch 的受管 PostgreSQL 租户域", o.Name)
+		}
+		if o.Intake() && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 || len(p.SharedTables) == 0) {
+			return nil, nil, nil, fmt.Errorf("%s: intake 需要声明 sharedTables 的非嵌入式 PostgreSQL 租户域和受管适配器", o.Name)
 		}
 		if o.Platform() && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 || o.SharedWrite() && len(p.SharedTables) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: scope: platform 仅适用于带受管适配器的非嵌入式 PostgreSQL 租户域，无目标租户的写入还须声明 sharedTables", o.Name)
@@ -340,6 +352,10 @@ func (o *Operation) route(owner string) error {
 		o.Method = "GET"
 		o.Path += "/{id}"
 		o.Kind = "query"
+	case "intake":
+		o.Method = "POST"
+		o.Path += "/intake"
+		o.Success = 201
 	case "redeem":
 		o.Method = "POST"
 		o.Path += "/redeem"
@@ -360,7 +376,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"current", "read", "list", "report", "search", "inspect", "redeem", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -535,7 +551,22 @@ func (o Operation) validate(owner string) error {
 	if o.Public && (o.Permission != "" || o.Challenge) || !o.Public && (!own || !fieldName.MatchString(action)) {
 		return fmt.Errorf("显式选择本域 permission 或 public，并仅在权限码上使用 challenge")
 	}
-	if o.Write() && o.Public {
+	if o.Intake() {
+		if !o.Public || !strings.HasPrefix(o.Name, "Submit") || o.Name == "Submit" || o.Inbox != "" || o.Snapshot != nil || o.Validate != "" {
+			return fmt.Errorf("intake 需要公开的 Submit 操作，不接受订阅、快照或额外表达式")
+		}
+		key, receipt := o.Rules["attempt_key"], o.Rules["receipt"]
+		if len(o.Input) < 2 || o.Input["attempt_key"] != "body.attempt_key" || key.Optional || key.Format != "uuid" ||
+			!slices.Equal(o.Output, []string{"receipt"}) || receipt.Optional || receipt.Format != "uuid" || receipt.Enum != nil || o.Input["receipt"] != "" {
+			return fmt.Errorf("intake 仅使用必填的 body.attempt_key UUID 和独立 receipt UUID")
+		}
+		for name, src := range o.Input {
+			r := o.Rules[name]
+			if src != "body."+name || !r.Sensitive || r.Composite() || r.MaxLength < 1 || r.MaxLength > 4096 {
+				return fmt.Errorf("intake 只允许有界、敏感的同名正文标量字段")
+			}
+		}
+	} else if o.Write() && o.Public {
 		return fmt.Errorf("写入动作需要 permission")
 	}
 	if o.Inbox != "" && (!o.Write() || !topicName.MatchString(o.Inbox)) {

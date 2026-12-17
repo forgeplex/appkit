@@ -651,6 +651,19 @@ Inbox、RPC 请求。相同规则用于输出。以下规则表示批次中有�
 
 ### 分页
 
+匿名提交表单只走 `action: intake`。它只收件，不能开户、授予权限、修改已认证资源或触发外部交付。
+声明 `Submit` 开头的操作名和 `public: true`，在选定目标显式开放 `audience: public`。
+入口为集合路径加 `/intake`，方法为 POST。只接受声明的同名敏感正文标量，每个字段的 `max_length` 在 1 到 4096 之间。
+除了表单内容，正文必须含 `attempt_key`，规则为 `{sensitive: true, format: uuid, max_length: 36}`。
+成功返回 201，`data` 中只含必填的 `receipt`，规则为 `{format: uuid}`。
+拒绝查询串和 `Idempotency-Key` 请求头，禁止响应缓存。客户端首发生成随机尝试号，结果未知时原样重试。
+
+此入口要求带受管适配器的非嵌入式 PostgreSQL 租户域声明 `sharedTables`。
+以 `SubmitItem` 为例，领域在 `submitItem(in SubmitItemInput) (SubmitItemInput, error)` 校验、归一化表单。
+生成服务再次验证字段和尝试号，随后在独立事务中调用 `Writes.StoreSubmitItem(context.Context, SubmitItemInput) (SubmitItemOutput, error)`。
+回执无效时回滚。存储适配器负责把尝试号绑定到载荷，同号同内容重试返回同一回执，同号异内容拒绝。
+审批公开入口时核对最小数据库授权、并发去重、保留期限、限流和日志脱敏。生成器无法证明自定义 SQL 只写声明的收件表。
+
 仅凭不透明令牌读取单个公开投影时，声明 `action: inspect`、`public: true`、
 `input: {token: body.token}` 和 `rules: {token: {sensitive: true, max_length: 512}}`。
 宿主必须显式开放公开面。生成的 POST 路径是集合路径加 `/inspect`。

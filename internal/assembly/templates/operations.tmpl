@@ -22,6 +22,6 @@
             {{if .SingleDelivery}}singleDelivery:=idem.SingleDeliveryOperation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}
             {{if .ReplayWrites}}replay:=idem.Operation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}
             {{range .Operations}}
-            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if .SensitiveOutput}},singleDelivery{{else if .Write}},replay{{end}}{{if .Confirmation}},confirm{{.Name}}{{end}})
+            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if .SensitiveOutput}},singleDelivery{{else if .ReplayWrite}},replay{{end}}{{if .Confirmation}},confirm{{.Name}}{{end}})
             {{end}}
 {{end}}
