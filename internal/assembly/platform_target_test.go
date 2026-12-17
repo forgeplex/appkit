@@ -22,7 +22,16 @@ func TestPlatformTargetDeclaration(t *testing.T) {
 			t.Fatal("missing mandatory delegation permission")
 		}
 	}
-	for _, extra := range []string{"confirmation: approve_item", "challenge: true", "inbox: catalog.item.create.v1", selector} {
+	const confirmation = "confirmation: approve_item"
+	for _, rejected := range []string{
+		strings.Replace(api, "scope: platform", confirmation, 1),
+		strings.Replace(lookupAPI(), "scope: platform", "scope: platform\n    "+confirmation, 1),
+	} {
+		if _, err = Render(p, []byte(rejected)); err == nil {
+			t.Fatal("confirmation requires an explicit platform target")
+		}
+	}
+	for _, extra := range []string{"challenge: true", "inbox: catalog.item.create.v1", selector} {
 		if _, err = Render(p, []byte(strings.Replace(api, targetSelector, targetSelector+"\n    "+extra, 1))); err == nil {
 			t.Errorf("accepted %s", extra)
 		}
@@ -122,4 +131,70 @@ func TestPlatformTargetCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/module")
+}
+
+func TestConfirmedPlatformTarget(t *testing.T) {
+	files := typedFixture(t)
+	delete(files, "catalog_test.go")
+	files[declaration] = tenantProject
+	files[APIFile] = strings.Replace(tenantAPI(), "invalidateLocal: true", "scope: platform\n    confirmation: approve_item", 1)
+	const logic = "internal/catalog/logic.go"
+	files[logic] = strings.NewReplacer(
+		"type Writes interface{", "type Writes interface{Owner(context.Context)(string,error);",
+		"func createItem(_ context.Context,_ CommandScope,in CreateItemInput)", "func createItem(ctx context.Context,w CommandScope,in CreateItemInput)",
+		"return CreateItemOutput{in.ID,in.Title},nil", "owner,err:=w.Owner(ctx);return CreateItemOutput{in.ID,owner},err",
+	).Replace(files[logic])
+	files["internal/postgres/owner.go"] = `package postgres
+ import "context"
+ func(w *Writer)Owner(ctx context.Context)(string,error){
+ var owner string
+ err:=w.db.QueryRow(ctx,"SELECT current_setting('app.tenant_id')").Scan(&owner)
+ return owner,err
+ }`
+	files["internal/module/confirmation_test.go"] = `package module
+ import(
+ "context";"net/http";"net/http/httptest";"os";"strings";"testing";"log/slog"
+ "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest";"github.com/forgeplex/appkit/apperr"
+ "github.com/forgeplex/appkit/apptest/pgtest";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/pgtx"
+ "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/internal/http"
+ )
+ func TestApprovedTarget(t *testing.T){
+ ctx,pool:=pgtest.TenantDatabase(t,Schema,os.DirFS("../../db/migrations"))
+ svc:=&catalog.Service{}
+ postgres.BindWrites(svc,pgtx.NewTenant(pool))
+ const owner="22222222-2222-4222-8222-222222222222"
+ const other="33333333-3333-4333-8333-333333333333"
+ const body="{\"key\":\"1\",\"title\":\"test\",\"owner\":\""+owner+"\"}"
+ actor:=appkit.Actor{UserID:"admin",Perms:[]string{"catalog:create","catalog:delegate"}}
+ ctx=appkit.WithActor(ctx,actor)
+ if _,e:=svc.CreateItem(ctx,catalog.CreateItemInput{ID:"1",Title:"test",Code:owner});e==nil{t.Fatal("direct invocation")}
+ calls,replays:=0,0
+ confirm:=apptest.UserConfirmation(t,"catalog.CreateItem","platform",func(c context.Context,req appkit.ConfirmationRequest)error{
+ calls++
+ if callctx.From(c).TenantID!=""{t.Fatal("confirmation in tenant scope")}
+ if string(req.Body)!=body||req.ID!="confirmed"{return apperr.PermissionDenied("unapproved request")}
+ return nil
+ })
+ h:=api.NewCreateItemHandler(slog.Default(),svc,func(w http.ResponseWriter,r *http.Request,_ map[string]string,next http.Handler){
+ replays++
+ if replays==2{w.WriteHeader(202);return}
+ next.ServeHTTP(w,r)
+ },confirm)
+ request:=func(c context.Context,target,proof string)int{
+ r:=httptest.NewRequestWithContext(c,"POST","/catalog/v1/items",strings.NewReader(strings.Replace(body,owner,target,1)))
+ r.Header.Set("Content-Type","application/json")
+ r.Header.Set("Idempotency-Key","abcd-efgh-1234-5678")
+ r.Header.Set("X-Action-Auth-ID",proof)
+ w:=httptest.NewRecorder();h.ServeHTTP(w,r)
+ if w.Code==201&&!strings.Contains(w.Body.String(),owner){t.Fatal("wrong database tenant",w.Body.String())}
+ return w.Code
+ }
+ actor.Perms=[]string{"catalog:create"}
+ if request(appkit.WithActor(ctx,actor),owner,"confirmed")!=403||request(ctx,owner,"")!=403||calls!=0{t.Fatal("missing permission or proof")}
+ if request(ctx,other,"confirmed")!=403||replays!=0{t.Fatal("changed target reached replay")}
+ if code:=request(ctx,owner,"confirmed");code!=201{t.Fatal("write",code)}
+ if request(ctx,owner,"invalid")!=403||replays!=1{t.Fatal("unapproved replay")}
+ if request(ctx,owner,"confirmed")!=202||replays!=2||calls!=4{t.Fatal("approved replay")}
+ }`
+	testConfirmedProgram(t, files, "platform")
 }
