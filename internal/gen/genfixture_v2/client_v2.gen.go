@@ -166,6 +166,36 @@ func DialTailSSEV2(ctx context.Context, address string, cfg httpserver.SSEClient
 	return httpserver.DialSecureSSE[struct{}, TailResponseV2](ctx, address, cfg, secure, struct{}{})
 }
 
+// ServerStreamServiceV2 is the server-stream subset of StreamingServiceV2.
+type ServerStreamServiceV2 interface {
+	Watch(ctx context.Context, cursor string, req WatchRequestV2, sender StreamSenderV2[WatchResponseV2]) error
+	Tail(ctx context.Context, cursor string, sender StreamSenderV2[TailResponseV2]) error
+}
+type ServerStreamClientV2 struct{ proxy *httpserver.SSEProxy }
+
+var _ ServerStreamServiceV2 = (*ServerStreamClientV2)(nil)
+var _ ServerStreamServiceV2 = (StreamingServiceV2)(nil)
+
+func NewServerStreamClientV2(origin string, cfg httpserver.SSEClientConfig, secure contract.SecureClientOptions) (*ServerStreamClientV2, error) {
+	proxy, err := httpserver.NewSSEProxy(origin, cfg, secure)
+	if err != nil {
+		return nil, err
+	}
+	return &ServerStreamClientV2{proxy: proxy}, nil
+}
+func (c *ServerStreamClientV2) Watch(ctx context.Context, cursor string, req WatchRequestV2, sender StreamSenderV2[WatchResponseV2]) error {
+	if c == nil || sender == nil {
+		return apperr.InvalidArgument("missing server stream client or sender")
+	}
+	return httpserver.ForwardSSE(ctx, c.proxy, "greet", "Watch", "/v2/watch", cursor, req, sender.Send)
+}
+func (c *ServerStreamClientV2) Tail(ctx context.Context, cursor string, sender StreamSenderV2[TailResponseV2]) error {
+	if c == nil || sender == nil {
+		return apperr.InvalidArgument("missing server stream client or sender")
+	}
+	return httpserver.ForwardSSE(ctx, c.proxy, "greet", "Tail", "/v2/tail", cursor, struct{}{}, sender.Send)
+}
+
 // DialChatWebSocketV2 opens the secure remote Bidi Stream for /v2/chat.
 func DialChatWebSocketV2(ctx context.Context, address string, cfg httpserver.WebSocketConfig, secure contract.SecureClientOptions) (contract.ClientStream[ChatRequestV2, ChatResponseV2], error) {
 	cfg.System, cfg.Method = "greet", "Chat"

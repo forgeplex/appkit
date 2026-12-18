@@ -304,6 +304,11 @@ func (m model) renderFiles() (map[string][]byte, error) {
 		out[path] = mark(path, data)
 		return nil
 	}
+	if p.Deployment != nil {
+		if err := add("deployment", deploymentFile); err != nil {
+			return nil, err
+		}
+	}
 	if len(p.Targets) > 0 {
 		for _, v := range p.Targets {
 			m.Target = v

@@ -118,6 +118,9 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 		declared["StreamReaderV2"] = "V2 StreamReader interface"
 	}
 	if hasServerStream {
+		declared["ServerStreamServiceV2"] = "V2 server stream producer"
+		declared["ServerStreamClientV2"] = "V2 server stream client"
+		declared["NewServerStreamClientV2"] = "V2 server stream constructor"
 		declared["StreamSenderV2"] = "V2 Server Stream sender interface"
 	}
 	for _, typ := range allTypes {

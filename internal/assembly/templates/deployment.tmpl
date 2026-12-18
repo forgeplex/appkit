@@ -1,0 +1,57 @@
+package assembly
+import (
+"fmt"
+"github.com/forgeplex/appkit"
+"github.com/forgeplex/appkit/contract"
+{{range $i,$m:=.Deployment.Modules}}domain{{$i}} "{{$m.Path}}"
+{{end}}
+{{range $i,$c:=.Deployment.Clients}}client{{$i}} "{{$c.Package}}"
+{{end}}
+)
+
+// deploymentOptions is shared by online assembly and offline migrations.
+type deploymentOptions struct{
+{{range $i,$m:=.Deployment.Modules}}{{$m.Field}} domain{{$i}}.Options
+{{end}}
+}
+func deploymentModules(role string, opts deploymentOptions)([]appkit.Module,error){
+ var modules []appkit.Module
+ {{range $i,$m:=.Deployment.Modules}}
+ if role=="all"||role=={{printf "%q" $m.Role}} { modules=append(modules,domain{{$i}}.Module(opts.{{$m.Field}})) }
+ {{end}}
+ if len(modules)==0{return nil,fmt.Errorf("unknown deployment role %q",role)}
+ return modules,nil
+}
+
+type deploymentClients struct{
+ options []appkit.Option
+ {{range $i,$c:=.Deployment.Clients}}{{$c.Field}} client{{$i}}.{{$c.Type}}
+ {{end}}
+}
+type deploymentFactories struct{
+ {{range $i,$c:=.Deployment.Clients}}{{if $c.Custom}}{{$c.Field}} func(string,contract.SecureClientOptions)(client{{$i}}.{{$c.Type}},error)
+ {{end}}{{end}}
+}
+
+func bindDeployment(role,origin string, secure contract.SecureClientOptions, factories deploymentFactories)(deploymentClients,error){
+ var out deploymentClients
+ if role=="all"{return out,nil}
+ switch role{
+ {{range $role,$ok:=.Deployment.Roles}}case {{printf "%q" $role}}:
+ {{end}}default:return out,fmt.Errorf("unknown deployment role %q",role)
+ }
+ if _,err:=contract.NewSecureHTTPClient(origin,secure);err!=nil{return out,err}
+ var err error
+ {{range $i,$c:=.Deployment.Clients}}
+ if role!={{printf "%q" ($.Deployment.Owner $c.Package)}} {
+ {{if $c.Custom}}if factories.{{$c.Field}}==nil{return deploymentClients{},fmt.Errorf("missing deployment factory {{$c.Field}}")}
+ out.{{$c.Field}},err=factories.{{$c.Field}}(origin,secure)
+ {{else}}out.{{$c.Field}},err=client{{$i}}.NewSecureClient{{if eq $c.Type "ServiceV2"}}V2{{end}}(origin,secure{{if eq $c.Type "ServiceV2"}},client{{$i}}.TimeoutsV2{}{{end}})
+ {{end}}
+ if err!=nil{return deploymentClients{},fmt.Errorf("deployment {{$c.Field}}: %w",err)}
+ if out.{{$c.Field}}==nil{return deploymentClients{},fmt.Errorf("missing deployment client {{$c.Field}}")}
+ out.options=append(out.options,appkit.Remote(func(*appkit.Registry)(client{{$i}}.{{$c.Type}},error){return out.{{$c.Field}},nil}))
+ }
+ {{end}}
+ return out,nil
+}
