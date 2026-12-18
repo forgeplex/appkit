@@ -135,7 +135,7 @@ func (o Operation) Platform() bool { return o.Scope == "platform" }
 // SharedWrite selects a shared-table transaction for an intake or untargeted platform command.
 // A delegated command keeps its platform actor but writes in the specified tenant.
 func (o Operation) SharedWrite() bool {
-	return o.Intake() || o.Platform() && o.Write() && o.TenantFrom == nil
+	return o.Intake() || o.Platform() && o.Write() && o.TenantFrom == nil && o.TenantBatch == nil
 }
 
 func (o Operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Name[1:] }
@@ -451,8 +451,8 @@ func (o Operation) validate(owner string) error {
 	}
 	if batch := o.TenantBatch; batch != nil {
 		action, own := strings.CutPrefix(batch.Permission, owner+":")
-		if !o.Write() || o.Permission == "" || o.Public || o.Inbox != "" || o.Challenge || o.InvalidateLocal || o.SharedWhen != nil || o.TenantFrom != nil || o.Scope != "" || !own || !sharedAction.MatchString(action) || batch.Permission == o.Permission {
-			return fmt.Errorf("tenantBatch 要求独立的本域批处理权限和受保护命令，不能与其他作用域、Inbox、challenge 或缓存失效组合")
+		if !o.Write() || o.Permission == "" || o.Public || o.Inbox != "" || o.Challenge || o.InvalidateLocal || o.SharedWhen != nil || o.TenantFrom != nil || !own || !sharedAction.MatchString(action) || batch.Permission == o.Permission {
+			return fmt.Errorf("tenantBatch 要求独立的本域批处理权限和受保护命令，不能与 tenantFrom、sharedWhen、Inbox、challenge 或缓存失效组合")
 		}
 	}
 	if o.Scope != "" && (!o.Platform() || o.Public || o.Permission == "" || o.Challenge || o.Inbox != "" || o.SharedWhen != nil) {
@@ -544,7 +544,7 @@ func (o Operation) validate(owner string) error {
 		current := o.Scope == "" && o.TenantFrom == nil && o.SharedWhen == nil && o.TenantBatch == nil
 		// The verifier sees the original request, not the result of an owner lookup.
 		platform := o.Platform() && !o.LookupTenant() && !o.SensitiveOutput()
-		// Batch confirmation covers the original tenant's request. It grants
+		// Batch confirmation covers the original caller's request. It grants
 		// neither access to a target tenant nor delivery of sensitive output.
 		batch := o.TenantBatch != nil && !o.SensitiveOutput()
 		if !fieldName.MatchString(o.Confirmation) || !o.Write() || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {

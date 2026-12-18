@@ -238,8 +238,9 @@ HTTP 在重放之前、Service 在开事务之前都使用原始身份和租户�
 
 目标只有一个租户时使用 `tenantFrom`。确实需要在多个分区共同提交的操作须经过业务归属审查。
 受管 PostgreSQL 租户域在项目声明中启用 `tenantBatch: true`，并在对应命令上指定第二项本域权限，例如
-`tenantBatch: {permission: catalog:distribute}`。命令需要带租户的用户身份和两项不同的权限。
-HTTP 在幂等重放前检查，Service 在授权和读取快照前复查。批处理不能与其他作用域选择、
+`tenantBatch: {permission: catalog:distribute}`。默认要求带租户的用户身份。显式声明 `scope: platform` 时，用户身份和请求上下文都必须没有租户。
+两种模式都要求两项不同的权限，拒绝外层事务和继承的跨租户读取权限。
+HTTP 在幂等重放前检查，Service 在授权和读取快照前复查。批处理不能与`tenantFrom`、`sharedWhen`、
 公开操作、Inbox、challenge 或本地缓存失效组合。
 
 命令函数接收 `BatchScope`。领域包定义最小的 `BatchWrites` 接口，持久化包为生成的
@@ -755,7 +756,7 @@ API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据�
 
 当前租户的 PostgreSQL 命令使用上述用户或 API 核验器。
 `tenantBatch` 命令也可声明 `confirmation`，限无敏感输出的操作。
-核验器按发起租户验证完整请求，重试前仍需同时具备操作权限和批处理权限。
+核验器按原始发起身份（租户用户或平台用户）验证完整请求，重试前仍需同时具备操作权限和批处理权限。
 域必须在事务中核实每个目标的归属和版本。确认通过不会授予目标租户的写权限。
 声明 `scope: platform` 的共享表命令和正文指定单一目标的 `tenantFrom.field` 命令也可使用 `confirmation`，限用户入口。
 后者必须同时持有操作和代办权限，确认正文必须包含目标租户。以原平台身份完成授权和逐笔确认后，只有写事务进入目标租户。
