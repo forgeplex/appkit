@@ -713,6 +713,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | CI 本身不可绕过 | reusable workflow 从 appkit module provenance 解析并固定完整 commit SHA、第三方 Action 固定 commit SHA、默认 `contents: read`；main/release tag protection + required checks | 组织级（仓库 ruleset 必须另行配置，见 `docs/CI_SECURITY.md`） |
 | 唯一服务入口 | `appkit gen app` 生成 `entry.Main`，声明按 v2 严格解析。删除四个旧启动函数及 `RunOptions` | ▲ 编译器阻止旧调用。`check` 验证受管文件并检查额外入口，离开检查器不能保证下游遵守 |
 | HTTP 安全模式不能遗漏 | 仅在启用业务 HTTP 时 `App.Run` 与 Bootstrap Profile 才校验 `SecurityMode`；bootstrap 还要求 `security.mode`，并把 `disabled` 限于 `env=dev`；Headless 无业务 HTTP，Probe-only 走独立的 loopback/认证策略；`App.Migrate` 显式豁免 | ▲ 运行时 + 装配级：业务 Listener 零值不能启动；调用方仍可显式选 `SecurityDisabled`（测试/开发逃生口），自建 Listener 不在该边界内 |
+| 宿主只接入指定用户操作 | 组合根用 `UserOperationsOnly(m)`，只接入 exposure 选中的普通用户读写及用户协议（如文件下载）。两者均须有权限和会话策略。拒绝非用户绑定，不挂载内部 RPC 和其他路由。保留逐笔确认预检。数据库权限、后台任务和进程内契约另行约束。 | ▲ 运行时守卫 |
 | 宿主只接入指定用户查询 | 组合根用 `UserQueriesOnly(m)`，由原 exposure 选择带用户会话策略和权限的 GET 操作。拒绝选中的协议、写方法、公开或无会话绑定，不挂载该模块的其他 HTTP 路由（含内部 RPC）。保留本地契约、迁移和 Worker，不能证明处理器内部无写入，数据库角色仍需单独约束。 | ▲ 运行时守卫 |
 | 宿主逐模块选择是否接入 HTTP | 组合根 `WithoutHTTP(m)` 显式排除该模块的路由、Surface 中间件和 HTTP 认证方案，覆盖 Register、构造函数及 Setup。权限目录、契约、订阅、迁移与 Worker 仍按原规则校验。不能阻止手写代码私开监听 | ▲ 运行时守卫 |
 | Headless 不静默丢弃 HTTP 行为 | `appkit.Headless()` 在 route/pprof 校验处拒绝已声明业务路由；Bootstrap 把关闭的 Bus/Migrations capability 覆盖性写入 App，并在声明 Consumer/Migration 时 fail-fast | ▲ 运行时守卫 + 测试级；只覆盖 Registry 声明面，模块自行开启的网络 Listener 仍须由调用方治理 |

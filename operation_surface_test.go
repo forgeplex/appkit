@@ -261,3 +261,98 @@ func TestUserQueriesOnly(t *testing.T) {
 		t.Fatal("session checks", checked)
 	}
 }
+
+func TestUserOperationsOnly(t *testing.T) {
+	const op = "records.Update"
+	selected := OperationBinding{Operation: op, Audience: "user", Provider: "sessions", Policy: "portal"}
+	for _, tc := range []struct {
+		name, method string
+		binding      OperationBinding
+		valid        bool
+	}{
+		{"query", "GET", selected, true},
+		{"create", "POST", selected, true},
+		{"replace", "PUT", selected, true},
+		{"patch", "PATCH", selected, true},
+		{"delete", "DELETE", selected, true},
+		{"other", "CONNECT", selected, false},
+		{"public", "POST", OperationBinding{Operation: op, Audience: "public"}, false},
+		{"service", "POST", OperationBinding{Operation: op, Audience: "service"}, false},
+		{"sessionless", "POST", OperationBinding{Operation: op, Audience: "user"}, false},
+		{"missing-verifier", "POST", selected, false},
+		{"protocol", "GET", selected, true},
+		{"protocol-no-session", "GET", OperationBinding{Operation: op, Audience: "user"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checked, setup := 0, 0
+			sessions := ModuleFunc("sessions", func(r *Registry) error {
+				r.UserSessionPolicy("portal", func(context.Context, UserSessionRequest) error { checked++; return nil })
+				return nil
+			})
+			records := ModuleFunc("records", func(r *Registry) error {
+				h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+				r.Permissions(PermissionDecl{Code: "records:write", Name: "Write", Category: "records"})
+				r.MountUserProtocol("Download", "GET /download", "records:write", h)
+				if tc.name == "protocol" || tc.name == "protocol-no-session" {
+					r.MountUserProtocol("Update", "GET /records", "records:write", h)
+				} else {
+					if tc.method != "GET" && tc.binding.Audience == "user" {
+						r.CommandConfirmation("Update", "approval", "tenant")
+					}
+					perm := "records:write"
+					if tc.name == "public" {
+						perm = ""
+					}
+					r.MountOperation("Update", tc.method+" /records", perm, h)
+				}
+				r.MountOperation("Other", "GET /other", "records:write", h)
+				r.MountInternalService("POST /internal", h)
+				r.MountPublic("GET /public", h)
+				r.Setup(func(context.Context) error { setup++; r.MountPermission("GET /late", "records:write", h); return nil })
+				return nil
+			})
+			auth := Middleware(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx := WithActor(r.Context(), Actor{UserID: "user", TenantID: "tenant", Perms: []string{"records:write"}})
+					next.ServeHTTP(w, r.WithContext(ctx))
+				})
+			})
+			opts := []Option{Security(SecurityMixed), auth, ExposeOperations(tc.binding)}
+			if tc.name != "missing-verifier" {
+				opts = append(opts, ConfirmCommands("approval", func(context.Context, ConfirmationRequest) error { return nil }))
+			}
+			build := func(m Module) (*App, error) {
+				a := New([]Module{sessions, m}, opts...)
+				return a, a.BuildHandlers(t.Context())
+			}
+			a, err := build(UserOperationsOnly(records))
+			if !tc.valid {
+				if err == nil || setup != 0 {
+					t.Fatalf("invalid binding reached setup %d: %v", setup, err)
+				}
+				return
+			}
+			if err != nil || setup != 1 {
+				t.Fatalf("setup %d: %v", setup, err)
+			}
+			for _, r := range []struct {
+				method, path string
+				want         int
+			}{{tc.method, "/records", 204}, {"GET", "/download", 404}, {"POST", "/internal", 404}, {"GET", "/public", 404}, {"GET", "/other", 404}, {"GET", "/late", 404}} {
+				w := httptest.NewRecorder()
+				a.Handler().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), r.method, r.path, nil))
+				if w.Code != r.want {
+					t.Fatalf("%s: %d", r.path, w.Code)
+				}
+			}
+			if checked != 1 {
+				t.Fatalf("session calls %d", checked)
+			}
+			for _, mixed := range []Module{WithoutHTTP(UserOperationsOnly(records)), UserOperationsOnly(WithoutHTTP(records)), UserQueriesOnly(UserOperationsOnly(records)), UserOperationsOnly(UserQueriesOnly(records))} {
+				if _, err := build(mixed); err == nil {
+					t.Fatal("conflicting restrictions accepted")
+				}
+			}
+		})
+	}
+}

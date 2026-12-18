@@ -61,22 +61,32 @@ func ModuleFunc(name string, register func(reg *Registry) error) Module {
 // 契约边界、权限目录、迁移、订阅和生命周期，不接入该模块的默认或具名
 // HTTP 路由、Surface 中间件及 HTTP 认证方案。不会改变其他模块或监听配置。
 // 无默认 HTTP 监听时仍须显式使用 Headless。
-func WithoutHTTP(m Module) Module { return restrictHTTP(m, false) }
+func WithoutHTTP(m Module) Module { return restrictHTTP(m, noHTTP) }
 
 // UserQueriesOnly embeds a module whose only HTTP surface is its selected,
 // permission-protected GET operations with an explicit user session policy.
 // This limits HTTP exposure. It does not constrain SQL, workers or local contracts.
-func UserQueriesOnly(m Module) Module { return restrictHTTP(m, true) }
+func UserQueriesOnly(m Module) Module { return restrictHTTP(m, userQueries) }
 
-func restrictHTTP(m Module, queries bool) Module {
+// UserOperationsOnly exposes only selected user operations and explicitly
+// selected user protocols. Both require a permission and a session policy.
+// Internal RPC and other HTTP mounts stay off this host. Workers,
+// local contracts and database privileges are independent of this restriction.
+func UserOperationsOnly(m Module) Module { return restrictHTTP(m, userOperations) }
+
+type httpRestriction string
+
+const (
+	noHTTP         httpRestriction = "WithoutHTTP"
+	userQueries    httpRestriction = "UserQueriesOnly"
+	userOperations httpRestriction = "UserOperationsOnly"
+)
+
+func restrictHTTP(m Module, mode httpRestriction) Module {
 	if nilValue(m) {
 		return nil
 	}
 	name := m.Name()
-	mode := "WithoutHTTP"
-	if queries {
-		mode = "UserQueriesOnly"
-	}
 	return ModuleFunc(name, func(r *Registry) error {
 		if !r.registeringModule || r.current != name {
 			return fmt.Errorf("appkit: %s(%q) 只能作为独立模块注册", mode, name)
@@ -85,19 +95,13 @@ func restrictHTTP(m Module, queries bool) Module {
 		if name == "remote" || name == "appkit-bus" {
 			return fmt.Errorf("appkit: %s 不接受保留模块名 %q", mode, name)
 		}
-		if r.withoutHTTP == nil {
-			r.withoutHTTP = make(map[string]bool)
+		if r.httpRestrictions == nil {
+			r.httpRestrictions = make(map[string]httpRestriction)
 		}
-		if r.withoutHTTP[name] && (queries || r.userQueriesOnly[name]) {
+		if previous := r.httpRestrictions[name]; previous != "" && (mode != noHTTP || previous != noHTTP) {
 			return fmt.Errorf("appkit: conflicting HTTP restrictions for %q", name)
 		}
-		r.withoutHTTP[name] = true
-		if queries {
-			if r.userQueriesOnly == nil {
-				r.userQueriesOnly = make(map[string]bool)
-			}
-			r.userQueriesOnly[name] = true
-		}
+		r.httpRestrictions[name] = mode
 		return m.Register(r)
 	})
 }
