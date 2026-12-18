@@ -87,3 +87,20 @@ func TestConcurrentDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReleasedWorkWinsOverExpiredBudget(t *testing.T) {
+	var g drain.Group
+	_, release, err := g.Track(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.BeginDrain()
+	ctx, cancel := context.WithCancel(t.Context())
+	release()
+	cancel()
+	for range 100 {
+		if err := g.Drain(ctx); err != nil {
+			t.Fatalf("completed work reported as pending: %v", err)
+		}
+	}
+}

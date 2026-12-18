@@ -90,18 +90,17 @@ func (g *Group) Drain(ctx context.Context) error {
 	select {
 	case <-g.done:
 		return nil
-	default:
-	}
-	select {
-	case <-g.done:
-		return nil
 	case <-ctx.Done():
-		g.abort(ctx.Err())
-		return ctx.Err()
+		// Release and this snapshot use the same lock. If the final ticket
+		// was released as the deadline expired, completion wins.
+		if g.abort(ctx.Err()) {
+			return ctx.Err()
+		}
+		return nil
 	}
 }
 
-func (g *Group) abort(cause error) {
+func (g *Group) abort(cause error) bool {
 	g.mu.Lock()
 	pending := make([]*ticket, 0, len(g.active))
 	for t := range g.active {
@@ -111,6 +110,7 @@ func (g *Group) abort(cause error) {
 	for _, t := range pending {
 		t.cancel(cause)
 	}
+	return len(pending) != 0
 }
 
 // Ready rejects a host that has begun shutting down.
