@@ -127,7 +127,7 @@ func (r *Registry) MountUserProtocol(name, pattern, permission string, h http.Ha
 	if !ok {
 		return false
 	}
-	if r.userQueriesOnly[r.current] {
+	if r.httpRestrictions[r.current] == userQueries {
 		r.RequireRuntime(fmt.Errorf("appkit: protocol %q is not a user query", key))
 		return false
 	}
@@ -159,10 +159,15 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 		r.RequireRuntime(fmt.Errorf("operation %q audience conflicts with permission", key))
 		return
 	}
-	queryOnly := r.userQueriesOnly[r.current]
-	if queryOnly && (b.Audience != "user" || b.Policy == "" || !strings.HasPrefix(pattern, "GET /")) {
-		r.RequireRuntime(fmt.Errorf("appkit: %q requires a session-bound user GET operation", key))
-		return
+	mode := r.httpRestrictions[r.current]
+	restricted := mode == userQueries || mode == userOperations
+	if restricted {
+		method, path, _ := strings.Cut(pattern, " ")
+		ordinary := method == http.MethodGet || (mode == userOperations && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete))
+		if b.Audience != "user" || b.Policy == "" || !strings.HasPrefix(path, "/") || !ordinary {
+			r.RequireRuntime(fmt.Errorf("appkit: %q requires a session-bound user operation permitted by %s", key, mode))
+			return
+		}
 	}
 	r.boundOperations[key] = true
 	before := len(r.mounts)
@@ -188,7 +193,7 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 				next.ServeHTTP(w, req)
 			})
 		}
-		if queryOnly {
+		if restricted {
 			// Keep other mounts suppressed, including those made during Setup.
 			r.appendMount("", pattern, r.Require(permission, h), routePermission, permission)
 		} else {

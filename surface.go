@@ -187,7 +187,7 @@ func (s *SurfaceRegistry) Name() string { return s.name }
 // 之后、该 Surface 的 ServeMux 之前）。仅可在 Register 或 Setup 阶段调用。
 func (s *SurfaceRegistry) Middleware(mw ...func(http.Handler) http.Handler) {
 	s.reg.guardWritable(fmt.Sprintf("为 Surface %q 注册中间件", s.name))
-	if s.reg.withoutHTTP[s.reg.current] {
+	if s.reg.httpRestrictions[s.reg.current] != "" {
 		return
 	}
 	for _, m := range mw {

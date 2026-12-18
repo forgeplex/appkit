@@ -40,8 +40,7 @@ type Registry struct {
 	contributionsResolved bool
 
 	// 按当前模块归属筛选，覆盖 Register、构造函数和 Setup 三个声明时机。
-	withoutHTTP        map[string]bool
-	userQueriesOnly    map[string]bool
+	httpRestrictions   map[string]httpRestriction
 	mounts             []mountReg
 	surfaceMiddlewares map[string][]surfaceMiddlewareReg
 	setups             []namedHook
@@ -189,7 +188,7 @@ func (r *Registry) mountOn(surface, pattern string, h http.Handler, security rou
 	if h == nil {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
-	if r.withoutHTTP[r.current] {
+	if r.httpRestrictions[r.current] != "" {
 		return
 	}
 	r.appendMount(surface, pattern, h, security, permission)

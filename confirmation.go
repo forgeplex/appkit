@@ -101,7 +101,7 @@ func (r *Registry) CommandConfirmation(name, policy, scope string) CommandConfir
 	}
 	key := r.current + "." + name
 	b, ok := r.operations[key]
-	if !ok || r.withoutHTTP[r.current] {
+	if mode := r.httpRestrictions[r.current]; !ok || mode == noHTTP || mode == userQueries {
 		return CommandConfirmation{}
 	}
 	var binding confirmationBinding
