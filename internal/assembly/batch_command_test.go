@@ -24,7 +24,7 @@ func TestBatchCommandDeclaration(t *testing.T) {
 	if err = render(batchAPI()); err != nil {
 		t.Fatal(err)
 	}
-	for _, other := range []string{"challenge: true", "invalidateLocal: true", "scope: platform", targetSelector, selector, "inbox: catalog.item.create.v1"} {
+	for _, other := range []string{"challenge: true", "invalidateLocal: true", "scope: unknown", targetSelector, selector, "inbox: catalog.item.create.v1"} {
 		if render(strings.Replace(batchAPI(), batchDeclaration, batchDeclaration+"\n    "+other, 1)) == nil {
 			t.Error("accepted", other)
 		}
@@ -119,8 +119,32 @@ func batchFiles(t *testing.T) map[string]string {
 	return files
 }
 
-func TestBatchCommand(t *testing.T) {
+func runBatchFixture(t *testing.T, files map[string]string, path string, platform bool) {
+	t.Helper()
+	if platform {
+		files[APIFile] = strings.Replace(files[APIFile], batchDeclaration, batchDeclaration+"\n    scope: platform", 1)
+		files[path] = strings.NewReplacer(`"owner"`, `""`, `"approve_batch","tenant"`, `"approve_batch","platform"`, "appkit.ConfirmCommands(", "appkit.ConfirmPlatformCommands(").Replace(files[path])
+	}
 	dir := t.TempDir()
+	for name, data := range files {
+		write(t, dir, name, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	log := run(t, dir, "test", "-v", "-mod=mod", "-count=1", "./internal/module")
+	pgCase := "TestScope"
+	if strings.Contains(path, "confirmation") {
+		pgCase = "TestConfirmedBatch"
+	}
+	if os.Getenv("TEST_DATABASE_URL") != "" && !strings.Contains(log, "--- PASS: "+pgCase+" ") {
+		t.Fatal(log)
+	}
+}
+
+func TestBatchCommand(t *testing.T)         { testBatchCommand(t, false) }
+func TestPlatformBatchCommand(t *testing.T) { testBatchCommand(t, true) }
+func testBatchCommand(t *testing.T, platform bool) {
 	files := batchFiles(t)
 	files["internal/module/batch_test.go"] = `package module
  import(
@@ -140,17 +164,21 @@ func TestBatchCommand(t *testing.T) {
  svc.BindBatch(func(context.Context,func(context.Context,catalog.BatchWrites)error)error{calls++;return context.Canceled})
  ctx:=actor(t.Context(),base,extra)
  in:=catalog.CreateItemInput{ID:"1",Title:"test",Code:"abc"}
- for _,c:=range []context.Context{t.Context(),actor(ctx,base),actor(ctx,extra),callctx.With(ctx,callctx.Meta{TenantID:"other"}),tx.WithReadAllTenants(ctx),tx.With(ctx,1)}{
+ other:=""
+ if callctx.From(ctx).TenantID==""{other="tenant"}
+ wrong:=appkit.WithActor(ctx,appkit.Actor{UserID:"user",TenantID:other,Perms:[]string{base,extra}})
+ invalid:=[]context.Context{actor(ctx,base),actor(ctx,extra),wrong,callctx.With(wrong,callctx.Meta{TenantID:other}),callctx.With(ctx,callctx.Meta{TenantID:"other"}),tx.WithReadAllTenants(ctx),tx.With(ctx,1)}
+ for _,c:=range append(invalid,t.Context()){
  if _,err:=svc.CreateItem(c,in);err==nil||calls!=0{t.Fatal("unauthorized write")}
  }
  h:=api.NewCreateItemHandler(nil,svc,func(w http.ResponseWriter,r *http.Request,_ map[string]string,_ http.Handler){calls++;w.WriteHeader(204)})
- for i,c:=range []context.Context{ctx,actor(ctx,base)}{
+ for i,c:=range append([]context.Context{ctx},invalid...){
  r:=httptest.NewRequestWithContext(c,"POST","/catalog/v1/items?code=abc",strings.NewReader("{\"key\":\"1\",\"title\":\"test\"}"))
  r.Header.Set("Content-Type","application/json")
  r.Header.Set(idem.HeaderKey,"abcd-efgh-1234-5678")
  w:=httptest.NewRecorder()
  h.ServeHTTP(w,r)
- if calls!=1||w.Code!=[]int{204,403}[i]{t.Fatalf("replay %d %d %s",calls,w.Code,w.Body)}
+ want:=403;if i==0{want=204};if calls!=1||w.Code!=want{t.Fatalf("replay case %d: %d %d %s",i,calls,w.Code,w.Body)}
  }
  }
  func TestScope(t *testing.T){
@@ -171,19 +199,12 @@ func TestBatchCommand(t *testing.T) {
  if effects!=want||targets!=want||events!=want||txns!=want/2||callctx.From(c).TenantID!="owner"{t.Fatal(id,effects,targets,txns,events)}
  }
  }`
-	for path, data := range files {
-		write(t, dir, path, []byte(data))
-	}
-	if err := Generate(t.Context(), dir, false); err != nil {
-		t.Fatal(err)
-	}
-	log := run(t, dir, "test", "-v", "-mod=mod", "-count=1", "./internal/module")
-	if os.Getenv("TEST_DATABASE_URL") != "" && !strings.Contains(log, "--- PASS: TestScope ") {
-		t.Fatal(log)
-	}
+	runBatchFixture(t, files, "internal/module/batch_test.go", platform)
 }
 
-func TestConfirmedBatchCommand(t *testing.T) {
+func TestConfirmedBatchCommand(t *testing.T)         { testConfirmedBatchCommand(t, false) }
+func TestConfirmedPlatformBatchCommand(t *testing.T) { testConfirmedBatchCommand(t, true) }
+func testConfirmedBatchCommand(t *testing.T, platform bool) {
 	files := batchFiles(t)
 	files[APIFile] = strings.Replace(batchAPI(), batchDeclaration, batchDeclaration+"\n    confirmation: approve_batch", 1)
 	files["internal/module/confirmation_test.go"] = `package module
@@ -258,15 +279,5 @@ func TestConfirmedBatchCommand(t *testing.T) {
  if post("commit","approved")!=202||calls!=4||replays!=3{t.Fatal("retry")}
  check(2)
  }`
-	dir := t.TempDir()
-	for path, data := range files {
-		write(t, dir, path, []byte(data))
-	}
-	if err := Generate(t.Context(), dir, false); err != nil {
-		t.Fatal(err)
-	}
-	log := run(t, dir, "test", "-v", "-mod=mod", "-count=1", "./internal/module")
-	if os.Getenv("TEST_DATABASE_URL") != "" && !strings.Contains(log, "--- PASS: TestConfirmedBatch ") {
-		t.Fatal(log)
-	}
+	runBatchFixture(t, files, "internal/module/confirmation_test.go", platform)
 }

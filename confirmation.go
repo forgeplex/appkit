@@ -38,7 +38,7 @@ func ConfirmCommands(policy string, verify func(context.Context, ConfirmationReq
 }
 
 // ConfirmPlatformCommands supplies a separate verifier for user commands on
-// platform shared tables or an explicit tenant named in the confirmed body.
+// shared tables, a named tenant or an authorized batch of tenant writes.
 // The caller must have no tenant, API or service identity.
 func ConfirmPlatformCommands(policy string, verify func(context.Context, ConfirmationRequest) error) Option {
 	return func(c *appConfig) {

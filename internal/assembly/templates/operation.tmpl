@@ -71,7 +71,7 @@ func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}
 func Check{{.Name}}Scope(ctx context.Context)error{
     actor,ok:=appkit.ActorFrom(ctx)
     if !ok || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!="" || callctx.From(ctx).TenantID!="" ||
-        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){{if .TenantFrom}} || !appkit.Check(ctx,"{{.ScopePermission}}"){{end}}{
+        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){{if .ScopePermission}} || !appkit.Check(ctx,"{{.ScopePermission}}"){{end}}{
         return apperr.PermissionDenied("platform scope required")
     }
     return nil
