@@ -69,8 +69,8 @@ func TestBatchCommandDeclaration(t *testing.T) {
 	}
 }
 
-func TestBatchCommand(t *testing.T) {
-	dir := t.TempDir()
+func batchFiles(t *testing.T) map[string]string {
+	t.Helper()
 	files := typedFixture(t)
 	delete(files, "catalog_test.go")
 	files[declaration] = batchProject
@@ -116,6 +116,12 @@ func TestBatchCommand(t *testing.T) {
  _,err:=w.db.Exec(ctx,"INSERT INTO catalog.seen VALUES(current_setting('app.tenant_id'),pg_current_xact_id()::text)")
  return err
  }`
+	return files
+}
+
+func TestBatchCommand(t *testing.T) {
+	dir := t.TempDir()
+	files := batchFiles(t)
 	files["internal/module/batch_test.go"] = `package module
  import(
  "context";"errors";"github.com/forgeplex/appkit/apperr";"net/http";"net/http/httptest";"os";"strings";"testing"
@@ -173,6 +179,94 @@ func TestBatchCommand(t *testing.T) {
 	}
 	log := run(t, dir, "test", "-v", "-mod=mod", "-count=1", "./internal/module")
 	if os.Getenv("TEST_DATABASE_URL") != "" && !strings.Contains(log, "--- PASS: TestScope ") {
+		t.Fatal(log)
+	}
+}
+
+func TestConfirmedBatchCommand(t *testing.T) {
+	files := batchFiles(t)
+	files[APIFile] = strings.Replace(batchAPI(), batchDeclaration, batchDeclaration+"\n    confirmation: approve_batch", 1)
+	files["internal/module/confirmation_test.go"] = `package module
+ import(
+  "context";"net/http";"net/http/httptest";"os";"strings";"testing"
+  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apperr"
+  "github.com/forgeplex/appkit/apptest/pgtest";"github.com/forgeplex/appkit/callctx"
+  "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/internal/http"
+ )
+ func TestConfirmedBatch(t *testing.T){
+ ctx,pool:=pgtest.TenantDatabase(t,Schema,os.DirFS("../../db/migrations"))
+ if _,err:=pool.Exec(ctx,"CREATE TABLE catalog.seen(tenant text, xid text)");err!=nil{t.Fatal(err)}
+ svc:=&catalog.Service{}
+ postgres.BindWrites(svc,pool)
+ actor:=appkit.Actor{UserID:"user",TenantID:"owner",Perms:[]string{"catalog:create","catalog:distribute"}}
+ principal:=func(c context.Context)context.Context{return appkit.WithActor(callctx.With(c,callctx.Meta{TenantID:"owner"}),actor)}
+ if _,e:=svc.CreateItem(principal(ctx),catalog.CreateItemInput{ID:"commit",Title:"item",Code:"abc"});e==nil{t.Fatal("direct service bypass")}
+ calls,replays:=0,0
+ var body string
+ verify:=func(c context.Context,req appkit.ConfirmationRequest)error{
+ calls++
+ if callctx.From(c).TenantID!="owner"||req.Operation!="catalog.CreateItem"||req.Method!="POST"||req.RequestURI!="/catalog/v1/items?code=abc"||string(req.Body)!=body{t.Fatal("wrong confirmation scope")}
+ if req.ID!="approved"{return apperr.PermissionDenied("invalid")}
+ return nil
+ }
+ replay:=func(w http.ResponseWriter,r *http.Request,_ map[string]string,next http.Handler){
+ replays++
+ if replays==3{w.WriteHeader(202);return}
+ next.ServeHTTP(w,r)
+ }
+ m:=appkit.ModuleFunc("catalog",func(r *appkit.Registry)error{
+ r.Permissions(appkit.PermissionDecl{Code:"catalog:create",Name:"create",Category:"catalog"},appkit.PermissionDecl{Code:"catalog:distribute",Name:"batch",Category:"catalog"})
+ confirm:=r.CommandConfirmation("CreateItem","approve_batch","tenant")
+ r.MountOperation("CreateItem","POST /catalog/v1/items","catalog:create",api.NewCreateItemHandler(nil,svc,replay,confirm))
+ return nil
+ })
+ identity:=appkit.Middleware(func(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+ next.ServeHTTP(w,r.WithContext(principal(r.Context())))
+ })})
+ a:=appkit.New([]appkit.Module{m},identity,appkit.Security(appkit.SecurityMixed),appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"}),appkit.ConfirmCommands("approve_batch",verify))
+ if e:=a.BuildHandlers(ctx);e!=nil{t.Fatal(e)}
+ post:=func(id,proof string)int{
+ body="{ \"key\":\""+id+"\", \"title\":\"item\" }"
+ r:=httptest.NewRequest("POST","/catalog/v1/items?code=abc",strings.NewReader(body))
+ r.Header.Set("Content-Type","application/json")
+ r.Header.Set("Idempotency-Key","request-for-"+id)
+ if proof!=""{r.Header.Set("X-Action-Auth-ID",proof)}
+ w:=httptest.NewRecorder();a.Handler().ServeHTTP(w,r)
+ return w.Code
+ }
+ check:=func(n int){
+ t.Helper()
+ var rows,targets,txns,events int
+ if err:=pool.QueryRow(ctx,"SELECT count(*),count(distinct tenant),count(distinct xid),(SELECT count(*) FROM catalog.outbox) FROM catalog.seen").Scan(&rows,&targets,&txns,&events);err!=nil{t.Fatal(err)}
+ if rows!=n||targets!=n||txns!=n/2||events!=n{t.Fatal(rows,targets,txns,events)}
+ }
+ grants:=actor.Perms
+ for _,one:=range grants{
+ actor.Perms=[]string{one}
+ if post("commit","approved")!=403||calls!=0||replays!=0{t.Fatal("partial grants")}
+ }
+ actor.Perms=grants
+ if post("commit","")!=403||calls!=0||replays!=0{t.Fatal("missing approval")}
+ if post("rollback","approved")<400||replays!=1{t.Fatal("rollback")}
+ check(0)
+ if status:=post("commit","approved");status!=201||replays!=2{t.Fatal(status,replays)}
+ check(2)
+ actor.Perms=grants[:1]
+ if post("commit","approved")!=403||calls!=2||replays!=2{t.Fatal("revoked permission")}
+ actor.Perms=grants
+ if post("commit","expired")!=403||replays!=2{t.Fatal("expired approval")}
+ if post("commit","approved")!=202||calls!=4||replays!=3{t.Fatal("retry")}
+ check(2)
+ }`
+	dir := t.TempDir()
+	for path, data := range files {
+		write(t, dir, path, []byte(data))
+	}
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	log := run(t, dir, "test", "-v", "-mod=mod", "-count=1", "./internal/module")
+	if os.Getenv("TEST_DATABASE_URL") != "" && !strings.Contains(log, "--- PASS: TestConfirmedBatch ") {
 		t.Fatal(log)
 	}
 }

@@ -21,6 +21,13 @@ func TestSingleDeliveryCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	batch, err := manifest.ParseV2([]byte(batchProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Render(batch, []byte(strings.Replace(api, spec, batchDeclaration+"\n    "+spec, 1))); err == nil {
+		t.Fatal("accepted batch sensitive output")
+	}
 	platform, err := manifest.ParseV2([]byte(sharedProject))
 	if err != nil {
 		t.Fatal(err)

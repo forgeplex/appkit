@@ -754,6 +754,9 @@ API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据�
 业务失败不会撤销已消费的确认。此标记不能代替跨进程的身份验证或持久化的确认存储。
 
 当前租户的 PostgreSQL 命令使用上述用户或 API 核验器。
+`tenantBatch` 命令也可声明 `confirmation`，限无敏感输出的操作。
+核验器按发起租户验证完整请求，重试前仍需同时具备操作权限和批处理权限。
+域必须在事务中核实每个目标的归属和版本。确认通过不会授予目标租户的写权限。
 声明 `scope: platform` 的共享表命令和正文指定单一目标的 `tenantFrom.field` 命令也可使用 `confirmation`，限用户入口。
 后者必须同时持有操作和代办权限，确认正文必须包含目标租户。以原平台身份完成授权和逐笔确认后，只有写事务进入目标租户。
 宿主通过 `appkit.ConfirmPlatformCommands(policy, verify)` 绑定平台核验器。
