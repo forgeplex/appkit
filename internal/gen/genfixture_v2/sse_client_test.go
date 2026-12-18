@@ -113,3 +113,54 @@ func TestV2GeneratedSecureSSE(t *testing.T) {
 		t.Fatalf("requests/credentials = %d/%d, want three initial calls without retries", requests.Load(), credentials.Load())
 	}
 }
+
+type watchSink func(context.Context, WatchResponseV2) error
+
+func (f watchSink) Send(ctx context.Context, event WatchResponseV2) error { return f(ctx, event) }
+
+func TestServerStreamProxy(t *testing.T) {
+	h, err := NewWatchSSEHandlerV2(httpserver.SSEConfig{Stream: fixtureConfig(), MaxRequestBodyBytes: 4096, WriteTimeout: time.Second}, fixtureService{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/watch" || r.Header.Get(contract.HeaderServiceAuthorization) != "Bearer fixture" {
+			t.Error("wrong endpoint or service identity")
+			w.WriteHeader(401)
+			return
+		}
+		calls.Add(1)
+		h.ServeHTTP(w, r)
+	}))
+	defer s.Close()
+	cfg := httpserver.SSEClientConfig{Stream: fixtureConfig(), MaxRequestBodyBytes: 4096, MaxEventBytes: 4096, LastEventID: "unused"}
+	opts := contract.SecureClientOptions{Audience: "greet", HTTPClient: s.Client(), Credentials: contract.ServiceCredentialProviderFunc(func(context.Context, contract.ServiceScope) (contract.ServiceCredential, error) {
+		return contract.ServiceCredential{Token: "fixture", ExpiresAt: time.Now().Add(time.Minute)}, nil
+	})}
+	client, err := NewServerStreamClientV2(s.URL, cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := any(client).(StreamingServiceV2); ok {
+		t.Fatal("claimed bidi support")
+	}
+	for _, svc := range []ServerStreamServiceV2{fixtureService{}, client} {
+		var got []string
+		sink := watchSink(func(ctx context.Context, e WatchResponseV2) error { got = append(got, e.Meta.Source); return nil })
+		if err := svc.Watch(t.Context(), "opaque-cursor", WatchRequestV2{Topic: "example"}, sink); err != nil || len(got) != 1 || got[0] != "example" {
+			t.Fatalf("forwarded %v: %v", got, err)
+		}
+	}
+	fail := errors.New("sender stopped")
+	sink := watchSink(func(context.Context, WatchResponseV2) error { return fail })
+	if err := client.Watch(t.Context(), "opaque-cursor", WatchRequestV2{}, sink); !errors.Is(err, fail) {
+		t.Fatal(err)
+	}
+	if err := client.Watch(tx.With(t.Context(), struct{}{}), "opaque-cursor", WatchRequestV2{}, sink); !apperr.Is(err, apperr.CodeTxBoundary) {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("unexpected retries or guard bypass: %d", calls.Load())
+	}
+}

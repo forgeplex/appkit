@@ -1004,3 +1004,58 @@ methods:
 解析方法检查凭证的对象范围、有效期和撤销状态。域在受管写入阶段复核当前授权，
 按对象与尝试编号原子占用并检查请求一致性。远端调用置于事务之外。
 验证并发重复提交、提交后响应丢失、撤权和上游超时恢复后再开放。
+
+## 嵌入式宿主的部署角色
+
+在已声明的 embedded 程序中，`deployment` 可以把同一套模块分给两个互相调用的角色。
+`all` 依次装配列表内全部本地模块，不构造远程客户端。它也适合作为独立迁移的模块集合。
+两个模块和契约包需在顶层 `modules` 与 `packages` 中声明，且 `adapters.composition` 须包含 `internal/assembly`。
+
+```yaml
+version: 2
+kind: system
+system: shop
+module: github.com/forgeplex/shop
+targets: [{name: shop, mode: embedded}]
+adapters: {composition: [internal/assembly]}
+modules:
+- path: github.com/forgeplex/domain-users
+- path: github.com/forgeplex/domain-orders
+packages:
+- path: github.com/forgeplex/domain-users/contract/users
+- path: github.com/forgeplex/domain-orders/contract/orders
+deployment:
+  target: shop
+  modules:
+    - {path: github.com/forgeplex/domain-users, field: users, role: control}
+    - {path: github.com/forgeplex/domain-orders, field: orders, role: worker}
+  clients:
+    - {package: github.com/forgeplex/domain-users/contract/users, field: users, type: ServiceV2}
+    - {package: github.com/forgeplex/domain-orders/contract/orders, field: orders, type: ServiceV2}
+```
+
+运行 `appkit gen app` 后，在 `internal/assembly` 通过 `deploymentModules(role, opts)` 构造本地模块，
+通过 `bindDeployment(role, origin, secure, factories)` 创建对端客户端并将返回值的 `options` 注入宿主。
+契约包路径必须位于所属模块的 contract 目录。标准 Service、ServiceV2 自动选择安全构造器。
+特殊接口或单独的超时策略使用 `custom: true`，通过同名强类型工厂注入。
+程序负责角色选择、共享总线、对端验证、委托范围、宿主表和对应配置。
+就绪检查应避免互相等待对方的就绪状态。独立迁移不执行远程绑定，不启动服务。
+
+### 流式调用和排空
+
+V2 契约生成的 ServerStreamServiceV2 只包含 server_stream 方法。
+NewServerStreamClientV2 需要 HTTPS 源地址、显式流预算和服务身份。
+调用时透传游标，按顺序同步转发 DTO，发送失败即关闭流，不自动重试。
+混合契约要额外实现双向方法才能满足 StreamingServiceV2。
+干净 EOF 不证明业务成功，应用终态、断档检查和重放由域负责。
+
+宿主已经解析 PostgreSQL 配置时可用 bootstrap.NewCoreWithDatabase。
+它跳过默认文件，拒绝显式 ConfigFile 和启用中的数据库环境覆盖。
+设置 DisableEnvOverride 后所有环境覆盖都禁用。其他资源和清理流程与 NewCore 相同。
+
+单个 drain.Group 可通过 Registry.ManagedService 注册，也可由外部宿主控制。
+Observe 用于被动订阅，Track 用于在途工作。注册成功后必须调用返回的释放函数。
+BeginDrain 原子关闭入口并取消订阅。Drain 等待已接收的工作，预算耗尽即取消剩余上下文。
+任务需要响应取消。重新开放时使用新的 Group。
+App.Start 不安装信号处理器，取消它的父上下文会立即开始模块关停。
+外部进程负责信号时，应先停止接单、排空 HTTP 并等待 Shutdown 完成，再关闭模块和自有资源。

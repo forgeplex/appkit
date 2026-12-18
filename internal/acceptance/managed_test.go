@@ -41,8 +41,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 11 {
-		t.Fatalf("expected API, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
+	if len(snippets) != 12 {
+		t.Fatalf("expected API, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle, capability RPC and deployment YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -50,6 +50,13 @@ func TestApplicationGuide(t *testing.T) {
 		if !ok {
 			t.Fatal("unterminated example")
 		}
+	}
+	split, err := manifest.ParseV2([]byte(snippets[11]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assembly.Render(split, nil); err != nil {
+		t.Fatalf("deployment: %v", err)
 	}
 	if _, err := gen.RenderContractSource("contract.yaml", []byte(snippets[10])); err != nil {
 		t.Fatalf("capability RPC: %v", err)
