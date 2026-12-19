@@ -118,7 +118,9 @@ func (o Operation) Capability() string { return strings.TrimPrefix(o.Name, "Invo
 func (o Operation) Intake() bool      { return o.Action == "intake" }
 func (o Operation) ReplayWrite() bool { return o.Write() && !o.Intake() }
 func (o Operation) BodyAttempt() bool { return o.Intake() || o.Redemption() }
-func (o Operation) Independent() bool { return o.Intake() || o.GrantRequired() }
+func (o Operation) Independent() bool {
+	return o.Intake() || o.GrantRequired() || (o.Action == "search" && o.Public)
+}
 
 func (o Operation) Write() bool { return o.Kind == "command" }
 
@@ -639,12 +641,40 @@ func (o Operation) validate(owner string) error {
 	}
 	if o.GrantRequired() {
 		r := o.Rules["token"]
-		if !o.Public || (!o.Redemption() && len(o.Input) != 1) || o.Input["token"] != "body.token" || !r.Sensitive || r.Optional || o.Complex("token") || r.Format != "" || r.MaxLength < 1 || r.MaxLength > 4096 {
+		limit := 4096
+		if o.Action == "inspect" {
+			limit = 8192
+		}
+		if !o.Public || (!o.Redemption() && len(o.Input) != 1) || o.Input["token"] != "body.token" || !r.Sensitive || r.Optional || o.Complex("token") || r.Format != "" || r.MaxLength < 1 || r.MaxLength > limit {
 			return fmt.Errorf("%s 只接受 public 和必填的敏感 body.token 字符串，max_length 必须在 1 到 4096 之间", o.Action)
 		}
 	}
-	if o.Action == "search" && (o.Public || !sensitive) {
-		return fmt.Errorf("search 需要本域 permission 和敏感正文输入")
+	if o.Action == "search" {
+		if !sensitive {
+			return fmt.Errorf("search 需要敏感正文输入")
+		}
+		if o.Public {
+			// A single opaque grant belongs to inspect. Multiple lookup factors
+			// must be matched together by the owner, never by an HTTP adapter.
+			required := 0
+			for name, src := range o.Input {
+				r := o.Rules[name]
+				if src != "body."+name || !r.Sensitive || r.Composite() || r.MaxLength < 1 || r.MaxLength > 512 || name == "token" {
+					return fmt.Errorf("公开 search 只允许长度上限为 1 到 512 的同名敏感正文标量，令牌读取使用 inspect")
+				}
+				if !r.Optional {
+					required++
+				}
+			}
+			if required < 2 {
+				return fmt.Errorf("公开 search 至少需要两个必填的敏感条件")
+			}
+			for _, name := range o.Output {
+				if o.Complex(name) {
+					return fmt.Errorf("公开 search 只返回单条标量投影")
+				}
+			}
+		}
 	}
 	for field, src := range o.Input {
 		if sensitive && (OperationField(field) == "String" || OperationField(field) == "GoString" || OperationField(field) == "LogValue") {
