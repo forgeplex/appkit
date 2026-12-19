@@ -52,10 +52,16 @@ func TestSignalDispatch(t *testing.T) {
  var Pauses int
  func(s *Service)signalPause(_ context.Context,in SignalPauseInput)(SignalPauseOutput,error){
  Pauses++
- return SignalPauseOutput{Receipt:in.Reason},nil
+ return SignalPauseOutput{Receipt:"paused:"+in.Reason},nil
  }`
 	files["internal/catalog/usecase_signalpause_test.go"] = `package catalog
- import "testing"
+ import ("context";"testing")
+ // Go identifiers are case-sensitive. Require both method signatures on
+ // the same concrete service, then verify dispatch through HTTP below.
+ var _ interface{
+   SignalPause(context.Context, SignalPauseInput)(SignalPauseOutput,error)
+   signalPause(context.Context, SignalPauseInput)(SignalPauseOutput,error)
+ }=(*Service)(nil)
  func TestSignalPause(t *testing.T){if ValidateSignalPauseInput(SignalPauseInput{})==nil{t.Fatal("missing reason")}}`
 	files["internal/http/signal_test.go"] = `package http_test
  import(
@@ -83,7 +89,7 @@ func TestSignalDispatch(t *testing.T) {
  if id!=""{r.Header.Set("X-Action-Auth-ID",id)}
  if key!=""{r.Header.Set("Idempotency-Key",key)}
  w:=httptest.NewRecorder();h.ServeHTTP(w,r)
- if w.Code==200 && (!strings.Contains(w.Body.String(),"\"receipt\":\"risk\"")||w.Header().Get("Cache-Control")!="no-store"){t.Fatal(w.Body.String())}
+ if w.Code==200 && (!strings.Contains(w.Body.String(),"\"receipt\":\"paused:risk\"")||w.Header().Get("Cache-Control")!="no-store"){t.Fatal(w.Body.String())}
  return w.Code
  }
  if send(ctx,body,"","")!=403||send(ctx,"{}","proof","")<400||send(ctx,body,"proof","a")<400||
