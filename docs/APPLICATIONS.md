@@ -177,6 +177,22 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 禁止查询参数、`Idempotency-Key` 和继承事务。框架不缓存回执、不自动重试。
 调用超时或响应丢失时，先通过独立查询或对账确认外部结果。禁止把未知结果视为失败并重新提交。
 
+### 在原请求中返回持久任务的决定
+
+当前租户的创建命令需要同步返回外部决定，且本域负责任务记录和恢复时，在操作上声明 `awaitJob: Decide`。`Decide` 必须已在项目的 `jobs` 中声明。使用非嵌入式 PostgreSQL 租户域，输入包含 `command_id: body.command_id` 并设为必填 UUID。不能与快照、Inbox、跨租户写入、敏感响应或缓存失效组合。只需受理回执的命令仍直接返回受理状态。
+
+以 `CreateItem` 为例，保留正常的 `AuthorizeCreateItem` 和 HTTP 幂等检查。命令在同一事务写入业务请求、请求摘要和初始任务，返回本域持久任务键。相同主体、命令号和内容返回同一键，内容变化必须拒绝。用例提供以下函数。
+
+```go
+func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (string, error)
+func (s *Service) loadCreateItemWork(ctx context.Context, key string) (*JobWork, error)
+func (s *Service) readCreateItemResult(ctx context.Context, key string) (CreateItemOutput, error)
+```
+
+提交成功后，生成的 Service 按键读取已提交的任务。只有从未执行且立即可运行的任务允许尝试首次发送。框架沿用声明的超时和任务策略，先持久化 Checking，再调用外部服务。最后重新加载，只有同一键的 Complete 可以读取并校验返回值。未完成的请求返回错误，调用方应按原命令号查证。
+
+按键加载和后台 `NextDecide` 必须使用同一个任务实现。按键读任务和结果时核实租户、请求归属和当前授权。后台处理器使用调度锁，请求路径不使用调度锁。两者竞争时，存储必须以任务键和原修订号原子比较更新，未命中必须返回错误。结果和完成状态应一并持久化。超时或结果未知时由后台核对，HTTP 重试不得替代后台核对。框架无法保证远端效果恰好一次，域需提供原始业务标识、重复提交约束及对账测试。
+
 ### 命令需要先读外部进度时
 
 例如，新建订阅只处理创建时刻之后的事件。为创建命令声明 `snapshot: {head_seq: int64}`。框架生成私有的 `createSubscriptionSnapshot`，用例文件补齐以下签名。

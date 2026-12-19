@@ -54,7 +54,12 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	} else {
 		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Command(), o.Name)
 	}
-	if !o.Intake() {
+	if o.AwaitJob != "" {
+		fmt.Fprintf(&src, `(string,error){return "",errors.New("implement %[1]s admission")}
+ func(s *Service)load%[1]sWork(ctx context.Context,key string)(*JobWork,error){return nil,errors.New("implement %[1]s job lookup")}
+ func(s *Service)read%[1]sResult(ctx context.Context,key string)(%[1]sOutput,error){return %[1]sOutput{},errors.New("implement %[1]s result")}
+ `, o.Name)
+	} else if !o.Intake() {
 		fmt.Fprintf(&src, "(%[1]sOutput,error){return %[1]sOutput{},errors.New(\"implement %[1]s\")}\n", o.Name)
 	}
 	impl, err := format.Source([]byte(src.String()))
