@@ -16,6 +16,11 @@ import (
 // TestWriteAndInboxLifecycle checks source generation and dispatch. The
 // PostgreSQL delivery tests exercise actual transaction and replay behavior.
 func TestWriteAndInboxLifecycle(t *testing.T) {
+	for _, repo := range []string{"first", "second"} {
+		t.Run(repo, exerciseOperationCycle)
+	}
+}
+func exerciseOperationCycle(t *testing.T) {
 	w := newWorkspace(t)
 	dir := w.project(t, "catalog", false, true)
 	spec := filepath.Join(dir, assembly.APIFile)
@@ -39,34 +44,53 @@ func TestWriteAndInboxLifecycle(t *testing.T) {
 	}
 	w.goOK(t, dir, nil, "mod", "tidy")
 	before := snapshot()
-	var prior string
-	for _, step := range []struct{ name, resource, topic string }{
-		{"CreateItem", "items", "create"},
-		{"CreateItem", "products", "submit"},
-		{"SubmitItem", "products", "submit"},
+	var prior, priorRead string
+	for _, step := range []struct{ name, readName, resource, topic string }{
+		{"CreateItem", "GetItem", "items", "create"},
+		{"CreateItem", "GetItem", "products", "submit"},
+		{"SubmitItem", "FindItem", "products", "submit"},
 		{},
 	} {
 		if step.name != prior && prior != "" {
-			for _, ext := range []string{".go", "_test.go"} {
-				if err := os.Remove(filepath.Join(dir, assembly.UseCase{Name: prior}.Base("catalog")+ext)); err != nil {
-					t.Fatal(err)
+			for _, old := range []string{prior, priorRead} {
+				for _, ext := range []string{".go", "_test.go"} {
+					if err := os.Remove(filepath.Join(dir, assembly.UseCase{Name: old}.Base("catalog")+ext)); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		}
 		if step.name == "" {
 			write(t, spec, original)
 		} else {
-			body := strings.NewReplacer("CreateItem", step.name, "/items", "/"+step.resource, ".create.", "."+step.topic+".").Replace(createItem)
-			write(t, spec, []byte("version: 1\noperations:\n"+body))
+			body := strings.NewReplacer("CreateItem", step.name, "/items", "/"+step.resource, ".create.", "."+step.topic+".", "GetItem", step.readName).Replace(readItem + createItem)
+			write(t, spec, []byte(body))
 			if prior == "" {
-				plan, err := assembly.PlanAdd(t.Context(), dir, step.name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := appfiles.Apply(t.Context(), dir, plan); err != nil {
-					t.Fatal(err)
+				for _, name := range []string{step.readName, step.name} {
+					plan, err := assembly.PlanAdd(t.Context(), dir, name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := appfiles.Apply(t.Context(), dir, plan); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
+			readBase := filepath.Join(dir, assembly.UseCase{Name: step.readName}.Base("catalog"))
+			readRepl := strings.NewReplacer("GetItem", step.readName, "getItem", strings.ToLower(step.readName[:1])+step.readName[1:])
+			write(t, readBase+".go", []byte(readRepl.Replace(`package catalog
+import "context"
+func(s *Service)getItem(_ context.Context,in GetItemInput)(GetItemOutput,error){
+ return GetItemOutput{ID:in.ID,Title:"title"},nil
+}
+`)))
+			write(t, readBase+"_test.go", []byte(readRepl.Replace(`package catalog
+import "testing"
+func TestGetItem(t *testing.T){
+ out,err:=new(Service).GetItem(t.Context(),GetItemInput{ID:"a"})
+ if err!=nil||out.ID!="a"||out.Title!="title"{t.Fatal(out,err)}
+}
+`)))
 			base := filepath.Join(dir, assembly.UseCase{Name: step.name}.Base("catalog"))
 			repl := strings.NewReplacer("CreateItem", step.name, "createItem", strings.ToLower(step.name[:1])+step.name[1:])
 			write(t, base+".go", []byte(repl.Replace(`package catalog
@@ -94,29 +118,31 @@ func TestCreateItem(t *testing.T){
 		}
 		module := string(read(t, filepath.Join(dir, "internal/module/module.go")))
 		if step.name != "" {
-			for _, key := range []string{"POST /catalog/v1/" + step.resource, "catalog.item." + step.topic + ".v1", "Prepare" + step.name} {
+			for _, key := range []string{"GET /catalog/v1/" + step.resource + "/{id}", "POST /catalog/v1/" + step.resource, "catalog.item." + step.topic + ".v1", "Prepare" + step.name} {
 				if !strings.Contains(module, key) {
 					t.Fatalf("%s missing %s", step.name, key)
 				}
 			}
 		}
-		if step.resource == "products" && (strings.Contains(module, "POST /catalog/v1/items") || strings.Contains(module, "catalog.item.create.v1")) {
+		if step.resource == "products" && (strings.Contains(module, "GET /catalog/v1/items/") || strings.Contains(module, "POST /catalog/v1/items") || strings.Contains(module, "catalog.item.create.v1")) {
 			t.Fatal("old route or subscription retained")
 		}
 		if prior != "" && step.name != prior {
 			if strings.Contains(module, "Prepare"+prior) {
 				t.Fatal("old Inbox binding retained", prior)
 			}
-			for _, pkg := range []string{"catalog", "http", "inbox"} {
-				path := filepath.Join(dir, "internal", pkg, "op_"+strings.ToLower(prior)+".gen.go")
-				if _, err := os.Stat(path); !os.IsNotExist(err) {
-					t.Fatal("obsolete operation file", path, err)
+			for _, old := range []string{prior, priorRead} {
+				for _, pkg := range []string{"catalog", "http", "inbox"} {
+					path := filepath.Join(dir, "internal", pkg, "op_"+strings.ToLower(old)+".gen.go")
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Fatal("obsolete operation file", path, err)
+					}
 				}
 			}
 		}
 		w.goOK(t, dir, nil, "build", "-mod=readonly", "./...")
 		w.goOK(t, dir, nil, "test", "-mod=readonly", "-count=1", "./internal/catalog")
-		prior = step.name
+		prior, priorRead = step.name, step.readName
 	}
 	after := snapshot()
 	if !maps.Equal(before, after) {
