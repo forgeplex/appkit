@@ -22,7 +22,7 @@ operations:
 	p := &manifest.Project{Kind: "domain", Domain: "catalog", Module: "example.test/catalog"}
 	for _, change := range [][2]string{
 		{"body.token", "query.token"}, {"token: body.token", "token: body.token, id: body.id"},
-		{"max_length: 32", "max_length: 0"}, {"max_length: 32", "max_length: 4097"},
+		{"max_length: 32", "max_length: 0"}, {"max_length: 32", "max_length: 8193"},
 		{"sensitive: true", "optional: true, sensitive: true"}, {"sensitive: true", "sensitive: false"},
 		{"public: true", "permission: catalog:read"}, {"[title]", "[token]"}, {"inspect", "create"},
 		{"public: true", "public: true\n    inbox: catalog.item.inspect.v1"},
@@ -30,6 +30,9 @@ operations:
 		if _, err := assembly.Render(p, []byte(strings.Replace(spec, change[0], change[1], 1))); err == nil {
 			t.Fatal(change)
 		}
+	}
+	if _, err := assembly.Render(p, []byte(strings.Replace(spec, "max_length: 32", "max_length: 8192", 1))); err != nil {
+		t.Fatal(err)
 	}
 	w := newWorkspace(t)
 	d := w.project(t, "catalog", false, false)

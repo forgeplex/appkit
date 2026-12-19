@@ -1,0 +1,59 @@
+package catalog_test
+
+import (
+	"context"
+	"example.test/catalog"
+	domain "example.test/catalog/internal/catalog"
+	"fmt"
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/tx"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestSearchItem(t *testing.T) {
+	app := appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log: slog.Default()})},
+		appkit.ExposeOperations(appkit.OperationBinding{Operation: "catalog.SearchItem", Audience: "public"}), appkit.Security(appkit.SecurityUserFacing))
+	if err := app.BuildHandlers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/catalog/v1/items/search"
+	const body = `{"code":"second","reference":"private"}`
+	for _, tc := range []struct {
+		url, payload string
+		want         int
+	}{
+		{path, body, 200}, {path + "?token=private", body, 422},
+		{path, `{"code":"second","reference":"expired"}`, 403}, {path, `{"reference":"private"}`, 422}, {path, `{"reference":"private","code":"wrong"}`, 403}, {path, `{}`, 422},
+		{path, `{"code":"second","reference":"private","reference":"private"}`, 422},
+		{path, `{"code":"second","reference":"private","tenant":"x"}`, 422},
+		{path, `{"code":"second","reference":"` + strings.Repeat("x", 33) + `"}`, 422},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), "POST", tc.url, strings.NewReader(tc.payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.want || strings.Contains(rec.Body.String(), "private") || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(tc.want, rec.Code, rec.Body.String(), rec.Header())
+		}
+		if tc.want == 200 && !strings.Contains(rec.Body.String(), `"title":"match"`) {
+			t.Fatal(rec.Body.String())
+		}
+	}
+	input := domain.SearchItemInput{Reference: "private", Code: "second"}
+	if strings.Contains(fmt.Sprintf("%#v", input), "private") {
+		t.Fatal("logged conditions")
+	}
+	for _, ctx := range []context.Context{
+		appkit.WithActor(t.Context(), appkit.Actor{UserID: "actor"}),
+		callctx.With(t.Context(), callctx.Meta{TenantID: "tenant"}),
+		tx.With(t.Context(), struct{}{}), tx.WithReadAllTenants(t.Context()),
+	} {
+		if _, err := new(domain.Service).SearchItem(ctx, input); err == nil {
+			t.Fatal("accepted ambient authority")
+		}
+	}
+}

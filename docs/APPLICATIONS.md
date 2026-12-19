@@ -716,15 +716,21 @@ Inbox、RPC 请求。相同规则用于输出。以下规则表示批次中有�
 仅凭不透明令牌读取单个公开投影时，声明 `action: inspect`、`public: true`、
 `input: {token: body.token}` 和 `rules: {token: {sensitive: true, max_length: 512}}`。
 宿主必须显式开放公开面。生成的 POST 路径是集合路径加 `/inspect`。
-令牌只经 JSON 正文传入，长度上限由契约设定，最大 4096 字符。响应禁止缓存。
+令牌只经 JSON 正文传入，长度上限由契约设定，最大 8192 字符。响应禁止缓存。
 Service 拒绝已有用户身份、租户和事务。用例负责核对令牌对应对象、有效期及撤销状态，
 只返回获准公开的字段。过期状态可以在读取时计算，持久化状态变更仍走命令。
 
 包含敏感检索条件的只读搜索声明 `action: search`。固定使用 POST 集合路径加
-`/search`，只接收 JSON 正文，要求本域权限和至少一个 `sensitive: true` 字段。
+`/search`，只接收 JSON 正文。受保护的检索要求本域权限和至少一个 `sensitive: true` 字段。
 例如 `input: {term: body.term}` 与 `rules: {term: {sensitive: true}}`。
 成功返回 200。搜索只返回有界的检索结果，不分配写端口、幂等键或 Inbox。
 业务负责限制结果规模，禁止在搜索用例中写入或记录原始条件。
+
+公开核对单条记录也使用 `search`。领域声明 `public: true`，宿主显式开放公开面。
+至少两个条件必填，所有输入均为同名敏感正文标量，`max_length` 为 1 至 512。
+例如 `input: {reference: body.reference, code: body.code}`。只允许单条标量投影。
+入口禁止缓存，拒绝已有身份、租户和事务。领域必须联合核对条件，限制可见字段，
+处理歧义和频率限制。字段数量不能证明核对条件具有足够的独立性。单个不透明令牌使用 `inspect`。
 
 普通列表声明 `action: list`，报表声明 `action: report`。两者均为 GET。
 只声明筛选字段和单行输出字段，分页参数由框架加入。列表使用集合路径，
