@@ -101,8 +101,12 @@ func (f fieldDef) literal() string {
 // HTTP replay cache and must resolve the grant again on every delivery.
 func (o Operation) Redemption() bool    { return o.Action == "redeem" }
 func (o Operation) GrantRequired() bool { return o.Action == "inspect" || o.Redemption() }
-func (o Operation) Invocation() bool    { return o.Action == "invoke" }
-func (o Operation) Capability() string  { return strings.TrimPrefix(o.Name, "Invoke") }
+
+// A signal consumes one platform confirmation, never a database replay key.
+// Its only result is a receipt. Current state is obtained by a separate query.
+func (o Operation) Signal() bool       { return o.Action == "signal" }
+func (o Operation) Invocation() bool   { return o.Action == "invoke" }
+func (o Operation) Capability() string { return strings.TrimPrefix(o.Name, "Invoke") }
 
 // Intake accepts an anonymous form. It has a single generated store call,
 // no general command scope and no actor-keyed HTTP response cache.
@@ -333,6 +337,10 @@ func (o *Operation) route(owner string) error {
 	o.Success = 200
 	o.Kind = "command"
 	switch o.Action {
+	case "signal":
+		o.Kind = "signal"
+		o.Method = "POST"
+		o.Path += "/signal"
 	case "invoke":
 		o.Kind = "invocation"
 		o.Method = "POST"
@@ -377,7 +385,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"signal", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -438,6 +446,21 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.Signal() {
+		receipt := o.Rules["receipt"]
+		if !strings.HasPrefix(o.Name, "Signal") || !opName.MatchString(strings.TrimPrefix(o.Name, "Signal")) || !o.Platform() || o.Confirmation == "" ||
+			o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Guarded || o.InvalidateLocal || o.Inbox != "" || o.Snapshot != nil ||
+			len(o.Input) == 0 || !slices.Equal(o.Output, []string{"receipt"}) || o.Input["receipt"] != "" || receipt.Optional || receipt.Composite() || receipt.Sensitive ||
+			receipt.Enum != nil || receipt.Format != "" || receipt.MaxLength < 1 || receipt.MaxLength > 128 {
+			return fmt.Errorf("signal 仅接受逐笔确认的独立平台信号，名称以 Signal 开头，输出限有界 receipt")
+		}
+		for name, src := range o.Input {
+			r := o.Rules[name]
+			if src != "body."+name || r.Composite() || r.Sensitive || r.MaxLength > 4096 || (r.MaxLength < 1 && len(r.Enum) == 0) {
+				return fmt.Errorf("signal 只接受有界同名正文标量")
+			}
+		}
+	}
 	if o.Guarded && (!o.Write() || !o.Platform() || o.Confirmation == "" || o.TenantFrom == nil || o.LookupTenant() || o.Snapshot != nil || o.InvalidateLocal) {
 		return fmt.Errorf("guarded 仅适用于显式指定目标租户并逐笔确认的平台命令，不能组合 snapshot 或 invalidateLocal")
 	}
@@ -551,7 +574,7 @@ func (o Operation) validate(owner string) error {
 		// Batch confirmation covers the original caller's request. It grants
 		// neither access to a target tenant nor delivery of sensitive output.
 		batch := o.TenantBatch != nil && !o.SensitiveOutput()
-		if !fieldName.MatchString(o.Confirmation) || !o.Write() || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
+		if !fieldName.MatchString(o.Confirmation) || (!o.Write() && !o.Signal()) || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
 			return fmt.Errorf("confirmation 仅用于当前租户命令、无敏感输出的租户批处理或无敏感输出的平台命令（共享表或正文指定单个租户）")
 		}
 	}
