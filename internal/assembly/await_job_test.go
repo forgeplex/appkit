@@ -145,3 +145,75 @@ func TestAwaitJobGeneratedService(t *testing.T) {
 	}
 	run(t, d, "test", "-mod=mod", "./...")
 }
+
+// An ordinary JSON command must not need a dummy protocol adapter to await
+// its own durable result. Exercise the generated service and command scope.
+func TestAwaitJobOrdinaryDomain(t *testing.T) {
+	dir := t.TempDir()
+	base := typedFixture(t)
+	for _, name := range []string{"go.mod", "db/migrations/0001_catalog.sql", "sqlc.yaml"} {
+		write(t, dir, name, []byte(base[name]))
+	}
+	write(t, dir, declaration, []byte(project+"tenant: true\n"+replyJob))
+	api := strings.TrimSuffix(replyAPI(), typedRoutes)
+	write(t, dir, APIFile, []byte(api))
+	write(t, dir, "internal/catalog/ordinary.go", []byte(`package catalog
+import "context"
+type Store interface{ Ping(context.Context) error; Load() *JobWork }
+type Writes interface{}
+func(*Service)AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}
+func(*Service)getItem(context.Context,GetItemInput)(GetItemOutput,error){return GetItemOutput{},nil}
+func createItem(_ context.Context,_ CommandScope,in CreateItemInput)(string,error){return in.ID,nil}
+func(s *Service)NextDecide(context.Context)(*JobWork,error){return s.store.Load(),nil}
+func(s *Service)loadCreateItemWork(_ context.Context,key string)(*JobWork,error){return s.store.Load(),nil}
+func(s *Service)readCreateItemResult(_ context.Context,key string)(CreateItemOutput,error){return CreateItemOutput{ID:key,Title:"done"},nil}
+`))
+	write(t, dir, "internal/postgres/work.go", []byte(`package postgres
+import "example.org/catalog/internal/catalog"
+func(*Store)Load()*catalog.JobWork{return nil}
+`))
+	write(t, dir, "internal/catalog/ordinary_test.go", []byte(`package catalog
+import (
+ "context"
+ "testing"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/callctx"
+ "github.com/forgeplex/appkit/tx"
+)
+type memory struct{Store;work JobWork}
+func(m *memory)Load()*JobWork{w:=m.work;return &w}
+func TestFirstAttempt(t *testing.T){
+ ctx:=appkit.WithActor(callctx.With(t.Context(),callctx.Meta{TenantID:"tenant"}),appkit.Actor{TenantID:"tenant",UserID:"actor",Perms:[]string{"catalog:create"}})
+ var committed bool
+ sends:=0
+ m:=new(memory)
+ m.work.Execution=JobExecution{Key:"row",Phase:JobReady}
+ m.work.Save=func(_ context.Context,next JobExecution,rev int64)error{
+  if !committed||rev!=m.work.Execution.Revision{t.Fatal("save before commit or stale revision")}
+  m.work.Execution=next
+  return nil
+ }
+ m.work.Dispatch=func(ctx context.Context,key string)JobVerdict{
+  if tx.HasTx(ctx)||key!="row"||m.work.Execution.Phase!=JobChecking{t.Fatal("invalid dispatch")}
+  sends++
+  return JobSucceeded
+ }
+ m.work.Verify=func(context.Context,string)JobVerdict{t.Fatal("unexpected verification");return JobUnknown}
+ s:=NewService(Dependencies{},m,func(ctx context.Context,fn func(context.Context,Writes)error)error{
+  if err:=fn(tx.With(ctx,new(int)),nil);err!=nil{return err}
+  committed=true
+  return nil
+ })
+ for range 2{
+  out,err:=s.CreateItem(ctx,CreateItemInput{ID:"row",Title:"item",CommandID:"11223344-5566-4788-99aa-bbccddeeff00"})
+  if err!=nil||out.Title!="done"||sends!=1{t.Fatal(out,err,sends)}
+ }
+}
+`))
+	for _, check := range []bool{false, true} {
+		if err := Generate(t.Context(), dir, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, dir, "test", "-mod=mod", "./...")
+}

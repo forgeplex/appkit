@@ -168,9 +168,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 	}
 	for _, o := range doc.Operations {
 		if o.AwaitJob != "" {
-			if p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 ||
+			if p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded ||
 				!slices.ContainsFunc(p.Jobs, func(j manifest.Job) bool { return j.Name == o.AwaitJob }) {
-				return nil, nil, nil, fmt.Errorf("%s: awaitJob 需要非嵌入式 PostgreSQL 租户域、受管适配器和已声明的同名任务", o.Name)
+				return nil, nil, nil, fmt.Errorf("%s: awaitJob 需要非嵌入式 PostgreSQL 租户域和已声明的同名任务", o.Name)
 			}
 		}
 		if o.Invocation() {
