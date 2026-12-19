@@ -147,6 +147,36 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 
 此声明派生 `POST /catalog/v1/pauses/signal`。用例位于 `internal/catalog/usecase_signalpause.go`，实现 `(*Service).signalPause`。生成入口验证平台权限和输入，由 `ConfirmPlatformCommands` 注册的验证器原子消费与当前主体、路径、方法和原始正文绑定的确认。Service 再次检查调用范围与一次性授权。拒绝查询参数和 `Idempotency-Key`。信号没有数据库写入器、Inbox 或 HTTP 响应缓存。成功以 `data.receipt` 返回接收凭据。响应丢失或返回错误时先查询当前状态，禁止自动重发。新的操作需要重新确认。验证器跨副本去重和目标故障恢复由实际项目分别验收。
 
+### 向外部权威服务提交变更
+
+用户逐笔确认、由独立服务保存最终结果的写操作使用 `action: dispatch`。例如向独立配送方申请撤回寄件。
+如果本域持有业务事实、需要落库、投递事件或保存可回放的结果，应使用受管命令。
+外部变更不提供写入器，不能保证跨系统原子性。
+
+```yaml
+- name: DispatchRecall
+  resource: catalog/v1/recalls
+  action: dispatch
+  permission: catalog:manage
+  confirmation: recall
+  input: {shipment: body.shipment}
+  output: [receipt]
+  rules:
+    shipment: {max_length: 128}
+    receipt: {max_length: 128}
+```
+
+由此生成 `POST /catalog/v1/recalls/dispatch`。当前租户用户通过 `ConfirmCommands` 绑定确认器。
+只有跨租户的平台用户操作才声明 `scope: platform` 并使用 `ConfirmPlatformCommands`。
+在 `internal/catalog/usecase_dispatchrecall.go` 中实现只读的 `(*Service).AuthorizeDispatchRecall(ctx, in) error`
+和 `(*Service).dispatchRecall(ctx, in) (DispatchRecallOutput, error)`。前者核对目标归属和当前权限，
+后者把请求交给权威服务，权威服务仍需在执行时核实授权与状态。确认器必须原子消费
+`X-Action-Auth-ID`，核实操作、身份、方法、请求目标和原始正文。每次尝试都要独立确认。
+审计时可用 `appkit.ConfirmedOrigin(ctx, "catalog.DispatchRecall")` 读取本次已消费确认的连接对端、Host 和 User-Agent。
+这些值仅作审计，不能用于授权。Host 和 User-Agent 由客户端提供，对端可能是反向代理。
+禁止查询参数、`Idempotency-Key` 和继承事务。框架不缓存回执、不自动重试。
+调用超时或响应丢失时，先通过独立查询或对账确认外部结果。禁止把未知结果视为失败并重新提交。
+
 ### 命令需要先读外部进度时
 
 例如，新建订阅只处理创建时刻之后的事件。为创建命令声明 `snapshot: {head_seq: int64}`。框架生成私有的 `createSubscriptionSnapshot`，用例文件补齐以下签名。

@@ -10,10 +10,10 @@ import (
  {{if or .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.Independent .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.Independent .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Independent .Op.Platform .Op.Snapshot .Op.Dispatch .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct { {{if .LookupTenant}}
@@ -68,7 +68,22 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
 {{if .SharedWhen}}
 func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}}
 {{end}}
-{{if .Platform}}
+{{if .Dispatch}}
+// Check{{.Name}}Scope rejects inherited authority before object lookup or confirmation.
+func Check{{.Name}}Scope(ctx context.Context)error{
+    if err:=ctx.Err();err!=nil{return err}
+    actor,ok:=appkit.ActorFrom(ctx)
+    tenant:=callctx.From(ctx).TenantID
+    _,api:=appkit.AuthPrincipalFrom(ctx)
+    _,service:=appkit.ServicePrincipalFrom(ctx)
+    if !ok || api || service || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!=tenant ||
+        {{if .Platform}}tenant!=""{{else}}strings.TrimSpace(tenant)==""{{end}} ||
+        tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!appkit.Check(ctx,"{{.Permission}}"){
+        return apperr.PermissionDenied("verified user scope required")
+    }
+    return nil
+}
+{{else if .Platform}}
 // Check{{.Name}}Scope requires an explicit permission and an unpartitioned actor.
 func Check{{.Name}}Scope(ctx context.Context)error{
     actor,ok:=appkit.ActorFrom(ctx)
@@ -157,7 +172,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     if _,ok:=appkit.ActorFrom(ctx);ok||callctx.From(ctx).TenantID!=""||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx){
        return out,apperr.PermissionDenied("independent public operation required")
     }
-    {{else if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
+    {{else if or .Platform .Dispatch}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
     validate:=func(out {{.Name}}Output)error{
