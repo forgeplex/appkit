@@ -133,7 +133,36 @@ func TestPlatformTargetCommand(t *testing.T) {
 	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/module")
 }
 
+func TestGuardedPlatformDeclaration(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(tenantProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const protected = "scope: platform\n    confirmation: approve_item\n    guarded: true"
+	valid := strings.Replace(tenantAPI(), "invalidateLocal: true", protected, 1)
+	if _, err := Render(p, []byte(valid)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		strings.Replace(valid, "confirmation: approve_item", "", 1),
+		strings.Replace(valid, "scope: platform", "", 1),
+		strings.Replace(valid, targetSelector, "", 1),
+		strings.Replace(valid, protected, protected+"\n    snapshot: {value: string}", 1),
+		strings.Replace(valid, protected, protected+"\n    invalidateLocal: true", 1),
+	} {
+		if _, err := Render(p, []byte(bad)); err == nil {
+			t.Fatal("accepted incompatible command guard")
+		}
+	}
+}
+
 func TestConfirmedPlatformTarget(t *testing.T) {
+	testConfirmedPlatformTarget(t, false)
+}
+func TestGuardedPlatformTarget(t *testing.T) {
+	testConfirmedPlatformTarget(t, true)
+}
+func testConfirmedPlatformTarget(t *testing.T, guarded bool) {
 	files := typedFixture(t)
 	delete(files, "catalog_test.go")
 	files[declaration] = tenantProject
@@ -196,5 +225,54 @@ func TestConfirmedPlatformTarget(t *testing.T) {
  if request(ctx,owner,"invalid")!=403||replays!=1{t.Fatal("unapproved replay")}
  if request(ctx,owner,"confirmed")!=202||replays!=2||calls!=4{t.Fatal("approved replay")}
  }`
+	if guarded {
+		files[APIFile] = strings.Replace(files[APIFile], "scope: platform", "scope: platform\n    guarded: true", 1)
+		files[logic] += `
+ var GuardCalls int
+ var RunGuard func(context.Context,CreateItemInput,func()error)error
+ func(s *Service)guardCreateItem(ctx context.Context,in CreateItemInput,apply func()error)error{
+ GuardCalls++
+ return RunGuard(ctx,in,apply)
+ }`
+		const writer = "internal/postgres/owner.go"
+		files[writer] = strings.NewReplacer(
+			"func(w *Writer)Owner", `var CommandXID string
+ var FailWrite bool
+ func(w *Writer)Owner`,
+			`current_setting('app.tenant_id')").Scan(&owner)`, `current_setting('app.tenant_id'),pg_current_xact_id()::text").Scan(&owner,&CommandXID)
+ if err==nil&&FailWrite{return "",context.Canceled}`,
+		).Replace(files[writer])
+		const test = "internal/module/confirmation_test.go"
+		files[test] = strings.NewReplacer(
+			"if code:=request(ctx,owner", `if catalog.GuardCalls!=0{t.Fatal("guard before confirmation")}
+ checkResult:=func(want string){
+ var state string
+ if e:=pool.QueryRow(ctx,"SELECT pg_xact_status($1::text::xid8)",postgres.CommandXID).Scan(&state);e!=nil||state!=want{t.Fatal("transaction state before guard returned",e,state)}
+ }
+ var late func() error
+ catalog.RunGuard=func(c context.Context,in catalog.CreateItemInput,apply func()error)error{
+ if callctx.From(c).TenantID!=""||in.Code!=owner{t.Fatal("wrong guard scope")}
+ late=apply
+ if err:=apply();err!=nil{return err}
+ checkResult("committed")
+ if apply()==nil{t.Fatal("repeated write")}
+ return nil
+ }
+ if code:=request(ctx,owner`,
+			`t.Fatal("approved replay")}`, `t.Fatal("approved replay")}
+ if catalog.GuardCalls!=1||late()==nil{t.Fatal("guard replay or escaped callback")}
+ catalog.RunGuard=func(_ context.Context,_ catalog.CreateItemInput,apply func()error)error{late=apply;return nil}
+ if request(ctx,owner,"confirmed")!=503||late()==nil{t.Fatal("missing guard execution")}
+ catalog.RunGuard=func(_ context.Context,_ catalog.CreateItemInput,_ func()error)error{return apperr.PermissionDenied("disabled")}
+ if request(ctx,owner,"confirmed")!=403{t.Fatal("guard denial")}
+ postgres.FailWrite=true
+ catalog.RunGuard=func(_ context.Context,_ catalog.CreateItemInput,apply func()error)error{
+ if apply()==nil{t.Fatal("write should fail")}
+ checkResult("aborted")
+ return nil
+ }
+ if code:=request(ctx,owner,"confirmed");code>=200&&code<300{t.Fatal("masked write failure")}`,
+		).Replace(files[test])
+	}
 	testConfirmedProgram(t, files, "platform")
 }

@@ -40,6 +40,9 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 		} else {
 			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
 		}
+		if o.Guarded {
+			fmt.Fprintf(&src, "func(s *Service) guard%[1]s(ctx context.Context,in %[1]sInput,apply func()error)error{return errors.New(\"implement %[1]s guard\")}\n", o.Name)
+		}
 		extra := ""
 		if len(o.Snapshot) > 0 {
 			fmt.Fprintf(&src, "func(s *Service) load%[1]sSnapshot(ctx context.Context,in %[1]sInput)(%[2]sSnapshot,error){return %[2]sSnapshot{},errors.New(\"implement %[1]s snapshot\")}\n", o.Name, o.Command())

@@ -1,6 +1,7 @@
 package {{.Domain}}
 import (
-    "context"{{if .Op.LookupTenant}}
+    "context"{{if .Op.Guarded}}
+    "sync"{{end}}{{if .Op.LookupTenant}}
     "unicode/utf8"{{end}}
  {{if .Op.Inbox}}"sync/atomic"
     "reflect"
@@ -39,7 +40,8 @@ func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]"
 {{if .Intake}}
 var _ func({{.Name}}Input)({{.Name}}Input,error)={{.Command}}
 {{else if .Write}}
-{{if .Snapshot}}
+{{if .Guarded}}var _ func(*Service,context.Context,{{.Name}}Input,func()error)error=(*Service).guard{{.Name}}
+{{end}}{{if .Snapshot}}
 type {{.Command}}Snapshot struct{
     {{range $key,$typ:=.Snapshot}}{{field $key}} {{$typ}}
     {{end}}
@@ -220,7 +222,12 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
         return validate(out)
     })
     {{else}}
-    err=s.write(ctx,{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
+    {{if .Guarded}}
+    // Keep the writer private. The guard sees the unmodified platform scope
+    // and a copy of the input. One synchronous call includes commit or rollback.
+    {{.CopyInput "guardInput"}}
+    write:=func()error{
+        return s.write(ctx,{{else}}err=s.write(ctx,{{end}}{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
         {{end}}var e error
         out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
@@ -228,6 +235,29 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
         return validate(out)
         {{if .TenantFrom}}}){{end}}
     })
+    {{if .Guarded}}
+    }
+    err=func()(guardErr error){
+        var mu sync.Mutex
+        open:=true
+        // A missing call or a recovered writer panic cannot count as success.
+        var result error=apperr.Unavailable(nil)
+        defer func(){
+            mu.Lock()
+            defer mu.Unlock()
+            open=false
+            if guardErr==nil{guardErr=result}
+        }()
+        return s.guard{{.Name}}(caller,guardInput,func()error{
+            if !mu.TryLock(){return apperr.Unavailable(nil)}
+            defer mu.Unlock()
+            if !open{return apperr.Unavailable(nil)}
+            open=false
+            if e:=caller.Err();e!=nil{result=e}else{result=write()}
+            return result
+        })
+    }()
+    {{end}}
     {{end}}
     {{if .InvalidateLocal}}
     if err==nil{s.invalidate{{.Name}}({{if not .SharedWrite}}tenant,{{end}}out.ID)}

@@ -36,6 +36,7 @@ type BatchSelector struct {
 }
 
 type Operation struct {
+	Guarded      bool   `yaml:"guarded,omitempty"`
 	Confirmation string `yaml:"confirmation,omitempty"`
 	// InvokeMiB bounds the body of an existing, typed V2 capability.
 	InvokeMiB       int             `yaml:"invokeMiB,omitempty"`
@@ -437,6 +438,9 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.Guarded && (!o.Write() || !o.Platform() || o.Confirmation == "" || o.TenantFrom == nil || o.LookupTenant() || o.Snapshot != nil || o.InvalidateLocal) {
+		return fmt.Errorf("guarded 仅适用于显式指定目标租户并逐笔确认的平台命令，不能组合 snapshot 或 invalidateLocal")
+	}
 	if o.Invocation() {
 		if !strings.HasPrefix(o.Name, "Invoke") || !opName.MatchString(o.Capability()) || o.Permission != owner+":invoke" || o.InvokeMiB < 1 || o.InvokeMiB > 64 {
 			return fmt.Errorf("invoke 需要 Invoke 开头的能力名、本域 invoke 权限和 1 至 64 的 invokeMiB")
