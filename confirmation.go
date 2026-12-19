@@ -77,8 +77,30 @@ func (b confirmationBinding) credential(ctx context.Context, a Actor) (string, b
 	return p.CredentialID, ok && p.Scheme == b.scheme && p.Policy == b.route && p.SubjectID == a.UserID && p.TenantID == a.TenantID && strings.TrimSpace(p.CredentialID) != ""
 }
 
+// ConfirmationOrigin holds transport observations for audit records only.
+// Host and UserAgent are client-controlled. RemoteAddr identifies the peer,
+// which may be a proxy. These values must not be used for authorization.
+type ConfirmationOrigin struct {
+	RemoteAddr, Host, UserAgent string
+}
+
+func (ConfirmationOrigin) String() string       { return "[REDACTED]" }
+func (ConfirmationOrigin) GoString() string     { return "[REDACTED]" }
+func (ConfirmationOrigin) LogValue() slog.Value { return slog.StringValue("[REDACTED]") }
+
+// ConfirmedOrigin returns a copy for the admitted operation and actor. It
+// never exposes the underlying HTTP request, body or confirmation identifier.
+func ConfirmedOrigin(ctx context.Context, operation string) (ConfirmationOrigin, bool) {
+	proof := matchingConfirmation(ctx, operation)
+	if proof == nil || !proof.used.Load() {
+		return ConfirmationOrigin{}, false
+	}
+	return proof.origin, true
+}
+
 type confirmationKey struct{}
 type confirmation struct {
+	origin                              ConfirmationOrigin
 	operation, user, tenant, credential string
 	binding                             confirmationBinding
 	used                                atomic.Bool
@@ -93,7 +115,7 @@ type CommandConfirmation struct {
 }
 
 // CommandConfirmation resolves the current module's exposed operation.
-// The generator supplies the declared write scope ("tenant" or "platform").
+// The generator supplies the declared write scope ("tenant", "tenant-user" or "platform").
 func (r *Registry) CommandConfirmation(name, policy, scope string) CommandConfirmation {
 	r.guardWritable("CommandConfirmation")
 	if !r.registeringModule || r.registered {
@@ -108,7 +130,7 @@ func (r *Registry) CommandConfirmation(name, policy, scope string) CommandConfir
 	switch {
 	case scope == "platform" && b.Audience == "user":
 		binding.platform = true
-	case scope == "tenant" && b.Audience == "user":
+	case (scope == "tenant" || scope == "tenant-user") && b.Audience == "user":
 	case scope == "tenant" && b.Audience == "api":
 		binding = confirmationBinding{api: true, scheme: b.Scheme, route: b.Policy}
 	default:
@@ -147,20 +169,28 @@ func (c CommandConfirmation) Confirm(r *http.Request, body []byte) (context.Cont
 	if err := c.verify(ctx, req); err != nil {
 		return nil, err
 	}
-	return context.WithValue(ctx, confirmationKey{}, &confirmation{operation: c.operation, user: a.UserID, tenant: a.TenantID, binding: c.binding, credential: credential}), nil
+	return context.WithValue(ctx, confirmationKey{}, &confirmation{origin: ConfirmationOrigin{RemoteAddr: r.RemoteAddr, Host: r.Host, UserAgent: r.UserAgent()}, operation: c.operation, user: a.UserID, tenant: a.TenantID, binding: c.binding, credential: credential}), nil
 }
 
 // ConsumeConfirmation admits exactly one matching Service call. This local
 // marker is never transported as caller-supplied identity or event metadata.
 func ConsumeConfirmation(ctx context.Context, operation string) error {
-	proof, _ := ctx.Value(confirmationKey{}).(*confirmation)
-	a, ok := ActorFrom(ctx)
-	if proof == nil || !ok || proof.operation != operation || proof.user != a.UserID || proof.tenant != a.TenantID || proof.tenant != callctx.From(ctx).TenantID {
-		return apperr.PermissionDenied("confirmed command required")
-	}
-	credential, valid := proof.binding.credential(ctx, a)
-	if !valid || credential != proof.credential || !proof.used.CompareAndSwap(false, true) {
+	proof := matchingConfirmation(ctx, operation)
+	if proof == nil || !proof.used.CompareAndSwap(false, true) {
 		return apperr.PermissionDenied("confirmed command required")
 	}
 	return nil
+}
+
+func matchingConfirmation(ctx context.Context, operation string) *confirmation {
+	proof, _ := ctx.Value(confirmationKey{}).(*confirmation)
+	a, ok := ActorFrom(ctx)
+	if proof == nil || !ok || proof.operation != operation || proof.user != a.UserID || proof.tenant != a.TenantID || proof.tenant != callctx.From(ctx).TenantID {
+		return nil
+	}
+	credential, valid := proof.binding.credential(ctx, a)
+	if !valid || credential != proof.credential {
+		return nil
+	}
+	return proof
 }

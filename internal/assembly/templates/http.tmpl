@@ -6,14 +6,14 @@ import (
     "io"{{end}}
     "log/slog"
     "net/http"
-    {{if and .Tenant (not .Op.Public) (not .Op.Platform)}}
+    {{if and .Tenant (not .Op.Public) (not .Op.Platform) (not .Op.Dispatch)}}
     "strings"
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/callctx"
     {{end}}
-    {{if and .Op.Platform .Op.Confirmation}}"github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.BodyAttempt .Op.Signal}}"github.com/forgeplex/appkit/apperr"{{end}}
+    {{if and (or .Op.Platform .Op.Dispatch) .Op.Confirmation}}"github.com/forgeplex/appkit"{{end}}
+    {{if or .Op.BodyAttempt .Op.OneShot}}"github.com/forgeplex/appkit/apperr"{{end}}
     {{if .Op.ReplayWrite}}"github.com/forgeplex/appkit/idem"{{end}}
     "github.com/forgeplex/appkit/httpserver"
  "github.com/forgeplex/appkit/contract/wire"
@@ -22,14 +22,14 @@ import (
 {{with .Op}}{{$op:=.}}
 var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name}}Output,error)=(*domain.Service).{{.Name}}
 
-{{if .ReplayWrite}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
+{{if or .ReplayWrite .Dispatch}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-        {{if or .Signal .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
-        {{end}}{{if .Signal}}
+        {{if or .OneShot .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
+        {{end}}{{if .OneShot}}
         if len(r.Header.Values("Idempotency-Key"))!=0 || r.URL.RawQuery!="" || r.URL.ForceQuery {
-            httpserver.WriteError(log,w,apperr.InvalidArgument("signal requires one confirmation and no replay key or query"))
+            httpserver.WriteError(log,w,apperr.InvalidArgument("{{.Action}} requires one confirmation and no replay key or query"))
             return
         }
         {{end}}{{if .BodyAttempt}}
@@ -37,7 +37,9 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}}
             httpserver.WriteError(log,w,apperr.InvalidArgument("use body.attempt_key only"))
             return
         }
-        {{end}}{{if .Platform}}
+        {{end}}{{if .Dispatch}}
+        if err:=domain.Check{{.Name}}Scope(r.Context());err!=nil{httpserver.WriteError(log,w,err);return}
+        {{else if .Platform}}
         if err:=domain.Check{{.Name}}Scope(r.Context());err!=nil{httpserver.WriteError(log,w,err);return}
         {{else if and $.Tenant (not .Public)}}
         actor,ok:=appkit.ActorFrom(r.Context())
@@ -80,9 +82,11 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}}
         if err!=nil{httpserver.WriteError(log,w,err);return}
         r=r.WithContext(confirmed)
         {{end}}replay(w,r,fields,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-        {{else if .Signal}}
+        {{else if .OneShot}}
         if err=domain.Validate{{.Name}}Input(in);err!=nil{httpserver.WriteError(log,w,err);return}
-        confirmed,err:=confirm.Confirm(r,original.Bytes())
+        {{if .Dispatch}}{{.CopyInput "authInput"}}
+        if err=svc.Authorize{{.Name}}(r.Context(),authInput);err!=nil{httpserver.WriteError(log,w,err);return}
+        {{end}}confirmed,err:=confirm.Confirm(r,original.Bytes())
         if err!=nil{httpserver.WriteError(log,w,err);return}
         r=r.WithContext(confirmed)
         {{end}}

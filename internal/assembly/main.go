@@ -442,6 +442,9 @@ func writeOperation(b *strings.Builder, o operation) {
 	if o.Confirmation != "" {
 		fmt.Fprintf(b, "- Confirmation %s (X-Action-Auth-ID)\n", o.Confirmation)
 	}
+	if o.Dispatch() {
+		b.WriteString("- Confirmed external change. No local write transaction, cached result or automatic retry. Reconcile uncertain results with the external authority.\n")
+	}
 	if o.Signal() {
 		b.WriteString("- One confirmation per signal. No replay or automatic retry. Read current state after an uncertain result.\n")
 	}

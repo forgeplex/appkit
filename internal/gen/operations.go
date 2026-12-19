@@ -104,7 +104,12 @@ func (o Operation) GrantRequired() bool { return o.Action == "inspect" || o.Rede
 
 // A signal consumes one platform confirmation, never a database replay key.
 // Its only result is a receipt. Current state is obtained by a separate query.
-func (o Operation) Signal() bool       { return o.Action == "signal" }
+func (o Operation) Signal() bool { return o.Action == "signal" }
+
+// Dispatch delegates a confirmed mutation to its external authority. It never
+// obtains a local writer or participates in database response replay.
+func (o Operation) Dispatch() bool     { return o.Action == "dispatch" }
+func (o Operation) OneShot() bool      { return o.Signal() || o.Dispatch() }
 func (o Operation) Invocation() bool   { return o.Action == "invoke" }
 func (o Operation) Capability() string { return strings.TrimPrefix(o.Name, "Invoke") }
 
@@ -285,7 +290,7 @@ func prepareOperations(api *contractDoc) error {
 		if o.Redemption() && names["resolve"+strings.ToLower(o.Name)+"grant"] {
 			return fmt.Errorf("operation conflicts with grant resolver")
 		}
-		if o.Write() && names["authorize"+strings.ToLower(o.Name)] {
+		if (o.Write() || o.Dispatch()) && names["authorize"+strings.ToLower(o.Name)] {
 			return fmt.Errorf("操作名与 %s 的授权方法冲突", o.Name)
 		}
 	}
@@ -337,10 +342,10 @@ func (o *Operation) route(owner string) error {
 	o.Success = 200
 	o.Kind = "command"
 	switch o.Action {
-	case "signal":
-		o.Kind = "signal"
+	case "signal", "dispatch":
+		o.Kind = o.Action
 		o.Method = "POST"
-		o.Path += "/signal"
+		o.Path += "/" + o.Action
 	case "invoke":
 		o.Kind = "invocation"
 		o.Method = "POST"
@@ -385,7 +390,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"signal", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"dispatch", "signal", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -446,6 +451,17 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.Dispatch() {
+		name, ok := strings.CutPrefix(o.Name, "Dispatch")
+		if !ok || !opName.MatchString(name) || o.Confirmation == "" || o.SensitiveOutput() || len(o.Input) == 0 || o.Public || o.Guarded || o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Snapshot != nil || o.InvalidateLocal || o.Inbox != "" {
+			return fmt.Errorf("dispatch 需要 Dispatch 前缀、逐笔确认、独立用户身份和非敏感回执")
+		}
+		for name, src := range o.Input {
+			if src != "body."+name {
+				return fmt.Errorf("dispatch 只接受同名正文字段")
+			}
+		}
+	}
 	if o.Signal() {
 		receipt := o.Rules["receipt"]
 		if !strings.HasPrefix(o.Name, "Signal") || !opName.MatchString(strings.TrimPrefix(o.Name, "Signal")) || !o.Platform() || o.Confirmation == "" ||
@@ -574,7 +590,7 @@ func (o Operation) validate(owner string) error {
 		// Batch confirmation covers the original caller's request. It grants
 		// neither access to a target tenant nor delivery of sensitive output.
 		batch := o.TenantBatch != nil && !o.SensitiveOutput()
-		if !fieldName.MatchString(o.Confirmation) || (!o.Write() && !o.Signal()) || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
+		if !fieldName.MatchString(o.Confirmation) || (!o.Write() && !o.OneShot()) || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
 			return fmt.Errorf("confirmation 仅用于当前租户命令、无敏感输出的租户批处理或无敏感输出的平台命令（共享表或正文指定单个租户）")
 		}
 	}
