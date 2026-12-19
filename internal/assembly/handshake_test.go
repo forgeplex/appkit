@@ -29,8 +29,12 @@ func TestHandshakeDeclaration(t *testing.T) {
 		t.Fatal(e)
 	}
 	spec := ops + handshakeSpec + typedRoutes
-	if _, e = Render(p, []byte(spec)); e != nil {
+	files, e := Render(p, []byte(spec))
+	if e != nil {
 		t.Fatal(e)
+	}
+	if strings.Count(string(files["api/http.gen.md"]), "no business command, replay or automatic retry.\n") != 2 {
+		t.Fatal("handshake documentation must end on its own line")
 	}
 	for _, bad := range [][2]string{
 		{"HandshakeStart", "CreateStart"}, {"action: handshake", "action: action.handshake"}, {"permission: catalog:manage", "public: true"},
@@ -50,6 +54,9 @@ func TestHandshakeSession(t *testing.T) {
 			delete(files, "catalog_test.go")
 			files[declaration] = tenantProject
 			spec := handshakeSpec
+			if scope == "platform" {
+				spec, _, _ = strings.Cut(spec, "  - name: HandshakeFinish")
+			}
 			tenant := "one"
 			if scope == "platform" {
 				spec = strings.ReplaceAll(spec, "action: handshake", "action: handshake\n    scope: platform")
@@ -64,19 +71,26 @@ func TestHandshakeSession(t *testing.T) {
 			files["internal/catalog/usecase_handshakestart_test.go"] = `package catalog
  import "testing"
  func TestHandshakeStart(t *testing.T){if ValidateHandshakeStartInput(HandshakeStartInput{})==nil{t.Fatal("purpose missing")}}`
-			files["internal/catalog/usecase_handshakefinish.go"] = `package catalog
+			if scope == "tenant" {
+				files["internal/catalog/usecase_handshakefinish.go"] = `package catalog
  import "context"
  func(s *Service)handshakeFinish(ctx context.Context,in HandshakeFinishInput)(HandshakeFinishOutput,error){return HandshakeFinishOutput{ConfirmationID:"receipt"},nil}
  `
-			files["internal/catalog/usecase_handshakefinish_test.go"] = `package catalog
+				files["internal/catalog/usecase_handshakefinish_test.go"] = `package catalog
  import "testing"
  func TestHandshakeFinish(t *testing.T){if ValidateHandshakeFinishInput(HandshakeFinishInput{})==nil{t.Fatal("proof missing")}}`
+			}
 			files["internal/http/handshake_test.go"] = strings.ReplaceAll(`package http_test
  import(
+ "fmt";contractapi "example.org/catalog/contract/api"
  "context";"net/http";"net/http/httptest";"strings";"testing";"log/slog"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apperr";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx"
  "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http"
  )
+ func TestReplyLogging(t *testing.T){
+ reply:=contractapi.HandshakeStartReply{Challenge:"secret"}
+ if fmt.Sprint(reply)!="[REDACTED]" || fmt.Sprintf("%#v",reply)!="[REDACTED]" || slog.AnyValue(reply).Resolve().String()!="[REDACTED]"{t.Fatal("unredacted challenge")}
+ }
  func TestLiveSession(t *testing.T){
  svc:=new(catalog.Service)
  a:=appkit.Actor{UserID:"user",TenantID:"TENANT",Perms:[]string{"catalog:manage"}}
