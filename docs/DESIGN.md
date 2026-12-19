@@ -638,6 +638,7 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | SQL 执行器和批处理 | 已生成的 Store 只读回调和 Writer 字段、受管适配器的 `executor` 与 `readView` 绑定 sqlc。显式声明 `tenantBatch` 的适配器通过 `scheduledTenantBatch` 在调度回调中开启独立维护事务，拒绝已有租户和外层事务。跨租户读取用于枚举目标，每次写入通过 `withinTenant` 核验目标并暂停父作用域 | ▲ 源码检查跟踪直接调用及常见别名，运行时校验事务身份与作用域。授权规则由域负责，数据库仍需最小权限与 RLS |
 | 工作区权限与租户表预检 | `appkit viz -lint` 从 AppKit 权限声明提取可解析的非空码，按 schema 和表名依迁移顺序识别直接的行级安全语句，以及固定表名数组中无条件执行的 `FOREACH` 和 `format` 语句。 | ▲ 静态提示。不会执行 SQL 或核对实际注册。动态表达式、条件分支、运行时角色和策略内容仍需在一次性 PostgreSQL 回放后验证。 |
 | 租户表归属 | `sharedTables`、`sharedRows`、`tenantChildren` 与策略生成共用解析结果。目录检查校验父键和分区实际边界 | ▲ 声明约束与 PostgreSQL 目录检查不能代替业务权限或同进程隔离 |
+| 受管公开操作的客户端地址 | 宿主用 `PublicClientProxies` 指定代理网段，入口只从直接对端或可信链右侧首个非代理地址写入 `callctx.ClientIP` | ★ 运行时覆盖上游地址。无法识别时返回无效地址，依赖地址的用例必须拒绝。地址不参与身份认证 |
 | 受保护的租户业务入口使用可信范围 | 由项目声明生成 HTTP、Inbox 检查。HTTP 角色与传播租户一致，投递租户须存在且匹配已记录范围。受管 POST 先验键，再按当前授权回放 | ★ 生成路径运行时拒绝。公开入口和基础设施事务保留现有语义。对象归属与外部结果由领域判断 |
 | 消费仓升级对照使用固定提交 | [框架验收](FRAMEWORK_ACCEPTANCE.md)在独立副本按发布版本测试根模块和契约，候选替换另列，`-verify` 复验输入 | ▲ 维护者实测，受检源码和测试范围有限，实际环境及业务效果需另验 |
 | SSE 不暴露双向能力 | `contract.ServerStream[T]` 仅含 `Recv/Close`，生成式 SSE dial 返回该接口；`ClientStream` 保留双向方法 | ★ 类型/代码生成级；Local/SSE/WSS 的共同接收语义由 `streamtest.VerifyServer` 验证，双向另由 `Verify` 验证 |
