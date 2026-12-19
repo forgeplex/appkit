@@ -51,7 +51,7 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 		}
 	}
 	for _, op := range m.Operations {
-		if op.Invocation() || op.Redemption() {
+		if op.Invocation() || op.Redemption() || op.Signal() {
 			counts.Invocations++
 		} else if op.Write() {
 			counts.Writes++

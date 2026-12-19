@@ -13,7 +13,7 @@ import (
     "github.com/forgeplex/appkit/callctx"
     {{end}}
     {{if and .Op.Platform .Op.Confirmation}}"github.com/forgeplex/appkit"{{end}}
-    {{if .Op.BodyAttempt}}"github.com/forgeplex/appkit/apperr"{{end}}
+    {{if or .Op.BodyAttempt .Op.Signal}}"github.com/forgeplex/appkit/apperr"{{end}}
     {{if .Op.ReplayWrite}}"github.com/forgeplex/appkit/idem"{{end}}
     "github.com/forgeplex/appkit/httpserver"
  "github.com/forgeplex/appkit/contract/wire"
@@ -26,7 +26,12 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-        {{if or .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
+        {{if or .Signal .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
+        {{end}}{{if .Signal}}
+        if len(r.Header.Values("Idempotency-Key"))!=0 || r.URL.RawQuery!="" || r.URL.ForceQuery {
+            httpserver.WriteError(log,w,apperr.InvalidArgument("signal requires one confirmation and no replay key or query"))
+            return
+        }
         {{end}}{{if .BodyAttempt}}
         if len(r.Header.Values("Idempotency-Key"))!=0||r.URL.RawQuery!=""||r.URL.ForceQuery {
             httpserver.WriteError(log,w,apperr.InvalidArgument("use body.attempt_key only"))
@@ -75,6 +80,11 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}}
         if err!=nil{httpserver.WriteError(log,w,err);return}
         r=r.WithContext(confirmed)
         {{end}}replay(w,r,fields,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+        {{else if .Signal}}
+        if err=domain.Validate{{.Name}}Input(in);err!=nil{httpserver.WriteError(log,w,err);return}
+        confirmed,err:=confirm.Confirm(r,original.Bytes())
+        if err!=nil{httpserver.WriteError(log,w,err);return}
+        r=r.WithContext(confirmed)
         {{end}}
         out,err:=svc.{{.Name}}(r.Context(),in)
         if err!=nil{httpserver.WriteError(log,w,err);return}

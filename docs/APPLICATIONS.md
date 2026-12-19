@@ -129,6 +129,24 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 
 完整样例见[领域用例](../internal/acceptance/testdata/managed_item.go.tmpl)、[消费方接口](../internal/acceptance/testdata/managed_store.go.tmpl)、[持久化实现](../internal/acceptance/testdata/managed_postgres.go.tmpl)和[请求、丢失响应与投递测试](../internal/acceptance/testdata/managed_delivery_test.go.tmpl)。其中计数器、模拟身份和故障开关只用于验收。
 
+### 主库不可用时仍需接收的单次平台信号
+
+只有在控制操作必须先作用于独立目标、无法等待主库时才使用 `action: signal`。例如平台要求一个运行中的任务立即暂停。任务是否实际暂停由目标持有，调用方通过单独的 `current` 查询核实。普通业务状态写入仍使用带幂等键的受管命令。涉及业务写入、事件和回执同事务提交时禁止使用信号。
+
+```yaml
+- name: SignalPause
+  resource: catalog/v1/pauses
+  action: signal
+  scope: platform
+  permission: catalog:manage
+  confirmation: pause
+  input: {reason: body.reason}
+  output: [receipt]
+  rules: {reason: {max_length: 200}, receipt: {max_length: 128}}
+```
+
+此声明派生 `POST /catalog/v1/pauses/signal`。用例位于 `internal/catalog/usecase_signalpause.go`，实现 `(*Service).signalPause`。生成入口验证平台权限和输入，由 `ConfirmPlatformCommands` 注册的验证器原子消费与当前主体、路径、方法和原始正文绑定的确认。Service 再次检查调用范围与一次性授权。拒绝查询参数和 `Idempotency-Key`。信号没有数据库写入器、Inbox 或 HTTP 响应缓存。成功以 `data.receipt` 返回接收凭据。响应丢失或返回错误时先查询当前状态，禁止自动重发。新的操作需要重新确认。验证器跨副本去重和目标故障恢复由实际项目分别验收。
+
 ### 命令需要先读外部进度时
 
 例如，新建订阅只处理创建时刻之后的事件。为创建命令声明 `snapshot: {head_seq: int64}`。框架生成私有的 `createSubscriptionSnapshot`，用例文件补齐以下签名。
