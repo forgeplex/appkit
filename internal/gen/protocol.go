@@ -88,7 +88,7 @@ var probePattern = regexp.MustCompile(`^GET /[a-z][a-z0-9]*/ping$`)
 // is removed. Match method and path shape, independent of the adapter name,
 // policy and placeholder spelling. RPCs are generated from a separate contract.
 func resourcePattern(pattern string) bool {
-	method, path, ok := strings.Cut(pattern, " /")
+	_, path, ok := strings.Cut(pattern, " /")
 	if !ok {
 		return false
 	}
@@ -105,26 +105,9 @@ func resourcePattern(pattern string) bool {
 	if strings.HasPrefix(collection, "{") {
 		collection = "items"
 	}
-	if !resource.MatchString(version + "/" + collection) {
-		return false
-	}
-	switch method {
-	case "GET", "HEAD":
-		return len(parts) == 3 || len(parts) == 4 || len(parts) == 5 && parts[3] == "reports" && parts[4] == "summary"
-	case "PUT", "PATCH", "DELETE":
-		return len(parts) == 4
-	case "POST":
-		if len(parts) == 3 || len(parts) == 6 && parts[4] == "actions" {
-			return true
-		}
-		if len(parts) == 4 {
-			switch parts[3] {
-			case "signal", "dispatch", "handshake", "invoke", "intake", "redeem", "inspect", "search":
-				return true
-			}
-		}
-	}
-	return false
+	// Reserve the entire collection, including all descendants. Do not
+	// duplicate the generated action vocabulary in the protocol validator.
+	return resource.MatchString(version + "/" + collection)
 }
 
 // CheckProtocols checks the entire route set, including generated internal RPCs.

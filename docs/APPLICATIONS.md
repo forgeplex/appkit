@@ -388,6 +388,8 @@ HTTP 在幂等重放前检查，Service 在授权和读取快照前复查。批�
 
 ## 需要专有协议的接口
 
+`/<域>/v<主版本>/<资源>` 和所有子路径归生成器所有，即使最后一个操作已删除。自有下载、流、回调等特殊接口从资源路径移到 `/<域>/protocol/v<主版本>/...`。切换前核对外部回调登记、签名原文、代理白名单、已发链接和客户端。确认外部可达后才能启用，不并存旧入口。
+
 普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。
 
 每条 `pattern` 都要写明 HTTP 方法和单个路径模式，包括 `internal: true` 的服务调用。
@@ -404,7 +406,7 @@ operations: []
 protocols:
   - name: Export
     routes:
-      - pattern: GET /catalog/v1/items/{id}/export
+      - pattern: GET /catalog/protocol/v1/items/{id}/export
         permission: catalog:export
   - name: Liveness
     unless: Headless
