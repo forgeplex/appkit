@@ -203,6 +203,13 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 禁止查询参数、`Idempotency-Key` 和继承事务。框架不缓存回执、不自动重试。
 调用超时或响应丢失时，先通过独立查询或对账确认外部结果。禁止把未知结果视为失败并重新提交。
 
+若外部权威服务只交付一次敏感回执，必须在声明中加入必填的 `command_id: body.command_id`
+及其 `format: uuid` 规则。回执字段使用 `sensitive: true` 和 `max_length`，不得复用输入字段。
+生成的输出及契约回执整体脱敏。客户端不得记录响应内容。外部服务必须在执行时原子核对
+操作主体、命令编号及请求内容，禁止重新签发同一命令的敏感结果，即使用户重新确认。
+框架不会为外部结果创建本地去重记录，也不能保证外部服务已执行去重。
+验收须覆盖撤权、重复确认、同一命令再次获批、执行后断连和无法判定执行结果的情况。
+
 ### 在原请求中返回持久任务的决定
 
 当前租户的创建命令需要同步返回外部决定，且本域负责任务记录和恢复时，在操作上声明 `awaitJob: Decide`。`Decide` 必须已在项目的 `jobs` 中声明。使用非嵌入式 PostgreSQL 租户域，输入包含 `command_id: body.command_id` 并设为必填 UUID。不能与快照、Inbox、跨租户写入、敏感响应或缓存失效组合。只需受理回执的命令仍直接返回受理状态。
@@ -876,6 +883,8 @@ API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据�
 宿主的真实批准流程与持久化存储另行验收。
 
 ### 只交付一次的命令结果
+
+下列本地事务规则适用于受管数据库命令。外部服务的 `dispatch` 按前文的外部权威服务规则验收。
 
 需要只在首次响应中展示的字段，在输出规则中使用 `sensitive: true` 并声明 `max_length`。
 例如 `receipt: {sensitive: true, max_length: 256}`。字段必须是独立的字符串，

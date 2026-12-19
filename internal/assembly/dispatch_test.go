@@ -16,6 +16,12 @@ const recallDispatch = `  - name: DispatchRecall
     rules: {shipment: {max_length: 32}, note: {optional: true, max_length: 128}, receipt: {max_length: 128}}
 `
 
+func sensitiveRecall(spec string) string {
+	spec = strings.Replace(spec, "input: {shipment:", "input: {command_id: body.command_id, shipment:", 1)
+	spec = strings.Replace(spec, "rules: {shipment:", "rules: {command_id: {format: uuid}, shipment:", 1)
+	return strings.Replace(spec, "receipt: {max_length: 128}", "receipt: {sensitive: true, max_length: 128}", 1)
+}
+
 func TestDispatchDeclaration(t *testing.T) {
 	p, err := manifest.ParseV2([]byte(tenantProject))
 	if err != nil {
@@ -24,6 +30,15 @@ func TestDispatchDeclaration(t *testing.T) {
 	spec := ops + recallDispatch + typedRoutes
 	if _, err = Render(p, []byte(spec)); err != nil {
 		t.Fatal(err)
+	}
+	secret := sensitiveRecall(recallDispatch)
+	for _, bad := range [][2]string{
+		{"command_id: body.command_id, ", ""}, {"format: uuid", "format: integer"}, {"format: uuid", "format: uuid, optional: true"},
+		{"sensitive: true, max_length: 128", "sensitive: true"}, {"confirmation: recall", ""}, {"shipment: body.shipment", "receipt: body.receipt, shipment: body.shipment"},
+	} {
+		if _, err := Render(p, []byte(ops+strings.Replace(secret, bad[0], bad[1], 1)+typedRoutes)); err == nil {
+			t.Errorf("accepted sensitive receipt %v", bad)
+		}
 	}
 	for _, bad := range [][2]string{
 		{"DispatchRecall", "CreateRecall"}, {"confirmation: recall", ""}, {"permission: catalog:manage", "public: true"},
@@ -42,12 +57,16 @@ func TestDispatchDeclaration(t *testing.T) {
 }
 
 func TestDispatchUserScopes(t *testing.T) {
-	for _, scope := range []string{"tenant-user", "platform"} {
-		t.Run(scope, func(t *testing.T) {
+	for _, name := range []string{"tenant-user", "platform", "tenant-user-sensitive", "platform-sensitive"} {
+		t.Run(name, func(t *testing.T) {
+			scope, secret := strings.CutSuffix(name, "-sensitive")
 			files := typedFixture(t)
 			delete(files, "catalog_test.go")
 			files[declaration] = tenantProject
 			spec := recallDispatch
+			if secret {
+				spec = sensitiveRecall(spec)
+			}
 			if scope == "platform" {
 				spec = strings.Replace(spec, "action: dispatch", "action: dispatch\n    scope: platform", 1)
 			}
@@ -115,6 +134,17 @@ func TestDispatchUserScopes(t *testing.T) {
  lost:=strings.Replace(body,"\"a\"","\"lost\"",1)
  if send(ctx,lost,"uncertain","","")<500||send(ctx,lost,"uncertain","","")!=403||catalog.Attempts!=2{t.Fatal("uncertain result retried",catalog.Attempts)}
  }`, "SCOPE", scope)
+			if secret {
+				const path = "internal/http/dispatch_test.go"
+				s := strings.Replace(files[path], `{\"shipment\":`, `{\"command_id\":\"84892f72-16b3-4fee-9610-c4a3b54ced7c\",\"shipment\":`, 1)
+				s = strings.Replace(s, `"context";`, `"fmt";contractapi "example.org/catalog/contract/api";"context";`, 1)
+				files[path] = s + `
+ func TestReceiptLogging(t *testing.T){
+ for _,v:=range []any{catalog.DispatchRecallOutput{Receipt:"private"},contractapi.DispatchRecallReply{Receipt:"private"}}{
+ if fmt.Sprint(v)!="[REDACTED]"||fmt.Sprintf("%#v",v)!="[REDACTED]"||slog.AnyValue(v).Resolve().String()!="[REDACTED]"{t.Fatal("sensitive receipt visible")}
+ }
+ }`
+			}
 			dir := t.TempDir()
 			for key, value := range files {
 				write(t, dir, key, []byte(value))
