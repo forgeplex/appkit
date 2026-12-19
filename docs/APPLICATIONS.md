@@ -401,6 +401,8 @@ protocols:
 
 按探针实际检查的对象选择声明。进程存活使用 `Liveness`，固定返回 204。依赖就绪使用 `Readiness`，框架从注册表取得本域服务并调用 `Ping(context.Context) error`，成功返回 204，失败返回 503，响应不包含底层错误。两者共用本域公开的 `GET /<domain>/ping`，同一域只能选一个。把原来的 `Ping` 组改为对应保留名，删除手写处理器和绑定，再运行 `appkit gen app`。需要在无 HTTP 模式关闭探针时保留 `unless: Headless` 并在模块选项中提供 `Headless bool`，否则省略这行。
 
+无库域可以通过契约的 `internalRPC` 发布单次调用。声明 `postgres: false` 和对应的 `provides`，在 `internal/module/ports.go` 的 `compose` 中绑定服务工厂。生成器提供 `mod` 和仅含 `Log` 的 `Options`，不需要迁移、连接池或总线。消费具名服务时使用固定的 `name`。服务端配置内部服务身份验证，`tenant` 方法仍须验证租户委托。无库域不能声明持久化命令和手写协议适配器。用 `go list -deps ./cmd/...` 核对独立程序的传递依赖。
+
 未声明协议或内部 RPC 的普通域由生成器自动选择探针。有 PostgreSQL 时检查依赖，无库时只报告存活。独立域的 `-minimal` 模式只报告存活。契约内单次调用按[单次调用 RPC](GUIDE.md#域内单次调用-rpc)在方法上声明访问要求，探针和这些方法都不需要填写 `Endpoints`。
 
 - `internal/http` 解码报文、调用本域 Service、编码结果。`internal/module/ports.go` 的 `compose` 装配业务依赖，填充生成的 `Endpoints`。处理器缺失或有类型的空值会在 Setup 被拒绝。权限元数据由本域 `protocolPermissions` 声明。路由、访问策略和普通操作由生成器统一挂载。

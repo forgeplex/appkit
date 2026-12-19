@@ -156,9 +156,6 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		m.Operations = ops
 		m.Protocols = protocols
 		if len(packages.rpc) > 0 {
-			if !p.Postgres {
-				return model{}, fmt.Errorf("internalRPC 需要受管协议装配")
-			}
 			m.Protocols = append(m.Protocols, packages.rpc...)
 			if err := gen.CheckProtocols(m.Protocols, m.Operations, p.Domain); err != nil {
 				return model{}, err
@@ -200,7 +197,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 				m.Providers = append(m.Providers, providerSlot{v, i, field})
 			}
 		}
-		if len(m.Protocols) == 0 {
+		if len(m.Protocols) == 0 || !p.Postgres {
 			if p.TenantBatch {
 				return model{}, fmt.Errorf("tenantBatch 需要受管持久化适配器")
 			}
@@ -210,7 +207,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			for _, pkg := range p.Packages {
 				for _, use := range pkg.Consumes {
 					if use.NameFrom != "" {
-						return model{}, fmt.Errorf("nameFrom 需要协议适配器的运行选项")
+						return model{}, fmt.Errorf("nameFrom 需要数据库域协议适配器的运行选项")
 					}
 				}
 			}

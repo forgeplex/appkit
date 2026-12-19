@@ -50,9 +50,13 @@ func {{if .NameFrom}}(m *mod){{end}}resolve{{.Field}}(r *appkit.Registry)(c{{$i}
  return appkit.Resolve{{if .Optional}}Optional{{end}}{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](r{{if .Name}},{{printf "%q" .Name}}{{end}})
 }
 {{end}}{{end}}
-func New(opts Options,migrations fs.FS)appkit.Module{
+{{if not .Postgres}}
+type Options struct{Log *slog.Logger}
+type mod struct{opts Options}
+{{end}}
+func New(opts Options,{{if .Postgres}}migrations{{else}}_{{end}} fs.FS)appkit.Module{
  if opts.Log==nil{opts.Log=slog.Default()}
- return &mod{opts:opts,migrations:migrations}
+ return &mod{opts:opts{{if .Postgres}},migrations:migrations{{end}}}
 }
 
 func(m *mod)Name()string{return Schema}
@@ -96,9 +100,9 @@ func(m *mod)Register(reg *appkit.Registry)error{
  {{end}}
  if !m.opts.Embedded {
  {{end}}
- if m.migrations!=nil {reg.Migrations(Schema,m.migrations)}
+ {{if .Postgres}}if m.migrations!=nil {reg.Migrations(Schema,m.migrations)}
  if m.opts.Pool==nil{reg.RequireRuntime(fmt.Errorf("{{.Domain}}: PostgreSQL pool required"))}
- {{if .Embedded}}}{{end}}
+ {{end}}{{if .Embedded}}}{{end}}
  {{with .Retention}}
  if err:=retention.Register(reg,m.opts.Pool,Schema,retention.Policy{
   OutboxDays:{{.OutboxDays}},InboxDays:{{.InboxDays}},CompletedDays:{{.CompletedDays}},AuditDays:{{.AuditDays}},Batch:{{.Batch}},
