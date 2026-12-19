@@ -14,6 +14,7 @@ import (
 
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/contract/delegation"
 	"github.com/forgeplex/appkit/tx"
 )
 
@@ -27,7 +28,7 @@ func TestSubjectExchange(t *testing.T) {
 	grant := new(SubjectExchange)
 	options := OIDCVerifierOptions{SubjectExchange: grant, now: func() time.Time { return now }, Realms: []OIDCRealm{{Issuer: issuer, Audience: "portal", StaticKeys: map[string]crypto.PublicKey{"k-ed": pub}}}}
 	expires := now.Add(time.Minute)
-	raw := oidcSign(t, priv, jwt.MapClaims{"iss": issuer, "sub": "reader", "aud": "portal", "org_id": "team", "permissions": []string{"team:read"}, "exp": expires.Unix()})
+	raw := oidcSign(t, priv, jwt.MapClaims{"iss": issuer, "sub": "reader", "aud": "portal", "org_id": "team", "permissions": []string{"team:read", "team:manage"}, "exp": expires.Unix()})
 	parent, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	check := func(token string) context.Context {
@@ -75,6 +76,30 @@ func TestSubjectExchange(t *testing.T) {
 	deny(grant, tx.WithReadAllTenants(ctx))
 	deny(grant, appkit.WithIdentityExpiry(ctx, expires.Add(time.Hour)))
 	actor, _ := appkit.ActorFrom(ctx)
+	if len(actor.Perms) != 2 || actor.TenantID != "team" || callctx.From(ctx).TenantID != "team" {
+		t.Fatal("incomplete verified identity")
+	}
+	// A different permission set in either direction cannot reuse the verified subject.
+	for _, permissions := range [][]string{{"team:read"}, {"team:read", "team:manage", "team:other"}} {
+		changed := actor
+		changed.Perms = permissions
+		deny(grant, appkit.WithActor(ctx, changed))
+	}
+	changed := actor
+	changed.TenantID = "other"
+	deny(grant, appkit.WithActor(ctx, changed))
+	deny(grant, callctx.With(appkit.WithActor(ctx, changed), callctx.Meta{TenantID: "other"}))
+	mapped := appkit.WithAuthPrincipal(ctx, appkit.AuthPrincipal{SubjectID: actor.UserID, TenantID: actor.TenantID, Scheme: "management", Policy: "read", Scopes: []string{"read"}})
+	called, err := delegation.Call(mapped, "team", "Browse", "team:read", time.Second, func(bound context.Context) (bool, error) {
+		if !appkit.Check(bound, "team:read") || appkit.Check(bound, "team:manage") {
+			t.Fatal("unexpected delegation")
+		}
+		deny(grant, bound)
+		return true, nil
+	})
+	if err != nil || !called {
+		t.Fatalf("delegation not exercised: %v", err)
+	}
 	other := actor
 	other.UserID = "other"
 	deny(grant, appkit.WithActor(ctx, other))
