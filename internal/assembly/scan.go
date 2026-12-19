@@ -220,6 +220,14 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 		if domain && (imp == "os" && !testEvidence || imp == "io/ioutil" || imp == "syscall" || imp == "modernc.org/sqlite" || imp == "github.com/duckdb/duckdb-go/v2" || imp == manifest.Framework+"/localstore") {
 			report(spec, "业务文件和数据库由宿主存储端口提供")
 		}
+		// RPC wiring grants a provider factory, not the storage capabilities
+		// normally available to typed PostgreSQL ports.
+		if m.HasRPC() && !p.Postgres && (manifest.Under(imp, "github.com/jackc/pgx") ||
+			manifest.Under(imp, manifest.Framework+"/pgtx") || manifest.Under(imp, manifest.Framework+"/outbox") ||
+			manifest.Under(imp, manifest.Framework+"/idem") || manifest.Under(imp, manifest.Framework+"/job")) {
+			report(spec, "无库 RPC 域不能引入持久化适配器 "+imp)
+			continue
+		}
 		if contract || roles.builtin && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
 			continue
 		}
