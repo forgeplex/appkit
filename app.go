@@ -23,6 +23,7 @@ type App struct {
 type appConfig struct {
 	confirmers        []confirmer
 	operations        []OperationBinding
+	publicPeers       publicProxyConfig
 	target            string
 	httpAddr          string
 	httpEnabled       bool
@@ -164,6 +165,10 @@ func New(modules []Module, opts ...Option) *App {
 	}
 	reg := newRegistry()
 	reg.configureOperations(cfg.operations, cfg.target)
+	reg.publicPeers = cfg.publicPeers
+	if reg.operationErr == nil && !cfg.publicPeers.valid() {
+		reg.operationErr = fmt.Errorf("appkit: invalid or repeated public client proxy configuration")
+	}
 	reg.confirmers = cfg.confirmers
 	return &App{
 		cfg: cfg, reg: reg, modules: modules,

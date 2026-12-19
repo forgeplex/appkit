@@ -28,6 +28,7 @@ type Registry struct {
 	userSessions    map[string]sessionPolicy
 	confirmers      []confirmer
 	operations      map[string]OperationBinding
+	publicPeers     publicProxyConfig
 	boundOperations map[string]bool
 	operationErr    error
 	runtimeErr      error

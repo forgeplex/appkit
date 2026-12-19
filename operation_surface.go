@@ -204,7 +204,7 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 	case "api":
 		r.MountAuthScheme(pattern, b.Scheme, b.Policy, b.bindActor(r.Require(permission, h)))
 	case "public":
-		r.MountPublic(pattern, h)
+		r.MountPublic(pattern, r.publicPeers.bind(h))
 	}
 	if len(r.mounts) > before {
 		r.mounts[before].operation = true
