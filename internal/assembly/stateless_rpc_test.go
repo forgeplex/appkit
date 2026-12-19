@@ -9,7 +9,8 @@ func TestStatelessPublishedRPC(t *testing.T) {
 	d := t.TempDir()
 	decl := strings.NewReplacer("postgres: true", "postgres: false", "type: Service", "type: ServiceV2").Replace(rpcProject)
 	source := strings.NewReplacer("version: 1", "version: 2", "{name:", "{kind: unary, name:").Replace(rpcSource)
-	for name, data := range map[string]string{
+	const ports = "internal/module/ports.go"
+	files := map[string]string{
 		declaration: decl, APIFile: empty,
 		"go.mod":                       typedFixture(t)["go.mod"],
 		"contract/greet/contract.yaml": source,
@@ -21,7 +22,7 @@ func TestStatelessPublishedRPC(t *testing.T) {
  func(*Service)Scoped(context.Context)error{return nil}
  func(*Service)Local(context.Context)error{panic("unexpected dispatch")}
  `,
-		"internal/module/ports.go": `package module
+		ports: `package module
  import ("github.com/forgeplex/appkit";"example.org/catalog/internal/catalog";"example.org/catalog/contract/greet"; api "example.org/catalog/internal/http")
  func (m *mod)compose(r *appkit.Registry,_ *api.Endpoints,b *providers) error{
   b.ProvideGreetServiceV2=func(*appkit.Registry)(greet.ServiceV2,error){return &catalog.Service{},nil}
@@ -54,7 +55,8 @@ func TestStatelessPublishedRPC(t *testing.T) {
   }
  }
  `,
-	} {
+	}
+	for name, data := range files {
 		write(t, d, name, []byte(data))
 	}
 	for _, check := range []bool{false, true} {
@@ -69,13 +71,27 @@ func TestStatelessPublishedRPC(t *testing.T) {
 			t.Fatal("stateless target imported", pkg)
 		}
 	}
-	for _, pkg := range []string{"github.com/jackc/pgx/v5/pgxpool", "github.com/forgeplex/appkit/outbox"} {
-		write(t, d, "internal/module/extra.go", []byte("package module\nimport _ \""+pkg+"\"\n"))
-		if err := Generate(t.Context(), d, true); err == nil || !strings.Contains(err.Error(), "无库 RPC") {
+	// Exercise the actual wiring file. The module root and nested imports
+	// must both be rejected before ordinary typed ports grant exceptions.
+	for _, pkg := range []string{
+		"github.com/jackc/pgx/v5",
+		"github.com/jackc/pgx/v5/pgxpool",
+		"github.com/jackc/pgx/v5/pgconn",
+		"github.com/forgeplex/appkit/outbox",
+		"github.com/forgeplex/appkit/pgtx",
+		"github.com/forgeplex/appkit/job/batch",
+		"github.com/forgeplex/appkit/idem",
+	} {
+		src := strings.Replace(files[ports], "import (", "import (_ \""+pkg+"\";", 1)
+		write(t, d, ports, []byte(src))
+		if err := Generate(t.Context(), d, true); err == nil || !strings.Contains(err.Error(), ports) || !strings.Contains(err.Error(), "无库 RPC 域不能引入持久化适配器 "+pkg) {
 			t.Fatalf("storage check for %s: %v", pkg, err)
 		}
 	}
-	write(t, d, "internal/module/extra.go", []byte("package module\n"))
+	write(t, d, ports, []byte(files[ports]))
+	if err := Generate(t.Context(), d, true); err != nil {
+		t.Fatal(err)
+	}
 	for _, api := range []string{ops + writeOp, empty + typedRoutes} {
 		write(t, d, APIFile, []byte(api))
 		if _, err := Plan(t.Context(), d); err == nil || !strings.Contains(err.Error(), "需要 postgres") {
