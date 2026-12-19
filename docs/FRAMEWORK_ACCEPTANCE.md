@@ -103,10 +103,10 @@ make test-rules
 它要求完整的 PostgreSQL 服务端工具、固定版本 sqlc 缓存和支持 race 的工具链。
 需要时设置 `APPKIT_POSTGRES_BIN`。每次创建并清理一次性数据库，忽略外部数据库 URL
 和 GOFLAGS 中的测试过滤条件。缺少必测场景、跳过测试或依赖缺失均导致失败。
-验收包的 17 个顶层场景通过后，另起两个独立模块运行 SQLite 和 DuckDB 消费者测试，
+验收脚本要求的顶层场景通过后，另起两个独立模块运行 SQLite 和 DuckDB 消费者测试，
 并检查测试依赖图不含 pgx。首次运行还需要两个驱动及其依赖可下载或已在缓存中。
 
-`TestWriteAndInboxLifecycle` 在一个新建域中新增写入和 Inbox、修改资源与消息主题、
+`TestWriteAndInboxLifecycle` 在两个隔离的 Go 模块中分别新增查询、写入和 Inbox、修改资源与消息主题、
 重命名用例、删除用例。每步检查生成漂移、编译并运行域包测试。删除后按相对路径与文件摘要
 核对整个工作目录。该场景只验证生成和命令分派。事务、消息投递与回放由
 `TestManagedSQLCAndDelivery` 在一次性 PostgreSQL 中单独验证。

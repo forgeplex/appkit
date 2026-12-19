@@ -36,6 +36,16 @@ func TestHandshakeDeclaration(t *testing.T) {
 	if strings.Count(string(files["api/http.gen.md"]), "no business command, replay or automatic retry.\n") != 2 {
 		t.Fatal("handshake documentation must end on its own line")
 	}
+	dir := t.TempDir()
+	for key, value := range typedFixture(t) {
+		write(t, dir, key, []byte(value))
+	}
+	write(t, dir, declaration, []byte(tenantProject))
+	write(t, dir, APIFile, []byte(spec))
+	counts, _, _, err := InspectDeclarations(dir, p)
+	if err != nil || counts.Reads != 0 || counts.Writes != 0 || counts.Invocations != 2 {
+		t.Fatal("authentication challenges are not reads", counts, err)
+	}
 	for _, bad := range [][2]string{
 		{"HandshakeStart", "CreateStart"}, {"action: handshake", "action: action.handshake"}, {"permission: catalog:manage", "public: true"},
 		{"body.purpose", "query.purpose"}, {"body.proof", "body.alias"}, {"sensitive: true", "sensitive: false"}, {"sensitive: true", "sensitive: true, optional: true"}, {"[challenge_id, challenge]", "[challenge_id]"},

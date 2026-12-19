@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -11,7 +12,6 @@ const invokePreview = `  - name: InvokePreview
     action: invoke
     resource: catalog/v1/previews
     permission: catalog:invoke
-    invokeMiB: 2
 `
 
 func TestInvocation(t *testing.T) {
@@ -22,10 +22,19 @@ func TestInvocation(t *testing.T) {
 	}
 	files[declaration] += "tenant: true\n"
 	delete(files, "catalog_test.go")
-	files["contract/catalogv2/contract.go"] += `
- type PreviewRequestV2 struct{Text string}
- type PreviewResponseV2 struct{Size int}
- `
+	delete(files, "contract/catalogv2/contract.go")
+	const capability = "contract/catalogv2/contract.yaml"
+	files[capability] = `version: 2
+package: catalogv2
+system: catalog
+types:
+  - {name: PreviewRequest, fields: [{name: text, type: string}]}
+  - {name: PreviewResponse, fields: [{name: size, type: int}]}
+methods:
+  - {name: Preview, kind: unary, path: /v2/preview, internalRPC: service, invokeMiB: 2, doc: Preview}
+`
+	const ports = "internal/module/ports.go"
+	files[ports] = strings.NewReplacer(`func(adapter)Get()string{return "ok"}`, `func(adapter)Preview(_ context.Context,in catalogv2.PreviewRequestV2)(catalogv2.PreviewResponseV2,error){return catalogv2.PreviewResponseV2{Size:len(in.Text)},nil}`, `w.Write([]byte(s.Get()))`, `_=s`).Replace(files[ports])
 	files["internal/catalog/usecase_invokepreview.go"] = `package catalog
  import "context"
  func(s *Service)invokePreview(_ context.Context,in InvokePreviewInput)(InvokePreviewOutput,error){
@@ -50,11 +59,11 @@ func TestInvocation(t *testing.T) {
   if _,err:=svc.InvokePreview(appkit.WithActor(ctx,caller),catalog.InvokePreviewInput{});err==nil{t.Fatal("mismatched tenant")}
   caller.TenantID="alpha";caller.Perms=nil
   if _,err:=svc.InvokePreview(appkit.WithActor(ctx,caller),catalog.InvokePreviewInput{});err==nil{t.Fatal("missing permission")}
-  req:=httptest.NewRequestWithContext(good,"POST","/catalog/v1/previews/invoke",strings.NewReader("{\"Text\":\"hello\"}"))
+  req:=httptest.NewRequestWithContext(good,"POST","/catalog/v1/previews/invoke",strings.NewReader("{\"text\":\"hello\"}"))
   req.Header.Set("Content-Type","application/json")
   w:=httptest.NewRecorder()
   h.ServeHTTP(w,req)
-  if w.Code!=200||w.Body.String()!="{\"data\":{\"Size\":5}}"{t.Fatal(w.Code,w.Body.String())}
+  if w.Code!=200||w.Body.String()!="{\"data\":{\"size\":5}}"{t.Fatal(w.Code,w.Body.String())}
  }`
 	files[APIFile] = ops + readOp + writeOp + invokePreview + typedRoutes
 	dir := t.TempDir()
@@ -76,18 +85,31 @@ func TestInvocation(t *testing.T) {
 	if err != nil || counts.Invocations != 1 || counts.Reads != 1 || counts.Writes != 1 {
 		t.Fatal(counts, err)
 	}
-	for _, bad := range []string{"    public: true", "    challenge: true", "    scope: platform", "    input: {}", "    output: [url]", "    inbox: catalog.preview", "    snapshot: {id: string}", "    tenantFrom: {field: id, permission: catalog:delegate}"} {
-		if _, err := Render(p, []byte(ops+invokePreview+bad+"\n"+typedRoutes)); err == nil {
+	for _, bad := range []string{"    invokeMiB: 2", "    public: true", "    challenge: true", "    scope: platform", "    input: {}", "    output: [url]", "    inbox: catalog.preview", "    snapshot: {id: string}", "    tenantFrom: {field: id, permission: catalog:delegate}"} {
+		if _, _, _, err := gen.ParseOperations(p, []byte(ops+invokePreview+bad+"\n"+typedRoutes)); err == nil {
 			t.Fatal(bad)
 		}
 	}
-	for _, change := range [][2]string{{"InvokePreview", "Preview"}, {"catalog:invoke", "catalog:read"}, {"MiB: 2", "MiB: 65"}, {"MiB: 2", "MiB: 0"}, {"action: invoke", "action: create"}} {
-		if _, err := Render(p, []byte(ops+strings.ReplaceAll(invokePreview, change[0], change[1])+typedRoutes)); err == nil {
+	for _, change := range [][2]string{{"InvokePreview", "Preview"}, {"catalog:invoke", "catalog:read"}, {"action: invoke", "action: create"}} {
+		if _, _, _, err := gen.ParseOperations(p, []byte(ops+strings.ReplaceAll(invokePreview, change[0], change[1])+typedRoutes)); err == nil {
 			t.Fatal(change)
 		}
 	}
-	if _, err := Render(p, []byte(ops+invokePreview+typedRoutes)); err != nil {
-		t.Fatal(err)
+	if _, err := Render(p, []byte(ops+invokePreview+typedRoutes)); err == nil || !strings.Contains(err.Error(), "invokeMiB") {
+		t.Fatal("missing capability accepted", err)
+	}
+	write(t, dir, APIFile, []byte(strings.Replace(files[APIFile], "InvokePreview", "InvokeUnknown", 1)))
+	if _, err := Plan(t.Context(), dir); err == nil || !strings.Contains(err.Error(), "InvokeUnknown") {
+		t.Fatal("unpublished capability", err)
+	}
+	write(t, dir, APIFile, []byte(files[APIFile]))
+	write(t, dir, capability, []byte(strings.Replace(files[capability], "invokeMiB: 2", "invokeMiB: 3", 1)))
+	r, err := Inspect(dir, p)
+	if err != nil || !strings.Contains(string(r.Files["api/http.gen.md"]), "up to 3 MiB") {
+		t.Fatal("missing derived request limit", err)
+	}
+	if !strings.Contains(string(r.Files["internal/http/op_invokepreview.gen.go"]), "Invocation(log, 3,") {
+		t.Fatal("HTTP did not inherit new cap")
 	}
 	if _, err := Render(p, []byte(ops+readOp+"    invokeMiB: 1\n"+typedRoutes)); err == nil {
 		t.Fatal("invokeMiB on read")

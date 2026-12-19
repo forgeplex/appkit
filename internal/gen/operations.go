@@ -42,7 +42,7 @@ type Operation struct {
 	Guarded      bool   `yaml:"guarded,omitempty"`
 	Confirmation string `yaml:"confirmation,omitempty"`
 	// InvokeMiB bounds the body of an existing, typed V2 capability.
-	InvokeMiB       int             `yaml:"invokeMiB,omitempty"`
+	InvokeMiB       int             `yaml:"-"`
 	TenantBatch     *BatchSelector  `yaml:"tenantBatch,omitempty"`
 	Scope           string          `yaml:"scope,omitempty"`
 	TenantFrom      *TenantSelector `yaml:"tenantFrom,omitempty"`
@@ -105,17 +105,12 @@ func (f fieldDef) literal() string {
 func (o Operation) Redemption() bool    { return o.Action == "redeem" }
 func (o Operation) GrantRequired() bool { return o.Action == "inspect" || o.Redemption() }
 
-// A signal consumes one platform confirmation, never a database replay key.
-// Its only result is a receipt. Current state is obtained by a separate query.
-func (o Operation) Signal() bool { return o.Action == "signal" }
-
 // Handshake issues or answers a short-lived user authentication challenge.
 func (o Operation) Handshake() bool { return o.Action == "handshake" }
 
 // Dispatch delegates a confirmed mutation to its external authority. It never
 // obtains a local writer or participates in database response replay.
 func (o Operation) Dispatch() bool     { return o.Action == "dispatch" }
-func (o Operation) OneShot() bool      { return o.Signal() || o.Dispatch() }
 func (o Operation) Invocation() bool   { return o.Action == "invoke" }
 func (o Operation) Capability() string { return strings.TrimPrefix(o.Name, "Invoke") }
 
@@ -359,7 +354,7 @@ func (o *Operation) route(owner string) error {
 	o.Success = 200
 	o.Kind = "command"
 	switch o.Action {
-	case "signal", "dispatch", "handshake":
+	case "dispatch", "handshake":
 		o.Kind = o.Action
 		o.Method = "POST"
 		o.Path += "/" + o.Action
@@ -407,7 +402,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"handshake", "dispatch", "signal", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"handshake", "dispatch", "signal", "invoke", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -516,18 +511,18 @@ func (o Operation) validate(owner string) error {
 			}
 		}
 	}
-	if o.Signal() {
+	// A short platform receipt is a constrained dispatch. The target holds
+	// the state. There is no separate path without object authorization.
+	if o.Dispatch() && o.Platform() && slices.Contains(o.Output, "receipt") && !o.SensitiveOutput() {
 		receipt := o.Rules["receipt"]
-		if !strings.HasPrefix(o.Name, "Signal") || !opName.MatchString(strings.TrimPrefix(o.Name, "Signal")) || !o.Platform() || o.Confirmation == "" ||
-			o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Guarded || o.InvalidateLocal || o.Inbox != "" || o.Snapshot != nil ||
-			len(o.Input) == 0 || !slices.Equal(o.Output, []string{"receipt"}) || o.Input["receipt"] != "" || receipt.Optional || receipt.Composite() || receipt.Sensitive ||
+		if !slices.Equal(o.Output, []string{"receipt"}) || o.Input["receipt"] != "" || receipt.Optional || receipt.Composite() || receipt.Sensitive ||
 			receipt.Enum != nil || receipt.Format != "" || receipt.MaxLength < 1 || receipt.MaxLength > 128 {
-			return fmt.Errorf("signal 仅接受逐笔确认的独立平台信号，名称以 Signal 开头，输出限有界 receipt")
+			return fmt.Errorf("平台单次控制只返回有界 receipt")
 		}
 		for name, src := range o.Input {
 			r := o.Rules[name]
 			if src != "body."+name || r.Composite() || r.Sensitive || r.MaxLength > 4096 || (r.MaxLength < 1 && len(r.Enum) == 0) {
-				return fmt.Errorf("signal 只接受有界同名正文标量")
+				return fmt.Errorf("平台单次控制只接受有界同名正文标量")
 			}
 		}
 	}
@@ -535,16 +530,13 @@ func (o Operation) validate(owner string) error {
 		return fmt.Errorf("guarded 仅适用于显式指定目标租户并逐笔确认的平台命令，不能组合 snapshot 或 invalidateLocal")
 	}
 	if o.Invocation() {
-		if !strings.HasPrefix(o.Name, "Invoke") || !opName.MatchString(o.Capability()) || o.Permission != owner+":invoke" || o.InvokeMiB < 1 || o.InvokeMiB > 64 {
-			return fmt.Errorf("invoke 需要 Invoke 开头的能力名、本域 invoke 权限和 1 至 64 的 invokeMiB")
+		if !strings.HasPrefix(o.Name, "Invoke") || !opName.MatchString(o.Capability()) || o.Permission != owner+":invoke" {
+			return fmt.Errorf("invoke 需要 Invoke 开头的能力名和本域 invoke 权限")
 		}
 		if o.Public || o.Confirmation != "" || o.Challenge || o.Scope != "" || o.Inbox != "" || o.Validate != "" || o.Input != nil || o.Output != nil || o.Summary != nil || o.Rules != nil || o.Snapshot != nil || o.TenantFrom != nil || o.SharedWhen != nil || o.TenantBatch != nil || o.InvalidateLocal {
 			return fmt.Errorf("invoke 只使用现有 V2 请求和响应类型，不允许其它字段映射、访问策略或写入选项")
 		}
 		return nil
-	}
-	if o.InvokeMiB != 0 {
-		return fmt.Errorf("invokeMiB 仅适用于 invoke")
 	}
 	if batch := o.TenantBatch; batch != nil {
 		action, own := strings.CutPrefix(batch.Permission, owner+":")
@@ -644,7 +636,7 @@ func (o Operation) validate(owner string) error {
 		// Batch confirmation covers the original caller's request. It grants
 		// neither access to a target tenant nor delivery of sensitive output.
 		batch := o.TenantBatch != nil && !o.SensitiveOutput()
-		if !fieldName.MatchString(o.Confirmation) || (!o.Write() && !o.OneShot()) || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
+		if !fieldName.MatchString(o.Confirmation) || (!o.Write() && !o.Dispatch()) || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
 			return fmt.Errorf("confirmation 仅用于当前租户命令、无敏感输出的租户批处理或无敏感输出的平台命令（共享表或正文指定单个租户）或独立用户 dispatch")
 		}
 	}

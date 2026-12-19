@@ -42,7 +42,7 @@ func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
 	if len(snippets) != 14 {
-		t.Fatalf("expected API, signal, handshake, dispatch, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
+		t.Fatalf("expected API, platform dispatch, handshake, dispatch, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -65,7 +65,10 @@ tenant: true
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assembly.Render(capability, []byte(snippets[11])); err != nil {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, assembly.APIFile), []byte(snippets[11]))
+	write(t, filepath.Join(dir, "contract/catalogv2/contract.yaml"), []byte(snippets[13]))
+	if _, err := assembly.Inspect(dir, capability); err != nil {
 		t.Fatalf("invocation: %v", err)
 	}
 	if snippets[0] != readItem+createItem {
@@ -94,7 +97,7 @@ tenant: true
 			tenant := *p
 			tenant.Tenant = true
 			if _, err := assembly.Render(&tenant, []byte(strings.Replace(snippets[5], "operations: []", "operations:\n"+snippets[1], 1))); err != nil {
-				t.Fatalf("signal: %v", err)
+				t.Fatalf("platform dispatch: %v", err)
 			}
 			if _, err := assembly.Render(&tenant, []byte(strings.Replace(snippets[5], "operations: []", "operations:\n"+snippets[2], 1))); err != nil {
 				t.Fatalf("handshake: %v", err)

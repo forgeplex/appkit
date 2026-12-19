@@ -12,11 +12,12 @@ import (
 )
 
 type packageInputs struct {
-	files   map[string][]byte
-	rpc     []protocol
-	tree    workspace.DirectorySnapshot
-	sources []workspace.File
-	retired []string
+	invocationLimits map[string]int
+	files            map[string][]byte
+	rpc              []protocol
+	tree             workspace.DirectorySnapshot
+	sources          []workspace.File
+	retired          []string
 }
 
 // Discover the published packages once. Bind directory membership as well as
@@ -53,6 +54,9 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 			files, err := gen.RenderPublishedPackage(rel, data, pkg)
 			if err != nil {
 				return packageInputs{}, err
+			}
+			if pkg == p.Domain+"v2" {
+				inputs.invocationLimits = files.InvocationLimits
 			}
 			if len(files.Internal) > 0 {
 				suffix := ""

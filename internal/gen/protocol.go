@@ -84,6 +84,32 @@ func (b Binding) validate() error {
 
 var probePattern = regexp.MustCompile(`^GET /[a-z][a-z0-9]*/ping$`)
 
+// Keep the generated resource namespace reserved even after an operation
+// is removed. Match method and path shape, independent of the adapter name,
+// policy and placeholder spelling. RPCs are generated from a separate contract.
+func resourcePattern(pattern string) bool {
+	_, path, ok := strings.Cut(pattern, " /")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) < 3 {
+		return false
+	}
+	version, collection := parts[1], parts[2]
+	// Three-part protocol routes such as /stream/{id}/close have no
+	// explicit API version. A leading wildcard alone cannot establish one.
+	if len(parts) > 3 && strings.HasPrefix(version, "{") {
+		version = "v1"
+	}
+	if strings.HasPrefix(collection, "{") {
+		collection = "items"
+	}
+	// Reserve the entire collection, including all descendants. Do not
+	// duplicate the generated action vocabulary in the protocol validator.
+	return resource.MatchString(version + "/" + collection)
+}
+
 // CheckProtocols checks the entire route set, including generated internal RPCs.
 func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error) {
 	if len(groups) == 0 {
@@ -128,6 +154,9 @@ func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error
 		for _, b := range group.Routes {
 			if err := b.validate(); err != nil {
 				return err
+			}
+			if group.RPC == "" && resourcePattern(b.Pattern) {
+				return fmt.Errorf("%s: 受管资源路径不能声明为协议适配器，请使用 operations", b.Pattern)
 			}
 			if b.Permission != "" && (len(group.Routes) != 1 || group.Unless != "") {
 				return fmt.Errorf("%s: permission 协议只允许一条路由，由目标 exposure 控制开放", group.Name)

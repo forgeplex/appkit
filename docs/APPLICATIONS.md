@@ -62,6 +62,22 @@ make verify
 
 默认域使用 PostgreSQL。租户域用 `appkit new domain catalog -tenant`，纯查询且不需要数据库的域用 `appkit new domain labels -no-db`。两项互斥。组合仓通过 `appkit new system shop` 创建，按下文选择域。首次生成或新增依赖需要 `go mod tidy`，日常验证不应更新模块文件。`appkit dev` 仅供主动多仓联调。
 
+## 先确定谁负责结果和恢复
+
+以管理员批准后请求外部服务为例，审批和同步响应不足以决定入口。先看谁保留最终状态、谁负责查证。
+
+| 业务事实 | 唯一路线 | 生成与校验 |
+| --- | --- | --- |
+| 本域只需原子提交，允许稍后通知 | 本域命令，需通知时同事务写 Outbox | 命令函数使用 `CommandScope`，Inbox 复用命令与授权 |
+| 本域记录任务并负责恢复，当前请求还要等结果 | `create` 绑定 `awaitJob` | 已声明任务和必填 UUID，提交后才派发，未知结果查证 |
+| 外部持有最终状态，调用方只需本次结果或回执 | `dispatch`，包括平台即时控制 | 用户权限和对象授权、逐笔确认，无本域写入能力，禁止自动重发 |
+| 当前用户获取或回答认证挑战 | `handshake` | 固定挑战或确认编号，不能提交业务写入 |
+| 调用本域已经发布的单次 V2 能力 | `invoke` | 类型和请求上限来自同名方法，不接受第二份输入映射或限制 |
+| 查询敏感授权或使用授权 | 只查用 `inspect`，消费用 `redeem` | 检查授权和用途，消费另需本次尝试，不能复用查询 |
+| 双向流、二进制或第三方规定的线协议 | 协议适配器 | 受管资源路由保留，删除操作也不能改由手写协议接管 |
+
+生成器能核对声明、绑定和函数签名。谁是最终权威、任意第三方路径是否真的需要专有协议仍须审查调用链和失败恢复。禁止改名后把普通 JSON 交给协议适配器，或将外部变更藏进普通命令。评审时要求给出实际线协议差异与重试证据。
+
 ## 一个读取和一个创建操作
 
 把旧的 `api/http.yaml` 迁入 `contract/contract.yaml`，移除旧文件。两份声明并存会导致生成和检查失败。每个普通操作只声明 `name`、`resource`、`action`、输入、输出、访问策略及所需的校验或事件绑定。删除原有的 `kind`、`method`、`path`、`success` 和 `idempotency`。受管契约不允许并列声明 `methods` 或 `mode`。
@@ -130,23 +146,21 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 
 完整样例见[领域用例](../internal/acceptance/testdata/managed_item.go.tmpl)、[消费方接口](../internal/acceptance/testdata/managed_store.go.tmpl)、[持久化实现](../internal/acceptance/testdata/managed_postgres.go.tmpl)和[请求、丢失响应与投递测试](../internal/acceptance/testdata/managed_delivery_test.go.tmpl)。其中计数器、模拟身份和故障开关只用于验收。
 
-### 主库不可用时仍需接收的单次平台信号
-
-只有在控制操作必须先作用于独立目标、无法等待主库时才使用 `action: signal`。例如平台要求一个运行中的任务立即暂停。任务是否实际暂停由目标持有，调用方通过单独的 `current` 查询核实。普通业务状态写入仍使用带幂等键的受管命令。涉及业务写入、事件和回执同事务提交时禁止使用信号。
+### 平台即时控制
 
 ```yaml
-- name: SignalPause
-  resource: catalog/v1/pauses
-  action: signal
-  scope: platform
-  permission: catalog:manage
-  confirmation: pause
-  input: {reason: body.reason}
-  output: [receipt]
-  rules: {reason: {max_length: 200}, receipt: {max_length: 128}}
+  - name: DispatchPause
+    resource: catalog/v1/pauses
+    action: dispatch
+    scope: platform
+    permission: catalog:manage
+    confirmation: pause
+    input: {reason: body.reason}
+    output: [receipt]
+    rules: {reason: {max_length: 200}, receipt: {max_length: 128}}
 ```
 
-此声明派生 `POST /catalog/v1/pauses/signal`。用例位于 `internal/catalog/usecase_signalpause.go`，实现 `(*Service).signalPause`。生成入口验证平台权限和输入，由 `ConfirmPlatformCommands` 注册的验证器原子消费与当前主体、路径、方法和原始正文绑定的确认。Service 再次检查调用范围与一次性授权。拒绝查询参数和 `Idempotency-Key`。信号没有数据库写入器、Inbox 或 HTTP 响应缓存。成功以 `data.receipt` 返回接收凭据。响应丢失或返回错误时先查询当前状态，禁止自动重发。新的操作需要重新确认。验证器跨副本去重和目标故障恢复由实际项目分别验收。
+将旧的 `SignalPause` 和 `/signal` 一起迁移到 `DispatchPause` 和 `/dispatch`。同步更新目标 exposure、客户端、测试和权限核对，不注册旧路由。实现 `AuthorizeDispatchPause` 在消费确认前核对当前操作者和目标。验证主数据库不可用时仍能控制，丢失响应后通过查询查证。
 
 ### 签发与回答认证挑战
 
@@ -202,6 +216,8 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 这些值仅作审计，不能用于授权。Host 和 User-Agent 由客户端提供，对端可能是反向代理。
 禁止查询参数、`Idempotency-Key` 和继承事务。框架不缓存回执、不自动重试。
 调用超时或响应丢失时，先通过独立查询或对账确认外部结果。禁止把未知结果视为失败并重新提交。
+
+平台即时控制也走 `dispatch`。例如暂停一个由外部调度器持有状态的任务。使用 `scope: platform`、独立权限和逐笔确认。只返回 `receipt` 时，输入必须是有界标量，回执最长 128 字符。对象授权必须独立于主库，目标在执行时复核。控制后用 `current` 查询实际状态，并测试主库故障和响应丢失。原 `signal` 声明、操作名和调用地址须一同迁移为 `dispatch`、`Dispatch…` 和 `/dispatch`，补齐 `AuthorizeDispatch…` 和权限绑定。旧确认不可复用。
 
 若外部权威服务只交付一次敏感回执，必须在声明中加入必填的 `command_id: body.command_id`
 及其 `format: uuid` 规则。回执字段使用 `sensitive: true` 和 `max_length`，不得复用输入字段。
@@ -372,6 +388,8 @@ HTTP 在幂等重放前检查，Service 在授权和读取快照前复查。批�
 
 ## 需要专有协议的接口
 
+`/<域>/v<主版本>/<资源>` 和所有子路径归生成器所有，即使最后一个操作已删除。自有下载、流、回调等特殊接口从资源路径移到 `/<域>/protocol/v<主版本>/...`。切换前核对外部回调登记、签名原文、代理白名单、已发链接和客户端。确认外部可达后才能启用，不并存旧入口。
+
 普通 JSON 读写只新增 `operations`。已存在的嵌套报文、签名回调、流式接口和文件下载需要保留特定线上协议时，在同一份 `contract/contract.yaml` 声明 `protocols`。一个 HTTP 模式只能有一个所有者。
 
 每条 `pattern` 都要写明 HTTP 方法和单个路径模式，包括 `internal: true` 的服务调用。
@@ -388,7 +406,7 @@ operations: []
 protocols:
   - name: Export
     routes:
-      - pattern: GET /catalog/v1/items/{id}/export
+      - pattern: GET /catalog/protocol/v1/items/{id}/export
         permission: catalog:export
   - name: Liveness
     unless: Headless
@@ -820,14 +838,13 @@ operations:
     resource: catalog/v1/previews
     action: invoke
     permission: catalog:invoke
-    invokeMiB: 2
 ```
 
 名称去掉 `Invoke` 后决定本域 V2 包的 `PreviewRequestV2` 和 `PreviewResponseV2`。
 生成的 Service 调用私有方法 `(*Service).invokePreview(ctx, in)`，不再生成一份标量 RPC。
 响应放在 `data` 中。能力契约必须只包含允许对外展示的字段，业务校验由用例负责。
 HTTP 要求 `application/json` 和单个对象，不接受查询参数、重复键、未声明的结构体字段或尾随数据。
-`invokeMiB` 必填，取值 1 到 64，超限返回 413。
+请求体上限从同名 V2 方法的 `invokeMiB` 推导，取值 1 到 64，超限返回 413。只在 `contract/<域名>v2/contract.yaml` 定义一次。迁移时删除操作上的重复上限，若原有内外上限不同，先按更小的值核实请求规模和授权。
 
 HTTP 读取请求体前和 Service 进入用例前均检查身份、租户一致性与域的 `invoke` 权限，
 拒绝已有事务和跨租户读取上下文。框架只分派一次，不自动重试或保存回执。

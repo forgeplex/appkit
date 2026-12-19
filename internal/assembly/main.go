@@ -152,6 +152,16 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 				}
 			}
 		}
+		for i, op := range ops {
+			if !op.Invocation() {
+				continue
+			}
+			limit, ok := packages.invocationLimits[op.Capability()]
+			if !ok {
+				return model{}, fmt.Errorf("%s 需要本域 contract/%sv2/contract.yaml 声明同名的 V2 单次能力和 invokeMiB", op.Name, p.Domain)
+			}
+			ops[i].InvokeMiB = limit
+		}
 		m.SDK = sdk
 		m.Operations = ops
 		m.Protocols = protocols
@@ -446,9 +456,6 @@ func writeOperation(b *strings.Builder, o operation) {
 	}
 	if o.Dispatch() {
 		b.WriteString("- Confirmed external change. No local write transaction, cached result or automatic retry. Reconcile uncertain results with the external authority.\n")
-	}
-	if o.Signal() {
-		b.WriteString("- One confirmation per signal. No replay or automatic retry. Read current state after an uncertain result.\n")
 	}
 	if o.Invocation() {
 		fmt.Fprintf(b, "- V2 capability `%sRequestV2` → `%sResponseV2` (JSON, up to %d MiB, no automatic retries)\n\n", o.Capability(), o.Capability(), o.InvokeMiB)
