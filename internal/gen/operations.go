@@ -36,6 +36,9 @@ type BatchSelector struct {
 }
 
 type Operation struct {
+	// AwaitJob binds a synchronous result to an admitted durable job.
+	AwaitJob string `yaml:"awaitJob,omitempty"`
+
 	Guarded      bool   `yaml:"guarded,omitempty"`
 	Confirmation string `yaml:"confirmation,omitempty"`
 	// InvokeMiB bounds the body of an existing, typed V2 capability.
@@ -166,6 +169,12 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, o := range doc.Operations {
+		if o.AwaitJob != "" {
+			if p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 ||
+				!slices.ContainsFunc(p.Jobs, func(j manifest.Job) bool { return j.Name == o.AwaitJob }) {
+				return nil, nil, nil, fmt.Errorf("%s: awaitJob 需要非嵌入式 PostgreSQL 租户域、受管适配器和已声明的同名任务", o.Name)
+			}
+		}
 		if o.Invocation() {
 			bound := false
 			for _, pkg := range p.Packages {
@@ -453,6 +462,14 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.AwaitJob != "" {
+		if !opName.MatchString(o.AwaitJob) || o.Action != "create" || o.Scope != "" || o.Public || o.Permission == "" ||
+			o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Guarded || o.InvalidateLocal || o.Inbox != "" ||
+			o.Snapshot != nil || o.Challenge || o.SensitiveOutput() || o.Input["command_id"] != "body.command_id" ||
+			o.Rules["command_id"].Format != "uuid" || o.Rules["command_id"].Optional {
+			return fmt.Errorf("awaitJob 只允许当前租户持久命令，需要必填 UUID command_id 和非敏感回执")
+		}
+	}
 	if o.Dispatch() {
 		name, ok := strings.CutPrefix(o.Name, "Dispatch")
 		if !ok || !opName.MatchString(name) || o.Confirmation == "" || o.SensitiveOutput() || len(o.Input) == 0 || o.Public || o.Guarded || o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Snapshot != nil || o.InvalidateLocal || o.Inbox != "" {
