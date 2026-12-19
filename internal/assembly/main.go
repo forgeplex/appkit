@@ -225,7 +225,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
 			m.ReplayWrites = m.ReplayWrites || o.ReplayWrite() && !o.SensitiveOutput()
-			m.SingleDelivery = m.SingleDelivery || o.SensitiveOutput()
+			m.SingleDelivery = m.SingleDelivery || o.ReplayWrite() && o.SensitiveOutput()
 			m.BatchCommands = m.BatchCommands || o.TenantBatch != nil
 			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || o.SharedWrite()
 			if extra := o.ScopePermission(); extra != "" {
@@ -436,7 +436,9 @@ func writeOperation(b *strings.Builder, o operation) {
 		access += " + challenge"
 	}
 	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency())
-	if o.SensitiveOutput() {
+	if o.Dispatch() && o.SensitiveOutput() {
+		b.WriteString("- Sensitive receipt. The authority must enforce single delivery by command_id. Never retry automatically.\n")
+	} else if o.SensitiveOutput() {
 		b.WriteString("- Sensitive output delivered once. Replays return a conflict without the original body.\n")
 	}
 	if o.Confirmation != "" {

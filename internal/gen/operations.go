@@ -507,8 +507,8 @@ func (o Operation) validate(owner string) error {
 	}
 	if o.Dispatch() {
 		name, ok := strings.CutPrefix(o.Name, "Dispatch")
-		if !ok || !opName.MatchString(name) || o.Confirmation == "" || o.SensitiveOutput() || len(o.Input) == 0 || o.Public || o.Guarded || o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Snapshot != nil || o.InvalidateLocal || o.Inbox != "" {
-			return fmt.Errorf("dispatch 需要 Dispatch 前缀、逐笔确认、独立用户身份和非敏感回执")
+		if !ok || !opName.MatchString(name) || o.Confirmation == "" || len(o.Input) == 0 || o.Public || o.Guarded || o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Snapshot != nil || o.InvalidateLocal || o.Inbox != "" {
+			return fmt.Errorf("dispatch 需要 Dispatch 前缀、逐笔确认、独立用户身份和显式正文字段")
 		}
 		for name, src := range o.Input {
 			if src != "body."+name {
@@ -594,7 +594,7 @@ func (o Operation) validate(owner string) error {
 		if rule.Sensitive {
 			if slices.Contains(o.Output, field) {
 				id := o.Rules["command_id"]
-				confirmed := o.Confirmation != "" && o.Write()
+				confirmed := o.Confirmation != "" && (o.Write() || o.Dispatch())
 				identified := o.Input["command_id"] == "body.command_id" && !id.Optional && id.Format == "uuid"
 				bounded := !rule.Composite() && rule.Enum == nil && rule.Format == "" && rule.MaxLength >= 1 && rule.MaxLength <= 65536
 				if !confirmed || !identified || !bounded || o.Input[field] != "" {
@@ -640,12 +640,12 @@ func (o Operation) validate(owner string) error {
 	if o.Confirmation != "" {
 		current := o.Scope == "" && o.TenantFrom == nil && o.SharedWhen == nil && o.TenantBatch == nil
 		// The verifier sees the original request, not the result of an owner lookup.
-		platform := o.Platform() && !o.LookupTenant() && !o.SensitiveOutput()
+		platform := o.Platform() && !o.LookupTenant() && (!o.SensitiveOutput() || o.Dispatch())
 		// Batch confirmation covers the original caller's request. It grants
 		// neither access to a target tenant nor delivery of sensitive output.
 		batch := o.TenantBatch != nil && !o.SensitiveOutput()
 		if !fieldName.MatchString(o.Confirmation) || (!o.Write() && !o.OneShot()) || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
-			return fmt.Errorf("confirmation 仅用于当前租户命令、无敏感输出的租户批处理或无敏感输出的平台命令（共享表或正文指定单个租户）")
+			return fmt.Errorf("confirmation 仅用于当前租户命令、无敏感输出的租户批处理或无敏感输出的平台命令（共享表或正文指定单个租户）或独立用户 dispatch")
 		}
 	}
 	if o.Public && (o.Permission != "" || o.Challenge) || !o.Public && (!own || !fieldName.MatchString(action)) {
