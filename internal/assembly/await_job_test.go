@@ -56,15 +56,15 @@ func TestAwaitJobGeneratedService(t *testing.T) {
  `
 	files[logic] = strings.Replace(files[logic], "type state struct{}", "type state struct{load func(context.Context,string)*JobWork; result string}", 1)
 	files["internal/catalog/decision_test.go"] = `package catalog
- import ("context";"testing";"errors";"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx")
+ import ("context";"testing";"errors";"time";"github.com/forgeplex/appkit/job";"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx")
  func TestDecision(t *testing.T){
  ctx:=appkit.WithActor(callctx.With(t.Context(),callctx.Meta{TenantID:"tenant"}),appkit.Actor{TenantID:"tenant",UserID:"actor",Perms:[]string{"catalog:create"}})
  const id="0194f3a8-7d21-7000-8b21-1a9e0f204111"
  in:=CreateItemInput{ID:"row",CommandID:id,Title:"new"}
- for _,mode:=range []string{"ok","invalid-key","rollback","other","checking","unknown","cas","lost","invalid-output","canceled","retry","complete"}{
+ for _,mode:=range []string{"ok","invalid-key","rollback","other","checking","unknown","cas","worker-first","lost","invalid-output","canceled","retry","complete"}{
  t.Run(mode,func(t *testing.T){
   ctx,cancel:=context.WithCancel(ctx);defer cancel()
-  var calls,loads,writes int
+  var calls,loads,writes,workerCalls,conflicts int
   var committed bool
   sentinel:=errors.New("storage unavailable")
   state:=JobExecution{Key:"row",Phase:JobReady}
@@ -83,9 +83,24 @@ func TestAwaitJobGeneratedService(t *testing.T) {
   svc.load=func(ctx context.Context,key string)*JobWork{
    loads++
    if tx.HasTx(ctx)||!committed||key!="row"{t.Fatal("load outside committed scope")}
-   return &JobWork{Execution:state,Save:func(_ context.Context,next JobExecution,rev int64)error{
+   snapshot:=state
+   if mode=="worker-first"&&loads==1 {
+     // Both replicas read the same Ready revision. The worker completes
+     // before the request can persist its claim against that revision.
+     worker:=job.Policy{Timeout:time.Second,Backoff:time.Second,MaxAttempts:2,
+       Save:func(_ context.Context,next JobExecution,rev int64)error{
+         if state.Revision!=rev{return sentinel}
+         state=next
+         return nil
+       },
+       Dispatch:func(context.Context,string)JobVerdict{workerCalls++;return JobSucceeded},
+       Verify:func(context.Context,string)JobVerdict{t.Fatal("worker verified a fresh job");return JobUnknown},
+     }
+     if e:=worker.Advance(ctx,snapshot,time.Now());e!=nil{t.Fatal(e)}
+   }
+   return &JobWork{Execution:snapshot,Save:func(_ context.Context,next JobExecution,rev int64)error{
     if mode=="cas"||mode=="lost"&&next.Phase==JobComplete{return sentinel}
-    if state.Revision!=rev{t.Fatal("stale revision")}
+    if state.Revision!=rev{conflicts++;return sentinel}
     state=next;return nil
    },Verify:func(context.Context,string)JobVerdict{t.Fatal("HTTP attempted recovery");return JobUnknown},
    Dispatch:func(ctx context.Context,key string)JobVerdict{
@@ -108,6 +123,11 @@ func TestAwaitJobGeneratedService(t *testing.T) {
   if mode=="rollback"||mode=="invalid-key"||mode=="canceled"{if loads!=0{t.Fatal("load on failure")}}
   want:=0
   switch mode{case "ok","unknown","lost","invalid-output":want=1}
+  if mode=="worker-first"{
+    if workerCalls!=1||conflicts!=1||state.Phase!=JobComplete||state.Revision!=2{t.Fatal("worker did not win",state,workerCalls,conflicts)}
+    again,e:=svc.CreateItem(ctx,input)
+    if e!=nil||again.Title!="approved"{t.Fatal("failed to read worker result",e)}
+  }
   if calls!=want{t.Fatal("sends",calls,want,err)}
   if mode=="unknown"||mode=="lost"{if _,e:=svc.CreateItem(ctx,input);e==nil||calls!=1{t.Fatal("unverified resend")}}
  })
