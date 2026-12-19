@@ -765,6 +765,12 @@ API 核验器须通过 `AuthPrincipalFrom(ctx)` 取得已认证主体和凭据�
 即使策略同名，平台、租户与 API 的核验器也不能互用。平台命令拒绝租户身份、
 服务和 API 主体，不支持敏感输出。修改声明后运行 `appkit gen app` 更新装配。
 
+当目标对象的授权状态保存在独立存储中，且必须保持互斥到写事务结束时，在上述显式指定租户的平台命令上声明 `guarded: true`。
+在用例文件实现 `func (s *Service) guard<Name>(ctx context.Context, in <Name>Input, apply func() error) error`。
+守卫应按原平台身份持锁并复核授权，再同步调用一次 `apply()` 并返回其错误。生成器在回调内开启和结束目标租户事务。
+不要跨协程传递回调或外部事务，也不要在守卫中执行补偿写入。外部锁释放失败时命令可能已经提交，须按同一业务命令号查询回执。
+该扩展与 `snapshot` 和 `invalidateLocal` 互斥，普通本域检查仍在授权和事务中完成。HTTP 重放仍经授权和确认，命中回执不会再次进入写入守卫。
+
 逐笔确认不能与 `challenge`、公开入口、嵌入模式、Inbox、租户用户代办、按对象查询归属的 `tenantFrom.lookup`、
 按输入选择共享表或跨租户批量写入组合。
 
