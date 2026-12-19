@@ -22,7 +22,7 @@ import (
 {{with .Op}}{{$op:=.}}
 var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name}}Output,error)=(*domain.Service).{{.Name}}
 
-{{if .ReplayWrite}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
+{{if or .ReplayWrite .Dispatch}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
