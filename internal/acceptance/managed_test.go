@@ -41,8 +41,8 @@ const createItem = `  - name: CreateItem
 func TestApplicationGuide(t *testing.T) {
 	data := string(read(t, "../../docs/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
-	if len(snippets) != 13 {
-		t.Fatalf("expected API, signal, dispatch, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
+	if len(snippets) != 14 {
+		t.Fatalf("expected API, signal, handshake, dispatch, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle and capability RPC YAML examples, got %d", len(snippets))
 	}
 	for i := range snippets {
 		var ok bool
@@ -51,13 +51,13 @@ func TestApplicationGuide(t *testing.T) {
 			t.Fatal("unterminated example")
 		}
 	}
-	if _, err := gen.RenderContractSource("contract.yaml", []byte(snippets[12])); err != nil {
+	if _, err := gen.RenderContractSource("contract.yaml", []byte(snippets[13])); err != nil {
 		t.Fatalf("capability RPC: %v", err)
 	}
-	if _, err := lifecycle.Parse([]byte(snippets[11])); err != nil {
+	if _, err := lifecycle.Parse([]byte(snippets[12])); err != nil {
 		t.Fatal(err)
 	}
-	capability, err := manifest.ParseV2([]byte(snippets[5] + `  - path: github.com/forgeplex/catalog/contract/catalogv2
+	capability, err := manifest.ParseV2([]byte(snippets[6] + `  - path: github.com/forgeplex/catalog/contract/catalogv2
     provides:
       - type: ServiceV2
 tenant: true
@@ -65,13 +65,13 @@ tenant: true
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assembly.Render(capability, []byte(snippets[10])); err != nil {
+	if _, err := assembly.Render(capability, []byte(snippets[11])); err != nil {
 		t.Fatalf("invocation: %v", err)
 	}
 	if snippets[0] != readItem+createItem {
 		t.Fatal("GUIDE API and executable acceptance use different inputs")
 	}
-	for i, idx := range []int{5, 6, 8} {
+	for i, idx := range []int{6, 7, 9} {
 		kind := []string{"domain", "system", "system"}[i]
 		p, err := manifest.ParseV2([]byte(snippets[idx]))
 		if err != nil || p == nil || p.Kind != kind {
@@ -82,28 +82,31 @@ tenant: true
 		}
 		var api []byte
 		if len(p.Targets) > 0 {
-			api = []byte(snippets[7])
+			api = []byte(snippets[8])
 		}
 		if kind == "domain" {
 			api = []byte(snippets[0])
 			query := strings.Replace(readItem, "output: [id, title]", "output: [id, title, at, amount, sequence, phase]", 1)
-			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[9]), "\n", "\n    ") + "\n"
+			query += "    " + strings.ReplaceAll(strings.TrimSpace(snippets[10]), "\n", "\n    ") + "\n"
 			if _, err := assembly.Render(p, []byte(query)); err != nil {
 				t.Fatalf("scalar rules: %v", err)
 			}
 			tenant := *p
 			tenant.Tenant = true
-			if _, err := assembly.Render(&tenant, []byte(strings.Replace(snippets[4], "operations: []", "operations:\n"+snippets[1], 1))); err != nil {
+			if _, err := assembly.Render(&tenant, []byte(strings.Replace(snippets[5], "operations: []", "operations:\n"+snippets[1], 1))); err != nil {
 				t.Fatalf("signal: %v", err)
 			}
-			if _, err := assembly.Render(&tenant, []byte(strings.Replace(snippets[4], "operations: []", "operations:\n"+snippets[2], 1))); err != nil {
+			if _, err := assembly.Render(&tenant, []byte(strings.Replace(snippets[5], "operations: []", "operations:\n"+snippets[2], 1))); err != nil {
+				t.Fatalf("handshake: %v", err)
+			}
+			if _, err := assembly.Render(&tenant, []byte(strings.Replace(snippets[5], "operations: []", "operations:\n"+snippets[3], 1))); err != nil {
 				t.Fatalf("dispatch: %v", err)
 			}
-			platform := strings.Replace(snippets[4], "operations: []", "operations:\n"+snippets[3], 1)
+			platform := strings.Replace(snippets[5], "operations: []", "operations:\n"+snippets[4], 1)
 			if _, err := assembly.Render(&tenant, []byte(platform)); err != nil {
 				t.Fatalf("platform: %v", err)
 			}
-			if _, err := assembly.Render(p, []byte(snippets[4])); err != nil {
+			if _, err := assembly.Render(p, []byte(snippets[5])); err != nil {
 				t.Fatalf("protocol: %v", err)
 			}
 		}

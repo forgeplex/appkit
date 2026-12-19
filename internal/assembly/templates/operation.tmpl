@@ -9,13 +9,13 @@ import (
     "reflect"
     "slices"
  {{end}}{{if .Op.Paginated}}"strconv"{{end}}
- {{if or .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
+ {{if or .Op.Handshake .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.AwaitJob .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or .Op.Handshake .Op.AwaitJob .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or .Op.Handshake .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.AwaitJob .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.AwaitJob .Op.Independent .Op.Platform .Op.Snapshot .Op.Dispatch .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.Snapshot .Op.Dispatch .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct { {{if .LookupTenant}}
@@ -33,7 +33,7 @@ type {{.Name}}Output struct {
     {{range .Output}}{{field .}} {{$op.FieldType .}}
     {{end}}
 }
-{{if or .BodyAttempt .SensitiveOutput}}
+{{if or .Handshake .BodyAttempt .SensitiveOutput}}
 func ({{.Name}}Output) String()string{return "[REDACTED]"}
 func ({{.Name}}Output) GoString()string{return "[REDACTED]"}
 func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
@@ -70,7 +70,7 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
 {{if .SharedWhen}}
 func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}}
 {{end}}
-{{if .Dispatch}}
+{{if or .Dispatch .Handshake}}
 // Check{{.Name}}Scope rejects inherited authority before object lookup or confirmation.
 func Check{{.Name}}Scope(ctx context.Context)error{
     if err:=ctx.Err();err!=nil{return err}
@@ -159,7 +159,8 @@ func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Inpu
 }
 {{end}}// {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    {{if .Confirmation}}if err=appkit.ConsumeConfirmation(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
+    {{if .Handshake}}if err=appkit.ConsumeHandshake(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
+{{end}}{{if .Confirmation}}if err=appkit.ConsumeConfirmation(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
     {{end}}{{if or .Confirmation (eq .Action "current")}}
     if err=(appkit.PermissionDecl{Code:"{{.Permission}}",Challenge:{{.Challenge}}}).Authorize(ctx);err!=nil{return}
     {{end}}{{if .Inbox}}
@@ -174,7 +175,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     if _,ok:=appkit.ActorFrom(ctx);ok||callctx.From(ctx).TenantID!=""||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx){
        return out,apperr.PermissionDenied("independent public operation required")
     }
-    {{else if or .Platform .Dispatch}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
+    {{else if or .Handshake .Platform .Dispatch}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
     validate:=func(out {{.Name}}Output)error{
