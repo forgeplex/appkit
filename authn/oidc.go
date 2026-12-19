@@ -58,11 +58,14 @@ type OIDCRealm struct {
 
 // OIDCVerifierOptions 配置多 Realm 用户令牌验签器。
 type OIDCVerifierOptions struct {
-	Realms     []OIDCRealm
-	HTTPClient *http.Client
-	CacheTTL   time.Duration
-	MinRefresh time.Duration
-	ClockSkew  time.Duration
+	// SubjectExchange opts in to local, request-bound OIDC token exchange.
+	// Leave nil unless a trusted identity adapter needs the verified subject.
+	SubjectExchange *SubjectExchange
+	Realms          []OIDCRealm
+	HTTPClient      *http.Client
+	CacheTTL        time.Duration
+	MinRefresh      time.Duration
+	ClockSkew       time.Duration
 	// StepUpACRs 列举可视为已通过 MFA step-up 的 acr 取值（除 amr 含 "mfa" 外）。
 	StepUpACRs []string
 	// AllowInsecureHTTP 显式放行非 loopback 的明文 http:// JWKS 地址（仅用于本地
@@ -74,6 +77,7 @@ type OIDCVerifierOptions struct {
 
 // OIDCVerifier 是不可变的多 Realm 用户访问令牌验签器；零值无效。
 type OIDCVerifier struct {
+	exchange   *SubjectExchange
 	realms     map[string]*realmVerifier
 	httpClient *http.Client
 	cacheTTL   time.Duration
@@ -204,6 +208,7 @@ func NewOIDCVerifier(o OIDCVerifierOptions) (*OIDCVerifier, error) {
 	}
 
 	return &OIDCVerifier{
+		exchange:   o.SubjectExchange,
 		realms:     realms,
 		httpClient: httpClient,
 		cacheTTL:   cacheTTL,
@@ -262,11 +267,12 @@ func (v *OIDCVerifier) CheckRequest(w http.ResponseWriter, r *http.Request) cont
 	if !ok {
 		return r.Context()
 	}
-	actor, expiresAt, err := v.verifyAccess(r.Context(), raw)
+	user, err := v.verifyAccess(r.Context(), raw)
 	if err != nil {
 		writeInvalid(w, err)
 		return nil
 	}
+	actor, expiresAt := user.actor, user.expiry
 	if scope, ok := r.Context().Value(serviceScopeKey{}).(ServiceDelegation); ok &&
 		scope.TenantID != actor.TenantID {
 		writeInvalid(w, errors.New("user and service identity scopes conflict"))
@@ -275,23 +281,33 @@ func (v *OIDCVerifier) CheckRequest(w http.ResponseWriter, r *http.Request) cont
 	meta := callctx.From(r.Context())
 	meta.TenantID = actor.TenantID
 	ctx := callctx.With(appkit.WithActor(r.Context(), actor), meta)
-	return appkit.WithIdentityExpiry(ctx, expiresAt)
+	ctx = appkit.WithIdentityExpiry(ctx, expiresAt)
+	if v.exchange != nil {
+		ctx = v.exchange.bind(ctx, user, v.now, raw)
+	}
+	return ctx
 }
 
 // Verify 独立校验一枚 SSO 访问令牌，返回重建后的 appkit.Actor。
 func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (appkit.Actor, error) {
-	actor, _, err := v.verifyAccess(ctx, raw)
-	return actor, err
+	user, err := v.verifyAccess(ctx, raw)
+	return user.actor, err
+}
+
+type verifiedUser struct {
+	actor            appkit.Actor
+	expiry           time.Time
+	issuer, audience string
 }
 
 // Keep the verified exp separate from the clock skew used for authentication.
 // An accepted token cannot delegate a call past its actual deadline.
-func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (appkit.Actor, time.Time, error) {
+func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (verifiedUser, error) {
 	if err := v.Validate(); err != nil {
-		return appkit.Actor{}, time.Time{}, err
+		return verifiedUser{}, err
 	}
 	if strings.TrimSpace(raw) == "" {
-		return appkit.Actor{}, time.Time{}, errors.New("empty bearer token")
+		return verifiedUser{}, errors.New("empty bearer token")
 	}
 	var claims oidcAccessClaims
 	var matched *realmVerifier
@@ -340,25 +356,25 @@ func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (appkit.Act
 		return entry.key, nil
 	}, parseOpts...)
 	if err != nil {
-		return appkit.Actor{}, time.Time{}, err
+		return verifiedUser{}, err
 	}
 	if matched == nil {
-		return appkit.Actor{}, time.Time{}, errUnknownOIDCRealm
+		return verifiedUser{}, errUnknownOIDCRealm
 	}
 	if !slices.Contains(claims.Audience, matched.audience) {
-		return appkit.Actor{}, time.Time{}, fmt.Errorf("token audience does not include %q", matched.audience)
+		return verifiedUser{}, fmt.Errorf("token audience does not include %q", matched.audience)
 	}
 	if claims.Subject == "" {
-		return appkit.Actor{}, time.Time{}, errEmptySubject
+		return verifiedUser{}, errEmptySubject
 	}
 	if claims.Purpose != "" && claims.Purpose != "access" {
-		return appkit.Actor{}, time.Time{}, errors.New("wrong user access token purpose")
+		return verifiedUser{}, errors.New("wrong user access token purpose")
 	}
 	if isMachineGrant(claims.GrantType) {
-		return appkit.Actor{}, time.Time{}, errors.New("machine client_credentials token cannot authenticate a user")
+		return verifiedUser{}, errors.New("machine client_credentials token cannot authenticate a user")
 	}
 	if matched.requireOrg && claims.OrgID == "" {
-		return appkit.Actor{}, time.Time{}, errors.New("token missing required org_id claim")
+		return verifiedUser{}, errors.New("token missing required org_id claim")
 	}
 
 	actor := appkit.Actor{
@@ -372,11 +388,11 @@ func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (appkit.Act
 	}
 	if claims.AuthTime != nil {
 		if *claims.AuthTime <= 0 {
-			return appkit.Actor{}, time.Time{}, errors.New("token auth_time must be positive")
+			return verifiedUser{}, errors.New("token auth_time must be positive")
 		}
 		authTime := time.Unix(*claims.AuthTime, 0)
 		if authTime.After(now.Add(v.skew)) {
-			return appkit.Actor{}, time.Time{}, errors.New("token auth_time cannot be in the future")
+			return verifiedUser{}, errors.New("token auth_time cannot be in the future")
 		}
 		if v.isStepUp(claims.AMR, claims.ACR) {
 			if authTime.After(now) {
@@ -385,7 +401,7 @@ func (v *OIDCVerifier) verifyAccess(ctx context.Context, raw string) (appkit.Act
 			actor.StepUpAt = authTime
 		}
 	}
-	return actor, claims.ExpiresAt.Time, nil
+	return verifiedUser{actor: actor, expiry: claims.ExpiresAt.Time, issuer: matched.issuer, audience: matched.audience}, nil
 }
 
 func isLoopbackJWKSHost(host string) bool {
