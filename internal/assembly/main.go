@@ -442,6 +442,9 @@ func writeOperation(b *strings.Builder, o operation) {
 	if o.Confirmation != "" {
 		fmt.Fprintf(b, "- Confirmation %s (X-Action-Auth-ID)\n", o.Confirmation)
 	}
+	if o.Handshake() {
+		b.WriteString("- Live user session required. One authentication step, no business command, replay or automatic retry.\n")
+	}
 	if o.Dispatch() {
 		b.WriteString("- Confirmed external change. No local write transaction, cached result or automatic retry. Reconcile uncertain results with the external authority.\n")
 	}

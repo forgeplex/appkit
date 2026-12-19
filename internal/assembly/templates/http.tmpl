@@ -6,14 +6,14 @@ import (
     "io"{{end}}
     "log/slog"
     "net/http"
-    {{if and .Tenant (not .Op.Public) (not .Op.Platform) (not .Op.Dispatch)}}
+    {{if and .Tenant (not .Op.Public) (not .Op.Platform) (not .Op.Dispatch) (not .Op.Handshake)}}
     "strings"
     "github.com/forgeplex/appkit"
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/callctx"
     {{end}}
     {{if and (or .Op.Platform .Op.Dispatch) .Op.Confirmation}}"github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.BodyAttempt .Op.OneShot}}"github.com/forgeplex/appkit/apperr"{{end}}
+    {{if or .Op.Handshake .Op.BodyAttempt .Op.OneShot}}"github.com/forgeplex/appkit/apperr"{{end}}
     {{if .Op.ReplayWrite}}"github.com/forgeplex/appkit/idem"{{end}}
     "github.com/forgeplex/appkit/httpserver"
  "github.com/forgeplex/appkit/contract/wire"
@@ -26,8 +26,12 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-        {{if or .OneShot .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
-        {{end}}{{if .OneShot}}
+        {{if or .Handshake .OneShot .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
+        {{end}}{{if .Handshake}}
+ if len(r.Header.Values("Idempotency-Key"))!=0||len(r.Header.Values("X-Action-Auth-ID"))!=0||r.URL.RawQuery!=""||r.URL.ForceQuery{
+ httpserver.WriteError(log,w,apperr.InvalidArgument("handshake requires a single request body"));return
+ }
+ {{else if .OneShot}}
         if len(r.Header.Values("Idempotency-Key"))!=0 || r.URL.RawQuery!="" || r.URL.ForceQuery {
             httpserver.WriteError(log,w,apperr.InvalidArgument("{{.Action}} requires one confirmation and no replay key or query"))
             return
@@ -37,7 +41,7 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}}
             httpserver.WriteError(log,w,apperr.InvalidArgument("use body.attempt_key only"))
             return
         }
-        {{end}}{{if .Dispatch}}
+        {{end}}{{if or .Dispatch .Handshake}}
         if err:=domain.Check{{.Name}}Scope(r.Context());err!=nil{httpserver.WriteError(log,w,err);return}
         {{else if .Platform}}
         if err:=domain.Check{{.Name}}Scope(r.Context());err!=nil{httpserver.WriteError(log,w,err);return}

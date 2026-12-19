@@ -148,6 +148,31 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 
 此声明派生 `POST /catalog/v1/pauses/signal`。用例位于 `internal/catalog/usecase_signalpause.go`，实现 `(*Service).signalPause`。生成入口验证平台权限和输入，由 `ConfirmPlatformCommands` 注册的验证器原子消费与当前主体、路径、方法和原始正文绑定的确认。Service 再次检查调用范围与一次性授权。拒绝查询参数和 `Idempotency-Key`。信号没有数据库写入器、Inbox 或 HTTP 响应缓存。成功以 `data.receipt` 返回接收凭据。响应丢失或返回错误时先查询当前状态，禁止自动重发。新的操作需要重新确认。验证器跨副本去重和目标故障恢复由实际项目分别验收。
 
+### 签发与回答认证挑战
+
+在业务命令需要用户确认之前，认证域可以用 `action: handshake` 签发或校验一次挑战。它仅供非嵌入式租户域使用。平台身份单独声明 `scope: platform`。宿主必须同时指定 `audience: user`、实时会话的 `provider` 和 `policy`。
+
+```yaml
+- name: HandshakeStart
+  resource: catalog/v1/starts
+  action: handshake
+  permission: catalog:manage
+  input: {purpose: body.purpose}
+  output: [challenge_id, challenge]
+  rules: {purpose: {max_length: 32}, challenge_id: {max_length: 128}, challenge: {max_length: 128}}
+- name: HandshakeFinish
+  resource: catalog/v1/finishes
+  action: handshake
+  permission: catalog:manage
+  input: {challenge_id: body.challenge_id, proof: body.proof}
+  output: [confirmation_id]
+  rules: {challenge_id: {max_length: 128}, proof: {max_length: 512, sensitive: true}, confirmation_id: {max_length: 128}}
+```
+
+两个入口分别为 `POST /catalog/v1/starts/handshake` 和 `POST /catalog/v1/finishes/handshake`。只接受逐项投影、有界的正文标量。回答挑战时，除必填的 `challenge_id` 外还需要必填的敏感凭证字段。入口拒绝查询参数、幂等键和已有确认头。响应禁止缓存。
+
+用户身份、当前会话和业务权限通过后，生成的 Service 只允许本次请求进入对应私有方法一次。认证域负责校验用途、绑定操作和请求内容、核验凭据并原子消费限时挑战。调用方不得自动重试。业务命令仍须通过原有逐笔确认策略验证和消费确认编号。不得在挑战步骤执行业务写入。
+
 ### 向外部权威服务提交变更
 
 用户逐笔确认、由独立服务保存最终结果的写操作使用 `action: dispatch`。例如向独立配送方申请撤回寄件。

@@ -109,6 +109,9 @@ func (o Operation) GrantRequired() bool { return o.Action == "inspect" || o.Rede
 // Its only result is a receipt. Current state is obtained by a separate query.
 func (o Operation) Signal() bool { return o.Action == "signal" }
 
+// Handshake issues or answers a short-lived user authentication challenge.
+func (o Operation) Handshake() bool { return o.Action == "handshake" }
+
 // Dispatch delegates a confirmed mutation to its external authority. It never
 // obtains a local writer or participates in database response replay.
 func (o Operation) Dispatch() bool     { return o.Action == "dispatch" }
@@ -202,6 +205,9 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		}
 		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(doc.Protocols) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: tenantFrom 需要带有受管 PostgreSQL 适配器的非嵌入式租户域", o.Name)
+		}
+		if o.Handshake() && (p.Kind != "domain" || !p.Tenant || p.Embedded) {
+			return nil, nil, nil, fmt.Errorf("%s: handshake 需要非嵌入式租户域", o.Name)
 		}
 		if o.Confirmation != "" && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded) {
 			return nil, nil, nil, fmt.Errorf("%s: confirmation 需要 PostgreSQL 租户域", o.Name)
@@ -353,7 +359,7 @@ func (o *Operation) route(owner string) error {
 	o.Success = 200
 	o.Kind = "command"
 	switch o.Action {
-	case "signal", "dispatch":
+	case "signal", "dispatch", "handshake":
 		o.Kind = o.Action
 		o.Method = "POST"
 		o.Path += "/" + o.Action
@@ -401,7 +407,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"dispatch", "signal", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"handshake", "dispatch", "signal", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -468,6 +474,35 @@ func (o Operation) validate(owner string) error {
 			o.Snapshot != nil || o.Challenge || o.SensitiveOutput() || o.Input["command_id"] != "body.command_id" ||
 			o.Rules["command_id"].Format != "uuid" || o.Rules["command_id"].Optional {
 			return fmt.Errorf("awaitJob 只允许当前租户持久命令，需要必填 UUID command_id 和非敏感回执")
+		}
+	}
+	if o.Handshake() {
+		name, ok := strings.CutPrefix(o.Name, "Handshake")
+		issue := slices.Equal(o.Output, []string{"challenge_id", "challenge"})
+		answer := slices.Equal(o.Output, []string{"confirmation_id"})
+		if !ok || !opName.MatchString(name) || o.Public || o.Guarded || o.Challenge || o.Confirmation != "" || o.Snapshot != nil || o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Inbox != "" || o.InvalidateLocal || len(o.Input) == 0 || (!issue && !answer) {
+			return fmt.Errorf("handshake 只允许已登录用户发起或回答认证挑战")
+		}
+		proof := false
+		for name := range o.Input {
+			if name != "challenge_id" && o.Rules[name].Sensitive && !o.Rules[name].Optional {
+				proof = true
+			}
+		}
+		if answer && (o.Input["challenge_id"] != "body.challenge_id" || o.Rules["challenge_id"].Optional || !proof) {
+			return fmt.Errorf("回答挑战需要 challenge_id 与敏感凭证")
+		}
+		for field, src := range o.Input {
+			rule := o.Rules[field]
+			if src != "body."+field || rule.Composite() || rule.MaxLength > 65536 || (rule.MaxLength < 1 && len(rule.Enum) == 0) {
+				return fmt.Errorf("handshake 只允许同名有界正文字段")
+			}
+		}
+		for _, field := range o.Output {
+			rule := o.Rules[field]
+			if o.Input[field] != "" || rule.Optional || rule.Composite() || rule.Sensitive || rule.MaxLength < 1 || rule.MaxLength > 4096 || len(rule.Enum) > 0 {
+				return fmt.Errorf("handshake 的挑战或确认编号必须是独立有界字段")
+			}
 		}
 	}
 	if o.Dispatch() {
