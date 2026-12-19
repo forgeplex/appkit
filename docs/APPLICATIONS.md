@@ -228,7 +228,7 @@ func createItem(ctx context.Context, w CommandScope, in CreateItemInput) (Create
 
 ### 在原请求中返回持久任务的决定
 
-当前租户的创建命令需要同步返回外部决定，且本域负责任务记录和恢复时，在操作上声明 `awaitJob: Decide`。`Decide` 必须已在项目的 `jobs` 中声明。使用非嵌入式 PostgreSQL 租户域，输入包含 `command_id: body.command_id` 并设为必填 UUID。不能与快照、Inbox、跨租户写入、敏感响应或缓存失效组合。只需受理回执的命令仍直接返回受理状态。
+当前租户的创建命令需要同步返回外部决定，且本域负责任务记录和恢复时，在操作上声明 `awaitJob: Decide`。`Decide` 必须已在项目的 `jobs` 中声明。普通 JSON 操作可直接绑定任务，无需声明特殊协议。使用非嵌入式 PostgreSQL 租户域，输入包含 `command_id: body.command_id` 并设为必填 UUID。不能与快照、Inbox、跨租户写入、敏感响应或缓存失效组合。只需受理回执的命令仍直接返回受理状态。
 
 以 `CreateItem` 为例，保留正常的 `AuthorizeCreateItem` 和 HTTP 幂等检查。命令在同一事务写入业务请求、请求摘要和初始任务，返回本域持久任务键。相同主体、命令号和内容返回同一键，内容变化必须拒绝。用例提供以下函数。
 
