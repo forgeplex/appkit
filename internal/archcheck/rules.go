@@ -37,6 +37,7 @@ const (
 	Gateway             = "AK018"
 	IndependentApproval = "AK019"
 	SharedTables        = "AK020"
+	ErrorCodes          = "AK021"
 )
 const singlePath = "docs/adr/0194-single-development-path.md"
 
@@ -61,6 +62,7 @@ var rules = []Rule{
 	{Gateway, "docs/adr/0248-baseline.md", "已认证的服务入口", "运行时守卫与集成测试", "组合宿主", "验签后仍须通过内部服务路由", "examples/catalog", "internal/acceptance/catalog_test.go#TestCatalogExample", "夹具使用临时密钥，未验证部署"},
 	{IndependentApproval, singlePath, "独立边界批准", "受信检查与人工审批", "受保护的合并入口", "固定工具、基线和差异，由独立维护方批准", "docs/BOUNDARY.md", "internal/boundary/boundary_test.go#TestCandidateCannotApproveItself", "仅有本地反例，平台试点待验 #199"},
 	{SharedTables, singlePath, "非租户域共享表声明", "静态提示", ".appkit.yml", "仅需角色校验时移除 sharedTables 并声明 db/access.yaml", "sharedTables: [items]", "internal/cli/rules_test.go#TestCheckSharedTablesAdvice", "不验证实际数据库的 RLS 策略"},
+	{ErrorCodes, singlePath, "业务错误码", "静态提示", "internal/<domain>", "核对本域 errors 声明与 apperr.New 的码和 HTTP 状态，按需使用生成常量", "appkit check -json", "internal/archcheck/error_codes_test.go#TestErrorCodes", "仅核对直接构造的常量错误，缺少目录或无法静态求值时标记未核验"},
 }
 
 func Rules() []Rule { return slices.Clone(rules) }

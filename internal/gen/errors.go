@@ -21,6 +21,25 @@ type codeDef struct {
 	Status  int    `yaml:"status"`
 	Message string `yaml:"message"`
 	line    int
+	file    string
+}
+
+// ErrorDeclaration is the part of an owned error definition needed for
+// source diagnostics. Keep messages and generated Go out of that interface.
+type ErrorDeclaration struct {
+	Code, Constant, Package, File string
+	Status, Line                  int
+}
+
+func (doc *contractDoc) errorDeclarations() []ErrorDeclaration {
+	var result []ErrorDeclaration
+	for _, c := range doc.Errors {
+		result = append(result, ErrorDeclaration{
+			Code: c.Code, Constant: "Code" + camel(c.Code), Package: doc.Package,
+			File: c.file, Status: c.Status, Line: c.line,
+		})
+	}
+	return result
 }
 
 func (c *codeDef) UnmarshalYAML(n *yaml.Node) error {
@@ -34,6 +53,9 @@ func (c *codeDef) UnmarshalYAML(n *yaml.Node) error {
 
 // reCode：SCREAMING_SNAKE_CASE，如 LEDGER_INSUFFICIENT_FUNDS。
 var reCode = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
+
+// ValidErrorCode reports whether a code uses the contract alphabet.
+func ValidErrorCode(code string) bool { return reCode.MatchString(code) }
 
 // Errors 读取错误码 yaml，生成 Code* 常量与 Err* sentinel。见 appkit gen errors。
 func Errors(inPath, outPath string) error {
@@ -86,7 +108,7 @@ func validateCodes(inPath string, doc codesDoc) (*codesDoc, error) {
 	for i := range doc.Codes {
 		c := &doc.Codes[i]
 		at := fmt.Sprintf("%s:%d", inPath, c.line)
-		if !reCode.MatchString(c.Code) {
+		if !ValidErrorCode(c.Code) {
 			return nil, fmt.Errorf("%s: 错误码 %q 非法（须为 SCREAMING_SNAKE_CASE，如 LEDGER_INSUFFICIENT_FUNDS）", at, c.Code)
 		}
 		if prev, dup := seen[c.Code]; dup {

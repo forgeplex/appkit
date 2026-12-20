@@ -35,6 +35,7 @@ type Registry struct {
 	boundOperations map[string]bool
 	operationErr    error
 	runtimeErr      error
+	inspectRuntime  map[string]int // non-nil only in InspectDependencies
 	needs           []requirement
 	settingUp       bool
 	bindings        map[bindingKey]*binding
@@ -425,6 +426,9 @@ func (r *Registry) resolveOptional(key bindingKey) (any, bool, error) {
 // 构造函数声明的贡献归提供者所有。嵌套 Resolve 返回后恢复调用方，避免
 // 被依赖模块的路由丢失归属，或继承调用方的 HTTP 装配选择。
 func (r *Registry) construct(key bindingKey, b *binding) (any, error) {
+	if r.inspectRuntime != nil {
+		panic("appkit: 依赖检查期间禁止构造服务")
+	}
 	previous := r.current
 	r.current = b.module
 	b.inflight = true

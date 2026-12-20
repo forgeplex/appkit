@@ -35,6 +35,9 @@ type UseCase struct {
 	Write bool
 }
 type Report struct {
+	// ErrorDeclarations come from the same input snapshot as Files.
+	ErrorDeclarations []gen.ErrorDeclaration
+
 	UseCases []UseCase
 	Files    map[string][]byte
 	Problems []Problem
@@ -121,6 +124,10 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 // Inspect is deliberately source-only. In particular, it never loads a
 // candidate Go package or runs generators from the candidate checkout.
 func Inspect(dir string, p *manifest.Project) (Report, error) {
+	return inspect(dir, p, nil)
+}
+
+func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error) {
 	api, _, err := applicationInput(dir, p)
 	if err != nil {
 		return Report{}, err
@@ -136,13 +143,28 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
-	if err := lifecycleFiles(dir, m, out, nil, nil); err != nil {
+	var reads *driftReads
+	if drift != nil {
+		reads = &driftReads{}
+	}
+	if err := lifecycleFiles(dir, m, out, nil, nil, reads); err != nil {
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
-	if p.Kind == "domain" {
-		packages := m.packages
-		for _, name := range packages.retired {
+	report.ErrorDeclarations = m.packages.errors
+	if drift != nil {
+		// Include the generation plan's retired paths in this comparison.
+		// They must not also be scanned as unrelated Go sources.
+		if p.Kind == "system" {
+			if err := retireTargets(dir, out, reads); err != nil {
+				return Report{}, err
+			}
+		}
+		if err := retireOutputs(dir, m, out, reads); err != nil {
+			return Report{}, err
+		}
+	} else if p.Kind == "domain" {
+		for _, name := range m.packages.retired {
 			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
 		}
 	}
@@ -216,9 +238,18 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	for _, name := range slices.Sorted(maps.Keys(out)) {
 		b, f, e := workspace.ReadFile(dir, name, maxFile)
 		if e != nil {
-			return Report{}, e
+			if drift == nil {
+				return Report{}, e
+			}
+			reads.record(name, e)
+			continue
 		}
-		if f.Exists && bytes.Equal(b, out[name]) {
+		want := out[name]
+		if want == nil && !f.Exists || want != nil && f.Exists && bytes.Equal(b, want) {
+			continue
+		}
+		if drift != nil {
+			drift.add(m, name, want, b, f.Exists)
 			continue
 		}
 		if key, ok := strings.CutPrefix(name, "contract/api/"); ok && f.Exists && !gen.IntactSDK(key, b) {
@@ -231,7 +262,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 		}
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
 	}
-	if p.Kind == "domain" || m.Composition {
+	if drift == nil && (p.Kind == "domain" || m.Composition) {
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			path := "contract/api/" + name
 			b, f, e := workspace.ReadFile(dir, path, maxFile)
@@ -247,8 +278,17 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			}
 		}
 	}
-	extra, err := scan(dir, m, out)
+	extra, err := scan(dir, m, out, drift != nil)
 	report.Problems = append(report.Problems, extra...)
+	if drift != nil {
+		for _, v := range extra {
+			drift.Issues = append(drift.Issues, DriftIssue{Path: v.File, Line: v.Line, Source: declaration, Kind: "rule", Message: v.Message, Next: "按声明核对源码归属并修正后重新检查"})
+		}
+	}
+	if reads != nil && reads.err != nil {
+		drift.Error = reads.name + ": " + driftFailure("读取失败", reads.err)
+		return report, reads.err
+	}
 	return report, err
 }
 
@@ -270,15 +310,7 @@ func Plan(ctx context.Context, dir string) (workspace.Plan, error) {
 
 func inspectPlan(ctx context.Context, dir string, check bool, add string) (workspace.Plan, error) {
 	var plan workspace.Plan
-	err := workspace.WithReadLock(ctx, dir, func() error {
-		data, f, err := required(dir, declaration)
-		if err != nil {
-			return err
-		}
-		p, err := manifest.ParseV2(data)
-		if err != nil {
-			return err
-		}
+	err := withProject(ctx, dir, func(p *manifest.Project, f workspace.File) error {
 		if check {
 			r, err := Inspect(dir, p)
 			if err != nil {
@@ -290,10 +322,25 @@ func inspectPlan(ctx context.Context, dir string, check bool, add string) (works
 			}
 			return nil
 		}
+		var err error
 		plan, err = prepare(dir, p, f, add, nil)
 		return err
 	})
 	return plan, err
+}
+
+func withProject(ctx context.Context, dir string, inspect func(*manifest.Project, workspace.File) error) error {
+	return workspace.WithReadLock(ctx, dir, func() error {
+		data, f, err := required(dir, declaration)
+		if err != nil {
+			return err
+		}
+		p, err := manifest.ParseV2(data)
+		if err != nil {
+			return err
+		}
+		return inspect(p, f)
+	})
 }
 
 func prepare(dir string, p *manifest.Project, config workspace.File, add string, migration *Migration) (workspace.Plan, error) {
@@ -331,11 +378,11 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 		return workspace.Plan{}, err
 	}
 	if p.Kind == "system" {
-		if err := retireTargets(dir, out); err != nil {
+		if err := retireTargets(dir, out, nil); err != nil {
 			return workspace.Plan{}, err
 		}
 	}
-	if err := lifecycleFiles(dir, m, out, before, &changes); err != nil {
+	if err := lifecycleFiles(dir, m, out, before, &changes, nil); err != nil {
 		return workspace.Plan{}, err
 	}
 	var guards []workspace.DirectorySnapshot
@@ -346,37 +393,9 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 			before[f.Path] = f
 			changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
 		}
-		for _, name := range packages.retired {
-			out[name] = nil
-		}
 	}
-	// Only former per-operation paths can disappear when editing the domain API.
-	// Never remove a directory, an arbitrary path from a manifest or an
-	// unrecognised file based on its generated header.
-	if p.Kind == "domain" || m.Composition {
-		for _, name := range gen.RetiredContractFiles(m.SDK) {
-			out["contract/api/"+name] = nil
-		}
-		if !p.Layout.Declared() {
-			const iso = "internal/postgres/isolation.gen.go"
-			if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
-				return workspace.Plan{}, err
-			} else if f.Exists {
-				out[iso] = nil
-			}
-		}
-		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Name()} {
-			entries, e := os.ReadDir(filepath.Join(dir, base))
-			if e != nil && !os.IsNotExist(e) {
-				return workspace.Plan{}, e
-			}
-			for _, entry := range entries {
-				name := base + "/" + entry.Name()
-				if operationFile.MatchString(entry.Name()) && out[name] == nil {
-					out[name] = nil
-				}
-			}
-		}
+	if err := retireOutputs(dir, m, out, nil); err != nil {
+		return workspace.Plan{}, err
 	}
 
 	for _, path := range slices.Sorted(maps.Keys(out)) {
@@ -398,14 +417,10 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 			if f.Exists && strings.HasSuffix(path, retention.MigrationSuffix) {
 				return workspace.Plan{}, fmt.Errorf("%s: 保留策略迁移已变更，拒绝覆盖历史迁移", path)
 			}
-			verified := intact(path, b)
-			if name, ok := strings.CutPrefix(path, "contract/api/"); ok {
-				if f.Exists && !gen.IntactSDK(name, b) {
+			if f.Exists && !verifiedOutput(path, b) {
+				if strings.HasPrefix(path, "contract/api/") {
 					return workspace.Plan{}, fmt.Errorf("%s: %s", path, sdkMigration)
 				}
-				verified = true
-			}
-			if f.Exists && !verified {
 				return workspace.Plan{}, fmt.Errorf("%s: 拒绝覆盖或删除未验证的内容，请先恢复手改或移走同名文件", path)
 			}
 
@@ -460,6 +475,48 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 		}
 	}
 	return plan, nil
+}
+
+// retireOutputs adds the same nil (delete if present) candidates to the
+// read-only comparison and to generation. Neither path trusts a header alone.
+func retireOutputs(dir string, m model, out map[string][]byte, reads *driftReads) error {
+	p := m.Project
+	for _, name := range m.packages.retired {
+		out[name] = nil
+	}
+	// Only former per-operation paths can disappear when editing the domain API.
+	// Never remove a directory, an arbitrary path from a manifest or an
+	// unrecognised file based on its generated header.
+	if p.Kind == "domain" || m.Composition {
+		for _, name := range gen.RetiredContractFiles(m.SDK) {
+			out["contract/api/"+name] = nil
+		}
+		if !p.Layout.Declared() {
+			const iso = "internal/postgres/isolation.gen.go"
+			if reads != nil {
+				// Optional outputs are read once in the sorted comparison.
+				out[iso] = nil
+			} else if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
+				return err
+			} else if f.Exists {
+				out[iso] = nil
+			}
+		}
+		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Name()} {
+			entries, e := reads.outputDir(dir, base)
+			if e != nil {
+				return e
+			}
+			for _, entry := range entries {
+				name := base + "/" + entry.Name()
+				if operationFile.MatchString(entry.Name()) && out[name] == nil {
+					out[name] = nil
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 // Keep applied migration bytes immutable across policy edits and removal.

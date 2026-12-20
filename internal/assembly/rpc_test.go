@@ -79,7 +79,11 @@ func testPublishedRPC(t *testing.T, v2 bool) {
    return a.BuildHandlers(t.Context())
   }
   if err:=split(Options{Embedded:true,Headless:true,RPCMux:mux});err==nil{t.Fatal("accepted conflicting target")}
-  if err:=split(Options{Embedded:true,RPCMux:mux});err!=nil{t.Fatal(err)}
+  opts:=Options{Embedded:true,RPCMux:mux}
+  for range 2{
+   if _,err:=appkit.InspectDependencies([]appkit.Module{Module(opts)},appkit.Headless());err!=nil{t.Fatal(err)}
+  }
+  if err:=split(opts);err!=nil{t.Fatal(err)}
   rec:=httptest.NewRecorder()
   mux.ServeHTTP(rec,httptest.NewRequest("POST","/internal/greet/ping",nil))
   if rec.Code!=401{t.Fatal("unverified embedded request",rec.Code)}

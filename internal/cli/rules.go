@@ -44,11 +44,12 @@ func describeRules(args []string, out io.Writer) error {
 }
 
 type diagnostic struct {
-	Rule     archcheck.Rule `json:"rule"`
-	Severity string         `json:"severity"`
-	File     string         `json:"file"`
-	Line     int            `json:"line"`
-	Reason   string         `json:"reason"`
+	ErrorCode *archcheck.ErrorCodeDiagnostic `json:"errorCode,omitempty"`
+	Rule      archcheck.Rule                 `json:"rule"`
+	Severity  string                         `json:"severity"`
+	File      string                         `json:"file"`
+	Line      int                            `json:"line"`
+	Reason    string                         `json:"reason"`
 }
 
 func reportCheck(out io.Writer, machine bool, blocking, advice []archcheck.Violation) error {
@@ -63,7 +64,7 @@ func reportCheck(out io.Writer, machine bool, blocking, advice []archcheck.Viola
 			if severity == 1 {
 				level = "advice"
 			}
-			results = append(results, diagnostic{rule, level, v.File, max(1, v.Line), v.Msg})
+			results = append(results, diagnostic{Rule: rule, Severity: level, File: v.File, Line: max(1, v.Line), Reason: v.Msg, ErrorCode: v.ErrorCode})
 		}
 	}
 	if machine {

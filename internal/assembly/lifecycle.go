@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change) error {
+func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change, listRetired bool) error {
 	if p.Kind != "domain" {
 		return nil
 	}
@@ -66,6 +66,10 @@ func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[stri
 		}
 		if !state.Exists {
 			for _, k := range []string{code, doc, test} {
+				if listRetired {
+					out[k] = nil
+					continue
+				}
 				b, s, err := workspace.ReadFile(dir, k, maxFile)
 				if err != nil {
 					return err

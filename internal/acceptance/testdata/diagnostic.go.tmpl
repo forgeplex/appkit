@@ -1,0 +1,15 @@
+package catalog
+import (
+ "context"
+ "github.com/forgeplex/appkit/apperr"
+)
+{{if .}}
+func(s *Service) AuthorizeGetItem(ctx context.Context,in GetItemInput) error {
+ if in.ID!="ok" && in.ID!="missing"{return apperr.PermissionDenied("outside")}
+ return nil
+}
+{{end}}
+func(s *Service) getItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
+ if in.ID=="missing" {return GetItemOutput{},apperr.New("SAMPLE_UNLISTED",400,"sample")}
+ return GetItemOutput{ID:in.ID,Title:"sample"},nil
+}

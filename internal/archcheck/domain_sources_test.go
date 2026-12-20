@@ -79,7 +79,7 @@ func TestContracts(t *tt.T) {
 					t.Fatal(err)
 				}
 			}
-			issues, advice, err := checkDomainSources(dir, &Config{Domain: "pay"})
+			issues, advice, err := checkDomainSources(dir, &Config{Domain: "pay"}, newBusinessSources())
 			if err != nil {
 				t.Fatal(err)
 			}

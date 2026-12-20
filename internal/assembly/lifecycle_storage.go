@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"github.com/forgeplex/appkit/internal/workspace"
 	"go/format"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -31,16 +29,16 @@ func lifecycleAdapter(p *manifest.Project, name string) ([]byte, error) {
 	return format.Source([]byte(code))
 }
 
-func lifecycleFiles(dir string, m model, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change) error {
+func lifecycleFiles(dir string, m model, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change, reads *driftReads) error {
 	if m.Kind != "domain" {
 		return nil
 	}
-	if err := lifecycleSources(dir, m.Project, m.Postgres && (len(m.Protocols) == 0 || m.Writes), out, before, changes); err != nil {
+	if err := lifecycleSources(dir, m.Project, m.Postgres && (len(m.Protocols) == 0 || m.Writes), out, before, changes, reads != nil); err != nil {
 		return err
 	}
 	const prefix = "internal/postgres/"
-	entries, err := os.ReadDir(filepath.Join(dir, prefix))
-	if err != nil && !os.IsNotExist(err) {
+	entries, err := reads.outputDir(dir, prefix)
+	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
@@ -50,6 +48,10 @@ func lifecycleFiles(dir string, m model, out map[string][]byte, before map[strin
 		}
 		path := prefix + name
 		if out[path] != nil {
+			continue
+		}
+		if reads != nil {
+			out[path] = nil
 			continue
 		}
 		data, _, err := workspace.ReadFile(dir, path, maxFile)

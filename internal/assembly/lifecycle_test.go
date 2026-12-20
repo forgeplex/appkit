@@ -81,6 +81,12 @@ steps:
 	if err := os.Remove(filepath.Join(d, base, "state.yaml")); err != nil {
 		t.Fatal(err)
 	}
+	retired := driftIssues(t, d)
+	for _, name := range []string{base + "lifecycle.gen.go", base + "lifecycle.gen_test.go", base + "lifecycle.gen.md", "internal/postgres/lifecycle_item.gen.go"} {
+		if issue := retired[name]; issue.Kind != "retired" || issue.Source != base+"state.yaml" {
+			t.Fatalf("unexpected retirement: %+v", issue)
+		}
+	}
 	if err := Generate(t.Context(), d, false); err != nil {
 		t.Fatal(err)
 	}

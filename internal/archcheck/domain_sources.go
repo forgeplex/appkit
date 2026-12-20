@@ -25,7 +25,7 @@ const conformRule = "contract-conform"
 // checkDomainSources is deliberately source-only: it checks for a wired smoke
 // test, not whether the test is comprehensive, runs on this platform, or covers
 // every registration. The ordinary test suite still owns behavioural evidence.
-func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation, err error) {
+func checkDomainSources(dir string, cfg *Config, business *businessSources) (violations, advice []Violation, err error) {
 	// 只有存在第二种部署形态（可生成传输的契约）时，「两种形态语义一致」
 	// 才验得出来：contract.yaml 的 mode: inprocess 只生成进程内 wrapper，
 	// 没有 remote 绑定可对照。没有可对照的形态就不要求 Conform，
@@ -33,7 +33,7 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 	requiresConform := hasTransportContract(dir, cfg.Project)
 	var firstProvider *Violation
 	hasConform := false
-	fset := token.NewFileSet()
+	fset := business.fset
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -72,6 +72,9 @@ func checkDomainSources(dir string, cfg *Config) (violations, advice []Violation
 		if strings.HasSuffix(d.Name(), "_test.go") {
 			hasConform = hasConform || hasConformTest(f)
 			return nil
+		}
+		if underDir(rel, "internal/"+cfg.Domain) {
+			business.add(rel, f)
 		}
 		if underDir(rel, "internal/"+cfg.Domain) || underDir(rel, "internal/http") {
 			if n := fset.File(f.FileStart).LineCount(); n > sourceLineLimit {

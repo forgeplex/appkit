@@ -167,6 +167,7 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 // PublishedPackage describes both artifacts and the explicitly opted-in
 // internal methods from a single decoded package declaration.
 type PublishedPackage struct {
+	Errors []ErrorDeclaration
 	// InvocationLimits carries the validated caps of service-only, non-retrying unary methods.
 	InvocationLimits map[string]int
 	Version          int
@@ -279,6 +280,9 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		if doc.Operations != nil || doc.Protocols != nil {
 			return nil, fmt.Errorf("%s: 普通操作和协议只能声明在 contract/contract.yaml", sourceName)
 		}
+	}
+	if published != nil {
+		published.Errors = doc.errorDeclarations()
 	}
 	for _, method := range doc.Methods {
 		published.addInternal(method.Path, method.InternalRPC, method.Permission)
@@ -437,6 +441,9 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 	var doc contractDoc
 	if err := manifest.Strict(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", inPath, err)
+	}
+	for i := range doc.Errors {
+		doc.Errors[i].file = inPath
 	}
 	return resolveDocument(inPath, doc)
 }

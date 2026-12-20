@@ -1,0 +1,57 @@
+package catalog_test
+import (
+ "encoding/json"
+ "log/slog"
+ "net/http"
+ "net/http/httptest"
+ "testing"
+
+ app "example.test/catalog"
+ "example.test/catalog/internal/catalog"
+ api "example.test/catalog/internal/http"
+ "github.com/forgeplex/appkit"
+)
+func TestGetItem(t *testing.T){
+ svc:=catalog.NewService(catalog.Dependencies{})
+ h:=api.NewGetItemHandler(slog.Default(),svc{{if .}},map[string]string{"id":"path.id"}{{end}})
+ mux:=http.NewServeMux()
+ mux.Handle("GET /catalog/v1/items/{id}",h)
+ ctx:=appkit.WithActor(t.Context(),appkit.Actor{UserID:"test",Perms:[]string{"catalog:read"}})
+ for _,c:=range []struct{id string; status int; code string}{
+  {"ok",200,""},{"missing",400,"SAMPLE_UNLISTED"},
+  {{if .}}{"outside",403,"PERMISSION_DENIED"},{{end}}
+ }{
+  rec:=httptest.NewRecorder()
+  mux.ServeHTTP(rec,httptest.NewRequestWithContext(ctx,"GET","/catalog/v1/items/"+c.id,nil))
+  var reply struct{ Code string; Data struct{ID string} }
+  if err:=json.Unmarshal(rec.Body.Bytes(),&reply);err!=nil||rec.Code!=c.status||reply.Code!=c.code||(rec.Code==200&&reply.Data.ID!=c.id){
+   t.Fatalf("%s: %d %s",c.id,rec.Code,rec.Body.String())
+  }
+ }
+}
+
+func TestTargetDependencies(t *testing.T){
+ modules:=[]appkit.Module{
+  app.Module(app.Options{}),
+  appkit.ModuleFunc("shop",func(r *appkit.Registry)error{
+   appkit.DeclareDependency[*catalog.Service](r,appkit.Dependency{})
+   appkit.DeclareDependency[*catalog.Service](r,appkit.Dependency{Name:"backup"})
+   return nil
+  }),
+ }
+ for _,bound:=range []bool{false,true}{
+  opts:=[]appkit.Option{appkit.Target("catalog,shop")}
+  want:="missing"
+  if bound {
+   opts=append(opts,appkit.RemoteNamed("backup",func(*appkit.Registry)(*catalog.Service,error){
+    t.Fatal("unexpected constructor")
+    return nil,nil
+   }))
+   want="remote_pending"
+  }
+  report,err:=appkit.InspectDependencies(modules,opts...)
+  if err!=nil||len(report.Bindings)!=2||report.Bindings[0].Provider!="catalog"||report.Bindings[1].Name!="backup"||report.Bindings[1].Status!=want{
+   t.Fatal(report,err)
+  }
+ }
+}
