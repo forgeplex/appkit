@@ -5,25 +5,28 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
+	"net/http"
 	"time"
 
-	"github.com/forgeplex/appkit/authn"
-	"github.com/golang-jwt/jwt/v5"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	sdk "SDKPATH"
 	"example.test/merchant"
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/apptest/pgtest"
+	"github.com/forgeplex/appkit/authn"
 	"github.com/forgeplex/appkit/bootstrap"
 	"github.com/forgeplex/appkit/bootstrap/entry"
 	"github.com/forgeplex/appkit/callctx"
 	"github.com/forgeplex/appkit/pgmigrate"
 	"github.com/forgeplex/appkit/pgtx"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func options(entry.Flags) (bootstrap.Options, error) { return bootstrap.Options{}, nil }
@@ -77,9 +80,8 @@ func TestSurface(t *testing.T) {
 		}
 	}
 	key := own
-	send := func(method, path, body, proof string, status int) string {
+	authorize := func(req *http.Request) {
 		t.Helper()
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{
 			"iss": requestIssuer, "aud": requestAudience, "sub": actor.UserID, "org_id": actor.TenantID, "permissions": actor.Perms,
 			"exp": time.Now().Add(time.Minute).Unix(),
@@ -90,6 +92,12 @@ func TestSurface(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+raw)
+
+	}
+	send := func(method, path, body, proof string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		authorize(req)
 		if identityHeader {
 			req.Header.Set("X-Tenant-ID", other)
 		}
@@ -113,6 +121,17 @@ func TestSurface(t *testing.T) {
 	const fee = detail + "/fee"
 	const payload = "{\"merchant_rate\":\"0.0150\"}"
 	actor.Perms = []string{"merchant:profile_read"}
+	req, err := (PROFILEREQUEST).HTTPRequest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorize(req)
+	response := httptest.NewRecorder()
+	a.Handler().ServeHTTP(response, req)
+	var reply sdk.GetMerchantProfileReply
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &reply) != nil || reply.Data.ID != own || reply.Data.MerchantRate != "0.0120" {
+		t.Fatalf("generated client got %d %s", response.Code, response.Body)
+	}
 	var profile string
 	path := "/v1/me"
 	foreign := "opsSession"
@@ -168,6 +187,7 @@ func TestSurface(t *testing.T) {
 		if strings.Contains(receipt, "rate") || !strings.Contains(receipt, own) || send("PATCH", fee, payload, "approved", 200) != receipt {
 			t.Fatal(receipt)
 		}
+		SDKREPLAY
 		events(1)
 		active = false
 		send("PATCH", fee, payload, "approved", 403)

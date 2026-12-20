@@ -41,6 +41,19 @@ appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json
 
 Mounted 表示该系统目标显式选择了这条绑定。false 表示未挂载。检查的范围仅为指定域和当前系统声明。此命令不连接线上实例，也不校验工作副本和已发布版本相同。Runtime 列出的会话有效性、精确权限、对象授权、回放及事务内复核仍须在运行时满足。若自助目标误选管理详情，按报错中的入口和操作位置修正绑定，保持已批准的自助权限上限。
 
+### 只交付一个目标的 HTTP 契约
+
+对单个域提供的普通非分页 HTTP 目标，使用同一份域工作副本和系统声明导出。命令将完整结果写到标准输出。先在临时目录检查成功产物，再交付给对应调用方。
+
+```sh
+appkit gen app -dir . -domain ../merchant -target self -export openapi
+appkit gen app -dir . -domain ../merchant -target self -export go
+```
+
+Go 产物包含请求类型、构造相对路径请求的 HTTPRequest 方法和带 data 的响应类型。调用方负责可信地址、会话和发送。自助示例使用 `sdk.GetMerchantProfileRequest{}.HTTPRequest(ctx)`，无须传入身份字段。运营写入的方法需要额外传入幂等键和逐笔确认凭据。只读请求不会自动变为写入。完整域服务的 SDK 与 OpenAPI 包含域内 RPC，不能作为面向用户的 HTTP 契约分发。
+
+目标引用其他域、超出权限上限、使用分页信封或缺少明确绑定时，导出命令会报告错误并停止，避免交付不完整清单。导出文件不用于挂载，也不写回领域或系统声明。
+
 ### 先在隔离副本比对独立域
 
 以下迁移只支持普通操作且不带 exposure 的独立域。先固定依赖和使用方清单，在隔离分支上核对旧版本的 `make verify`。将审阅过的单文件候选契约保存在仓库之外，保留原有权限目录（包括原有 read 和适用的 read_all）、操作名、动作、字段、校验、事件和执行约束。区分固定输出和依赖角色临时裁剪的输出。后者须先决定如何拆分权限和使用方，不能自动迁移。先在各自的 usecase 文件补齐并测试 Service.Authorize 方法。检测到同名方法只能说明存在此声明，具体签名、对象范围和取数顺序仍须编译和业务测试确认。

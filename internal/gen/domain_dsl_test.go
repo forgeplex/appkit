@@ -1,11 +1,13 @@
 package gen
 
 import (
-	"github.com/forgeplex/appkit/internal/manifest"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+	yaml "go.yaml.in/yaml/v3"
 )
 
 func roleFile(t *testing.T, path string) string {
@@ -110,5 +112,55 @@ operations:
 	files["contract/c.appkit"] = ops
 	if _, err := ParseDomain(p, files); err == nil || !strings.Contains(err.Error(), "contract/a.appkit:4:") || !strings.Contains(err.Error(), "contract/c.appkit:4:") {
 		t.Fatalf("missing both locations: %v", err)
+	}
+}
+
+func TestHTTPExports(t *testing.T) {
+	p := &manifest.Project{Domain: "merchant", Kind: "domain", Postgres: true, Tenant: true}
+	m, err := ParseDomain(p, map[string][]byte{"contract/merchant.appkit": []byte(roleFile(t, "contract/merchant"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := map[string]Operation{}
+	for _, op := range m.Operations {
+		ops[p.Domain+"."+op.Name] = op
+	}
+	for _, target := range []string{"ops", "self"} {
+		set, err := ParseHTTP(target, []byte(roleFile(t, "http/"+target)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ceiling := []string{"merchant:profile_read", "merchant:detail_read", "merchant:fee_update"}
+		for _, kind := range []string{"go", "openapi"} {
+			data, err := RenderTarget(target, set, ceiling, ops, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RenderTarget(target, set, nil, ops, kind); err == nil {
+				t.Fatal("export ignored policy ceiling")
+			}
+			if _, err := RenderTarget(target, set, ceiling, nil, kind); err == nil {
+				t.Fatal("export ignored missing dependency")
+			}
+			if !strings.Contains(string(data), "GetMerchantProfile") {
+				t.Fatal(string(data))
+			}
+			for _, value := range []string{"GetMerchantDetail", "UpdateMerchantFee", "internal_note", "provider_rate", "/v1/merchants/", "X-Action-Auth-ID"} {
+				if strings.Contains(string(data), value) != (target == "ops") {
+					t.Fatalf("%s %s wrong projection %s: %s", kind, target, value, data)
+				}
+			}
+			if kind == "openapi" {
+				var doc struct{ Paths map[string]map[string]any }
+				if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Paths) != len(set.Routes) {
+					t.Fatalf("invalid paths: %v %s", err, data)
+				}
+				for _, r := range set.Routes {
+					if doc.Paths[r.Path][strings.ToLower(r.Method)] == nil {
+						t.Fatalf("missing method: %s", data)
+					}
+				}
+			}
+		}
 	}
 }
