@@ -57,12 +57,16 @@ func runGen(args []string) error {
 		return scaffold.GenerateSQLC(context.Background(), *dir)
 	case "app":
 		dir := fs.String("dir", ".", "应用仓库根目录")
+		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
 			return errors.New("gen app 不接受位置参数")
+		}
+		if *format {
+			return assembly.FormatSources(context.Background(), *dir, *check)
 		}
 		return assembly.Generate(context.Background(), *dir, *check)
 	case "contract":

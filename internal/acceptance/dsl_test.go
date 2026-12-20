@@ -80,6 +80,7 @@ targets:
 	if err := assembly.Generate(t.Context(), host, false); err != nil {
 		t.Fatal(err)
 	}
+	testDSLTools(t, domain, host)
 	testContractInstances(t, w, domain, host)
 	self := string(read(t, filepath.Join(host, "cmd/self/main.go")))
 	if !strings.Contains(self, "principal.tenant_id") || strings.Contains(self, "GetMerchantDetail") {
@@ -112,4 +113,49 @@ func testContractInstances(t *testing.T, w *workspace, domain, host string) {
 	if os.Getenv("TEST_DATABASE_URL") != "" && bytes.Count(logs, []byte("--- PASS: TestSurface")) != 2 {
 		t.Fatalf("missing instance results: %s", logs)
 	}
+}
+
+func testDSLTools(t *testing.T, domain, host string) {
+	t.Helper()
+	for root, rel := range map[string]string{domain: "contract/merchant.appkit", host: "http/self.appkit"} {
+		path := filepath.Join(root, rel)
+		data := append([]byte("# keep this comment\n"), bytes.Replace(read(t, path), []byte("version: 1"), []byte("version:     1"), 1)...)
+		write(t, path, data)
+		if err := assembly.FormatSources(t.Context(), root, true); err == nil || !bytes.Equal(read(t, path), data) {
+			t.Fatal("format check changed files or missed drift")
+		}
+		if err := assembly.FormatSources(t.Context(), root, false); err != nil {
+			t.Fatal(err)
+		}
+		first := read(t, path)
+		if err := assembly.FormatSources(t.Context(), root, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := assembly.FormatSources(t.Context(), root, false); err != nil || !bytes.Equal(first, read(t, path)) || !bytes.Contains(first, []byte("# keep this comment")) {
+			t.Fatalf("format not stable: %v", err)
+		}
+	}
+	for _, name := range []string{"GetMerchantProfile", "GetMerchantDetail", "UpdateMerchantFee"} {
+		e, err := assembly.Explain(t.Context(), host, domain, "merchant."+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(e.Targets) != 2 || !e.Targets[0].Mounted || e.Targets[1].Mounted != (name == "GetMerchantProfile") || e.PermissionLocation == "" || e.ReplayWrite != (name == "UpdateMerchantFee") {
+			t.Fatalf("bad explanation: %+v", e)
+		}
+		for _, file := range []string{e.Entry, e.Implementation, e.Test} {
+			read(t, filepath.Join(domain, file))
+		}
+		if name == "GetMerchantProfile" && (len(e.Outputs) != 3 || e.Targets[1].Bind["id"] != "principal.tenant_id" || e.Targets[0].Bind["id"] != "body.id") {
+			t.Fatalf("bad profile explanation: %+v", e)
+		}
+	}
+	path := filepath.Join(host, "http/self.appkit")
+	data := read(t, path)
+	write(t, path, bytes.Replace(data, []byte("GetMerchantProfile"), []byte("GetMerchantDetail"), 1))
+	_, err := assembly.Explain(t.Context(), host, domain, "merchant.GetMerchantDetail")
+	if err == nil || !strings.Contains(err.Error(), "http/self.appkit:") || !strings.Contains(err.Error(), "contract/merchant.appkit:") {
+		t.Fatalf("missing both source locations: %v", err)
+	}
+	write(t, path, data)
 }
