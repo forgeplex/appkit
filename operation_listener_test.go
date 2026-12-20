@@ -12,6 +12,10 @@ func TestNamedOperations(t *testing.T) {
 		r.Permissions(PermissionDecl{Code: "files:read", Name: "Read", Category: "files"})
 		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 		r.MountOperation("Read", "GET /read", "files:read", h)
+		// Generated PostgreSQL modules register a public readiness handler.
+		// Only named listener probes should be visible on a restricted host.
+		r.MountPublic("GET /files/ping", h)
+		r.Setup(func(context.Context) error { r.Surface("public").MountPublic("GET /late", h); return nil })
 		r.MountOperation("Hidden", "GET /hidden", "", h)
 		return nil
 	})
@@ -50,6 +54,7 @@ func TestNamedOperations(t *testing.T) {
 		name, path, session, reject string
 		want                        int
 	}{
+		{"private", "/files/ping", "", "", 404}, {"public", "/late", "", "", 404},
 		{"private", "/read", "valid", "", 204}, {"private", "/read", "", "", 401}, {"public", "/read", "valid", "", 404},
 		{"public", "/status", "", "", 202}, {"private", "/status", "valid", "", 404}, {"private", "/hidden", "valid", "", 404},
 		{"public", "/status", "", "x", 403}, {"private", "/read", "valid", "x", 403},

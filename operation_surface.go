@@ -230,9 +230,27 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 		r.MountPublic(pattern, r.publicPeers.bind(h))
 	}
 	if len(r.mounts) > before {
-		r.mounts[before].surface = r.operationSurfaces[r.current]
 		r.mounts[before].operation = true
 		r.mounts[before].authProvider = b.Provider
+	}
+}
+
+// selectOperationRoutes runs after Register and again after Setup. A module
+// assigned to a named operation surface contributes only its bound operations.
+// This excludes implicit module probes, RPC and late manual mounts. Listener
+// probes and routes from unrelated transport modules keep their own policy.
+func (r *Registry) selectOperationRoutes() {
+	if len(r.operationSurfaces) == 0 {
+		return
+	}
+	r.mounts = slices.DeleteFunc(r.mounts, func(m mountReg) bool {
+		return r.operationSurfaces[m.module] != "" && !m.operation
+	})
+	for i := range r.mounts {
+		m := &r.mounts[i]
+		if m.operation {
+			m.surface = r.operationSurfaces[m.module]
+		}
 	}
 }
 

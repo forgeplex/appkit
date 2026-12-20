@@ -81,7 +81,7 @@ func Surface(name, addr string, opts ...SurfaceOption) Option {
 
 // SurfaceOperations 将指定模块显式开放的受管操作放在这个具名监听面。
 // 用于 Headless 关闭默认监听、多个监听面隔离服务的宿主。每个模块只归属一个面。
-// 不扩大 ExposeOperations 的范围，也不接管手写路由。应用根中间件（包括生成
+// 不扩大 ExposeOperations 的范围，该模块的其他路由不对外开放。应用根中间件（包括生成
 // 的请求守卫）在本面的中间件之前运行，身份边界仍在最外层。
 func SurfaceOperations(module string, others ...string) SurfaceOption {
 	names := append([]string{module}, others...)
