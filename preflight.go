@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,12 @@ func (r *Registry) RequireRuntime(err error) {
 	r.guardWritable("RequireRuntime")
 	if !r.registeringModule || r.registered {
 		panic("appkit: RequireRuntime 只能在 Register 阶段声明")
+	}
+	if r.inspectRuntime != nil {
+		if err != nil {
+			r.inspectRuntime[r.current]++
+		}
+		return
 	}
 	if err != nil && r.runtimeErr == nil {
 		r.runtimeErr = fmt.Errorf("appkit: 模块 %q 缺少运行依赖: %w", r.current, err)
@@ -56,32 +63,44 @@ func DeclareDependency[T any](r *Registry, d Dependency) {
 	r.needs = append(r.needs, requirement{r.current, key, d.Optional})
 }
 
-func (a *App) validateDependencies() error {
+func (a *App) validateDependencies(report *DependencyReport) error {
 	r := a.reg
 	edges := map[string][]string{}
 	for _, d := range r.needs {
-		if b, ok := r.bindings[d.key]; ok {
-			if b.module != d.module {
+		b := r.bindings[d.key]
+		_, remote := r.remotes[d.key]
+		if report != nil {
+			report.record(d, b, remote)
+		}
+		if b != nil {
+			// Different service keys can lead to the same module. Keep
+			// every binding, but report each graph edge only once.
+			if b.module != d.module && (report == nil || !slices.Contains(edges[d.module], b.module)) {
 				edges[d.module] = append(edges[d.module], b.module)
 			}
 			continue
 		}
-		if _, ok := r.remotes[d.key]; !ok && !d.optional {
+		if !remote && !d.optional && report == nil {
 			return fmt.Errorf("%w: 消费模块 %q 缺少契约 %s (%s)，须提供同名本地或远程绑定", ErrNotProvided, d.module, d.key, d.key.typ.PkgPath())
 		}
 	}
 	visited := map[string]bool{}
-	active := map[string]bool{}
+	active := map[string]int{}
 	var path []string
 	var visit func(string) error
 	visit = func(m string) error {
-		if active[m] {
+		if start, ok := active[m]; ok {
+			if report != nil {
+				cycle := append([]string(nil), path[start:]...)
+				report.Cycles = append(report.Cycles, append(cycle, m))
+				return nil
+			}
 			return fmt.Errorf("appkit: target=%q 模块依赖循环 %s → %s", a.cfg.target, strings.Join(path, " → "), m)
 		}
 		if visited[m] {
 			return nil
 		}
-		active[m] = true
+		active[m] = len(path)
 		path = append(path, m)
 		for _, child := range edges[m] {
 			if err := visit(child); err != nil {
@@ -89,7 +108,7 @@ func (a *App) validateDependencies() error {
 			}
 		}
 		path = path[:len(path)-1]
-		active[m] = false
+		delete(active, m)
 		visited[m] = true
 		return nil
 	}
@@ -207,7 +226,7 @@ func (a *App) preflight(start bool) error {
 	if err := a.validateMigrations(false); err != nil {
 		return err
 	}
-	if err := a.validateDependencies(); err != nil {
+	if err := a.validateDependencies(nil); err != nil {
 		return err
 	}
 	if start {
