@@ -14,10 +14,20 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
-// retireTargets only recognizes a direct cmd/<target>/main.go whose path and
-// body are identified by the generator's checksum. A hand-written command
-// is never a deletion request, even when its name disappears from the YAML.
+const deploymentFile = "internal/assembly/deployment.gen.go"
+
+// retireTargets removes only intact, path-bound generated role bindings and
+// cmd/<target>/main.go files. A handwritten file is never a deletion request.
 func retireTargets(dir string, out map[string][]byte) error {
+	if _, ok := out[deploymentFile]; !ok {
+		b, state, e := workspace.ReadFile(dir, deploymentFile, maxFile)
+		if e != nil {
+			return e
+		}
+		if state.Exists && intact(deploymentFile, b) {
+			out[deploymentFile] = nil
+		}
+	}
 	entries, err := os.ReadDir(filepath.Join(dir, "cmd"))
 	if err != nil && !os.IsNotExist(err) {
 		return err

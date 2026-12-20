@@ -135,6 +135,20 @@ type RunningProfile struct {
 // NewCore 加载通用配置并初始化日志/Telemetry，再按显式 capability 打开可选
 // PostgreSQL 与 Bus。BusinessHTTP 关闭时不会加载或校验 HTTP SecurityMode。
 func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
+	return newCore(ctx, options, nil)
+}
+
+// NewCoreWithDatabase accepts a resolved PostgreSQL configuration from an
+// embedding host. It never reads a file. The host owns the entire database
+// section. Other environment settings still follow DisableEnvOverride.
+func NewCoreWithDatabase(ctx context.Context, options ProfileOptions, db Database) (*Core, error) {
+	if options.ConfigFile != "" || !options.Capabilities.PostgreSQL {
+		return nil, errors.New("bootstrap: in-memory database requires PostgreSQL and excludes ConfigFile")
+	}
+	return newCore(ctx, options, &db)
+}
+
+func newCore(ctx context.Context, options ProfileOptions, database *Database) (*Core, error) {
 	if ctx == nil {
 		return nil, errors.New("bootstrap: Core Context 不能为空")
 	}
@@ -155,7 +169,7 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 		options.Probe = &probe
 	}
 
-	if options.ConfigFile == "" {
+	if database == nil && options.ConfigFile == "" {
 		options.ConfigFile = "config/dev.yaml"
 	}
 	if options.Target == "" {
@@ -170,9 +184,25 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 		EnvPrefix: envPrefix,
 		Optional:  true,
 	}
+	if database != nil {
+		copts.Files = nil
+		if envPrefix != "" {
+			prefix := strings.TrimSuffix(envPrefix, "_") + "_"
+			for _, item := range os.Environ() {
+				key, _, _ := strings.Cut(item, "=")
+				scope := strings.ToLower(strings.TrimPrefix(key, prefix))
+				if strings.HasPrefix(key, prefix) && (scope == "database" || strings.HasPrefix(scope, "database__") || strings.HasPrefix(scope, "database.")) {
+					return nil, errors.New("bootstrap: database environment overrides conflict with in-memory database")
+				}
+			}
+		}
+	}
 	base, err := config.Load[Base](copts)
 	if err != nil {
 		return nil, fmt.Errorf("%s: 加载配置: %w", options.Service, err)
+	}
+	if database != nil {
+		base.Database = *database
 	}
 	base.Env = cmp.Or(base.Env, "dev")
 	if options.Capabilities.BusinessHTTP {
@@ -229,6 +259,9 @@ func NewCore(ctx context.Context, options ProfileOptions) (*Core, error) {
 	if options.Capabilities.PostgreSQL {
 		poolOpts, optErr := poolOptionsFromDatabase(base.Database, options.PoolOptions)
 		if optErr != nil {
+			if database != nil {
+				optErr = redactedProfileError{message: "invalid database options", cause: optErr}
+			}
 			return nil, errors.Join(fmt.Errorf("%s: database 配置无效: %w", options.Service, optErr), core.closeResources(context.Background()))
 		}
 		pool, err := pgtx.NewPool(ctx, base.Database.URL, poolOpts...)

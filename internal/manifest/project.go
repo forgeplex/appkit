@@ -36,6 +36,7 @@ type Job struct {
 	Attempts int    `yaml:"maxAttempts"`
 }
 type Project struct {
+	Deployment        *Deployment             `yaml:"deployment"`
 	Jobs              []Job                   `yaml:"jobs"`
 	Exposure          map[string]HTTPExposure `yaml:"exposure"`
 	ManagedPrefix     string                  `yaml:"managedPrefix"`
@@ -273,6 +274,9 @@ func (p Project) validate() error {
 	}
 	if p.Kind == "system" && (p.Domain != "" || p.Postgres || p.Tenant || p.BuiltinPackages) {
 		return fmt.Errorf("system 只能通过 modules 声明模块资源")
+	}
+	if err := p.validateDeployment(); err != nil {
+		return err
 	}
 	if err := p.validateTargets(); err != nil {
 		return err

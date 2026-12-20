@@ -26,7 +26,7 @@ func renderClientV2(doc *contractDocV2) []byte {
 	if hasV2Streaming(doc) {
 		b.WriteString("\t\"github.com/forgeplex/appkit/httpserver\"\n")
 	}
-	if hasV2Unary(doc) {
+	if hasV2Unary(doc) || hasV2ServerStream(doc) {
 		b.WriteString("\t\"github.com/forgeplex/appkit/apperr\"\n")
 	}
 	b.WriteString(")\n\n")
@@ -42,6 +42,9 @@ func renderClientV2(doc *contractDocV2) []byte {
 	if hasV2Streaming(doc) {
 		renderV2LocalStreamingClient(&b, doc)
 		renderV2SSEClient(&b, doc)
+		if hasV2ServerStream(doc) {
+			renderServerStreamProxy(&b, doc)
+		}
 	}
 	if hasV2BidiStream(doc) {
 		renderV2WebSocketClient(&b, doc)
@@ -229,4 +232,37 @@ func renderV2LocalStreamingClient(b *bytes.Buffer, doc *contractDocV2) {
 			fmt.Fprintf(b, "\treturn contract.OpenLocal[%s, %s](ctx, %q, %q, cfg, func(ctx context.Context, peer contract.Stream[%s, %s]) error { return svc.%s(ctx, peer) })\n}\n\n", v2RequestType(m), v2ResponseType(m), doc.System, m.Name, v2ResponseType(m), v2RequestType(m), m.Name)
 		}
 	}
+}
+
+// The narrow interface deliberately excludes bidi methods. A mixed contract
+// still needs an explicit bidi implementation to satisfy StreamingServiceV2.
+func renderServerStreamProxy(b *bytes.Buffer, doc *contractDocV2) {
+	b.WriteString("// ServerStreamServiceV2 is the server-stream subset of StreamingServiceV2.\n" + "type ServerStreamServiceV2 interface {\n")
+	var methods bytes.Buffer
+	for _, m := range doc.Methods {
+		if m.Kind != "server_stream" {
+			continue
+		}
+		param, arg := "", "struct{}{}"
+		if m.hasRequest() {
+			param = ", req " + v2RequestType(m)
+			arg = "req"
+		}
+		signature := fmt.Sprintf("%s(ctx context.Context, cursor string%s, sender StreamSenderV2[%s]) error", m.Name, param, v2ResponseType(m))
+		fmt.Fprintln(b, signature)
+		fmt.Fprintf(&methods, "func (c *ServerStreamClientV2) %s {\n", signature)
+		methods.WriteString("if c==nil || sender==nil {return apperr.InvalidArgument(\"missing server stream client or sender\")}\n")
+		fmt.Fprintf(&methods, "return httpserver.ForwardSSE(ctx,c.proxy,%q,%q,%q,cursor,%s,sender.Send)\n}\n", doc.System, m.Name, m.Path, arg)
+	}
+	b.WriteString(`}
+type ServerStreamClientV2 struct {proxy *httpserver.SSEProxy}
+var _ ServerStreamServiceV2 = (*ServerStreamClientV2)(nil)
+var _ ServerStreamServiceV2 = (StreamingServiceV2)(nil)
+func NewServerStreamClientV2(origin string,cfg httpserver.SSEClientConfig,secure contract.SecureClientOptions)(*ServerStreamClientV2,error){
+ proxy,err:=httpserver.NewSSEProxy(origin,cfg,secure)
+ if err!=nil{return nil,err}
+ return &ServerStreamClientV2{proxy:proxy},nil
+}
+`)
+	b.Write(methods.Bytes())
 }
