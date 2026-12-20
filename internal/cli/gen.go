@@ -58,6 +58,9 @@ func runGen(args []string) error {
 		return scaffold.GenerateSQLC(context.Background(), *dir)
 	case "app":
 		dir := fs.String("dir", ".", "应用仓库根目录")
+		target := fs.String("target", "", "配合 -export 指定独立目标名")
+		domain := fs.String("domain", "", "配合 -export 指定域工作副本")
+		export := fs.String("export", "", "输出本目标完整 HTTP 绑定的 openapi 或 go 契约")
 		candidate := fs.String("migrate", "", "预览独立域迁移，提供已审阅的候选 .appkit 文件")
 		apply := fs.String("apply", "", "配合 -migrate 指定预览返回的计划摘要")
 		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
@@ -67,6 +70,17 @@ func runGen(args []string) error {
 		}
 		if fs.NArg() != 0 {
 			return errors.New("gen app 不接受位置参数")
+		}
+		if *target != "" || *domain != "" || *export != "" {
+			if *target == "" || *domain == "" || *export == "" || *candidate != "" || *apply != "" || *format || *check {
+				return fmt.Errorf("gen app -dir SYSTEM -domain DOMAIN -target NAME -export go|openapi")
+			}
+			data, err := assembly.ExportTarget(context.Background(), *dir, *domain, *target, *export)
+			if err != nil {
+				return err
+			}
+			_, err = os.Stdout.Write(data)
+			return err
 		}
 		if *candidate != "" || *apply != "" {
 			if *candidate == "" || *format || *check {

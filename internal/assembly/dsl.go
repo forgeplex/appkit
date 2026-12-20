@@ -115,31 +115,51 @@ type Explanation struct {
 	Targets                                                        []TargetExplanation
 }
 
-// Explain joins an explicit checkout of one dependency with the system.
-// Mounted is a static property. No session or object decision is evaluated.
-func Explain(ctx context.Context, host, domain, name string) (Explanation, error) {
-	var e Explanation
+func resolveTarget(ctx context.Context, host, domain string) (model, model, map[string]operation, error) {
 	load := func(dir string) (m model, err error) {
 		err = workspace.WithReadLock(ctx, dir, func() error { var readErr error; m, _, readErr = readSources(dir); return readErr })
 		return
 	}
 	d, err := load(domain)
 	if err != nil {
-		return e, err
+		return model{}, model{}, nil, err
 	}
 	if d.Kind != "domain" || len(d.packages.domain) == 0 {
-		return e, fmt.Errorf("expected a domain with contract/*.appkit")
+		return model{}, model{}, nil, fmt.Errorf("expected a domain with contract/*.appkit")
 	}
 	h, err := load(host)
 	if err != nil {
-		return e, err
+		return model{}, model{}, nil, err
 	}
 	if h.Kind != "system" || !slices.ContainsFunc(h.Project.Modules, func(m manifest.Module) bool { return m.Path == d.Module }) {
-		return e, fmt.Errorf("%s: declare module %s in the system", declaration, d.Module)
+		return model{}, model{}, nil, fmt.Errorf("%s: declare module %s in the system", declaration, d.Module)
 	}
 	ops := map[string]operation{}
 	for _, op := range d.Operations {
 		ops[d.Domain+"."+op.Name] = op
+	}
+	return d, h, ops, nil
+}
+
+func ExportTarget(ctx context.Context, host, domain, target, kind string) ([]byte, error) {
+	_, h, ops, err := resolveTarget(ctx, host, domain)
+	if err != nil {
+		return nil, err
+	}
+	t, ok := h.TargetIn("cmd/" + target)
+	if !ok || t.Session == nil {
+		return nil, fmt.Errorf("target %s requires explicit HTTP bindings and session", target)
+	}
+	return gen.RenderTarget(target, h.packages.httpSets[t.Name], t.Session.Permissions, ops, kind)
+}
+
+// Explain joins an explicit checkout of one dependency with the system.
+// Mounted is a static property. No session or object decision is evaluated.
+func Explain(ctx context.Context, host, domain, name string) (Explanation, error) {
+	var e Explanation
+	d, h, ops, err := resolveTarget(ctx, host, domain)
+	if err != nil {
+		return e, err
 	}
 	op, ok := ops[name]
 	if !ok || op.Declaration == nil {

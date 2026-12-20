@@ -105,7 +105,28 @@ func testContractInstances(t *testing.T, w *workspace, domain, host string) {
 	write(t, filepath.Join(host, "go.sum"), w.sum)
 	w.goOK(t, host, nil, "mod", "edit", "-require=example.test/merchant@v0.0.0", "-replace=example.test/merchant="+domain, "-require=github.com/forgeplex/appkit@v0.0.0", "-replace=github.com/forgeplex/appkit="+w.root)
 	for target, policy := range map[string]string{"shop": "opsSession", "self": "selfSession"} {
-		code := strings.NewReplacer("MIGRATIONS", filepath.ToSlash(filepath.Join(domain, "db/migrations")), "POLICY", policy).Replace(string(read(t, "testdata/dsl_target_test.go.tmpl")))
+		sdk, err := assembly.ExportTarget(t.Context(), host, domain, target, "go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(host, "sdk", target, "sdk.go"), sdk)
+		profile := "sdk.GetMerchantProfileRequest{}"
+		replay := ""
+		if target == "shop" {
+			profile = "sdk.GetMerchantProfileRequest{ID:own}"
+			replay = `
+ input:=sdk.UpdateMerchantFeeRequest{ID:own,MerchantRate:"0.0150"}
+ if _,err:=input.HTTPRequest(ctx,key,"");err==nil{t.Fatal("missing confirmation")}
+ patch,err:=input.HTTPRequest(ctx,key,"approved")
+ if err!=nil{t.Fatal(err)}
+ authorize(patch)
+ result:=httptest.NewRecorder()
+ a.Handler().ServeHTTP(result,patch)
+ var reply sdk.UpdateMerchantFeeReply
+ if result.Code!=200||json.Unmarshal(result.Body.Bytes(),&reply)!=nil||reply.Data.ID!=own||result.Body.String()!=receipt{t.Fatalf("SDK replay: %d %s",result.Code,result.Body)}
+ `
+		}
+		code := strings.NewReplacer("SDKREPLAY", replay, "SDKPATH", "example.test/shop/sdk/"+target, "PROFILEREQUEST", profile, "MIGRATIONS", filepath.ToSlash(filepath.Join(domain, "db/migrations")), "POLICY", policy).Replace(string(read(t, "testdata/dsl_target_test.go.tmpl")))
 		write(t, filepath.Join(host, "cmd", target, "surface_test.go"), []byte(code))
 	}
 	w.goOK(t, host, nil, "mod", "tidy")
