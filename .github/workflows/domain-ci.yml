@@ -194,15 +194,17 @@ jobs:
       - name: 解析同版 lint 子模块
         run: GOWORK=off go list -mod=readonly -m -json github.com/forgeplex/appkit/lint@"$APPKIT_TOOL" > /dev/null
 
-      - name: contract 子模块生成漂移和 lint 检查
+      # 受管应用同时拥有 contract/<包>/ 下的生成物和归属摘要。
+      # 独立 gen contract 不生成该摘要，直接比对会误报所有受管文件。
+      - name: 受管应用及发布契约生成漂移检查
+        id: managed-generation
+        run: GOWORK=off go run github.com/forgeplex/appkit/cmd/appkit@"$APPKIT_TOOL" gen app -check
+
+      - name: contract 子模块 lint 检查
         if: steps.scope.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          for f in contract/*/contract.yaml; do
-            GOWORK=off go run github.com/forgeplex/appkit/cmd/appkit@"$APPKIT_TOOL" gen contract -check -in "$f" -dir "$(dirname "$f")"
-          done
           (cd contract && GOWORK=off go run github.com/forgeplex/appkit/lint/cmd/appkit-lint@"$APPKIT_TOOL" ./...)
 
       - name: PR 迁移不可变检查（禁止修改/删除已合并迁移）
