@@ -206,3 +206,62 @@ var sample = apperr.New("SAMPLE_MISSING",404,"sample")
 		t.Fatalf("conflicting status picked a winner: %v", hints)
 	}
 }
+
+func TestErrorCodesMutuallyExclusiveSources(t *testing.T) {
+	dir := errorFixture(t, map[string]string{
+		assembly.APIFile: "version: 1\noperations: []\n" + sampleErrors + "  - {code: SAMPLE_CONFLICT, status: 409, message: conflict}\n",
+		"internal/alpha/a_linux.go": `package alpha
+import "github.com/forgeplex/appkit/apperr"
+const specific = "SAMPLE_MISSING"
+func linuxOnly() error { return apperr.New(specific,404,"ok") }
+`,
+		"internal/alpha/a_windows.go": `package alpha
+import "github.com/forgeplex/appkit/apperr"
+const specific = "SAMPLE_CONFLICT"
+func windowsOnly() error { return apperr.New(specific,409,"ok") }
+`,
+		"internal/alpha/b_first.go": `//go:build variant
+
+package alpha
+const variantStatus = 409
+`,
+		"internal/alpha/b_second.go": `//go:build !variant
+
+package alpha
+const variantStatus = 404
+`,
+		"internal/alpha/c.go": `package alpha
+import "github.com/forgeplex/appkit/apperr"
+const suffix, known = specific, "SAMPLE_MISSING"
+const (
+    copied = suffix
+    another
+)
+const shifted = variantStatus + 1
+func sample() {
+    const local = another + ""
+    _ = apperr.New(local,404,"indirect code")
+    _ = apperr.New(known,shifted-1,"indirect status")
+    _ = apperr.New(apperr.CodeInvalidArgument,variantStatus,"framework")
+    _ = apperr.New(known,400,"known mismatch")
+    _ = apperr.New("SAMPLE_OTHER",409,"known missing")
+    const specific = "SAMPLE_SHADOW"
+    _ = apperr.New(specific,404,"local")
+}
+`,
+	})
+	hints := checkErrorHints(t, dir)
+	want := []struct{ kind, code string }{
+		{"unresolved", ""}, {"unresolved", ""}, {"unresolved", ""}, {"unresolved", "SAMPLE_MISSING"},
+		{"status_mismatch", "SAMPLE_MISSING"}, {"undeclared", "SAMPLE_OTHER"}, {"undeclared", "SAMPLE_SHADOW"},
+	}
+	if len(hints) != len(want) {
+		t.Fatalf("unexpected hints: %v", hints)
+	}
+	for i, v := range want {
+		d := hints[i].ErrorCode
+		if d.Kind != v.kind || d.Code != v.code {
+			t.Errorf("hint %d: want %+v, got %+v", i, v, d)
+		}
+	}
+}
