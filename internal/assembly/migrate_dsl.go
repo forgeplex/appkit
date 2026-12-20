@@ -24,6 +24,8 @@ type MigrationOperation struct {
 }
 
 type Migration struct {
+	Module, Domain string
+	Routes         []MigrationRoute
 	Digest         string
 	Operations     []MigrationOperation
 	Changes        []workspace.PlannedChange
@@ -54,6 +56,7 @@ func PlanDomainMigration(ctx context.Context, dir string, candidate []byte) (Mig
 		if _, err := gen.ParseDomain(p, map[string][]byte{"candidate.appkit": candidate}); err != nil {
 			return err
 		}
+		result.Module, result.Domain = p.Module, p.Domain
 		result.source, err = gen.FormatDSL("candidate.appkit", candidate)
 		if err != nil {
 			return err

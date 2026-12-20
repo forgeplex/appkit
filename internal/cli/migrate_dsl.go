@@ -33,6 +33,9 @@ func migrateDomain(ctx context.Context, dir, path, digest string, out io.Writer)
 	if err != nil {
 		return err
 	}
+	return applyMigration(ctx, dir, m, digest, out)
+}
+func applyMigration(ctx context.Context, dir string, m assembly.Migration, digest string, out io.Writer) error {
 	if digest != "" && !m.AlreadyApplied {
 		if digest != m.Digest {
 			return fmt.Errorf("migration plan changed, preview again before applying")

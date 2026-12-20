@@ -59,9 +59,9 @@ func runGen(args []string) error {
 	case "app":
 		dir := fs.String("dir", ".", "应用仓库根目录")
 		target := fs.String("target", "", "配合 -export 指定独立目标名")
-		domain := fs.String("domain", "", "配合 -export 指定域工作副本")
+		domain := fs.String("domain", "", "配合 -export 指定域工作副本，配合宿主迁移指定旧域工作副本")
 		export := fs.String("export", "", "输出本目标完整 HTTP 绑定的 openapi 或 go 契约")
-		candidate := fs.String("migrate", "", "预览独立域迁移，提供已审阅的候选 .appkit 文件")
+		candidate := fs.String("migrate", "", "预览独立域的候选文件，或配合 -domain 预览宿主候选目录")
 		apply := fs.String("apply", "", "配合 -migrate 指定预览返回的计划摘要")
 		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
@@ -70,6 +70,14 @@ func runGen(args []string) error {
 		}
 		if fs.NArg() != 0 {
 			return errors.New("gen app 不接受位置参数")
+		}
+		if *candidate != "" && *domain != "" && *target == "" && *export == "" && !*format && !*check {
+			ctx := context.Background()
+			m, err := assembly.PlanHostMigration(ctx, *dir, *domain, *candidate)
+			if err != nil {
+				return err
+			}
+			return applyMigration(ctx, *dir, m, *apply, os.Stdout)
 		}
 		if *target != "" || *domain != "" || *export != "" {
 			if *target == "" || *domain == "" || *export == "" || *candidate != "" || *apply != "" || *format || *check {
