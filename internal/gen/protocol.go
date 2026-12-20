@@ -126,7 +126,9 @@ func CheckProtocols(groups []Protocol, ops []Operation, owner string) (err error
 	names := map[string]bool{}
 	for _, o := range ops {
 		names[strings.ToLower(o.Name)] = true
-		mux.Handle(o.Pattern(), http.NotFoundHandler())
+		if o.Declaration == nil {
+			mux.Handle(o.Pattern(), http.NotFoundHandler())
+		}
 	}
 	for _, group := range groups {
 		name := strings.ToLower(group.Name)

@@ -1,0 +1,42 @@
+package merchant
+
+import (
+	"context"
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/tx"
+	"github.com/google/uuid"
+)
+
+func scope(ctx context.Context, id string) error {
+	a, ok := appkit.ActorFrom(ctx)
+	if !ok || a.TenantID != id {
+		return apperr.PermissionDenied("outside scope")
+	}
+	return nil
+}
+func (s *Service) AuthorizeGetMerchantProfile(ctx context.Context, in GetMerchantProfileInput) error {
+	return scope(ctx, in.ID)
+}
+func (s *Service) AuthorizeGetMerchantDetail(ctx context.Context, in GetMerchantDetailInput) error {
+	return scope(ctx, in.ID)
+}
+func (s *Service) AuthorizeUpdateMerchantFee(ctx context.Context, in UpdateMerchantFeeInput) error {
+	return scope(ctx, in.ID)
+}
+func (s *Service) getMerchantProfile(ctx context.Context, in GetMerchantProfileInput) (GetMerchantProfileOutput, error) {
+	return GetMerchantProfileOutput{ID: in.ID, Name: "example", MerchantRate: "0.0120"}, nil
+}
+func (s *Service) getMerchantDetail(ctx context.Context, in GetMerchantDetailInput) (GetMerchantDetailOutput, error) {
+	return GetMerchantDetailOutput{ID: in.ID, Name: "example", MerchantRate: "0.0120", ProviderRate: "0.0030", InternalNote: "internal"}, nil
+}
+func updateMerchantFee(ctx context.Context, w CommandScope, in UpdateMerchantFeeInput) (UpdateMerchantFeeOutput, error) {
+	if !tx.HasTx(ctx) {
+		panic("missing transaction")
+	}
+	err := w.Publish(ctx, appkit.Event{ID: uuid.NewString(), Topic: "merchant.fee_updated.v1", Payload: []byte("{}")})
+	if err == nil && in.MerchantRate == "0.0000" {
+		return UpdateMerchantFeeOutput{}, apperr.InvalidArgument("synthetic rollback")
+	}
+	return UpdateMerchantFeeOutput{ID: in.ID}, err
+}

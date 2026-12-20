@@ -5,7 +5,8 @@ import "github.com/forgeplex/appkit"
 
 const Domain = "{{.Domain}}"
 
-// Permissions returns fresh values so consumers cannot mutate the source catalog.
+{{range $code,$label:=.Labels}}const {{permissionName $code}} = {{printf "%q" $code}}
+{{end}}// Permissions returns fresh values so consumers cannot mutate the source catalog.
 // Protocol-specific permissions are owned by their adapters.
 func Permissions() []appkit.PermissionDecl {
  {{template "permissionValues" .}}

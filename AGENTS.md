@@ -34,6 +34,8 @@
 - `internal/scaffold/templates/`：生成骨架的模板——**改模板必改
   internal/scaffold 的测试**，且生成物必须自身通过 appkit check 与编译
 
+- 使用分离声明的仓库，先核对域的 `contract/*.appkit`、目标的 `http/*.appkit` 和独立批准的会话权限上限。用 `appkit gen app -fmt -check` 检查格式，按 [操作解释](docs/APPLICATIONS.md#按业务能力拆分契约和-http-入口) 核对各目标和授权责任。不要为解决越权报错扩大上限。
+
 ## 规则入口
 
 - 规则及其覆盖边界见 [DESIGN §7](docs/DESIGN.md#7-约束落地对照表诚实分级)，

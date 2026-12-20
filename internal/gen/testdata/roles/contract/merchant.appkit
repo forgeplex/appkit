@@ -1,0 +1,44 @@
+version: 1
+domain: merchant
+permissions:
+  profile_read: 读取商户基础资料
+  detail_read: 读取商户管理详情
+  fee_update: 修改商户费率
+types:
+  GetMerchantReq:
+    id: {format: uuid}
+  MerchantProfile:
+    id: {format: uuid}
+    name: {}
+    merchant_rate: {format: decimal, precision: 6, scale: 4}
+  MerchantDetail:
+    id: {format: uuid}
+    name: {}
+    merchant_rate: {format: decimal, precision: 6, scale: 4}
+    provider_rate: {format: decimal, precision: 6, scale: 4}
+    internal_note: {}
+  UpdateFeeReq:
+    id: {format: uuid}
+    merchant_rate: {format: decimal, precision: 6, scale: 4}
+  FeeUpdateReceipt:
+    id: {format: uuid}
+operations:
+  GetMerchantProfile:
+    query: read
+    resource: merchants
+    input: GetMerchantReq
+    output: MerchantProfile
+    permission: profile_read
+  GetMerchantDetail:
+    query: read
+    resource: merchants
+    input: GetMerchantReq
+    output: MerchantDetail
+    permission: detail_read
+  UpdateMerchantFee:
+    command: patch
+    resource: merchants
+    input: UpdateFeeReq
+    output: FeeUpdateReceipt
+    permission: fee_update
+    confirmation: update_fee

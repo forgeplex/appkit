@@ -12,3 +12,5 @@ ADR 记录供实现和兼容审查使用的架构决策。状态为 `Proposed` �
 - [ADR-0049：多级缓存组件（机制归框架、语义归域）](0049-multilevel-cache.md)（Accepted）
 - [ADR-0194　领域独立开发与唯一实现路径](0194-single-development-path.md)（Accepted）
 - [ADR-0248　统一开发路径的验收基线](0248-baseline.md)（Proposed）
+
+- [ADR-0417 领域操作与实例 HTTP 入口分开声明](0417-domain-and-http.md)（Proposed）

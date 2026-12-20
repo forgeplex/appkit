@@ -36,6 +36,8 @@ type BatchSelector struct {
 }
 
 type Operation struct {
+	Declaration *Definition `yaml:"-"`
+
 	// AwaitJob binds a synchronous result to an admitted durable job.
 	AwaitJob string `yaml:"awaitJob,omitempty"`
 
@@ -160,6 +162,10 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return renderOperations(p, doc)
+}
+
+func renderOperations(p *manifest.Project, doc *contractDoc) ([]Operation, []Protocol, map[string][]byte, error) {
 	if doc.Operations == nil {
 		return nil, nil, nil, fmt.Errorf("需要 operations 列表")
 	}
@@ -261,7 +267,7 @@ func prepareOperations(api *contractDoc) error {
 		}
 		api.Operations[i] = o
 		name := strings.ToLower(o.Name)
-		if !opName.MatchString(o.Name) || !token.IsIdentifier(o.Command()) || name == "ping" || names[name] || routes[o.Pattern()] {
+		if !opName.MatchString(o.Name) || !token.IsIdentifier(o.Command()) || name == "ping" || names[name] || (o.Declaration == nil && routes[o.Pattern()]) {
 			return fmt.Errorf("无效或重复的操作/路由 %q %q", o.Name, o.Pattern())
 		}
 		names[name] = true
@@ -302,7 +308,7 @@ func prepareOperations(api *contractDoc) error {
 		if o.Redemption() && names["resolve"+strings.ToLower(o.Name)+"grant"] {
 			return fmt.Errorf("operation conflicts with grant resolver")
 		}
-		if (o.Write() || o.Dispatch()) && names["authorize"+strings.ToLower(o.Name)] {
+		if (o.Declaration != nil || o.Write() || o.Dispatch()) && names["authorize"+strings.ToLower(o.Name)] {
 			return fmt.Errorf("操作名与 %s 的授权方法冲突", o.Name)
 		}
 	}

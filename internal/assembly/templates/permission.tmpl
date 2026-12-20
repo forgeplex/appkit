@@ -9,7 +9,7 @@ func PermissionCatalog() []appkit.PermissionDecl {
     {{template "permissionValues" .}}
 }
 {{define "permissionValues"}}return []appkit.PermissionDecl{
-        {{range $key,$value:=.Permissions}}{Code:"{{$key}}",{{if eq $key (printf "%s:read" $.Domain)}}Name:"读取",{{else if eq $key (printf "%s:read_all" $.Domain)}}Name:"跨租户读取",Description:"读全部租户的数据（运营面）",{{else}}Name:"{{$key}}",{{end}}Category:"{{$.Domain}}",Challenge:{{$value}}},
+        {{range $key,$value:=.Permissions}}{Code:"{{$key}}",{{if $.Labels}}Name:{{printf "%q" (index $.Labels $key)}},{{else if eq $key (printf "%s:read" $.Domain)}}Name:"读取",{{else if eq $key (printf "%s:read_all" $.Domain)}}Name:"跨租户读取",Description:"读全部租户的数据（运营面）",{{else}}Name:"{{$key}}",{{end}}Category:"{{$.Domain}}",Challenge:{{$value}}},
         {{end}}
     }
 {{end}}

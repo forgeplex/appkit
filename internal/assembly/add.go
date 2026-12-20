@@ -30,7 +30,7 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	if !o.Intake() {
 		src.WriteString("import \"context\"\n")
 	}
-	if o.ReplayWrite() || o.Dispatch() {
+	if o.Declaration != nil || o.ReplayWrite() || o.Dispatch() {
 		if o.LookupTenant() {
 			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)(string,error){return \"\",errors.New(\"implement %[1]s ownership check\")}\n", o.Name)
 		} else {

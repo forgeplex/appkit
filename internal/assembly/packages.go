@@ -12,6 +12,9 @@ import (
 )
 
 type packageInputs struct {
+	domain   map[string][]byte
+	httpSets map[string]gen.HTTPSet
+
 	invocationLimits map[string]int
 	files            map[string][]byte
 	rpc              []protocol
@@ -32,6 +35,21 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 	var candidates []string
 	for _, e := range tree.Entries {
 		if e.Kind != workspace.DirectoryFile || e.Path == "contract.yaml" {
+			continue
+		}
+		if strings.HasSuffix(e.Path, ".appkit") {
+			if strings.Contains(e.Path, "/") {
+				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit", e.Path)
+			}
+			data, state, err := required(dir, "contract/"+e.Path)
+			if err != nil {
+				return packageInputs{}, err
+			}
+			if inputs.domain == nil {
+				inputs.domain = map[string][]byte{}
+			}
+			inputs.domain[state.Path] = data
+			inputs.sources = append(inputs.sources, state)
 			continue
 		}
 		pkg, name, ok := strings.Cut(e.Path, "/")

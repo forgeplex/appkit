@@ -2,12 +2,14 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/viz"
 )
 
@@ -24,6 +26,8 @@ func runViz(args []string) error {
 	defaultRoot, _ := os.Getwd()
 
 	root := fs.String("root", defaultRoot, "工作区根目录（包含一个或多个 AppKit 仓库）")
+	explain := fs.String("explain", "", "按目标解释 domain.Operation 的静态绑定与运行时检查")
+	domain := fs.String("domain", "", "配合 -explain 指定域仓库根目录")
 	addr := fs.String("addr", "127.0.0.1:4317", "本地 HTTP 监听地址（默认仅 loopback）")
 	lintAll := fs.Bool("lint", false, "运行工作区统一治理 Lint（权限一致性 + RLS + @route）并退出")
 	lintRoutes := fs.Bool("lint-routes", false, "仅运行 @route 路由注释 Lint 并退出")
@@ -35,12 +39,32 @@ func runViz(args []string) error {
 	includeExternal := fs.Bool("include-external", false, "配合 -lint：输出上游共享域 ($GOMODCACHE) 的 advisory 告警")
 	noFix := fs.Bool("no-fix", false, "配合 -lint：精简文本输出，隐藏 fix 修复建议")
 	strictLint := fs.Bool("strict", false, "配合 -lint/-lint-routes：存在 error 级告警时返回非零退出码")
-	lintJSON := fs.Bool("json", false, "配合 -lint/-lint-routes：以 JSON 格式输出报告")
+	lintJSON := fs.Bool("json", false, "配合 -lint/-lint-routes/-explain 输出 JSON")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	if *explain != "" || *domain != "" {
+		if *lintAll || *lintRoutes || *domain == "" || *explain == "" || fs.NArg() != 0 {
+			return fmt.Errorf("viz -root SYSTEM -domain DOMAIN -explain domain.Operation [-json]")
+		}
+		e, err := assembly.Explain(context.Background(), *root, *domain, *explain)
+		if err != nil {
+			if *lintJSON {
+				if err := json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()}); err != nil {
+					return err
+				}
+				return &agentExit{code: 1}
+			}
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		if !*lintJSON {
+			enc.SetIndent("", "  ")
+		}
+		return enc.Encode(e)
+	}
 	if *lintAll {
 		snap, err := viz.ScanWorkspace(*root)
 		if err != nil {

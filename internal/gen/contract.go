@@ -28,6 +28,7 @@ const (
 // Mode 为 "full"（默认）时生成含 HTTP client/server/openapi 的全套契约文件；
 // 为 "inprocess" 时仅生成 service.gen.go 与 wrap.gen.go，供纯进程内集成。
 type contractDoc struct {
+	labels     map[string]string
 	Operations []Operation `yaml:"operations,omitempty"`
 	Protocols  []Protocol  `yaml:"protocols,omitempty"`
 
@@ -437,6 +438,10 @@ func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
 	if err := manifest.Strict(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", inPath, err)
 	}
+	return resolveDocument(inPath, doc)
+}
+
+func resolveDocument(inPath string, doc contractDoc) (*contractDoc, error) {
 	if doc.Version != 1 {
 		return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", inPath, doc.Version)
 	}

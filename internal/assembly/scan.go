@@ -371,7 +371,7 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 		return sel == "New"
 	case manifest.Framework:
 		switch sel {
-		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "ExposeOperations", "OperationBinding", "Remote", "RemoteNamed", "WithActor", "RunTenantCommand", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
+		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "ExposeContractRoutes", "ContractRoute", "ExposeOperations", "OperationBinding", "Remote", "RemoteNamed", "WithActor", "RunTenantCommand", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
 			return true
 		}
 		return registryFunction(sel)

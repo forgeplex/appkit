@@ -1,0 +1,8 @@
+version: 1
+audience: user
+auth: selfSession
+routes:
+  - operation: merchant.GetMerchantProfile
+    method: GET
+    path: /v1/me
+    bind: {id: principal.tenant_id}

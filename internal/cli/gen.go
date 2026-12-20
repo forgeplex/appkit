@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
 	"github.com/forgeplex/appkit/pgtx"
@@ -57,12 +58,24 @@ func runGen(args []string) error {
 		return scaffold.GenerateSQLC(context.Background(), *dir)
 	case "app":
 		dir := fs.String("dir", ".", "应用仓库根目录")
+		candidate := fs.String("migrate", "", "预览独立域迁移，提供已审阅的候选 .appkit 文件")
+		apply := fs.String("apply", "", "配合 -migrate 指定预览返回的计划摘要")
+		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
 			return errors.New("gen app 不接受位置参数")
+		}
+		if *candidate != "" || *apply != "" {
+			if *candidate == "" || *format || *check {
+				return fmt.Errorf("gen app -migrate FILE [-apply DIGEST]")
+			}
+			return migrateDomain(context.Background(), *dir, *candidate, *apply, os.Stdout)
+		}
+		if *format {
+			return assembly.FormatSources(context.Background(), *dir, *check)
 		}
 		return assembly.Generate(context.Background(), *dir, *check)
 	case "contract":
