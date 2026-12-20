@@ -66,6 +66,10 @@ func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[stri
 		}
 		if !state.Exists {
 			for _, k := range []string{code, doc, test} {
+				if listRetired {
+					out[k] = nil
+					continue
+				}
 				b, s, err := workspace.ReadFile(dir, k, maxFile)
 				if err != nil {
 					return err
@@ -73,7 +77,7 @@ func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[stri
 				if !s.Exists {
 					continue
 				}
-				if changes == nil && !listRetired || changes != nil && !intact(k, b) {
+				if changes == nil || !intact(k, b) {
 					return fmt.Errorf("%s: missing state.yaml", k)
 				}
 				out[k] = nil

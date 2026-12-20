@@ -3,9 +3,7 @@ package assembly
 import (
 	"fmt"
 	"go/ast"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,34 +16,37 @@ const deploymentFile = "internal/assembly/deployment.gen.go"
 
 // retireTargets removes only intact, path-bound generated role bindings and
 // cmd/<target>/main.go files. A handwritten file is never a deletion request.
-func retireTargets(dir string, out map[string][]byte) error {
-	if _, ok := out[deploymentFile]; !ok {
-		b, state, e := workspace.ReadFile(dir, deploymentFile, maxFile)
-		if e != nil {
-			return e
+func retireTargets(dir string, out map[string][]byte, reads *driftReads) error {
+	candidate := func(name string) error {
+		if _, ok := out[name]; ok {
+			return nil
 		}
-		if state.Exists && intact(deploymentFile, b) {
-			out[deploymentFile] = nil
+		b, state, err := workspace.ReadFile(dir, name, maxFile)
+		if err != nil {
+			if reads == nil {
+				return err
+			}
+			reads.record(name, err)
+			// Skip the unreadable path in the source-policy scan as well.
+			out[name] = nil
+		} else if state.Exists && intact(name, b) {
+			out[name] = nil
 		}
+		return nil
 	}
-	entries, err := os.ReadDir(filepath.Join(dir, "cmd"))
-	if err != nil && !os.IsNotExist(err) {
+	if err := candidate(deploymentFile); err != nil {
+		return err
+	}
+	entries, err := reads.outputDir(dir, "cmd")
+	if err != nil {
 		return err
 	}
 	for _, d := range entries {
 		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") || d.Name() == "internal" {
 			continue
 		}
-		name := "cmd/" + d.Name() + "/main.go"
-		if _, ok := out[name]; ok {
-			continue
-		}
-		b, state, e := workspace.ReadFile(dir, name, maxFile)
-		if e != nil {
-			return e
-		}
-		if state.Exists && intact(name, b) {
-			out[name] = nil
+		if err := candidate("cmd/" + d.Name() + "/main.go"); err != nil {
+			return err
 		}
 	}
 	return nil

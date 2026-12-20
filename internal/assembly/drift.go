@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,6 +35,32 @@ type DriftIssue struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
 	Next    string `json:"next"`
+}
+
+// driftReads is enabled only for the complete report. Failure to read an
+// output or enumerate a directory of retired files leaves independent checks
+// useful. Keep the original error and expose only a relative location.
+type driftReads struct {
+	name string
+	err  error
+}
+
+func (r *driftReads) record(name string, err error) {
+	if r.err == nil {
+		r.name, r.err = name, err
+	}
+}
+
+func (r *driftReads) outputDir(dir, name string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(filepath.Join(dir, name))
+	if err == nil || os.IsNotExist(err) {
+		return entries, nil
+	}
+	if r == nil {
+		return nil, err
+	}
+	r.record(name, err)
+	return entries, nil
 }
 
 // CheckDrift uses the same read lock, declarations, rendering and ownership

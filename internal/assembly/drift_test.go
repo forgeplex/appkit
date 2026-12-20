@@ -223,3 +223,55 @@ func TestDriftPartial(t *testing.T) {
 		t.Fatalf("partial result: %+v %v", report, err)
 	}
 }
+
+func TestDriftUnreadableRetirement(t *testing.T) {
+	for _, tc := range []struct {
+		path             string
+		system, blockDir bool
+	}{
+		{"internal/postgres/isolation.gen.go", false, false},
+		{"internal/postgres/lifecycle_item.gen.go", false, false},
+		{"internal/catalog/aggregate/item/lifecycle.gen.go", false, false},
+		{"internal/http", false, true},
+		{deploymentFile, true, false},
+		{"cmd/former/main.go", true, false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			fixture, missing := packageProject, "internal/module/module.go"
+			if tc.system {
+				fixture, missing = systemFixture, "cmd/shop/main.go"
+			}
+			dir := fixture(t)
+			checkRegenerated(t, dir)
+			absent := filepath.Join(dir, missing)
+			if err := os.Remove(absent); err != nil {
+				t.Fatal(err)
+			}
+			broken := filepath.Join(dir, tc.path)
+			if tc.blockDir {
+				if err := os.Rename(broken, filepath.Join(t.TempDir(), "saved")); err != nil {
+					t.Fatal(err)
+				}
+				write(t, dir, tc.path, []byte("not a directory"))
+			} else if err := os.MkdirAll(broken, 0755); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				report, err := CheckDrift(t.Context(), dir)
+				if err == nil || report.Complete || !strings.Contains(report.Error, tc.path) || strings.Contains(report.Error, dir) {
+					t.Fatalf("missing or unredacted read error: %+v, %v", report, err)
+				}
+				if len(report.Issues) != 1 || report.Issues[0].Path != missing || report.Issues[0].Kind != "missing" {
+					t.Fatalf("unrelated difference lost: %+v", report)
+				}
+			}
+			// An incomplete report must never relax a normal writer's guards.
+			if err := Generate(t.Context(), dir, false); err == nil {
+				t.Fatal("accepted unreadable output")
+			}
+			if _, err := os.Stat(absent); !os.IsNotExist(err) {
+				t.Fatalf("unexpected write: %v", err)
+			}
+		})
+	}
+}

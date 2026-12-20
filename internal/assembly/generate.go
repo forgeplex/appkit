@@ -143,7 +143,11 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
-	if err := lifecycleFiles(dir, m, out, nil, nil, drift != nil); err != nil {
+	var reads *driftReads
+	if drift != nil {
+		reads = &driftReads{}
+	}
+	if err := lifecycleFiles(dir, m, out, nil, nil, reads); err != nil {
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
@@ -152,11 +156,11 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		// Include the generation plan's retired paths in this comparison.
 		// They must not also be scanned as unrelated Go sources.
 		if p.Kind == "system" {
-			if err := retireTargets(dir, out); err != nil {
+			if err := retireTargets(dir, out, reads); err != nil {
 				return Report{}, err
 			}
 		}
-		if err := retireOutputs(dir, m, out); err != nil {
+		if err := retireOutputs(dir, m, out, reads); err != nil {
 			return Report{}, err
 		}
 	} else if p.Kind == "domain" {
@@ -231,18 +235,13 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 			}
 		}
 	}
-	var readErr error
 	for _, name := range slices.Sorted(maps.Keys(out)) {
 		b, f, e := workspace.ReadFile(dir, name, maxFile)
 		if e != nil {
 			if drift == nil {
 				return Report{}, e
 			}
-			// An unreadable output must not hide independent differences.
-			if readErr == nil {
-				readErr = e
-				drift.Error = name + ": " + driftFailure("读取失败", e)
-			}
+			reads.record(name, e)
 			continue
 		}
 		want := out[name]
@@ -286,8 +285,9 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 			drift.Issues = append(drift.Issues, DriftIssue{Path: v.File, Line: v.Line, Source: declaration, Kind: "rule", Message: v.Message, Next: "按声明核对源码归属并修正后重新检查"})
 		}
 	}
-	if readErr != nil {
-		return report, readErr
+	if reads != nil && reads.err != nil {
+		drift.Error = reads.name + ": " + driftFailure("读取失败", reads.err)
+		return report, reads.err
 	}
 	return report, err
 }
@@ -378,11 +378,11 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 		return workspace.Plan{}, err
 	}
 	if p.Kind == "system" {
-		if err := retireTargets(dir, out); err != nil {
+		if err := retireTargets(dir, out, nil); err != nil {
 			return workspace.Plan{}, err
 		}
 	}
-	if err := lifecycleFiles(dir, m, out, before, &changes, false); err != nil {
+	if err := lifecycleFiles(dir, m, out, before, &changes, nil); err != nil {
 		return workspace.Plan{}, err
 	}
 	var guards []workspace.DirectorySnapshot
@@ -394,7 +394,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 			changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
 		}
 	}
-	if err := retireOutputs(dir, m, out); err != nil {
+	if err := retireOutputs(dir, m, out, nil); err != nil {
 		return workspace.Plan{}, err
 	}
 
@@ -479,7 +479,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 
 // retireOutputs adds the same nil (delete if present) candidates to the
 // read-only comparison and to generation. Neither path trusts a header alone.
-func retireOutputs(dir string, m model, out map[string][]byte) error {
+func retireOutputs(dir string, m model, out map[string][]byte, reads *driftReads) error {
 	p := m.Project
 	for _, name := range m.packages.retired {
 		out[name] = nil
@@ -493,15 +493,18 @@ func retireOutputs(dir string, m model, out map[string][]byte) error {
 		}
 		if !p.Layout.Declared() {
 			const iso = "internal/postgres/isolation.gen.go"
-			if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
+			if reads != nil {
+				// Optional outputs are read once in the sorted comparison.
+				out[iso] = nil
+			} else if _, f, err := workspace.ReadFile(dir, iso, maxFile); err != nil {
 				return err
 			} else if f.Exists {
 				out[iso] = nil
 			}
 		}
 		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Name()} {
-			entries, e := os.ReadDir(filepath.Join(dir, base))
-			if e != nil && !os.IsNotExist(e) {
+			entries, e := reads.outputDir(dir, base)
+			if e != nil {
 				return e
 			}
 			for _, entry := range entries {
