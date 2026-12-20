@@ -65,8 +65,19 @@ func runGen(args []string) error {
 		apply := fs.String("apply", "", "配合 -migrate 指定预览返回的计划摘要")
 		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
+		var report string
+		fs.Func("report", "配合 -check 列出全部差异（text 或 json）", func(value string) error {
+			if value != "text" && value != "json" {
+				return fmt.Errorf("需要 text 或 json")
+			}
+			report = value
+			return nil
+		})
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
+		}
+		if report != "" && (!*check || *format) {
+			return fmt.Errorf("用法: gen app -check -report text|json")
 		}
 		if fs.NArg() != 0 {
 			return errors.New("gen app 不接受位置参数")
@@ -90,6 +101,9 @@ func runGen(args []string) error {
 		}
 		if *format {
 			return assembly.FormatSources(context.Background(), *dir, *check)
+		}
+		if report != "" {
+			return reportGeneration(context.Background(), *dir, report, os.Stdout)
 		}
 		return assembly.Generate(context.Background(), *dir, *check)
 	case "contract":

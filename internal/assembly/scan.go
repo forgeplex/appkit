@@ -21,7 +21,7 @@ import (
 
 // scan enforces ownership, even for ignored build tags, aliases and files
 // claiming to be generated. It is a source policy, not a Go execution sandbox.
-func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
+func scan(dir string, m model, out map[string][]byte, portable bool) ([]Problem, error) {
 	p := m.Project
 	aggregates := make(map[string]string)
 	issues, err := checkPrograms(dir, p)
@@ -95,7 +95,7 @@ func scan(dir string, m model, out map[string][]byte) ([]Problem, error) {
 				aggregates[key] = rel
 			}
 		}
-		issues = append(issues, inspectFile(m, rel, src, out[path.Dir(rel)+"/lifecycle.gen.go"] != nil)...)
+		issues = append(issues, inspectFile(m, rel, src, out[path.Dir(rel)+"/lifecycle.gen.go"] != nil, portable)...)
 		return nil
 	})
 	for _, key := range slices.Sorted(maps.Keys(aggregates)) {
@@ -135,13 +135,17 @@ func installedPackage(dir, rel string) bool {
 }
 
 func inspectSource(m model, rel string, src []byte) []Problem {
-	return inspectFile(m, rel, src, false)
+	return inspectFile(m, rel, src, false, false)
 }
-func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
+func inspectFile(m model, rel string, src []byte, hasLifecycle, portable bool) []Problem {
 	p := m.Project
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
 	if err != nil {
+		if portable {
+			// Parser messages may quote source tokens or a //line directive.
+			return []Problem{{rel, 1, "Go 源码解析失败"}}
+		}
 		return []Problem{{rel, 1, err.Error()}}
 	}
 	var problems []Problem
@@ -193,8 +197,12 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}
+		display := imp
+		if portable {
+			display = "（已省略导入路径）"
+		}
 		if name == "." {
-			report(spec, "受管项目生产代码不接受点导入，请显式引用 "+imp)
+			report(spec, "受管项目生产代码不接受点导入，请显式引用 "+display)
 		}
 		aliases[name] = imp
 		if manifest.Under(imp, manifest.Framework+"/apptest") {
@@ -225,7 +233,7 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 		if m.HasRPC() && !p.Postgres && (manifest.Under(imp, "github.com/jackc/pgx") ||
 			manifest.Under(imp, manifest.Framework+"/pgtx") || manifest.Under(imp, manifest.Framework+"/outbox") ||
 			manifest.Under(imp, manifest.Framework+"/idem") || manifest.Under(imp, manifest.Framework+"/job")) {
-			report(spec, "无库 RPC 域不能引入持久化适配器 "+imp)
+			report(spec, "无库 RPC 域不能引入持久化适配器 "+display)
 			continue
 		}
 		if contract || roles.builtin && imp == p.Module || roles.supportsImport(imp) || roles.ports && manifest.Under(imp, p.Module+"/internal/module") || roles.exports && manifest.Under(imp, p.Module+"/internal/module") {
@@ -239,9 +247,9 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle bool) []Problem {
 			manifest.Under(imp, "database/sql"), manifest.Under(imp, "github.com/jackc/pgx/v5/pgxpool"),
 			imp == "github.com/jackc/pgx/v5/stdlib", !pg && manifest.Under(imp, manifest.Framework+"/pgtx"),
 			imp == p.Module, manifest.Under(imp, p.Module+"/internal/module"), manifest.Under(imp, p.Module+"/internal/remote"):
-			report(spec, "禁止手写启动、路由、中间件或连接池旁路 "+imp+"，请使用声明和生成的依赖")
+			report(spec, "禁止手写启动、路由、中间件或连接池旁路 "+display+"，请使用声明和生成的依赖")
 		case manifest.Under(imp, manifest.Framework+"/cache/redis"), manifest.Under(imp, "github.com/redis/go-redis"):
-			report(spec, "禁止在受管项目中手写缓存装配 "+imp)
+			report(spec, "禁止在受管项目中手写缓存装配 "+display)
 		}
 	}
 	if roles.ports {

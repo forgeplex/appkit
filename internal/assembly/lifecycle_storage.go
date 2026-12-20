@@ -31,11 +31,11 @@ func lifecycleAdapter(p *manifest.Project, name string) ([]byte, error) {
 	return format.Source([]byte(code))
 }
 
-func lifecycleFiles(dir string, m model, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change) error {
+func lifecycleFiles(dir string, m model, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change, listRetired bool) error {
 	if m.Kind != "domain" {
 		return nil
 	}
-	if err := lifecycleSources(dir, m.Project, m.Postgres && (len(m.Protocols) == 0 || m.Writes), out, before, changes); err != nil {
+	if err := lifecycleSources(dir, m.Project, m.Postgres && (len(m.Protocols) == 0 || m.Writes), out, before, changes, listRetired); err != nil {
 		return err
 	}
 	const prefix = "internal/postgres/"
@@ -56,7 +56,7 @@ func lifecycleFiles(dir string, m model, out map[string][]byte, before map[strin
 		if err != nil {
 			return err
 		}
-		if changes == nil || !intact(path, data) {
+		if changes == nil && !listRetired || changes != nil && !intact(path, data) {
 			return fmt.Errorf("%s: unexpected lifecycle adapter", path)
 		}
 		out[path] = nil

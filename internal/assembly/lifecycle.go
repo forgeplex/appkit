@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change) error {
+func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[string][]byte, before map[string]workspace.File, changes *[]workspace.Change, listRetired bool) error {
 	if p.Kind != "domain" {
 		return nil
 	}
@@ -73,7 +73,7 @@ func lifecycleSources(dir string, p *manifest.Project, writer bool, out map[stri
 				if !s.Exists {
 					continue
 				}
-				if changes == nil || !intact(k, b) {
+				if changes == nil && !listRetired || changes != nil && !intact(k, b) {
 					return fmt.Errorf("%s: missing state.yaml", k)
 				}
 				out[k] = nil
