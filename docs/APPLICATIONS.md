@@ -41,6 +41,21 @@ appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json
 
 Mounted 表示该系统目标显式选择了这条绑定。false 表示未挂载。检查的范围仅为指定域和当前系统声明。此命令不连接线上实例，也不校验工作副本和已发布版本相同。Runtime 列出的会话有效性、精确权限、对象授权、回放及事务内复核仍须在运行时满足。若自助目标误选管理详情，按报错中的入口和操作位置修正绑定，保持已批准的自助权限上限。
 
+### 先在隔离副本比对独立域
+
+以下迁移只支持普通操作且不带 exposure 的独立域。先固定依赖和使用方清单，在隔离分支上核对旧版本的 `make verify`。将审阅过的单文件候选契约保存在仓库之外，保留原有权限目录（包括原有 read 和适用的 read_all）、操作名、动作、字段、校验、事件和执行约束。区分固定输出和依赖角色临时裁剪的输出。后者须先决定如何拆分权限和使用方，不能自动迁移。先在各自的 usecase 文件补齐并测试 Service.Authorize 方法。检测到同名方法只能说明存在此声明，具体签名、对象范围和取数顺序仍须编译和业务测试确认。
+
+```sh
+appkit gen app -migrate ../candidate.appkit
+appkit gen app -migrate ../candidate.appkit -apply "$REVIEWED_DIGEST"
+appkit gen app -check
+make verify
+```
+
+第一条命令只读，核对 Operations 中原先的派生路径、字段、权限和实现，检查 Changes 的范围，再将 Digest 赋给 REVIEWED_DIGEST。原路径只说明原操作可以如何挂载，实际开放面需另查宿主。只有操作模型、权限码及挑战要求、服务 SDK 和 OpenAPI 等价才能进入应用步骤。工具把旧声明退出、新声明写入及装配更新放在同一工作区计划中。预览之后文件变化需重新审核。已应用相同候选且生成物一致时没有额外改动。
+
+域迁移不更新依赖版本或使用方。原有宿主仍需固定旧依赖，直至按实际目标逐一核对路由和身份策略、迁移绑定并一起切换依赖。新域无法使用旧 exposure 挂载。组合宿主、协议适配器、签发方映射和多仓依赖切换不由上述命令推断或修改。
+
 ## 一个 Agent 接手一个仓库
 
 先读 `.appkit.yml`、`contract/contract.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。

@@ -290,13 +290,13 @@ func inspectPlan(ctx context.Context, dir string, check bool, add string) (works
 			}
 			return nil
 		}
-		plan, err = prepare(dir, p, f, add)
+		plan, err = prepare(dir, p, f, add, nil)
 		return err
 	})
 	return plan, err
 }
 
-func prepare(dir string, p *manifest.Project, config workspace.File, add string) (workspace.Plan, error) {
+func prepare(dir string, p *manifest.Project, config workspace.File, add string, migration *Migration) (workspace.Plan, error) {
 	before := map[string]workspace.File{declaration: config}
 	changes := []workspace.Change{{Path: declaration, Operation: workspace.OperationAssert}}
 	api, state, err := applicationInput(dir, p)
@@ -316,6 +316,12 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 	if p.Kind == "domain" && p.Postgres {
 		before[accessFile] = access
 		changes = append(changes, workspace.Change{Path: accessFile, Operation: workspace.OperationAssert})
+	}
+	if migration != nil {
+		m, err = migration.convert(dir, m, before, &changes)
+		if err != nil {
+			return workspace.Plan{}, err
+		}
 	}
 	out, err := m.renderFiles()
 	if err != nil {
@@ -378,6 +384,9 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 		b, f, e := workspace.ReadFile(dir, path, maxFile)
 		if e != nil {
 			return workspace.Plan{}, e
+		}
+		if original, ok := before[path]; ok && original != f {
+			return workspace.Plan{}, fmt.Errorf("%s: changed while generating", path)
 		}
 		before[path] = f
 		c := workspace.Change{Path: path, Operation: workspace.OperationAssert}
