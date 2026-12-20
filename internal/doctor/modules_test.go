@@ -249,3 +249,55 @@ func TestToolAndSubmoduleComparison(t *testing.T) {
 		t.Fatalf("local source has no comparable tag: %+v", r)
 	}
 }
+
+func TestMissingReplacementAndExcludedVersion(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOMODCACHE", filepath.Join(dir, "empty-cache"))
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOENV", "off")
+	put(t, dir, "private-dir/readme", "not a module")
+	const base = "module example.org/app\ngo 1.24\nrequire example.org/kit v0.1.0\n"
+	for _, tc := range []struct{ directive, status, hint string }{
+		{"replace example.org/kit => ../private-dir", "unknown", "replace"},
+		{"replace example.org/kit => ../private-absent", "unknown", "replace"},
+		{"replace example.org/kit => example.org/private-fork v0.1.0", "unknown", "GOMODCACHE"},
+		{"exclude example.org/kit v0.1.0", "different", "exclude"},
+	} {
+		put(t, dir, "app/go.mod", base+tc.directive+"\n")
+		before := fingerprints(t, dir)
+		r := CheckModules(filepath.Join(dir, "app"), "example.org/kit", "(devel)")
+		s := findSelection(t, r, "root", "standalone", "appkit")
+		if s.Status != tc.status || s.Selected != "" || s.Declared != "v0.1.0" || !strings.Contains(s.Fix, tc.hint) ||
+			strings.Contains(s.Detail+s.Fix, "private-") || strings.Contains(s.Detail+s.Fix, dir) {
+			t.Fatalf("%s: %+v", tc.directive, s)
+		}
+		if !reflect.DeepEqual(before, fingerprints(t, dir)) {
+			t.Fatal("inspection changed project files")
+		}
+	}
+}
+
+func TestWorkspaceAddsOrRaisesTransitiveModule(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOMODCACHE", filepath.Join(dir, "metadata"))
+	t.Setenv("GOWORK", filepath.Join(dir, "go.work"))
+	t.Setenv("GOENV", "off")
+	for _, version := range []string{"v0.1.0", "v0.2.0"} {
+		cached(t, os.Getenv("GOMODCACHE"), sampleKit, version, "")
+	}
+	cached(t, os.Getenv("GOMODCACHE"), "hidden.invalid/helper", "v1.0.0", "require "+sampleKit+" v0.1.0\n")
+	put(t, dir, "go.work", "go 1.24\nuse (\n./app\n./sibling\n)\n")
+	put(t, dir, "sibling/go.mod", "module hidden.invalid/sibling\ngo 1.24\nrequire "+sampleKit+" v0.2.0\n")
+	for _, tc := range []struct{ require, selected string }{
+		{"", ""},
+		{"require hidden.invalid/helper v1.0.0\n", "v0.1.0"},
+	} {
+		put(t, dir, "app/go.mod", "module custom.invalid/app\ngo 1.24\n"+tc.require)
+		r := CheckModules(filepath.Join(dir, "app"), sampleKit, "(devel)")
+		standalone := findSelection(t, r, "root", "standalone", "appkit")
+		work := findSelection(t, r, "root", "workspace", "appkit")
+		if standalone.Selected != tc.selected || work.Selected != "v0.2.0" || work.Declared != "" || work.Status != "different" || !strings.Contains(work.Detail, "工作区") {
+			t.Errorf("standalone=%+v workspace=%+v", standalone, work)
+		}
+	}
+}

@@ -97,8 +97,14 @@ func (r *ModulesReport) inspect(dir, role, framework string, m *modfile.File) {
 		if dep.name != "appkit" && row.Declared == "" && alone.modules[dep.path] == nil {
 			continue
 		}
+		var standalone Selection
 		for _, graph := range graphs {
 			result := row.resolve(dep.path, graph)
+			if graph.mode == "standalone" {
+				standalone = result
+			} else {
+				result.compareWorkspace(standalone)
+			}
 			kit := graph.version(framework)
 			if dep.name != "appkit" {
 				if selected := graph.version(dep.path); kit != "" && selected != "" && kit != selected {
@@ -111,6 +117,28 @@ func (r *ModulesReport) inspect(dir, role, framework string, m *modfile.File) {
 			}
 			r.Modules = append(r.Modules, result)
 		}
+	}
+}
+
+// A module can enter the workspace graph solely through a sibling. Compare
+// the two selections even when this member has no direct require line.
+func (s *Selection) compareWorkspace(standalone Selection) {
+	if s.Status == "unknown" || standalone.Status == "unknown" {
+		return
+	}
+	switch {
+	case standalone.Source == "absent" && s.Source != "absent":
+		s.Detail += "，仅工作区合并图选中，不能据此判断当前成员直接使用"
+	case standalone.Source != "absent" && s.Source == "absent":
+		s.Detail += "，独立构建已选择，工作区未选择"
+	case standalone.Selected != s.Selected || standalone.Source != s.Source || standalone.Replacement != s.Replacement:
+		s.Detail += "，工作区与此成员的独立选择不同"
+	default:
+		return
+	}
+	s.Status = "different"
+	if s.Fix == "" {
+		s.Fix = "核对 go.work 成员及其模块图，与 GOWORK=off 的结果对照"
 	}
 }
 
@@ -157,7 +185,12 @@ func (s Selection) resolve(path string, graph moduleGraph) Selection {
 	v := graph.modules[path]
 	if v == nil {
 		s.Source, s.Detail = "absent", "Go 模块图未选择此依赖"
-		s.Fix = "如框架使用自定义模块路径，请用 doctor -modules -module 指定"
+		if s.Declared != "" {
+			s.Status = "different"
+			s.Fix = "核对 go.mod 的 exclude、require 及 go list -m all 的实际选择"
+		} else {
+			s.Fix = "如框架使用自定义模块路径，请用 doctor -modules -module 指定"
+		}
 		return s
 	}
 	s.Selected = v.Version

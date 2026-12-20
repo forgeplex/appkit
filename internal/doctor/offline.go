@@ -126,11 +126,15 @@ func resolutionFailure(err error) (string, string) {
 		switch {
 		case strings.Contains(message, "requires go >="):
 			return "本机 Go 版本不满足要求", "用 go version 核对本地工具链与 go.mod、go.work 要求，离线检查不会自动下载工具链"
+		case strings.Contains(message, "(replaced by ") && strings.Contains(filepath.ToSlash(message), "/go.mod:"):
+			// Go reports a missing relative directory and a missing go.mod
+			// inside an existing directory as the same failed metadata read.
+			return "本地替换目录或其 go.mod 不可用", "核对 go.mod 和 go.work 的 replace 路径、目录及模块文件"
 		case strings.Contains(message, "replacement directory") || strings.Contains(message, "replacement module"):
 			return "替换模块不可用", "核对 go.mod 和 go.work 的 replace 目标及对应 go.mod"
 		case strings.Contains(message, "checksum mismatch") || strings.Contains(message, "missing go.sum entry"):
 			return "模块校验和不一致或缺失", "核对 go.sum、go.work.sum 与可信模块缓存的一致性"
-		case strings.Contains(message, "file://") || strings.Contains(message, "no such file or directory"):
+		case strings.Contains(message, "file://") && strings.Contains(message, "no such file or directory"):
 			return "离线模块缓存缺少所需元数据", "用 go env GOMODCACHE 确认缓存位置，在获准的联网环境预填所需版本后重试"
 		}
 	}
