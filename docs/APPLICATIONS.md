@@ -562,6 +562,28 @@ System 自己的组合查询也在 `contract/contract.yaml` 声明。例子中�
 通过时返回请求上下文，操作本身继续检查身份与权限。
 纯命令和未声明请求守卫的嵌入式目标不能配置 `exposure`。
 
+#### 同一进程的独立监听端口
+
+普通宿主沿用默认端口。需要把两个域严格隔离在不同端口时，在已有的
+`appkit.Surface` 声明中一次指定各自承载的模块，关闭默认端口。
+沿用生成的 `newHTTPApp` 和目标的 `exposure`。例如以下选项将两个模块
+的开放操作分别放在两个端口。
+
+```go
+appkit.Headless(),
+appkit.Surface("public", publicAddr, appkit.SurfaceSecurityMode(appkit.SecurityUserFacing), appkit.SurfaceOperations("catalog")),
+appkit.Surface("staff", staffAddr, appkit.SurfaceSecurityMode(appkit.SecurityUserFacing), appkit.SurfaceOperations("backoffice")),
+```
+
+一个模块只能归属一个监听面，不能逐个操作换端口。没有开放的操作仍然不可达。
+默认端口与上述配置互斥。模块名拼错、重复分配、选中的操作没有归属或缺少策略都在预检时拒绝。
+按 `Target` 启用部分模块时，未启用模块不会引入路由。没有其他路由或常驻配置的监听面不会占用端口。
+纯后台进程继续关闭 HTTP，不分配监听面。
+
+启用 `SurfaceOperations` 的整个监听面在身份边界内先执行应用根中间件和生成的请求守卫，
+再执行本面的中间件。该面上的探针和特殊协议也会经过根链。其他监听面保持原来的独立链。
+宿主应实测端口交叉访问返回 404、合法用户权限、伪造身份与回放，以及各目标实际监听的端口。
+
 组合查询通过 `s.deps.DeclaredPermissions` 读取所有模块注册完成后的权限目录快照。
 该字段名在 System 依赖中保留。快照按权限码排序，包含声明信息，不含用户授权结果。
 查询仍须声明自身权限，按当前身份投影可见字段。无需另挂目录查询 Handler。
