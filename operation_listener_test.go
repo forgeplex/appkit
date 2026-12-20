@@ -149,3 +149,45 @@ func TestNamedOperationsSelectedListener(t *testing.T) {
 		t.Fatal(resp.StatusCode)
 	}
 }
+
+// A process may share the generated exposure list but configure only the
+// listeners of its own target. Selecting the other module must fail closed.
+func TestNamedOperationsSharedExposureSingleSurface(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		valid  bool
+	}{
+		{"files", true}, {"info", false}, {"files,info", false}, {"all", false},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			setup := 0
+			module := func(name string) Module {
+				return ModuleFunc(name, func(r *Registry) error {
+					r.Setup(func(context.Context) error { setup++; return nil })
+					r.MountOperation("Status", "GET /"+name, "", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+					return nil
+				})
+			}
+			app := New([]Module{module("files"), module("info")}, Target(tc.target), Headless(), Security(SecurityMixed),
+				ExposeOperations(OperationBinding{Operation: "files.Status", Audience: "public"}, OperationBinding{Operation: "info.Status", Audience: "public"}),
+				Surface("one", "127.0.0.1:0", SurfaceOperations("files")))
+			err := app.BuildHandlers(t.Context())
+			if !tc.valid {
+				if err == nil || setup != 0 {
+					t.Fatalf("missing selected listener: error=%v setup=%d", err, setup)
+				}
+				return
+			}
+			if err != nil || setup != 1 {
+				t.Fatalf("single target: error=%v setup=%d", err, setup)
+			}
+			for path, want := range map[string]int{"/files": http.StatusNoContent, "/info": http.StatusNotFound} {
+				w := httptest.NewRecorder()
+				app.SurfaceHandler("one").ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+				if w.Code != want {
+					t.Errorf("%s: got %d, want %d", path, w.Code, want)
+				}
+			}
+		})
+	}
+}

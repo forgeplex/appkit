@@ -109,7 +109,9 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 			r.operationErr = fmt.Errorf("appkit: unknown audience for %q", b.Operation)
 			return
 		}
-		if requiresProvider && !operationTarget(target, b.Provider) {
+		// Validate the full declaration above, but only active bindings can
+		// require a listener or participate in registration and preflight.
+		if !operationTarget(target, module) || (requiresProvider && !operationTarget(target, b.Provider)) {
 			continue
 		}
 		r.operations[b.Operation] = b
@@ -264,7 +266,7 @@ func (a *App) validateOperations() error {
 	}
 	for _, b := range a.cfg.operations {
 		module, _, _ := strings.Cut(b.Operation, ".")
-		if _, selected := r.operations[b.Operation]; !selected || !operationTarget(a.cfg.target, module) {
+		if _, selected := r.operations[b.Operation]; !selected {
 			continue
 		}
 		if !a.cfg.httpEnabled && r.operationSurfaces[module] == "" {
