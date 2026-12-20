@@ -106,6 +106,9 @@ func TestGenerationReportPrivacy(t *testing.T) {
 			}
 		}
 	}
+	if err := runGen([]string{"app", "-dir", dir, "-check", "-report=" + dir}); err == nil || strings.Contains(err.Error(), dir) {
+		t.Fatalf("invalid format echoed or accepted: %v", err)
+	}
 	check(filepath.Join(dir, "VALUE_SECRET"), false)
 	source := filepath.Join(dir, "internal/catalog/extra.go")
 	for _, code := range []string{"package catalog\nimport . \"private.invalid/app\"\n", "//line " + dir + "/VALUE_SECRET:1\npackage catalog\nfunc broken(\n"} {

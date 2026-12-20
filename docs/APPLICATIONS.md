@@ -737,7 +737,7 @@ appkit check -json
 appkit doctor -modules -json
 ```
 
-**生成差异**。保留原有 `-check` 用法可查看第一处错误。加上 `-report` 后，一次查看所有能核对的文件。JSON 中先看 `complete`，再看 `issues`。有差异或检查未完成都会返回非零。报告中的 `source` 指向声明，`next` 给出处理建议。
+**生成差异**。保留原有 `-check` 用法可查看第一处错误。加上 `-report` 后，一次查看所有能核对的文件。完整模式还核对生成计划准备回收的路径，因此可能发现普通检查未列出的归属冲突。JSON 中先看 `complete`，再看 `issues`。有差异或检查未完成都会返回非零。报告中的 `source` 指向声明，`next` 给出处理建议。
 
 - `missing`、`outdated`、`retired` 分别表示缺少文件、完整旧产物和已退役产物。先核对声明与版本，再执行受管生成。
 - `modified` 表示生成标记仍匹配而正文有改动。遇到 `conflict` 或 `different` 时先保留现场，检查文件归属与摘要。内容不同不一定源自手改。已应用的数据库迁移需单独评审。
