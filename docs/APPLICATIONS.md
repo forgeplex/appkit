@@ -741,7 +741,7 @@ if err != nil {
 return json.NewEncoder(out).Encode(report)
 ```
 
-该函数在独立注册表执行所选目标的 Register。模块须遵守 Register 只声明资源的约定。注册失败时检查未完成。成功时仍需核对 `bindings` 中的 `missing`、闭合的 `cycles` 和按模块统计的 `runtimeFailures`。逐一检查同名实例、启用的模块和 `RequireRuntime` 调用。可选缺席显示 `optional_absent`，本地优先于同名远程绑定。`local_pending` 和 `remote_pending` 只证明已注册，构造、连接和回调内解析仍需在运行时验证。单独执行迁移继续沿用原有规则。
+该函数在独立注册表执行所选目标的 Register。模块须遵守 Register 只声明资源的约定。使用嵌入式 RPC 的宿主先将生成工具和依赖一起升级，并用 `appkit gen app` 更新装配，再检查共享的 `RPCMux`。手写模块可用 `reg.InspectingDependencies()` 跳过对宿主外部对象的写入，仍应登记服务和依赖。旧模块若在注册时改动外部对象，应使用独立副本。注册失败时检查未完成。成功时仍需核对 `bindings` 中的 `missing`、闭合的 `cycles` 和按模块统计的 `runtimeFailures`。逐一检查同名实例、启用的模块和 `RequireRuntime` 调用。可选缺席显示 `optional_absent`，本地优先于同名远程绑定。`local_pending` 和 `remote_pending` 只证明已注册，构造、连接和回调内解析仍需在运行时验证。单独执行迁移继续沿用原有规则。
 
 ### 数据库域的查询变更
 

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 )
 
 // DependencyReport is a snapshot of declarations for one target. An empty
@@ -44,7 +46,7 @@ func InspectDependencies(modules []Module, opts ...Option) (DependencyReport, er
 	a := New(modules, opts...)
 	enabled, err := a.enabledModules()
 	if err != nil {
-		return DependencyReport{}, err
+		return DependencyReport{}, errors.New("appkit: 请核对目标和模块名，名称应存在且不重复")
 	}
 	report := DependencyReport{
 		Target:          a.cfg.target,
@@ -66,18 +68,49 @@ func InspectDependencies(modules []Module, opts ...Option) (DependencyReport, er
 		return cmp.Or(
 			cmp.Compare(x.module, y.module),
 			cmp.Compare(x.key.typ.String(), y.key.typ.String()),
-			cmp.Compare(x.key.typ.PkgPath(), y.key.typ.PkgPath()),
+			cmp.Compare(serviceBase(x.key.typ).PkgPath(), serviceBase(y.key.typ).PkgPath()),
 			cmp.Compare(x.key.name, y.key.name),
 		)
 	})
 	if err := a.validateDependencies(&report); err != nil {
 		return DependencyReport{}, err
 	}
+	// Use only short labels. Type.String alone can leak anonymous struct tags
+	// and generic arguments, and distinct packages often both declare api.Service.
+	labels := map[reflect.Type]string{}
+	counts := map[string]int{}
+	for i, d := range a.reg.needs {
+		t := d.key.typ
+		if _, ok := labels[t]; !ok {
+			base := serviceBase(t)
+			label := base.Kind().String()
+			if base.Name() != "" {
+				label, _, _ = strings.Cut(t.String(), "[")
+			}
+			counts[label]++
+			labels[t] = label
+			if counts[label] > 1 {
+				labels[t] = fmt.Sprintf("%s#%d", label, counts[label])
+			}
+		}
+		report.Bindings[i].Service = labels[t]
+	}
 	return report, nil
 }
 
+func serviceBase(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer && t.Name() == "" {
+		t = t.Elem()
+	}
+	return t
+}
+
+// InspectingDependencies tells a declaration-only module to leave external
+// registration targets (for example a host-owned RPC mux) untouched.
+func (r *Registry) InspectingDependencies() bool { return r.inspectRuntime != nil }
+
 func (report *DependencyReport) record(d requirement, local *binding, remote bool) {
-	row := DependencyBinding{Consumer: d.module, Service: d.key.typ.String(), Name: d.key.name, Optional: d.optional}
+	row := DependencyBinding{Consumer: d.module, Name: d.key.name, Optional: d.optional}
 	switch {
 	case local != nil:
 		row.Status = "local_pending"

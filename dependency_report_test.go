@@ -134,3 +134,37 @@ func TestInspectDependenciesRejectsIncompleteRegistration(t *testing.T) {
 		t.Fatal("unknown target")
 	}
 }
+
+func TestInspectDependenciesOmitsUntrustedDetails(t *testing.T) {
+	const secret = "private-endpoint"
+	type box[T any] struct{}
+	mod := ak.ModuleFunc("shop", func(r *ak.Registry) error {
+		ak.DeclareDependency[struct {
+			Value string `dsn:"private-endpoint"`
+		}](r, ak.Dependency{})
+		ak.DeclareDependency[*box[struct {
+			Value string `dsn:"private-endpoint"`
+		}]](r, ak.Dependency{})
+		ak.DeclareDependency[*box[int]](r, ak.Dependency{})
+		return nil
+	})
+	mods := []ak.Module{mod}
+	if _, err := ak.InspectDependencies(mods, ak.Target("postgres://"+secret)); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatal(err)
+	}
+	report, err := ak.InspectDependencies(mods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(b), secret) {
+		t.Fatal(string(b), err)
+	}
+	services := map[string]bool{}
+	for _, edge := range report.Bindings {
+		services[edge.Service] = true
+	}
+	if len(services) != 3 || services[""] {
+		t.Fatal(report)
+	}
+}
