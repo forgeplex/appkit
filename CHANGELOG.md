@@ -2,6 +2,17 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.1（2026-12-21）
+
+AppKit v0.25.1 为嵌入式宿主新增可选的角色装配、单向流代理、停机排空和 PostgreSQL 配置入口。单进程、双角色进程与离线迁移可以共用一份模块清单，减少手写装配时漏掉模块或绑定的风险。
+
+- 在 embedded 系统的 .appkit.yml 中声明 deployment，运行 appkit gen app 生成两个互联角色和全量 all 的装配。特殊接口与自定义超时可通过强类型工厂提供。宿主负责身份、委托、共享总线、迁移时机和监听入口。
+- 重新生成含 server_stream 的 V2 契约后，可使用 ServerStreamServiceV2 和 NewServerStreamClientV2。代理要求 HTTPS、服务凭证与流预算，逐次透传游标，按顺序转发并返回发送错误，不自动重试。混合契约的双向流仍需单独实现。
+- drain.Group 可分别登记被动订阅和在途工作。BeginDrain 拒绝新工作并取消订阅，Drain 等待释放，超时后取消剩余工作。通过 App.Start 启动的宿主仍需自行接收信号，先排空 HTTP，再关闭模块和自有资源。
+- bootstrap.NewCoreWithDatabase 接受宿主已解析的 PostgreSQL 配置，省去临时文件。该入口要求启用 PostgreSQL，并拒绝显式配置文件或生效的数据库环境覆盖。
+
+相对 v0.25.0，三个模块均无不兼容的公开 API 变更。已有宿主可按需启用，部署声明和适配示例见 docs/APPLICATIONS.md。
+
 ## v0.25.0（2026-12-20）
 
 AppKit v0.25.0 将 v2 项目的契约、业务入口、依赖和交付检查统一到受管应用流程，减少独立域与组合应用之间的手写装配差异。
