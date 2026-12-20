@@ -40,10 +40,11 @@ type Config struct {
 // Violation 是一条违规。File 为相对仓库根目录的斜杠路径；
 // Line 为 1 起始行号，文件级违规（如文件名不合规）为 0。
 type Violation struct {
-	File   string
-	RuleID string
-	Line   int
-	Msg    string
+	ErrorCode *ErrorCodeDiagnostic
+	File      string
+	RuleID    string
+	Line      int
+	Msg       string
 }
 
 // String 输出 "file:line: 消息"；文件级违规行号记为 1，保持格式可被编辑器跳转。
@@ -147,11 +148,13 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		}
 		record(Queries, vs, hints...)
 		hints = nil
-		findings, sourceHints, err := checkDomainSources(dir, cfg)
+		business := newBusinessSources()
+		findings, sourceHints, err := checkDomainSources(dir, cfg, business)
 		if err != nil {
 			return nil, nil, &CheckError{Sources, err}
 		}
 		record(Sources, findings, sourceHints...)
+		record(ErrorCodes, nil, business.checkErrorCodes(cfg.Module, report.ErrorDeclarations)...)
 	}
 	vs, err = CheckMigrations(dir)
 	if err != nil {

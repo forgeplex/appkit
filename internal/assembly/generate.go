@@ -35,6 +35,9 @@ type UseCase struct {
 	Write bool
 }
 type Report struct {
+	// ErrorDeclarations come from the same input snapshot as Files.
+	ErrorDeclarations []gen.ErrorDeclaration
+
 	UseCases []UseCase
 	Files    map[string][]byte
 	Problems []Problem
@@ -142,6 +145,7 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
 	if p.Kind == "domain" {
 		packages := m.packages
+		report.ErrorDeclarations = packages.errors
 		for _, name := range packages.retired {
 			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
 		}

@@ -130,23 +130,22 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 	}
 	if p.Kind == "domain" || m.Composition {
 
-		var ops []operation
-		var protocols []protocol
-		var sdk map[string][]byte
+		var domain gen.DomainContract
 		var err error
 		if len(packages.domain) > 0 {
-			var domain gen.DomainContract
 			domain, err = gen.ParseDomain(m.Project, packages.domain)
 			if err != nil {
 				return model{}, err
 			}
-			ops, protocols, sdk, m.Labels = domain.Operations, domain.Protocols, domain.SDK, domain.Labels
 		} else {
-			ops, protocols, sdk, err = gen.ParseOperations(m.Project, api)
+			domain, err = gen.ParseOperationContract(m.Project, api)
+			if err != nil {
+				return model{}, fmt.Errorf("%s: %w", APIFile, err)
+			}
 		}
-		if err != nil {
-			return model{}, fmt.Errorf("%s: %w", APIFile, err)
-		}
+		m.packages.errors = slices.Concat(m.packages.errors, domain.Errors)
+		ops, protocols := domain.Operations, domain.Protocols
+		m.Labels = domain.Labels
 		if !m.Composition {
 			m.Ping = p.Domain
 			m.Modules = []manifest.Module{{Path: p.Module, Postgres: p.Postgres}}
@@ -177,7 +176,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			}
 			ops[i].InvokeMiB = limit
 		}
-		m.SDK = sdk
+		m.SDK = domain.SDK
 		m.Operations = ops
 		m.Protocols = protocols
 		if len(packages.rpc) > 0 {

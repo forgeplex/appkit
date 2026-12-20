@@ -61,7 +61,7 @@ func TestRulesIndex(t *testing.T) {
 			t.Fatalf("%v %s", err, out.String())
 		}
 	}
-	for i := 1; i <= 20; i++ {
+	for i := 1; i <= 21; i++ {
 		if !seen[fmt.Sprintf("AK%03d", i)] {
 			t.Errorf("missing rule %d", i)
 		}
@@ -146,4 +146,79 @@ func TestCheckSharedTablesAdvice(t *testing.T) {
 		}
 	}
 	t.Fatalf("missing sharedTables advice: %s", out.String())
+}
+
+func TestCheckBusinessErrorAdvice(t *testing.T) {
+	dir := t.TempDir()
+	if err := scaffold.Domain(scaffold.Options{Name: "catalog", Dir: dir, AppkitVersion: Version()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	contract := filepath.Join(dir, assembly.APIFile)
+	catalog, err := os.ReadFile(contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog = append(catalog, []byte("\nerrors:\n  - {code: CATALOG_NOT_FOUND, status: 404, message: not found}\n")...)
+	if err := os.WriteFile(contract, catalog, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	const rel = "internal/catalog/sample.go"
+	src := []byte(`package catalog
+import errpkg "github.com/forgeplex/appkit/apperr"
+func missing() error {
+    return errpkg.New("SAMPLE_UNLISTED",400,"do not log this")
+}
+`)
+	if err := os.WriteFile(filepath.Join(dir, rel), src, 0644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := checkProject([]string{"-dir", dir}, &out); err != nil || !strings.Contains(out.String(), rel+":4: [AK021 advice]") || strings.Contains(out.String(), "do not log this") {
+		t.Fatalf("text: %v %s", err, out.String())
+	}
+	check := func(blocking bool) string {
+		t.Helper()
+		out.Reset()
+		err := checkProject([]string{"-dir", dir, "-json"}, &out)
+		if (err != nil) != blocking || strings.Contains(out.String(), "do not log this") {
+			t.Fatalf("json: %v %s", err, out.String())
+		}
+		var ds []diagnostic
+		if err := json.Unmarshal(out.Bytes(), &ds); err != nil {
+			t.Fatal(err)
+		}
+		count, drift := 0, false
+		for _, d := range ds {
+			if d.Rule.ID == archcheck.Assembly && d.Severity == "error" {
+				drift = true
+			}
+			if d.Rule.ID != archcheck.ErrorCodes {
+				continue
+			}
+			if d.Severity != "advice" || d.File != rel || d.Line != 4 || d.Rule.Fix == "" || d.ErrorCode == nil || d.ErrorCode.Kind != "undeclared" || d.ErrorCode.Code != "SAMPLE_UNLISTED" || d.ErrorCode.Status != 400 {
+				t.Fatal(out.String())
+			}
+			count++
+		}
+		if count != 1 || drift != blocking {
+			t.Fatal(out.String())
+		}
+		return out.String()
+	}
+	if check(false) != check(false) {
+		t.Fatal("unstable JSON")
+	}
+	for name, want := range map[string][]byte{contract: catalog, filepath.Join(dir, rel): src} {
+		if got, err := os.ReadFile(name); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("modified %s: %v", name, err)
+		}
+	}
+	// Alter the input without regenerating. Existing drift must still block.
+	if err := os.WriteFile(contract, bytes.ReplaceAll(catalog, []byte("not found"), []byte("changed")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
 }

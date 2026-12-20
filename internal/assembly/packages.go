@@ -12,6 +12,7 @@ import (
 )
 
 type packageInputs struct {
+	errors   []gen.ErrorDeclaration
 	domain   map[string][]byte
 	httpSets map[string]gen.HTTPSet
 
@@ -73,6 +74,7 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 			if err != nil {
 				return packageInputs{}, err
 			}
+			inputs.errors = append(inputs.errors, files.Errors...)
 			if pkg == p.Domain+"v2" {
 				inputs.invocationLimits = files.InvocationLimits
 			}

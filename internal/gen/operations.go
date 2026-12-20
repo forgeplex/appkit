@@ -158,11 +158,18 @@ func (o Operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Nam
 // ParseOperations validates the same contract as the standalone SDK generator
 // and then enforces the actual application capabilities.
 func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol, map[string][]byte, error) {
+	domain, err := ParseOperationContract(p, data)
+	return domain.Operations, domain.Protocols, domain.SDK, err
+}
+
+// ParseOperationContract keeps the declaration locations from contract.yaml
+// alongside the same normalized contract used by the split domain syntax.
+func ParseOperationContract(p *manifest.Project, data []byte) (DomainContract, error) {
 	doc, err := parseContractSource("contract/contract.yaml", data)
 	if err != nil {
-		return nil, nil, nil, err
+		return DomainContract{}, err
 	}
-	return renderOperations(p, doc)
+	return renderDomain(p, doc)
 }
 
 func renderOperations(p *manifest.Project, doc *contractDoc) ([]Operation, []Protocol, map[string][]byte, error) {
