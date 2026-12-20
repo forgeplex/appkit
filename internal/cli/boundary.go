@@ -27,7 +27,7 @@ func runBoundary(args []string) error {
 	if f.NArg() != 0 {
 		return fmt.Errorf("boundary 不接受位置参数")
 	}
-	r, err := boundary.Compare(ctx, *base, *candidate)
+	r, err := boundary.CompareProjects(ctx, *base, *candidate, os.Getenv("APPKIT_BOUNDARY_PROJECTS"))
 	if err != nil {
 		return err
 	}

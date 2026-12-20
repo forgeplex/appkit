@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -38,6 +39,12 @@ type Report struct {
 var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func Compare(ctx Context, base, candidate string) (Report, error) {
+	return CompareProjects(ctx, base, candidate, "")
+}
+
+// CompareProjects accepts an exact set of disjoint application roots supplied
+// by the protected job. An empty setting preserves the single-project rule.
+func CompareProjects(ctx Context, base, candidate, roots string) (Report, error) {
 	if ctx.Repository == "" || !sha.MatchString(ctx.BaseCommit) || !sha.MatchString(ctx.ToolCommit) {
 		return Report{}, errors.New("boundary: 需要受保护的仓库标识、基线与工具的完整 commit")
 	}
@@ -58,11 +65,11 @@ func Compare(ctx Context, base, candidate string) (Report, error) {
 	if os.SameFile(a, b) {
 		return Report{}, errors.New("boundary: 基线与候选必须分别检出")
 	}
-	before, err := snapshot(base)
+	before, err := snapshot(base, roots)
 	if err != nil {
 		return Report{}, fmt.Errorf("基线: %w", err)
 	}
-	after, err := snapshot(candidate)
+	after, err := snapshot(candidate, roots)
 	if err != nil {
 		return Report{}, fmt.Errorf("候选: %w", err)
 	}
@@ -129,8 +136,8 @@ type state struct {
 
 // The protected workflow always supplies entire checkouts. A candidate cannot
 // choose a different module to be reviewed or hide the repository workflow.
-func projectDir(root string) (string, error) {
-	var project string
+func projectDirs(root, roots string) ([]string, error) {
+	var found []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -141,19 +148,47 @@ func projectDir(root string) (string, error) {
 		if d.Name() != ".appkit.yml" {
 			return nil
 		}
-		if project != "" || !d.Type().IsRegular() {
-			return errors.New("仓库必须只有一份普通文件 .appkit.yml")
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s 必须为普通文件", path)
 		}
-		project, err = filepath.Rel(root, filepath.Dir(path))
-		return err
+		project, err := filepath.Rel(root, filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		found = append(found, filepath.ToSlash(project))
+		return nil
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if project == "" {
-		return "", errors.New("仓库缺少 .appkit.yml")
+	if roots == "" {
+		if len(found) == 0 {
+			return nil, errors.New("仓库缺少 .appkit.yml")
+		}
+		if len(found) != 1 {
+			return nil, errors.New("仓库必须只有一份普通文件 .appkit.yml")
+		}
+		return found, nil
 	}
-	return filepath.ToSlash(project), nil
+	expected := strings.Split(roots, ",")
+	slices.Sort(expected)
+	slices.Sort(found)
+	if len(expected) < 2 || !slices.Equal(expected, found) {
+		return nil, fmt.Errorf("应用目录与受保护的多应用清单不一致，期望 %q，检出 %q", expected, found)
+	}
+	seen := make(map[string]bool)
+	for _, dir := range expected {
+		if dir == "." || !fs.ValidPath(dir) || strings.ContainsAny(dir, "\\\r\n") || strings.TrimSpace(dir) != dir {
+			return nil, fmt.Errorf("无效的应用子目录 %q", dir)
+		}
+		for parent := path.Dir(dir); parent != "."; parent = path.Dir(parent) {
+			if seen[parent] {
+				return nil, fmt.Errorf("应用目录不得嵌套 %q 与 %q", parent, dir)
+			}
+		}
+		seen[dir] = true
+	}
+	return found, nil
 }
 
 func repositoryInput(rel string) bool {
@@ -169,11 +204,43 @@ func exposurePolicy(e manifest.HTTPExposure) string {
 	return fmt.Sprintf("audience=%q provider=%q scheme=%q policy=%q", e.Audience, e.Provider, e.Scheme, e.Policy)
 }
 
-func snapshot(root string) (*state, error) {
-	project, err := projectDir(root)
+func snapshot(root, roots string) (*state, error) {
+	projects, err := projectDirs(root, roots)
 	if err != nil {
 		return nil, err
 	}
+	if len(projects) == 1 {
+		return snapshotProject(root, projects[0], nil)
+	}
+	all := &state{project: strings.Join(projects, ","), values: make(map[string]string), authenticatedOperations: make(map[string]bool)}
+	for _, project := range projects {
+		part, err := snapshotProject(root, project, projects)
+		if err != nil {
+			return nil, fmt.Errorf("应用 %q: %w", project, err)
+		}
+		for k, v := range part.values {
+			if strings.HasPrefix(k, "仓库 ") {
+				all.values[k] = v
+				continue
+			}
+			// Keep policy category prefixes intact for frozen inventory and access.
+			prefix, rest, ok := strings.Cut(k, " ")
+			if !ok || !(frozen(k) || prefix == "访问") {
+				prefix, rest = "", k
+			} else {
+				prefix += " "
+			}
+			scoped := fmt.Sprintf("%s应用 %q %s", prefix, project, rest)
+			all.values[scoped] = v
+			if part.authenticatedOperations[k] {
+				all.authenticatedOperations[scoped] = true
+			}
+		}
+	}
+	return all, nil
+}
+
+func snapshotProject(root, project string, projects []string) (*state, error) {
 	dir := filepath.Join(root, project)
 	s := map[string]string{"应用目录": project}
 	ordinary := make(map[string]bool)
@@ -221,7 +288,9 @@ func snapshot(root string) (*state, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel == ".git" {
+			// Other applications get their own full inspection. Only the first
+			// pass records files outside the complete set of application roots.
+			if rel == ".git" || rel != project && slices.Contains(projects, rel) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -236,7 +305,7 @@ func snapshot(root string) (*state, error) {
 			if local, ok := strings.CutPrefix(rel, project+"/"); ok {
 				rel = local
 			} else {
-				if repositoryInput(rel) {
+				if (len(projects) == 0 || projects[0] == project) && repositoryInput(rel) {
 					data, err := os.ReadFile(path)
 					if err != nil {
 						return err
