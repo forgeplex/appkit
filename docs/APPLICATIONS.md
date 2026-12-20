@@ -279,6 +279,7 @@ HTTP 在重放前校验当前身份和权限，Service 在快照和事务前复�
 
 在受管 PostgreSQL 租户域中，只有确实需要代办的命令才声明
 `tenantFrom: {field: owner_id, permission: catalog:delegate}`。
+普通 JSON 命令直接使用生成的 PostgreSQL 写入器，无需为代办另行声明协议适配器。
 将 `owner_id` 绑定为 `body.owner_id`，格式由租户主键类型固定。
 UUID 主键必须使用 `{format: uuid}`。使用规范文本主键的域声明
 `{format: tenant_key}`，只接受 2 至 63 个小写 ASCII 字母、数字或连字符，首尾必须为字母或数字。

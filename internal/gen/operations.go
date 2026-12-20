@@ -198,7 +198,7 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		if o.Platform() && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 || o.SharedWrite() && len(p.SharedTables) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: scope: platform 仅适用于带受管适配器的非嵌入式 PostgreSQL 租户域，无目标租户的写入还须声明 sharedTables", o.Name)
 		}
-		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(doc.Protocols) == 0) {
+		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded) {
 			return nil, nil, nil, fmt.Errorf("%s: tenantFrom 需要带有受管 PostgreSQL 适配器的非嵌入式租户域", o.Name)
 		}
 		if o.Handshake() && (p.Kind != "domain" || !p.Tenant || p.Embedded) {
