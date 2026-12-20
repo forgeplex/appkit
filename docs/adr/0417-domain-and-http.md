@@ -27,4 +27,4 @@
 
 ## 验证范围
 
-运行 `go test ./internal/gen -run TestDomainAndTargetDSL` 和带有一次性 TEST_DATABASE_URL 的 `go test -race ./internal/acceptance -run TestContractDSL`。首次测试包含独立域构建、分目标的生成和受限数据库登录、事务回滚、重放与撤权。测试身份由隔离夹具提供。真实 OIDC、多签发方、依赖级公开 SDK 和完整跨仓成本单独验收。未迁移项目继续以原声明工作。
+运行 `go test ./internal/gen -run TestDomainAndTargetDSL` 和带有一次性 TEST_DATABASE_URL 的 `go test -race ./internal/acceptance -run TestContractDSL`。首次测试包含独立域构建、分目标的生成和受限数据库登录、事务回滚、重放与撤权。两个目标用临时测试密钥签发令牌，经过 OIDCVerifier 校验各自的签发方和受众。运行时会话状态由测试模块提供。外部 SSO、依赖级公开 SDK 和完整跨仓成本单独验收。未迁移项目继续以原声明工作。
