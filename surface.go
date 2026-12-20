@@ -19,6 +19,7 @@ import (
 type SurfaceOption func(*surfaceConfig)
 
 type surfaceConfig struct {
+	operationModules  []string
 	name              string
 	addr              string
 	middleware        []func(http.Handler) http.Handler
@@ -78,9 +79,18 @@ func Surface(name, addr string, opts ...SurfaceOption) Option {
 	}
 }
 
+// SurfaceOperations 将指定模块显式开放的受管操作放在这个具名监听面。
+// 用于 Headless 关闭默认监听、多个监听面隔离服务的宿主。每个模块只归属一个面。
+// 不扩大 ExposeOperations 的范围，该模块的其他路由不对外开放。应用根中间件（包括生成
+// 的请求守卫）在本面的中间件之前运行，身份边界仍在最外层。
+func SurfaceOperations(module string, others ...string) SurfaceOption {
+	names := append([]string{module}, others...)
+	return func(s *surfaceConfig) { s.operationModules = append(s.operationModules, names...) }
+}
+
 // SurfaceMiddleware 为指定 Surface 追加根级中间件链（外层在前，运行在
 // identityBoundary 之内、模块经 SurfaceRegistry.Middleware 注册的中间件之外）。
-// 不同 Surface 的中间件链完全隔离，不与默认端口或其他 Surface 共享。
+// 本面中间件不会传播到其他面。SurfaceOperations 额外继承应用的根中间件。
 func SurfaceMiddleware(mw ...func(http.Handler) http.Handler) SurfaceOption {
 	return func(c *surfaceConfig) {
 		for _, m := range mw {
@@ -528,6 +538,9 @@ func (a *App) wrapSurface(s surfaceConfig, h http.Handler) http.Handler {
 	}
 	for i := len(s.middleware) - 1; i >= 0; i-- {
 		h = s.middleware[i](h)
+	}
+	if len(s.operationModules) > 0 {
+		return a.wrap(h)
 	}
 	// 与默认监听面一致：identityBoundary 始终包在最外层，保证不可信头与预置主体被剥离。
 	return identityBoundary(h)

@@ -66,11 +66,13 @@ func ExposeOperations(bindings ...OperationBinding) Option {
 func operationTarget(target, module string) bool {
 	return target == "all" || strings.TrimSpace(target) == "" || slices.ContainsFunc(strings.Split(target, ","), func(name string) bool { return strings.TrimSpace(name) == module })
 }
-func (r *Registry) configureOperations(bindings []OperationBinding, target string) {
+func (r *Registry) configureOperations(cfg *appConfig) {
+	target := cfg.target
+	declared := map[string]bool{}
 	r.operations = map[string]OperationBinding{}
 	r.boundOperations = map[string]bool{}
 	seen := map[string]bool{}
-	for _, b := range bindings {
+	for _, b := range cfg.operations {
 		module, op, ok := strings.Cut(b.Operation, ".")
 		if !ok || module == "" || op == "" || strings.Contains(op, ".") {
 			r.operationErr = fmt.Errorf("appkit: invalid operation %q", b.Operation)
@@ -81,6 +83,7 @@ func (r *Registry) configureOperations(bindings []OperationBinding, target strin
 			return
 		}
 		seen[b.Operation] = true
+		declared[module] = true
 		requiresProvider := b.Audience == "api" || b.Audience == "user" && b.Policy != ""
 		if requiresProvider != (b.Provider != "") || b.Provider != "" && (b.Provider == "all" || validateBindingName(b.Provider) != nil || strings.Contains(b.Provider, ".")) {
 			r.operationErr = fmt.Errorf("appkit: invalid policy provider for operation %q", b.Operation)
@@ -106,10 +109,32 @@ func (r *Registry) configureOperations(bindings []OperationBinding, target strin
 			r.operationErr = fmt.Errorf("appkit: unknown audience for %q", b.Operation)
 			return
 		}
-		if requiresProvider && !operationTarget(target, b.Provider) {
+		// Validate the full declaration above, but only active bindings can
+		// require a listener or participate in registration and preflight.
+		if !operationTarget(target, module) || (requiresProvider && !operationTarget(target, b.Provider)) {
 			continue
 		}
 		r.operations[b.Operation] = b
+	}
+	for _, surface := range cfg.surfaces {
+		for _, module := range surface.operationModules {
+			if cfg.httpEnabled {
+				r.operationErr = fmt.Errorf("appkit: SurfaceOperations requires Headless")
+				return
+			}
+			if !declared[module] || module == "all" || validateBindingName(module) != nil {
+				r.operationErr = fmt.Errorf("appkit: invalid or undeclared operation module %q", module)
+				return
+			}
+			if r.operationSurfaces == nil {
+				r.operationSurfaces = map[string]string{}
+			}
+			if _, ok := r.operationSurfaces[module]; ok {
+				r.operationErr = fmt.Errorf("appkit: duplicate operation surface for %q", module)
+				return
+			}
+			r.operationSurfaces[module] = surface.name
+		}
 	}
 }
 
@@ -212,18 +237,40 @@ func (r *Registry) MountOperation(name, pattern, permission string, h http.Handl
 	}
 }
 
+// selectOperationRoutes runs after Register and again after Setup. A module
+// assigned to a named operation surface contributes only its bound operations.
+// This excludes implicit module probes, RPC and late manual mounts. Listener
+// probes and routes from unrelated transport modules keep their own policy.
+func (r *Registry) selectOperationRoutes() {
+	if len(r.operationSurfaces) == 0 {
+		return
+	}
+	r.mounts = slices.DeleteFunc(r.mounts, func(m mountReg) bool {
+		return r.operationSurfaces[m.module] != "" && !m.operation
+	})
+	for i := range r.mounts {
+		m := &r.mounts[i]
+		if m.operation {
+			m.surface = r.operationSurfaces[m.module]
+		}
+	}
+}
+
 func (a *App) validateOperations() error {
 	r := a.reg
 	if r.operationErr != nil {
 		return r.operationErr
 	}
-	if !a.cfg.httpEnabled {
+	if !a.cfg.httpEnabled && len(r.operationSurfaces) == 0 {
 		return nil
 	}
 	for _, b := range a.cfg.operations {
 		module, _, _ := strings.Cut(b.Operation, ".")
-		if _, selected := r.operations[b.Operation]; !selected || !operationTarget(a.cfg.target, module) {
+		if _, selected := r.operations[b.Operation]; !selected {
 			continue
+		}
+		if !a.cfg.httpEnabled && r.operationSurfaces[module] == "" {
+			return fmt.Errorf("appkit: missing operation surface for %q", module)
 		}
 		if b.Audience == "user" && b.Policy != "" && r.userSessions[b.Policy].provider != b.Provider {
 			return fmt.Errorf("appkit: operation %q has no user session policy %q", b.Operation, b.Policy)
