@@ -69,6 +69,24 @@ make verify
 
 域迁移不更新依赖版本或使用方。原有宿主仍需固定旧依赖，直至按实际目标逐一核对路由和身份策略、迁移绑定并一起切换依赖。新域无法使用旧 exposure 挂载。组合宿主、协议适配器、签发方映射和多仓依赖切换不由上述命令推断或修改。
 
+### 核对并迁移显式宿主入口
+
+先固定旧域、旧宿主和待审阅的域候选。旧宿主使用具名 targets，各目标通过 exposure 显式选择同一个域的普通用户操作，已配置 provider 和 policy。为审查保留旧域工作副本，其中要有经核对的原有生成物、用例、授权方法和测试。
+
+在仓库外建立候选目录，放入三个来源。
+
+- `domain.appkit` 与独立域预览时使用的候选一致，用于核对旧路径、字段来源、权限与 SDK。
+- `.appkit.yml` 保留原模块和目标。只把相关目标的 exposure 换成 http 与已批准的 session，权限上限恰好覆盖原有操作。
+- `http/<入口集>.appkit` 逐条保留方法、路径、字段来源、受众、认证提供方和策略。未挂载操作不能借迁移开放。无 HTTP 的目标保持原声明。
+
+```sh
+appkit gen app -dir . -domain ../old-domain -migrate ../reviewed
+appkit gen app -dir . -domain ../old-domain -migrate ../reviewed -apply "$REVIEWED_HOST_DIGEST"
+appkit gen app -check
+```
+
+预览核对 Routes 和 Changes 后再设置 REVIEWED_HOST_DIGEST。审批摘要同时绑定旧域迁移计划和宿主变更，写入事务只覆盖宿主。工具不会更新依赖。分别固定并验证新的依赖和宿主装配，再进行跨仓验收。组合查询、跨域绑定、预设、签名 API、改变身份来源和扩大权限的情形必须另行评审，禁止把旧路径参数自动改成可信身份。
+
 ## 一个 Agent 接手一个仓库
 
 先读 `.appkit.yml`、`contract/contract.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
