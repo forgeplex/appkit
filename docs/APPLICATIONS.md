@@ -708,6 +708,41 @@ adapters:
 - `appkit plan app` 预览受管应用的变更，`appkit apply` 校验并应用，见 [Agent 流程](AGENT_WORKFLOW.md)。计划不执行 sqlc。数据库域的 `make gen` 还会单独生成查询代码。
 - `appkit gen app -check` 核对应用生成物。`appkit check` 同时核对源码、模块、SQL 与规则。已有查询的数据库域由固定版本 sqlc 在独立目录重建，比较文件集合及每一份内容。结构只读 `db/migrations`。CI 用 `appkit schema -check` 在临时 PostgreSQL 库回放这些迁移，已启用表结构文档时一并比对文档。
 
+### 定位生成、契约和依赖问题
+
+从受管项目目录运行。以下检查无需修改声明或应用迁移。
+
+```sh
+appkit gen app -check -report text
+appkit gen app -check -report json
+appkit check -json
+appkit doctor -modules -json
+```
+
+**生成差异**。保留原有 `-check` 用法可查看第一处错误。加上 `-report` 后，一次查看所有能核对的文件。JSON 中先看 `complete`，再看 `issues`。有差异或检查未完成都会返回非零。报告中的 `source` 指向声明，`next` 给出处理建议。
+
+- `missing`、`outdated`、`retired` 分别表示缺少文件、完整旧产物和已退役产物。先核对声明与版本，再执行受管生成。
+- `modified` 表示生成标记仍匹配而正文有改动。遇到 `conflict` 或 `different` 时先保留现场，检查文件归属与摘要。内容不同不一定源自手改。已应用的数据库迁移需单独评审。
+- `rule` 对应其他归属或结构约束。若 `complete` 为 false，先解决无法读取或解析的问题，再重新检查。
+
+**业务错误码**。在 `check -json` 中查找 `rule.id` 为 `AK021` 的建议。若手写代码直接调用 `apperr.New("SAMPLE_UNLISTED", 400, "sample")`，请核对错误归属和 HTTP 状态。使用已有错误常量，或在原契约的 `errors` 中登记并重新生成。旧 YAML 和领域声明使用同一套检查。
+
+`errorCode.kind` 为 `undeclared` 表示当前域有目录但未登记这个码，`status_mismatch` 同时列出声明位置和预期状态。`no_catalog`、`dynamic`、`unresolved` 表示缺少目录或静态证据不足。建议不改变退出码。包装函数、跨包动态值及实际错误响应仍由业务测试核实。
+
+**Go 模块来源**。用 `doctor -modules` 查看文本，按需指定 `-dir`。先比较根模块和嵌套 `contract` 的 `standalone` 结果，再查看生效的 `workspace`。可用 `GOWORK=off` 单独复核。检查使用临时元数据副本和本机下载缓存，独立解析时允许 Go 在副本中计算版本选择。缓存不全、工具版本不明等情况标为 `unknown`。版本偏差是诊断信息，仍需独立构建验证。工具栏只反映当前 CLI 及本机可识别的 appkit-lint，不代表 CI 安装的版本。
+
+**实例依赖**。在宿主中传入与启动时一致的模块和选项。使用无敏感信息的目标名、模块名和绑定名。
+
+```go
+report, err := appkit.InspectDependencies(modules, opts...)
+if err != nil {
+    return err
+}
+return json.NewEncoder(out).Encode(report)
+```
+
+该函数在独立注册表执行所选目标的 Register。模块须遵守 Register 只声明资源的约定。注册失败时检查未完成。成功时仍需核对 `bindings` 中的 `missing`、闭合的 `cycles` 和按模块统计的 `runtimeFailures`。逐一检查同名实例、启用的模块和 `RequireRuntime` 调用。可选缺席显示 `optional_absent`，本地优先于同名远程绑定。`local_pending` 和 `remote_pending` 只证明已注册，构造、连接和回调内解析仍需在运行时验证。单独执行迁移继续沿用原有规则。
+
 ### 数据库域的查询变更
 
 日常仍只运行 `make gen` 和 `make verify`。提交查询、生成代码和 `internal/postgres/sqlc.gen.sha256`。改名或删除查询文件后，生成器只移除与上次记录一致、来源文件名匹配的旧 sqlc 查询代码。删除最后一份查询时，空目录和 Git 未保留该目录两种情况都会清除经核对的查询文件及 sqlc 公共文件（`db.go`、`models.go`、`querier.go`）。业务代码中同步移除已失效的引用，保留生成记录和已应用的迁移。装配和查询是两次独立的文件更新，后一步失败时检查前一步的差异，解决冲突后重跑。

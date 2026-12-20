@@ -715,6 +715,10 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | 域间实现依赖 | Go 约束 `internal/`，其余由模块声明、import 与规则校验 | ★ Go 内部包可见性。▲ 其他依赖约束由检查器与 CI 执行 |
 | 跨域契约 | 精确包路径、实例声明和生成的契约绑定 | ▲ 编译期接口一致性与静态检查。直接导入未批准包由检查器拒绝 |
 | 契约、事件与错误码 | 由对应声明生成，验证已接入的生成目标 | ▲ 生成物比对覆盖已声明产物，手写语义由测试和评审核实 |
+| 手写业务错误与领域目录 | `AK021` 核对直接调用 `apperr.New` 时可确定的码和状态 | ▲ 静态建议。目录缺失、动态值及未解析的引用均为未核验，不改变 HTTP 或 RPC 行为 |
+| 受管文件与当前声明 | `gen app -check -report json` 复用生成与归属检查 | ▲ 检查失败或有差异时返回非零。摘要不能证明修改者身份，检查未完成时不能推断其余文件一致 |
+| 实际模块版本来源 | `doctor -modules` 在隔离副本中离线核对独立模块和工作区 | ▲ 可选诊断。仅代表本机可解析的模块图，不证明正式分发或 CI 构建通过 |
+| 目标依赖声明 | `InspectDependencies` 汇总所选目标在 Register 声明的依赖、闭环和运行条件缺口 | ▲ 启动前诊断。构造、回调内解析、资源可用性仍由运行时检查 |
 | http 包不写 SQL、业务包零 infra import、通用正确性与安全基线 | depguard + go-arch-lint + golangci-lint 后端基线（`bidichk`/`bodyclose`/`contextcheck`/`durationcheck`/`errchkjson`/`errorlint`/`exhaustive`/`fatcontext`/`gosec`/`modernize`/`nilerr`/`nilnil`/`noctx`/`rowserrcheck`/`sloglint`/`sqlclosecheck` + `forbidigo` 禁 `fmt.Print*`、`time.NewTicker/Tick`、`http.Error`、全局 `http.Get/Post/DefaultClient`、`os.Exit`、`log.Fatal*/Panic*`、`http.ListenAndServe*`、`signal.Notify*`）：配置由 `appkit sync` 物化，CI 先验未漂移**再按它跑这两个检查器**，版本与域仓库 `make lint` 同源（`ruleset.GolangciLintVersion` / `ArchLintVersion`） | ▲ CI 级，nolint 需写理由 |
 | 公开内置适配器的依赖方向 | 域在 `.appkit.yml` 声明 `builtinPackages: true` 后，`appkit sync` 将 `builtin/` 及其子目录归入 `builtin-adapters` 组件。域名仍可取 `builtin`，其业务包位于 `internal/builtin/`，属于 `domain` 组件。适配器可使用同组件、合约、领域代码和模块根公开 API，不能直接依赖 PostgreSQL 或 HTTP 适配器。 | CI 检查 |
 | Go 层禁止的写法（金额、事务、身份、JSON、错误、后台任务等） | [appkit-lint 检查器清单](../lint/README.md#检查器) 是唯一清单；其中业务包默认拒绝直接构造普通错误和直接读系统时钟；域 `internal/postgres` 的可识别 pgx 调用拒绝内联动态 SQL 拼接 | ▲ 本地 `make lint` 与 CI 同版本；静态规则不证明所有返回错误都有错误码，也不追踪 SQL 变量或跨函数数据流；存量可用 `.appkit-lint-baseline.json` 冻结（analyzer+文件+消息+次数，不含行号），新债仍红——基线是偿还清单，不是免检名单
