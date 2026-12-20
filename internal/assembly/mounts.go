@@ -106,7 +106,7 @@ func mountCall(c *ast.CallExpr, httpNames map[string]string) (*ast.Ident, string
 		id = x.Sel
 		if routeSelector(id.Name) {
 			index := 0
-			if id.Name == "MountOperation" || id.Name == "MountUserProtocol" {
+			if id.Name == "MountHandshake" || id.Name == "MountOperation" || id.Name == "MountUserProtocol" {
 				index = 1
 			}
 			return id, id.Name, patternMethod(mountPrefix(c.Args[index], httpNames), true)

@@ -36,9 +36,13 @@ type BatchSelector struct {
 }
 
 type Operation struct {
+	// AwaitJob binds a synchronous result to an admitted durable job.
+	AwaitJob string `yaml:"awaitJob,omitempty"`
+
+	Guarded      bool   `yaml:"guarded,omitempty"`
 	Confirmation string `yaml:"confirmation,omitempty"`
 	// InvokeMiB bounds the body of an existing, typed V2 capability.
-	InvokeMiB       int             `yaml:"invokeMiB,omitempty"`
+	InvokeMiB       int             `yaml:"-"`
 	TenantBatch     *BatchSelector  `yaml:"tenantBatch,omitempty"`
 	Scope           string          `yaml:"scope,omitempty"`
 	TenantFrom      *TenantSelector `yaml:"tenantFrom,omitempty"`
@@ -100,15 +104,24 @@ func (f fieldDef) literal() string {
 // HTTP replay cache and must resolve the grant again on every delivery.
 func (o Operation) Redemption() bool    { return o.Action == "redeem" }
 func (o Operation) GrantRequired() bool { return o.Action == "inspect" || o.Redemption() }
-func (o Operation) Invocation() bool    { return o.Action == "invoke" }
-func (o Operation) Capability() string  { return strings.TrimPrefix(o.Name, "Invoke") }
+
+// Handshake issues or answers a short-lived user authentication challenge.
+func (o Operation) Handshake() bool { return o.Action == "handshake" }
+
+// Dispatch delegates a confirmed mutation to its external authority. It never
+// obtains a local writer or participates in database response replay.
+func (o Operation) Dispatch() bool     { return o.Action == "dispatch" }
+func (o Operation) Invocation() bool   { return o.Action == "invoke" }
+func (o Operation) Capability() string { return strings.TrimPrefix(o.Name, "Invoke") }
 
 // Intake accepts an anonymous form. It has a single generated store call,
 // no general command scope and no actor-keyed HTTP response cache.
 func (o Operation) Intake() bool      { return o.Action == "intake" }
 func (o Operation) ReplayWrite() bool { return o.Write() && !o.Intake() }
 func (o Operation) BodyAttempt() bool { return o.Intake() || o.Redemption() }
-func (o Operation) Independent() bool { return o.Intake() || o.GrantRequired() }
+func (o Operation) Independent() bool {
+	return o.Intake() || o.GrantRequired() || (o.Action == "search" && o.Public)
+}
 
 func (o Operation) Write() bool { return o.Kind == "command" }
 
@@ -135,7 +148,7 @@ func (o Operation) Platform() bool { return o.Scope == "platform" }
 // SharedWrite selects a shared-table transaction for an intake or untargeted platform command.
 // A delegated command keeps its platform actor but writes in the specified tenant.
 func (o Operation) SharedWrite() bool {
-	return o.Intake() || o.Platform() && o.Write() && o.TenantFrom == nil
+	return o.Intake() || o.Platform() && o.Write() && o.TenantFrom == nil && o.TenantBatch == nil
 }
 
 func (o Operation) Command() string { return strings.ToLower(o.Name[:1]) + o.Name[1:] }
@@ -154,6 +167,12 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		return nil, nil, nil, fmt.Errorf("契约归属与项目不一致")
 	}
 	for _, o := range doc.Operations {
+		if o.AwaitJob != "" {
+			if p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded ||
+				!slices.ContainsFunc(p.Jobs, func(j manifest.Job) bool { return j.Name == o.AwaitJob }) {
+				return nil, nil, nil, fmt.Errorf("%s: awaitJob 需要非嵌入式 PostgreSQL 租户域和已声明的同名任务", o.Name)
+			}
+		}
 		if o.Invocation() {
 			bound := false
 			for _, pkg := range p.Packages {
@@ -179,8 +198,11 @@ func ParseOperations(p *manifest.Project, data []byte) ([]Operation, []Protocol,
 		if o.Platform() && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded || len(doc.Protocols) == 0 || o.SharedWrite() && len(p.SharedTables) == 0) {
 			return nil, nil, nil, fmt.Errorf("%s: scope: platform 仅适用于带受管适配器的非嵌入式 PostgreSQL 租户域，无目标租户的写入还须声明 sharedTables", o.Name)
 		}
-		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded || len(doc.Protocols) == 0) {
+		if o.TenantFrom != nil && (p.Kind != "domain" || !p.Postgres || !p.Tenant || p.Embedded) {
 			return nil, nil, nil, fmt.Errorf("%s: tenantFrom 需要带有受管 PostgreSQL 适配器的非嵌入式租户域", o.Name)
+		}
+		if o.Handshake() && (p.Kind != "domain" || !p.Tenant || p.Embedded) {
+			return nil, nil, nil, fmt.Errorf("%s: handshake 需要非嵌入式租户域", o.Name)
 		}
 		if o.Confirmation != "" && (p.Kind != "domain" || !p.Tenant || !p.Postgres || p.Embedded) {
 			return nil, nil, nil, fmt.Errorf("%s: confirmation 需要 PostgreSQL 租户域", o.Name)
@@ -280,7 +302,7 @@ func prepareOperations(api *contractDoc) error {
 		if o.Redemption() && names["resolve"+strings.ToLower(o.Name)+"grant"] {
 			return fmt.Errorf("operation conflicts with grant resolver")
 		}
-		if o.Write() && names["authorize"+strings.ToLower(o.Name)] {
+		if (o.Write() || o.Dispatch()) && names["authorize"+strings.ToLower(o.Name)] {
 			return fmt.Errorf("操作名与 %s 的授权方法冲突", o.Name)
 		}
 	}
@@ -332,6 +354,10 @@ func (o *Operation) route(owner string) error {
 	o.Success = 200
 	o.Kind = "command"
 	switch o.Action {
+	case "dispatch", "handshake":
+		o.Kind = o.Action
+		o.Method = "POST"
+		o.Path += "/" + o.Action
 	case "invoke":
 		o.Kind = "invocation"
 		o.Method = "POST"
@@ -376,7 +402,7 @@ func (o *Operation) route(owner string) error {
 		o.Path += "/{id}"
 	default:
 		verb, ok := strings.CutPrefix(o.Action, "action.")
-		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
+		if !ok || !fieldName.MatchString(verb) || slices.Contains([]string{"handshake", "dispatch", "signal", "invoke", "current", "read", "list", "report", "search", "inspect", "redeem", "intake", "create", "replace", "patch", "delete"}, verb) {
 			return fmt.Errorf("无效的资源动作 %q", o.Action)
 		}
 		o.Method = "POST"
@@ -437,22 +463,85 @@ func (o Operation) ScopePermission() string {
 }
 
 func (o Operation) validate(owner string) error {
+	if o.AwaitJob != "" {
+		if !opName.MatchString(o.AwaitJob) || o.Action != "create" || o.Scope != "" || o.Public || o.Permission == "" ||
+			o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Guarded || o.InvalidateLocal || o.Inbox != "" ||
+			o.Snapshot != nil || o.Challenge || o.SensitiveOutput() || o.Input["command_id"] != "body.command_id" ||
+			o.Rules["command_id"].Format != "uuid" || o.Rules["command_id"].Optional {
+			return fmt.Errorf("awaitJob 只允许当前租户持久命令，需要必填 UUID command_id 和非敏感回执")
+		}
+	}
+	if o.Handshake() {
+		name, ok := strings.CutPrefix(o.Name, "Handshake")
+		issue := slices.Equal(o.Output, []string{"challenge_id", "challenge"})
+		answer := slices.Equal(o.Output, []string{"confirmation_id"})
+		if !ok || !opName.MatchString(name) || o.Public || o.Guarded || o.Challenge || o.Confirmation != "" || o.Snapshot != nil || o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Inbox != "" || o.InvalidateLocal || len(o.Input) == 0 || (!issue && !answer) {
+			return fmt.Errorf("handshake 只允许已登录用户发起或回答认证挑战")
+		}
+		proof := false
+		for name := range o.Input {
+			if name != "challenge_id" && o.Rules[name].Sensitive && !o.Rules[name].Optional {
+				proof = true
+			}
+		}
+		if answer && (o.Input["challenge_id"] != "body.challenge_id" || o.Rules["challenge_id"].Optional || !proof) {
+			return fmt.Errorf("回答挑战需要 challenge_id 与敏感凭证")
+		}
+		for field, src := range o.Input {
+			rule := o.Rules[field]
+			if src != "body."+field || rule.Composite() || rule.MaxLength > 65536 || (rule.MaxLength < 1 && len(rule.Enum) == 0) {
+				return fmt.Errorf("handshake 只允许同名有界正文字段")
+			}
+		}
+		for _, field := range o.Output {
+			rule := o.Rules[field]
+			if o.Input[field] != "" || rule.Optional || rule.Composite() || rule.Sensitive || rule.MaxLength < 1 || rule.MaxLength > 4096 || len(rule.Enum) > 0 {
+				return fmt.Errorf("handshake 的挑战或确认编号必须是独立有界字段")
+			}
+		}
+	}
+	if o.Dispatch() {
+		name, ok := strings.CutPrefix(o.Name, "Dispatch")
+		if !ok || !opName.MatchString(name) || o.Confirmation == "" || len(o.Input) == 0 || o.Public || o.Guarded || o.TenantFrom != nil || o.TenantBatch != nil || o.SharedWhen != nil || o.Snapshot != nil || o.InvalidateLocal || o.Inbox != "" {
+			return fmt.Errorf("dispatch 需要 Dispatch 前缀、逐笔确认、独立用户身份和显式正文字段")
+		}
+		for name, src := range o.Input {
+			if src != "body."+name {
+				return fmt.Errorf("dispatch 只接受同名正文字段")
+			}
+		}
+	}
+	// A short platform receipt is a constrained dispatch. The target holds
+	// the state. There is no separate path without object authorization.
+	if o.Dispatch() && o.Platform() && slices.Contains(o.Output, "receipt") && !o.SensitiveOutput() {
+		receipt := o.Rules["receipt"]
+		if !slices.Equal(o.Output, []string{"receipt"}) || o.Input["receipt"] != "" || receipt.Optional || receipt.Composite() || receipt.Sensitive ||
+			receipt.Enum != nil || receipt.Format != "" || receipt.MaxLength < 1 || receipt.MaxLength > 128 {
+			return fmt.Errorf("平台单次控制只返回有界 receipt")
+		}
+		for name, src := range o.Input {
+			r := o.Rules[name]
+			if src != "body."+name || r.Composite() || r.Sensitive || r.MaxLength > 4096 || (r.MaxLength < 1 && len(r.Enum) == 0) {
+				return fmt.Errorf("平台单次控制只接受有界同名正文标量")
+			}
+		}
+	}
+	if o.Guarded && (!o.Write() || !o.Platform() || o.Confirmation == "" || o.TenantFrom == nil || o.LookupTenant() || o.Snapshot != nil || o.InvalidateLocal) {
+		return fmt.Errorf("guarded 仅适用于显式指定目标租户并逐笔确认的平台命令，不能组合 snapshot 或 invalidateLocal")
+	}
 	if o.Invocation() {
-		if !strings.HasPrefix(o.Name, "Invoke") || !opName.MatchString(o.Capability()) || o.Permission != owner+":invoke" || o.InvokeMiB < 1 || o.InvokeMiB > 64 {
-			return fmt.Errorf("invoke 需要 Invoke 开头的能力名、本域 invoke 权限和 1 至 64 的 invokeMiB")
+		if !strings.HasPrefix(o.Name, "Invoke") || !opName.MatchString(o.Capability()) || o.Permission != owner+":invoke" {
+			return fmt.Errorf("invoke 需要 Invoke 开头的能力名和本域 invoke 权限")
 		}
 		if o.Public || o.Confirmation != "" || o.Challenge || o.Scope != "" || o.Inbox != "" || o.Validate != "" || o.Input != nil || o.Output != nil || o.Summary != nil || o.Rules != nil || o.Snapshot != nil || o.TenantFrom != nil || o.SharedWhen != nil || o.TenantBatch != nil || o.InvalidateLocal {
 			return fmt.Errorf("invoke 只使用现有 V2 请求和响应类型，不允许其它字段映射、访问策略或写入选项")
 		}
 		return nil
 	}
-	if o.InvokeMiB != 0 {
-		return fmt.Errorf("invokeMiB 仅适用于 invoke")
-	}
 	if batch := o.TenantBatch; batch != nil {
 		action, own := strings.CutPrefix(batch.Permission, owner+":")
-		if !o.Write() || o.Permission == "" || o.Public || o.Inbox != "" || o.Challenge || o.InvalidateLocal || o.SharedWhen != nil || o.TenantFrom != nil || o.Scope != "" || !own || !sharedAction.MatchString(action) || batch.Permission == o.Permission {
-			return fmt.Errorf("tenantBatch 要求独立的本域批处理权限和受保护命令，不能与其他作用域、Inbox、challenge 或缓存失效组合")
+		if !o.Write() || o.Permission == "" || o.Public || o.Inbox != "" || o.Challenge || o.InvalidateLocal || o.SharedWhen != nil || o.TenantFrom != nil || !own || !sharedAction.MatchString(action) || batch.Permission == o.Permission {
+			return fmt.Errorf("tenantBatch 要求独立的本域批处理权限和受保护命令，不能与 tenantFrom、sharedWhen、Inbox、challenge 或缓存失效组合")
 		}
 	}
 	if o.Scope != "" && (!o.Platform() || o.Public || o.Permission == "" || o.Challenge || o.Inbox != "" || o.SharedWhen != nil) {
@@ -497,7 +586,7 @@ func (o Operation) validate(owner string) error {
 		if rule.Sensitive {
 			if slices.Contains(o.Output, field) {
 				id := o.Rules["command_id"]
-				confirmed := o.Confirmation != "" && o.Write()
+				confirmed := o.Confirmation != "" && (o.Write() || o.Dispatch())
 				identified := o.Input["command_id"] == "body.command_id" && !id.Optional && id.Format == "uuid"
 				bounded := !rule.Composite() && rule.Enum == nil && rule.Format == "" && rule.MaxLength >= 1 && rule.MaxLength <= 65536
 				if !confirmed || !identified || !bounded || o.Input[field] != "" {
@@ -543,9 +632,12 @@ func (o Operation) validate(owner string) error {
 	if o.Confirmation != "" {
 		current := o.Scope == "" && o.TenantFrom == nil && o.SharedWhen == nil && o.TenantBatch == nil
 		// The verifier sees the original request, not the result of an owner lookup.
-		platform := o.Platform() && !o.LookupTenant() && !o.SensitiveOutput()
-		if !fieldName.MatchString(o.Confirmation) || !o.Write() || o.Public || o.Challenge || o.Inbox != "" || !(current || platform) {
-			return fmt.Errorf("confirmation 仅用于当前租户命令或无敏感输出的平台命令（共享表或正文指定单个租户）")
+		platform := o.Platform() && !o.LookupTenant() && (!o.SensitiveOutput() || o.Dispatch())
+		// Batch confirmation covers the original caller's request. It grants
+		// neither access to a target tenant nor delivery of sensitive output.
+		batch := o.TenantBatch != nil && !o.SensitiveOutput()
+		if !fieldName.MatchString(o.Confirmation) || (!o.Write() && !o.Dispatch()) || o.Public || o.Challenge || o.Inbox != "" || !(current || platform || batch) {
+			return fmt.Errorf("confirmation 仅用于当前租户命令、无敏感输出的租户批处理或无敏感输出的平台命令（共享表或正文指定单个租户）或独立用户 dispatch")
 		}
 	}
 	if o.Public && (o.Permission != "" || o.Challenge) || !o.Public && (!own || !fieldName.MatchString(action)) {
@@ -593,12 +685,40 @@ func (o Operation) validate(owner string) error {
 	}
 	if o.GrantRequired() {
 		r := o.Rules["token"]
-		if !o.Public || (!o.Redemption() && len(o.Input) != 1) || o.Input["token"] != "body.token" || !r.Sensitive || r.Optional || o.Complex("token") || r.Format != "" || r.MaxLength < 1 || r.MaxLength > 4096 {
+		limit := 4096
+		if o.Action == "inspect" {
+			limit = 8192
+		}
+		if !o.Public || (!o.Redemption() && len(o.Input) != 1) || o.Input["token"] != "body.token" || !r.Sensitive || r.Optional || o.Complex("token") || r.Format != "" || r.MaxLength < 1 || r.MaxLength > limit {
 			return fmt.Errorf("%s 只接受 public 和必填的敏感 body.token 字符串，max_length 必须在 1 到 4096 之间", o.Action)
 		}
 	}
-	if o.Action == "search" && (o.Public || !sensitive) {
-		return fmt.Errorf("search 需要本域 permission 和敏感正文输入")
+	if o.Action == "search" {
+		if !sensitive {
+			return fmt.Errorf("search 需要敏感正文输入")
+		}
+		if o.Public {
+			// A single opaque grant belongs to inspect. Multiple lookup factors
+			// must be matched together by the owner, never by an HTTP adapter.
+			required := 0
+			for name, src := range o.Input {
+				r := o.Rules[name]
+				if src != "body."+name || !r.Sensitive || r.Composite() || r.MaxLength < 1 || r.MaxLength > 512 || name == "token" {
+					return fmt.Errorf("公开 search 只允许长度上限为 1 到 512 的同名敏感正文标量，令牌读取使用 inspect")
+				}
+				if !r.Optional {
+					required++
+				}
+			}
+			if required < 2 {
+				return fmt.Errorf("公开 search 至少需要两个必填的敏感条件")
+			}
+			for _, name := range o.Output {
+				if o.Complex(name) {
+					return fmt.Errorf("公开 search 只返回单条标量投影")
+				}
+			}
+		}
 	}
 	for field, src := range o.Input {
 		if sensitive && (OperationField(field) == "String" || OperationField(field) == "GoString" || OperationField(field) == "LogValue") {

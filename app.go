@@ -23,6 +23,7 @@ type App struct {
 type appConfig struct {
 	confirmers        []confirmer
 	operations        []OperationBinding
+	publicPeers       publicProxyConfig
 	target            string
 	httpAddr          string
 	httpEnabled       bool
@@ -63,6 +64,7 @@ func Headless() Option {
 }
 
 // Middleware 设置根 HTTP 中间件链（外层在前）。通常传 httpserver.Base(...)。
+// Headless 时只有通过 SurfaceOperations 承载受管操作的监听面使用该链。
 func Middleware(mw ...func(http.Handler) http.Handler) Option {
 	return func(c *appConfig) { c.middleware = append(c.middleware, mw...) }
 }
@@ -163,7 +165,11 @@ func New(modules []Module, opts ...Option) *App {
 		cfg.logger = slog.Default()
 	}
 	reg := newRegistry()
-	reg.configureOperations(cfg.operations, cfg.target)
+	reg.configureOperations(&cfg)
+	reg.publicPeers = cfg.publicPeers
+	if reg.operationErr == nil && !cfg.publicPeers.valid() {
+		reg.operationErr = fmt.Errorf("appkit: invalid or repeated public client proxy configuration")
+	}
 	reg.confirmers = cfg.confirmers
 	return &App{
 		cfg: cfg, reg: reg, modules: modules,

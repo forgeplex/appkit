@@ -51,12 +51,12 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 		}
 	}
 	for _, op := range m.Operations {
-		if op.Invocation() || op.Redemption() {
-			counts.Invocations++
+		if op.Kind == "query" {
+			counts.Reads++
 		} else if op.Write() {
 			counts.Writes++
 		} else {
-			counts.Reads++
+			counts.Invocations++
 		}
 		if op.Inbox != "" {
 			counts.Inboxes++

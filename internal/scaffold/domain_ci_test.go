@@ -50,6 +50,18 @@ func TestDomainCIModuleIsolation(t *testing.T) {
 			steps[s.ID] = s
 		}
 	}
+	// gen app covers both the operation catalog and marked contract packages.
+	// The standalone generator does not own the managed file headers.
+	generation := steps["managed-generation"]
+	const managedCheck = `GOWORK=off go run github.com/forgeplex/appkit/cmd/appkit@"$APPKIT_TOOL" gen app -check`
+	if generation.Optional || generation.If != "" || strings.TrimSpace(generation.Run) != managedCheck {
+		t.Fatal("domain-ci must check all managed outputs using the pinned app generator")
+	}
+	for _, step := range job.Steps {
+		if strings.Contains(step.Run, "gen contract -check") {
+			t.Fatal("standalone contract checks reject valid managed headers")
+		}
+	}
 	if steps["scope"].If != "hashFiles('contract/go.mod') != ''" {
 		t.Fatal("only repositories containing contract/go.mod need nested checks")
 	}

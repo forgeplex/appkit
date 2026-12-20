@@ -73,7 +73,12 @@ func TestCommandConfirmationOnce(t *testing.T) {
 	}
 	r := httptest.NewRequest("POST", "/records/v1/closed", nil).WithContext(ctx)
 	r.Header.Set("X-Action-Auth-ID", "value")
+	r.Header.Set("User-Agent", "original client")
 	approved, err := confirm.Confirm(r, nil)
+	r.Header.Set("User-Agent", "changed")
+	if _, ok := ConfirmedOrigin(approved, op); ok {
+		t.Fatal("origin before admission")
+	}
 	if err != nil || checks != 1 {
 		t.Fatal(err, checks)
 	}
@@ -98,6 +103,16 @@ func TestCommandConfirmationOnce(t *testing.T) {
 	wg.Wait()
 	if admitted.Load() != 1 {
 		t.Fatal("authorized calls", admitted.Load())
+	}
+	origin, ok := ConfirmedOrigin(approved, op)
+	if !ok || origin.UserAgent != "original client" || origin.Host != r.Host || origin.RemoteAddr != r.RemoteAddr {
+		t.Fatal("wrong audit origin")
+	}
+	if _, ok := ConfirmedOrigin(approved, "another.Operation"); ok {
+		t.Fatal("origin for another operation")
+	}
+	if _, ok := ConfirmedOrigin(WithActor(approved, Actor{TenantID: "t", UserID: "other"}), op); ok {
+		t.Fatal("origin for another actor")
 	}
 }
 
@@ -248,6 +263,38 @@ func TestPlatformConfirmation(t *testing.T) {
 			}
 			if ConsumeConfirmation(approved, op) != nil || ConsumeConfirmation(approved, op) == nil {
 				t.Fatal("expected a single use")
+			}
+		})
+	}
+}
+
+func TestDispatchRequiresUserConfirmationBeforeSetup(t *testing.T) {
+	const operation = "records.DispatchRecall"
+	verify := func(context.Context, ConfirmationRequest) error { t.Fatal("confirmation during setup"); return nil }
+	for _, tc := range []struct {
+		name     string
+		binding  OperationBinding
+		provider Option
+		ok       bool
+	}{
+		{"tenant", OperationBinding{Operation: operation, Audience: "user"}, ConfirmCommands("recall", verify), true},
+		{"cross scope", OperationBinding{Operation: operation, Audience: "user"}, ConfirmPlatformCommands("recall", verify), false},
+		{"API", OperationBinding{Operation: operation, Audience: "api", Provider: "records", Scheme: "partner", Policy: "write"}, ConfirmAPICommands("partner", "write", "recall", verify), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := false
+			m := ModuleFunc("records", func(r *Registry) error {
+				r.Permissions(PermissionDecl{Code: "records:manage", Name: "Manage", Category: "records"})
+				r.AuthScheme(AuthSchemeDecl{Name: "partner", DisplayName: "Partner", Mechanism: "signed"}, func(_ string, h http.Handler) http.Handler { return h })
+				r.AuthPolicies(AuthPolicyDecl{Scheme: "partner", Code: "write", Name: "Write", Category: "records", Scopes: []string{"records:manage"}})
+				r.CommandConfirmation("DispatchRecall", "recall", "tenant-user")
+				r.MountOperation("DispatchRecall", "POST /records/v1/recalls/dispatch", "records:manage", http.NotFoundHandler())
+				r.Setup(func(context.Context) error { setup = true; return nil })
+				return nil
+			})
+			app := New([]Module{m}, Security(SecurityMixed), ExposeOperations(tc.binding), tc.provider)
+			if err := app.BuildHandlers(t.Context()); (err == nil) != tc.ok || setup != tc.ok {
+				t.Fatalf("setup=%v err=%v", setup, err)
 			}
 		})
 	}

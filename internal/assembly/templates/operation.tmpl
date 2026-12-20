@@ -1,18 +1,21 @@
 package {{.Domain}}
 import (
-    "context"{{if .Op.LookupTenant}}
+    "context"{{if .Op.AwaitJob}}
+    "time"
+    "github.com/forgeplex/appkit/job"{{end}}{{if .Op.Guarded}}
+    "sync"{{end}}{{if .Op.LookupTenant}}
     "unicode/utf8"{{end}}
  {{if .Op.Inbox}}"sync/atomic"
     "reflect"
     "slices"
  {{end}}{{if .Op.Paginated}}"strconv"{{end}}
- {{if or .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
+ {{if or .Op.Handshake .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Platform .Op.ScopePermission}}"strings"{{end}}{{if or (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or .Op.Handshake .Op.AwaitJob .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or .Op.Handshake .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.Independent .Op.Platform .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
-    {{if or .Op.Independent .Op.Platform .Op.Snapshot .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
+    {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.Snapshot .Op.Dispatch .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
 type {{.Name}}Input struct { {{if .LookupTenant}}
@@ -30,7 +33,7 @@ type {{.Name}}Output struct {
     {{range .Output}}{{field .}} {{$op.FieldType .}}
     {{end}}
 }
-{{if or .BodyAttempt .SensitiveOutput}}
+{{if or .Handshake .BodyAttempt .SensitiveOutput}}
 func ({{.Name}}Output) String()string{return "[REDACTED]"}
 func ({{.Name}}Output) GoString()string{return "[REDACTED]"}
 func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
@@ -39,7 +42,8 @@ func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]"
 {{if .Intake}}
 var _ func({{.Name}}Input)({{.Name}}Input,error)={{.Command}}
 {{else if .Write}}
-{{if .Snapshot}}
+{{if .Guarded}}var _ func(*Service,context.Context,{{.Name}}Input,func()error)error=(*Service).guard{{.Name}}
+{{end}}{{if .Snapshot}}
 type {{.Command}}Snapshot struct{
     {{range $key,$typ:=.Snapshot}}{{field $key}} {{$typ}}
     {{end}}
@@ -49,7 +53,7 @@ var _ func(*Service,context.Context,{{.Name}}Input)({{.Command}}Snapshot,error)=
 {{if .InvalidateLocal}}
 var _ func(*Service,{{if not .SharedWrite}}string,{{end}}string)=(*Service).invalidate{{.Name}}
 {{end}}
-var _ func(context.Context,{{.CommandScope}},{{.Name}}Input{{if .Snapshot}},{{.Command}}Snapshot{{end}})({{.Name}}Output,error)={{.Command}}
+var _ func(context.Context,{{.CommandScope}},{{.Name}}Input{{if .Snapshot}},{{.Command}}Snapshot{{end}})({{if .AwaitJob}}string{{else}}{{.Name}}Output{{end}},error)={{.Command}}
 
 {{end}}
 func Validate{{.Name}}Input(in {{.Name}}Input)error{
@@ -66,12 +70,27 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
 {{if .SharedWhen}}
 func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}}
 {{end}}
-{{if .Platform}}
+{{if or .Dispatch .Handshake}}
+// Check{{.Name}}Scope rejects inherited authority before object lookup or confirmation.
+func Check{{.Name}}Scope(ctx context.Context)error{
+    if err:=ctx.Err();err!=nil{return err}
+    actor,ok:=appkit.ActorFrom(ctx)
+    tenant:=callctx.From(ctx).TenantID
+    _,api:=appkit.AuthPrincipalFrom(ctx)
+    _,service:=appkit.ServicePrincipalFrom(ctx)
+    if !ok || api || service || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!=tenant ||
+        {{if .Platform}}tenant!=""{{else}}strings.TrimSpace(tenant)==""{{end}} ||
+        tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!appkit.Check(ctx,"{{.Permission}}"){
+        return apperr.PermissionDenied("verified user scope required")
+    }
+    return nil
+}
+{{else if .Platform}}
 // Check{{.Name}}Scope requires an explicit permission and an unpartitioned actor.
 func Check{{.Name}}Scope(ctx context.Context)error{
     actor,ok:=appkit.ActorFrom(ctx)
     if !ok || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!="" || callctx.From(ctx).TenantID!="" ||
-        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){{if .TenantFrom}} || !appkit.Check(ctx,"{{.ScopePermission}}"){{end}}{
+        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){{if .ScopePermission}} || !appkit.Check(ctx,"{{.ScopePermission}}"){{end}}{
         return apperr.PermissionDenied("platform scope required")
     }
     return nil
@@ -140,7 +159,8 @@ func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Inpu
 }
 {{end}}// {{.Name}} is the generated entry point for this operation.
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
-    {{if .Confirmation}}if err=appkit.ConsumeConfirmation(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
+    {{if .Handshake}}if err=appkit.ConsumeHandshake(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
+{{end}}{{if .Confirmation}}if err=appkit.ConsumeConfirmation(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
     {{end}}{{if or .Confirmation (eq .Action "current")}}
     if err=(appkit.PermissionDecl{Code:"{{.Permission}}",Challenge:{{.Challenge}}}).Authorize(ctx);err!=nil{return}
     {{end}}{{if .Inbox}}
@@ -155,7 +175,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     if _,ok:=appkit.ActorFrom(ctx);ok||callctx.From(ctx).TenantID!=""||tx.HasTx(ctx)||tx.ReadsAllTenants(ctx){
        return out,apperr.PermissionDenied("independent public operation required")
     }
-    {{else if .Platform}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
+    {{else if or .Handshake .Platform .Dispatch}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
     validate:=func(out {{.Name}}Output)error{
@@ -187,6 +207,12 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     })
     {{else if .Write}}
     if {{if .TenantBatch}}s.batch{{else}}s.write{{end}}==nil{return out,apperr.Unavailable(nil)}
+    {{if .AwaitJob}}
+    actor,ok:=appkit.ActorFrom(ctx)
+    if !ok||strings.TrimSpace(actor.UserID)==""||strings.TrimSpace(actor.TenantID)==""||callctx.From(ctx).TenantID!=actor.TenantID||
+       tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!appkit.Check(ctx,"{{.Permission}}"){return out,apperr.PermissionDenied("independent tenant command required")}
+    var workKey string
+    {{end}}
     {{if and .InvalidateLocal (not .Platform)}}
     tenant:=callctx.From(ctx).TenantID
     if tenant==""||tx.ReadsAllTenants(ctx)||tx.HasTx(ctx){return out,apperr.New(apperr.CodeTxBoundary,500,"缓存失效需要独立租户事务")}
@@ -220,17 +246,70 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
         return validate(out)
     })
     {{else}}
-    err=s.write(ctx,{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
+    {{if .Guarded}}
+    // Keep the writer private. The guard sees the unmodified platform scope
+    // and a copy of the input. One synchronous call includes commit or rollback.
+    {{.CopyInput "guardInput"}}
+    write:=func()error{
+        return s.write(ctx,{{else}}err=s.write(ctx,{{end}}{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
         {{end}}var e error
-        out,e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
+        {{if .AwaitJob}}workKey{{else}}out{{end}},e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}
-        return validate(out)
+        {{if .AwaitJob}}
+        if workKey==""||strings.TrimSpace(workKey)!=workKey||len(workKey)>256{return apperr.Unavailable(nil)}
+        return nil
+        {{else}}return validate(out){{end}}
         {{if .TenantFrom}}}){{end}}
     })
+    {{if .Guarded}}
+    }
+    err=func()(guardErr error){
+        var mu sync.Mutex
+        open:=true
+        // A missing call or a recovered writer panic cannot count as success.
+        var result error=apperr.Unavailable(nil)
+        defer func(){
+            mu.Lock()
+            defer mu.Unlock()
+            open=false
+            if guardErr==nil{guardErr=result}
+        }()
+        return s.guard{{.Name}}(caller,guardInput,func()error{
+            if !mu.TryLock(){return apperr.Unavailable(nil)}
+            defer mu.Unlock()
+            if !open{return apperr.Unavailable(nil)}
+            open=false
+            if e:=caller.Err();e!=nil{result=e}else{result=write()}
+            return result
+        })
+    }()
+    {{end}}
     {{end}}
     {{if .InvalidateLocal}}
     if err==nil{s.invalidate{{.Name}}({{if not .SharedWrite}}tenant,{{end}}out.ID)}
+    {{end}}
+    {{if .AwaitJob}}
+    if err!=nil{return out,err}
+    if err=ctx.Err();err!=nil{return out,err}
+    // Never advance retries or verification from the HTTP request. Only
+    // the durable CAS from Ready to Checking can authorize a first send.
+    work,loadErr:=s.load{{.Name}}Work(ctx,workKey)
+    if loadErr!=nil{return out,loadErr}
+    if work==nil||work.Execution.Key!=workKey{return out,apperr.Unavailable(nil)}
+    state:=work.Execution
+    if state.Phase==job.Ready&&state.Attempts==0&&state.Checks==0&&!state.Recovery&&state.Next.IsZero(){
+        {{range $.Jobs}}{{if eq .Name $op.AwaitJob}}
+        policy:=job.Policy{MaxAttempts:{{.Attempts}},Timeout:{{.Timeout}}*time.Second,Backoff:{{.Backoff}}*time.Second,Dispatch:work.Dispatch,Verify:work.Verify,Save:work.Save}
+        {{end}}{{end}}
+        if err=policy.Advance(ctx,state,s.inputs.Now());err!=nil{return out,err}
+        work,loadErr=s.load{{.Name}}Work(ctx,workKey)
+        if loadErr!=nil{return out,loadErr}
+    }
+    if work==nil||work.Execution.Key!=workKey||work.Execution.Phase!=job.Complete{return out,apperr.Unavailable(nil)}
+    if err=ctx.Err();err!=nil{return out,err}
+    out,err=s.read{{.Name}}Result(ctx,workKey)
+    if err==nil{err=validate(out)}
     {{end}}
     {{else if .Redemption}}
     grant,e:=s.resolve{{.Name}}Grant(ctx,in.Token)

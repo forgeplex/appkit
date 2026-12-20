@@ -152,13 +152,20 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 				}
 			}
 		}
+		for i, op := range ops {
+			if !op.Invocation() {
+				continue
+			}
+			limit, ok := packages.invocationLimits[op.Capability()]
+			if !ok {
+				return model{}, fmt.Errorf("%s 需要本域 contract/%sv2/contract.yaml 声明同名的 V2 单次能力和 invokeMiB", op.Name, p.Domain)
+			}
+			ops[i].InvokeMiB = limit
+		}
 		m.SDK = sdk
 		m.Operations = ops
 		m.Protocols = protocols
 		if len(packages.rpc) > 0 {
-			if !p.Postgres {
-				return model{}, fmt.Errorf("internalRPC 需要受管协议装配")
-			}
 			m.Protocols = append(m.Protocols, packages.rpc...)
 			if err := gen.CheckProtocols(m.Protocols, m.Operations, p.Domain); err != nil {
 				return model{}, err
@@ -200,7 +207,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 				m.Providers = append(m.Providers, providerSlot{v, i, field})
 			}
 		}
-		if len(m.Protocols) == 0 {
+		if len(m.Protocols) == 0 || !p.Postgres {
 			if p.TenantBatch {
 				return model{}, fmt.Errorf("tenantBatch 需要受管持久化适配器")
 			}
@@ -210,7 +217,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			for _, pkg := range p.Packages {
 				for _, use := range pkg.Consumes {
 					if use.NameFrom != "" {
-						return model{}, fmt.Errorf("nameFrom 需要协议适配器的运行选项")
+						return model{}, fmt.Errorf("nameFrom 需要数据库域协议适配器的运行选项")
 					}
 				}
 			}
@@ -225,7 +232,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
 			m.ReplayWrites = m.ReplayWrites || o.ReplayWrite() && !o.SensitiveOutput()
-			m.SingleDelivery = m.SingleDelivery || o.SensitiveOutput()
+			m.SingleDelivery = m.SingleDelivery || o.ReplayWrite() && o.SensitiveOutput()
 			m.BatchCommands = m.BatchCommands || o.TenantBatch != nil
 			m.SharedWrites = m.SharedWrites || o.SharedWhen != nil || o.SharedWrite()
 			if extra := o.ScopePermission(); extra != "" {
@@ -441,11 +448,19 @@ func writeOperation(b *strings.Builder, o operation) {
 		access += " + challenge"
 	}
 	fmt.Fprintf(b, "## %s\n\n%s\n\n- Access %s\n- Status %d\n- Idempotency %s\n", o.Name, o.Pattern(), access, o.Success, o.Idempotency())
-	if o.SensitiveOutput() {
+	if o.Dispatch() && o.SensitiveOutput() {
+		b.WriteString("- Sensitive receipt. The authority must enforce single delivery by command_id. Never retry automatically.\n")
+	} else if o.SensitiveOutput() {
 		b.WriteString("- Sensitive output delivered once. Replays return a conflict without the original body.\n")
 	}
 	if o.Confirmation != "" {
 		fmt.Fprintf(b, "- Confirmation %s (X-Action-Auth-ID)\n", o.Confirmation)
+	}
+	if o.Handshake() {
+		b.WriteString("- Live user session required. One authentication step, no business command, replay or automatic retry.\n")
+	}
+	if o.Dispatch() {
+		b.WriteString("- Confirmed external change. No local write transaction, cached result or automatic retry. Reconcile uncertain results with the external authority.\n")
 	}
 	if o.Invocation() {
 		fmt.Fprintf(b, "- V2 capability `%sRequestV2` → `%sResponseV2` (JSON, up to %d MiB, no automatic retries)\n\n", o.Capability(), o.Capability(), o.InvokeMiB)

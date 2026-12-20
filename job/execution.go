@@ -38,7 +38,8 @@ const (
 )
 
 // Save must durably compare-and-swap the prior revision before returning.
-// All callbacks are invoked under the task's cluster lock.
+// Scheduled callbacks run under the task's cluster lock. A synchronous
+// first attempt may race the scheduler and relies on the same revision CAS.
 type Policy struct {
 	Timeout, Backoff time.Duration
 	MaxAttempts      int

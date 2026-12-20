@@ -169,6 +169,7 @@ func (a *App) validateMigrations(only bool) error {
 // validateRoutes is run twice. Legacy Setup callbacks may introduce routes,
 // so repeat validation after Setup and before subscribing or listening.
 func (a *App) validateRoutes(start bool) ([]surfaceConfig, error) {
+	a.reg.selectOperationRoutes()
 	if err := a.validateOperations(); err != nil {
 		return nil, err
 	}

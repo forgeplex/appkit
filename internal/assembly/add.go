@@ -30,15 +30,20 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	if !o.Intake() {
 		src.WriteString("import \"context\"\n")
 	}
+	if o.ReplayWrite() || o.Dispatch() {
+		if o.LookupTenant() {
+			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)(string,error){return \"\",errors.New(\"implement %[1]s ownership check\")}\n", o.Name)
+		} else {
+			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
+		}
+	}
 	if o.Intake() {
 		fmt.Fprintf(&src, "func %s(in %sInput)(%sInput,error){return %sInput{},errors.New(\"implement %s\")}\n", o.Command(), o.Name, o.Name, o.Name, o.Name)
 	} else if o.Redemption() {
 		fmt.Fprintf(&src, "type %[1]sGrant struct{}\nfunc(s *Service)resolve%[2]sGrant(ctx context.Context,token string)(*%[1]sGrant,error){return nil,errors.New(\"implement grant resolution\")}\nfunc(s *Service)%[1]s(ctx context.Context,grant *%[1]sGrant,in %[2]sInput)", o.Command(), o.Name)
 	} else if o.Write() {
-		if o.LookupTenant() {
-			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)(string,error){return \"\",errors.New(\"implement %[1]s ownership check\")}\n", o.Name)
-		} else {
-			fmt.Fprintf(&src, "func(s *Service) Authorize%[1]s(ctx context.Context,in %[1]sInput)error{return errors.New(\"implement %[1]s authorization\")}\n", o.Name)
+		if o.Guarded {
+			fmt.Fprintf(&src, "func(s *Service) guard%[1]s(ctx context.Context,in %[1]sInput,apply func()error)error{return errors.New(\"implement %[1]s guard\")}\n", o.Name)
 		}
 		extra := ""
 		if len(o.Snapshot) > 0 {
@@ -49,7 +54,12 @@ func starter(o operation, domain string) ([]workspace.Change, error) {
 	} else {
 		fmt.Fprintf(&src, "func (s *Service) %s(ctx context.Context,in %sInput)", o.Command(), o.Name)
 	}
-	if !o.Intake() {
+	if o.AwaitJob != "" {
+		fmt.Fprintf(&src, `(string,error){return "",errors.New("implement %[1]s admission")}
+ func(s *Service)load%[1]sWork(ctx context.Context,key string)(*JobWork,error){return nil,errors.New("implement %[1]s job lookup")}
+ func(s *Service)read%[1]sResult(ctx context.Context,key string)(%[1]sOutput,error){return %[1]sOutput{},errors.New("implement %[1]s result")}
+ `, o.Name)
+	} else if !o.Intake() {
 		fmt.Fprintf(&src, "(%[1]sOutput,error){return %[1]sOutput{},errors.New(\"implement %[1]s\")}\n", o.Name)
 	}
 	impl, err := format.Source([]byte(src.String()))

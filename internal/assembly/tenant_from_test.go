@@ -149,3 +149,52 @@ func testTenantCommand(t *testing.T, format string) {
 	}
 	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/module")
 }
+
+func TestTenantFromWithoutProtocol(t *testing.T) {
+	dir := t.TempDir()
+	base := typedFixture(t)
+	for _, name := range []string{"go.mod", "db/migrations/0001_catalog.sql", "sqlc.yaml"} {
+		write(t, dir, name, []byte(base[name]))
+	}
+	write(t, dir, declaration, []byte(project+"tenant: true\n"))
+	api := strings.TrimSuffix(tenantAPI(), typedRoutes)
+	api = strings.Replace(api, "    invalidateLocal: true", "", 1)
+	write(t, dir, APIFile, []byte(api))
+	write(t, dir, "internal/catalog/items.go", []byte(`package catalog
+import ("context";"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx")
+type Store interface{Ping(context.Context) error}
+type Writes interface{}
+func(*Service)getItem(context.Context,GetItemInput)(GetItemOutput,error){return GetItemOutput{},nil}
+func(*Service)AuthorizeCreateItem(ctx context.Context,in CreateItemInput)error{
+ if tx.HasTx(ctx)||callctx.From(ctx).TenantID!="origin"||in.ID=="blocked"{return context.Canceled}
+ return nil
+}
+func createItem(ctx context.Context,_ CommandScope,in CreateItemInput)(CreateItemOutput,error){
+ a,_:=appkit.ActorFrom(ctx)
+ if !tx.HasTx(ctx)||a.TenantID!="origin"||callctx.From(ctx).TenantID!=in.Code{return CreateItemOutput{},context.Canceled}
+ return CreateItemOutput{ID:in.ID,Title:in.Title},nil
+}
+`))
+	write(t, dir, "internal/postgres/target_test.go", []byte(`package postgres
+import ("context";"os";"testing";"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/pgtx";"github.com/forgeplex/appkit/apptest/pgtest";"example.org/catalog/internal/catalog")
+func TestTarget(t *testing.T){
+ ctx,pool:=pgtest.TenantDatabase(t,"catalog",os.DirFS("../../db/migrations"))
+ svc:=NewService(catalog.Dependencies{},pgtx.NewTenant(pool))
+ ctx=callctx.With(ctx,callctx.Meta{TenantID:"origin"})
+ a:=appkit.Actor{UserID:"u",TenantID:"origin",Perms:[]string{"catalog:create"}}
+ in:=catalog.CreateItemInput{ID:"1",Title:"item",Code:"22222222-2222-4222-8222-222222222222"}
+ if _,err:=svc.CreateItem(appkit.WithActor(ctx,a),in);err==nil{t.Fatal("missing delegation")}
+ a.Perms=append(a.Perms,"catalog:delegate")
+ ctx=appkit.WithActor(ctx,a)
+ if out,err:=svc.CreateItem(ctx,in);err!=nil||out.ID!="1"||callctx.From(ctx).TenantID!="origin"{t.Fatal(out,err)}
+ in.ID="blocked"
+ if _,err:=svc.CreateItem(ctx,in);err!=context.Canceled{t.Fatal("object check skipped",err)}
+}
+`))
+	for _, check := range []bool{false, true} {
+		if err := Generate(t.Context(), dir, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, dir, "test", "-mod=mod", "-count=1", "./...")
+}
