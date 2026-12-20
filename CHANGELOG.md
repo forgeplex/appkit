@@ -2,6 +2,23 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.0（2026-12-20）
+
+AppKit v0.25.0 将 v2 项目的契约、业务入口、依赖和交付检查统一到受管应用流程，减少独立域与组合应用之间的手写装配差异。
+
+实质变更：
+生成的操作入口负责输入和输出校验，命令在事务内检查输出。校验失败时业务写入和事件一起回滚，客户端应按错误码与字段路径处理失败。受管项目通过 appkit gen app 生成装配、SDK 和接口文档。数据库项目用 appkit gen sqlc 跟踪生成文件，独立检查可回放迁移并核对边界。域 CI 通过 appkit gen app -check 同时核对受管装配和契约生成物。
+
+相对 v0.24.0 的两处不兼容 API 变化
+1. 移除 httpserver.DecodeFields。改用 github.com/forgeplex/appkit/contract/wire 的 wire.DecodeFields，将字段列表改为 map[string]wire.Rule。
+2. httpserver.JSONFields 新增必传的第三个参数 map[string]wire.Rule。传入与解码器相同的规则映射。普通字符串字段拒绝空白值、重复键和未知字段，字符串 "0" 仍有效。
+
+迁移指引
+1. 同步升级 AppKit、CLI、lint 和使用中的 cache/redis 到 v0.25.0。按 docs/APPLICATIONS.md 将查询实现改为首字母小写的内部方法，由生成的公开方法执行校验。
+2. 备份并核对没有校验记录的旧生成文件。先在未改查询的提交上切换到 appkit gen sqlc，运行 make gen 建立记录，再修改查询。重新生成 SDK 和文档，保留已应用的迁移。
+3. 运行 appkit sync、appkit gen app -check、appkit check 和 make verify。独立验证契约、提供域和使用方，再验证组合应用。用一次性数据库复核权限、回滚和重复投递。迁移及回退步骤见 docs/APPLICATIONS.md，独立边界检查见 docs/BOUNDARY.md。
+4. 多应用仓库由受保护任务设置 APPKIT_BOUNDARY_PROJECTS，显式列出全部并列的应用子目录。默认仍只接受一个应用。首次接入、移动应用或旧基线无法读取时，需要独立维护者复核完整变更并重新建立基线。
+
 ## v0.24.0（2026-12-13）
 
 AppKit v0.24.0 统一生成客户端的 JSON 响应读取，修复独立 Redis 模块使用旧缓存键规则的问题。
