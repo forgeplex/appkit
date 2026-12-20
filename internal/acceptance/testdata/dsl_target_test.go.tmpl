@@ -1,0 +1,128 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"example.test/merchant"
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/apptest/pgtest"
+	"github.com/forgeplex/appkit/bootstrap"
+	"github.com/forgeplex/appkit/bootstrap/entry"
+	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/pgmigrate"
+	"github.com/forgeplex/appkit/pgtx"
+)
+
+func options(entry.Flags) (bootstrap.Options, error) { return bootstrap.Options{}, nil }
+
+func TestSurface(t *testing.T) {
+	ctx, pool := pgtest.TenantDatabase(t, "merchant", os.DirFS("MIGRATIONS"))
+	const own = "a24ea76c-44ca-4ec3-aa55-683dc3bbcbf9"
+	const other = "edab2e2f-e456-4b9c-a852-bf17bb3fe8bd"
+	actor := appkit.Actor{UserID: "operator", TenantID: own}
+	active := true
+	sessions := appkit.ModuleFunc("sessions", func(r *appkit.Registry) error {
+		r.UserSessionPolicy("POLICY", func(ctx context.Context, req appkit.UserSessionRequest) error {
+			if !active {
+				return apperr.PermissionDenied("revoked")
+			}
+			return nil
+		})
+		return nil
+	})
+	opts := withTargetBindings(bootstrap.Options{}).AppOptions(bootstrap.Deps{Pool: pool})
+	opts = append(opts, appkit.Migrator(pgmigrate.Runner(pool)), appkit.Security(appkit.SecurityUserFacing), appkit.Middleware(func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c := appkit.WithActor(r.Context(), actor)
+			h.ServeHTTP(w, r.WithContext(callctx.With(c, callctx.Meta{TenantID: actor.TenantID})))
+		})
+	}), appkit.ConfirmCommands("update_fee", func(_ context.Context, c appkit.ConfirmationRequest) error {
+		if c.Operation != "merchant.UpdateMerchantFee" || c.ID != "approved" {
+			return apperr.PermissionDenied("unconfirmed")
+		}
+		return nil
+	}))
+	a := appkit.New([]appkit.Module{sessions, merchant.Module(merchant.Options{Log: slog.Default(), Pool: pool})}, opts...)
+	if err := a.BuildHandlers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	events := func(want int) {
+		t.Helper()
+		var actual int
+		err := pgtx.NewTenant(pool).View(callctx.With(ctx, callctx.Meta{TenantID: own}), func(tc context.Context, db pgtx.DB) error {
+			return db.QueryRow(tc, "SELECT count(*) FROM merchant.outbox").Scan(&actual)
+		})
+		if err != nil || actual != want {
+			t.Fatalf("events=%d, want %d: %v", actual, want, err)
+		}
+	}
+	key := own
+	send := func(method, path, body, proof string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if method == "PATCH" {
+			req.Header.Set("Idempotency-Key", key)
+			if proof != "" {
+				req.Header.Set("X-Action-Auth-ID", proof)
+			}
+		}
+		w := httptest.NewRecorder()
+		a.Handler().ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s %s: expected %d got %d %s", method, path, status, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	const detail = "/v1/merchants/" + own
+	const fee = detail + "/fee"
+	const payload = "{\"merchant_rate\":\"0.0150\"}"
+	actor.Perms = []string{"merchant:profile_read"}
+	var profile string
+	if "POLICY" == "selfSession" {
+		profile = send("GET", "/v1/me", "", "", 200)
+		send("GET", "/v1/me?id="+other, "", "", 422)
+		send("GET", detail, "", "", 404)
+		send("PATCH", fee, payload, "approved", 404)
+		events(0)
+	} else {
+		send("GET", detail, "", "", 403)
+		actor.Perms = []string{"merchant:detail_read"}
+		send("GET", "/v1/merchants/"+other, "", "", 403)
+		if !strings.Contains(send("GET", detail, "", "", 200), "provider_rate") {
+			t.Fatal("missing detail")
+		}
+		actor.Perms = []string{"merchant:profile_read"}
+		profile = send("POST", "/v1/profile", "{\"id\":\""+own+"\"}", "", 200)
+		actor.Perms = []string{"merchant:fee_update"}
+		send("PATCH", fee, payload, "", 403)
+		send("PATCH", fee, `{"merchant_rate":"0.0150","provider_rate":"0"}`, "approved", 422)
+		key = other
+		send("PATCH", fee, `{"merchant_rate":"0.0000"}`, "approved", 422)
+		events(0)
+		key = own
+		receipt := send("PATCH", fee, payload, "approved", 200)
+		if strings.Contains(receipt, "rate") || !strings.Contains(receipt, own) || send("PATCH", fee, payload, "approved", 200) != receipt {
+			t.Fatal(receipt)
+		}
+		events(1)
+		active = false
+		send("PATCH", fee, payload, "approved", 403)
+		active = true
+		actor.Perms = nil
+		send("PATCH", fee, payload, "approved", 403)
+		events(1)
+	}
+	if strings.Contains(profile, "provider_rate") || strings.Contains(profile, "internal_note") || !strings.Contains(profile, "merchant_rate") {
+		t.Fatal(profile)
+	}
+}

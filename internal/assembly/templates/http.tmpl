@@ -24,7 +24,7 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 {{if or .ReplayWrite .Dispatch}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
 
-func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
+func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Declaration}},binding map[string]string{{end}}{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
         {{if or .Handshake .Dispatch .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
         {{end}}{{if .Handshake}}
@@ -59,10 +59,10 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}}
             r=r.WithContext(r.Context())
             r.Body=io.NopCloser(io.TeeReader(r.Body,&original))
         }
-        {{end}}{{if .Input}}fields{{else if .ReplayWrite}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,map[string]string{
+        {{end}}{{if .Input}}fields{{else if .ReplayWrite}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,{{if .Declaration}}binding{{else}}map[string]string{
             {{range $key,$src:=.Input}}"{{$key}}":"{{$src}}",
             {{end}}
-        },map[string]wire.Rule{ {{range $key,$src:=.Input}}"{{$key}}":{{$op.RuleLiteral $key}},{{end}} })
+        }{{end}},map[string]wire.Rule{ {{range $key,$src:=.Input}}"{{$key}}":{{$op.RuleLiteral $key}},{{end}} })
         if err!=nil{httpserver.WriteError(log,w,err);return}
         var in domain.{{.Name}}Input
     {{range $key,$src:=.Input}}

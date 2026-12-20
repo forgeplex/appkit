@@ -52,6 +52,8 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
+	Labels map[string]string
+
 	packages           packageInputs
 	SDK                map[string][]byte
 	Composition        bool
@@ -77,7 +79,7 @@ func (m model) IsOperationProvider(pkg, typ string) bool {
 
 //go:embed templates/*.tmpl
 var files embed.FS
-var tmpl = template.Must(template.New("app").Funcs(template.FuncMap{"field": gen.OperationField}).ParseFS(files, "templates/*.tmpl"))
+var tmpl = template.Must(template.New("app").Funcs(template.FuncMap{"field": gen.OperationField, "permissionName": func(s string) string { _, action, _ := strings.Cut(s, ":"); return "Perm" + gen.OperationField(action) }}).ParseFS(files, "templates/*.tmpl"))
 
 func render(which string, m model) ([]byte, error) {
 	var source bytes.Buffer
@@ -128,7 +130,20 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 	}
 	if p.Kind == "domain" || m.Composition {
 
-		ops, protocols, sdk, err := gen.ParseOperations(m.Project, api)
+		var ops []operation
+		var protocols []protocol
+		var sdk map[string][]byte
+		var err error
+		if len(packages.domain) > 0 {
+			var domain gen.DomainContract
+			domain, err = gen.ParseDomain(m.Project, packages.domain)
+			if err != nil {
+				return model{}, err
+			}
+			ops, protocols, sdk, m.Labels = domain.Operations, domain.Protocols, domain.SDK, domain.Labels
+		} else {
+			ops, protocols, sdk, err = gen.ParseOperations(m.Project, api)
+		}
 		if err != nil {
 			return model{}, fmt.Errorf("%s: %w", APIFile, err)
 		}
@@ -226,8 +241,11 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		if p.Tenant {
 			m.Permissions[p.Domain+":read_all"] = false
 		}
-		if len(m.Protocols) > 0 || m.Composition {
+		if len(m.Protocols) > 0 || m.Composition || m.Labels != nil {
 			m.Permissions = map[string]bool{}
+		}
+		for code := range m.Labels {
+			m.Permissions[code] = false
 		}
 		for _, o := range m.Operations {
 			m.Writes = m.Writes || o.Write()
@@ -292,6 +310,7 @@ func (m model) ExposurePresets() map[string]model {
 
 // TargetComposition keeps the System's dependencies out of binaries that
 // serve only domain operations, as well as command-only programs.
+func (m model) Routes() []gen.HTTPRoute { return m.packages.httpSets[m.Target.Name].Routes }
 func (m model) TargetComposition() bool {
 	return m.Composition && slices.ContainsFunc(m.Operations, func(o operation) bool {
 		_, ok := m.Target.Exposure[m.System+"."+o.Name]
@@ -319,6 +338,9 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	if len(p.Targets) > 0 {
 		for _, v := range p.Targets {
 			m.Target = v
+			if v.HTTP != "" && len(m.Routes()) == 0 {
+				return nil, fmt.Errorf("http/%s.appkit: resolve HTTP sources from the workspace", v.HTTP)
+			}
 			if err := add("target", "cmd/"+v.Name+"/main.go"); err != nil {
 				return nil, err
 			}
@@ -422,6 +444,10 @@ func (m model) renderFiles() (map[string][]byte, error) {
 }
 
 func writeOperation(b *strings.Builder, o operation) {
+	if d := o.Declaration; d != nil {
+		fmt.Fprintf(b, "## %s\n\n- %s %s → %s (%s)\n- Permission %s\n- Confirmation %s\n- Idempotency %s\n- HTTP selected by System\n\n", o.Name, o.Kind, d.Input, d.Output, strings.Join(o.Output, ", "), o.Permission, o.Confirmation, o.Idempotency())
+		return
+	}
 	access := o.Permission
 	if o.Platform() {
 		access += " (platform actor only, no tenant)"

@@ -75,7 +75,7 @@ func (r roles) supportsImport(imp string) bool {
 // The policy also checks method values, which are not direct registrations.
 func routeSelector(sel string) bool {
 	switch sel {
-	case "Handle", "HandleFunc", "MountInternalService", "MountAuthenticated", "MountAuthScheme", "MountPublic", "MountPermission", "MountUserProtocol", "MountHandshake", "MountOperation", "Mount":
+	case "Handle", "HandleFunc", "MountInternalService", "MountAuthenticated", "MountAuthScheme", "MountPublic", "MountPermission", "MountUserProtocol", "MountHandshake", "MountOperation", "MountContractOperation", "Mount":
 		return true
 	}
 	return false

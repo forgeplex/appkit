@@ -21,6 +21,7 @@ type App struct {
 }
 
 type appConfig struct {
+	contractRoutes    []contractRoute
 	confirmers        []confirmer
 	operations        []OperationBinding
 	publicPeers       publicProxyConfig

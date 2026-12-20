@@ -12,12 +12,18 @@ import (
  {{if or .Op.Handshake .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
     "github.com/forgeplex/appkit/apperr"
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or .Op.Handshake .Op.AwaitJob .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or .Op.Handshake .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if or (and .Op.Declaration .Tenant) .Op.Handshake .Op.AwaitJob .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or .Op.Declaration .Op.Handshake .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or (and .Op.Declaration .Tenant) .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
     {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.Snapshot .Op.Dispatch .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 )
 {{with .Op}}{{$op:=.}}
+{{if and .Declaration $.Tenant}}func check{{.Name}}Actor(ctx context.Context)error{
+    a,ok:=appkit.ActorFrom(ctx)
+    if !ok||strings.TrimSpace(a.TenantID)==""||a.TenantID!=callctx.From(ctx).TenantID{return apperr.PermissionDenied("verified tenant required")}
+    return nil
+}
+{{end}}
 type {{.Name}}Input struct { {{if .LookupTenant}}
     resolvedTenant string{{end}}
     {{range $key,$source:=.Input}}{{field $key}} {{$op.FieldType $key}}
@@ -136,6 +142,7 @@ func(s *Service) Prepare{{.Name}}Delivery(ctx context.Context,eventID string,in 
 }
 
 func(s *Service) check{{.Name}}Command(ctx context.Context,in {{.Name}}Input)error{
+    {{if and .Declaration $.Tenant}}if err:=check{{.Name}}Actor(ctx);err!=nil{return err}{{end}}{{if .Declaration}}if err:=(appkit.PermissionDecl{Code:"{{.Permission}}"}).Authorize(ctx);err!=nil{return err}{{end}}
     if err:=Validate{{.Name}}Input(in);err!=nil{return err}
     {{.CopyInput "authInput"}}
     return s.Authorize{{.Name}}(ctx,authInput)
@@ -161,7 +168,7 @@ func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Inpu
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
     {{if .Handshake}}if err=appkit.ConsumeHandshake(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
 {{end}}{{if .Confirmation}}if err=appkit.ConsumeConfirmation(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
-    {{end}}{{if or .Confirmation (eq .Action "current")}}
+    {{end}}{{if and .Declaration $.Tenant (not .Inbox)}}if err=check{{.Name}}Actor(ctx);err!=nil{return}{{end}}{{if or (and .Declaration (not .Inbox)) .Confirmation (eq .Action "current")}}
     if err=(appkit.PermissionDecl{Code:"{{.Permission}}",Challenge:{{.Challenge}}}).Authorize(ctx);err!=nil{return}
     {{end}}{{if .Inbox}}
     if err=s.check{{.Name}}Command(ctx,in);err!=nil{return}
@@ -178,7 +185,9 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{else if or .Handshake .Platform .Dispatch}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
-    validate:=func(out {{.Name}}Output)error{
+    {{if and .Declaration (eq .Kind "query")}}{{.CopyInput "authInput"}}
+    if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}
+    {{end}}validate:=func(out {{.Name}}Output)error{
         {{if .Paginated}}
         limit,_:=strconv.Atoi(in.Limit)
         {{if eq .Action "report"}}
@@ -253,6 +262,8 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     write:=func()error{
         return s.write(ctx,{{else}}err=s.write(ctx,{{end}}{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
+        {{end}}{{if .Declaration}}{{.CopyInput "txAuthInput"}}
+        if err:=s.Authorize{{.Name}}(tc,txAuthInput);err!=nil{return err}
         {{end}}var e error
         {{if .AwaitJob}}workKey{{else}}out{{end}},e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}

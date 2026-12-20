@@ -12,7 +12,7 @@ awk '
   /^[[:space:]]*--- SKIP:/ { print "Skipped scenario:", $0 > "/dev/stderr"; failed=1 }
   /^--- PASS:/ { passed[$3]=1 }
   END {
-    count=split("TestCatalogExample TestManagedDomainAndSystem TestManagedSQLCAndDelivery TestManagedContractAssembly TestContractVersionMatrix TestOperationContract TestGeneratedBatch TestGeneratedPages TestSensitiveSearch TestPublicInspection TestGrantRedemption TestCompositionQuery TestExternalResultRecovery TestFactRecovery TestCompensationRestart TestDecisionRegister TestApplicationGuide TestUseCaseStarter TestCommandSnapshot TestWriteAndInboxLifecycle TestCrossProjectReuseAndUpgrade", required)
+    count=split("TestCatalogExample TestManagedDomainAndSystem TestManagedSQLCAndDelivery TestManagedContractAssembly TestContractVersionMatrix TestOperationContract TestGeneratedBatch TestGeneratedPages TestSensitiveSearch TestPublicInspection TestGrantRedemption TestCompositionQuery TestExternalResultRecovery TestFactRecovery TestCompensationRestart TestDecisionRegister TestApplicationGuide TestUseCaseStarter TestCommandSnapshot TestWriteAndInboxLifecycle TestCrossProjectReuseAndUpgrade TestContractDSL", required)
     for (i in required) if (!(required[i] in passed)) {
       print "Missing scenario:", required[i] > "/dev/stderr"
       failed=1

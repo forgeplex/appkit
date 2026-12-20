@@ -48,9 +48,6 @@ type RouteAccess struct {
 }
 
 func applicationInput(dir string, p *manifest.Project) ([]byte, workspace.File, error) {
-	if p.Kind == "domain" {
-		return required(dir, APIFile)
-	}
 	data, state, err := workspace.ReadFile(dir, APIFile, maxFile)
 	if err == nil && state.Exists && len(data) == 0 {
 		return nil, state, fmt.Errorf("%s 不能为空", APIFile)
@@ -89,6 +86,18 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 	if p.Kind == "domain" {
 		var err error
 		packages, err = publishedPackages(dir, p)
+		if err != nil {
+			return model{}, workspace.File{}, err
+		}
+		if len(packages.domain) > 0 && (api != nil || p.Exposure != nil) {
+			return model{}, workspace.File{}, fmt.Errorf("contract/*.appkit cannot coexist with %s or exposure", APIFile)
+		}
+		if api == nil && len(packages.domain) == 0 {
+			return model{}, workspace.File{}, fmt.Errorf("%s: 缺少声明文件", APIFile)
+		}
+	} else {
+		var err error
+		packages, err = targetSources(dir, p)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
@@ -137,6 +146,15 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
 		}
 	}
+	for _, target := range p.Targets {
+		set, ok := m.packages.httpSets[target.Name]
+		if !ok {
+			continue
+		}
+		for _, route := range set.Routes {
+			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)}
+		}
+	}
 	for _, o := range m.Operations {
 		report.UseCases = append(report.UseCases, UseCase{Name: o.Name, Write: o.Write()})
 		access := fmt.Sprintf("%s challenge=%t", o.Permission, o.Challenge)
@@ -155,9 +173,14 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 				access += " unless=Embedded"
 			}
 		}
-		report.Access[o.Pattern()] = RouteAccess{Policy: access, AuthenticatedOperation: !o.Public}
+		pattern := o.Pattern()
+		if o.Declaration != nil {
+			pattern = "operation " + p.Domain + "." + o.Name
+			access += " output=" + strings.Join(o.Output, ",")
+		}
+		report.Access[pattern] = RouteAccess{Policy: access, AuthenticatedOperation: !o.Public}
 		if o.Inbox != "" {
-			report.Access["inbox "+o.Inbox] = RouteAccess{Policy: o.Pattern()}
+			report.Access["inbox "+o.Inbox] = RouteAccess{Policy: pattern}
 		}
 	}
 	for _, group := range m.Protocols {
@@ -310,7 +333,7 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 		return workspace.Plan{}, err
 	}
 	var guards []workspace.DirectorySnapshot
-	if p.Kind == "domain" {
+	if m.packages.tree.Path != "" {
 		packages := m.packages
 		guards = append(guards, packages.tree)
 		for _, f := range packages.sources {
