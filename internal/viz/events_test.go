@@ -328,6 +328,11 @@ func options(entry.Flags)(bootstrap.Options,error){
 		}
 		eventFile(t, host, "cmd/"+target+"/program.go", body)
 	}
+	// A duplicate definition ignored by Go cannot override the effective
+	// worker options. A platform-specific definition cannot prove a mount.
+	inactive := strings.Replace(program, "#consumers", "b.Module(b.Options{})", 1)
+	eventFile(t, host, "cmd/shop/_ignored.go", inactive)
+	eventFile(t, host, "cmd/helper/options_linux.go", inactive)
 	inv := mustInventory(t, host, producer, shipping, consumer)
 	if findings, err := CheckEventPolicy(inv, []byte(policyLocal), time.Now()); err != nil || len(findings) > 0 {
 		t.Fatal(findings, err, inv.Text())

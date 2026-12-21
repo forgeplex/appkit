@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -18,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/gen"
+	"github.com/forgeplex/appkit/internal/gosource"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/workspace"
 )
@@ -60,6 +60,10 @@ func (p *eventProject) calls(ctx context.Context, dir string) error {
 		if err != nil {
 			return err
 		}
+		ignored, conditional := gosource.Classify(d.Name(), src)
+		if ignored {
+			return nil
+		}
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
 		if err != nil {
@@ -67,17 +71,6 @@ func (p *eventProject) calls(ctx context.Context, dir string) error {
 		}
 		if ast.IsGenerated(f) {
 			return nil
-		}
-		conditional := false
-		for _, group := range f.Comments {
-			if group.Pos() > f.Package {
-				break
-			}
-			for _, c := range group.List {
-				if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
-					conditional = true
-				}
-			}
 		}
 		imports := map[string]string{}
 		for _, imp := range f.Imports {
@@ -157,10 +150,43 @@ func scopeReceiver(fn *ast.FuncDecl, x ast.Expr, scope string) bool {
 	}
 	for _, field := range fn.Type.Params.List {
 		if len(field.Names) == 1 && isIdent(field.Type, scope) && field.Names[0].Obj == id.Obj {
-			return true
+			return unchangedWriter(fn.Body, id.Obj)
 		}
 	}
 	return false
+}
+
+// A parameter still has the same AST object after reassignment. Require the
+// original scope and embedded writer throughout the command, including closures.
+// Taking either address lets another function replace the writer.
+func unchangedWriter(body *ast.BlockStmt, param *ast.Object) bool {
+	targetsWriter := func(x ast.Expr) bool {
+		if sel, ok := ast.Unparen(x).(*ast.SelectorExpr); ok {
+			if sel.Sel.Name != "Writes" && sel.Sel.Name != "BatchWrites" {
+				return false
+			}
+			x = sel.X
+		}
+		id, ok := ast.Unparen(x).(*ast.Ident)
+		return ok && id.Obj == param
+	}
+	for n := range ast.Preorder(body) {
+		switch stmt := n.(type) {
+		case *ast.AssignStmt:
+			if slices.ContainsFunc(stmt.Lhs, targetsWriter) {
+				return false
+			}
+		case *ast.RangeStmt:
+			if targetsWriter(stmt.Key) || targetsWriter(stmt.Value) {
+				return false
+			}
+		case *ast.UnaryExpr:
+			if stmt.Op == token.AND && targetsWriter(stmt.X) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func imported(pkg map[string]string, x ast.Expr) string {
