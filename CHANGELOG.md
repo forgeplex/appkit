@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.5（2026-12-21）
+
+在保留已有项目默认行为的前提下，让调用方能收窄服务依赖，让 CI 能核对业务错误码和必需的事件订阅。
+
+- 在 `packages[].consumes[].methods` 选择一元方法，生成器按固定契约归档提供窄接口和适配器。沿用原有进程内和远程调用守卫。独立边界报告显示新增、收窄、换实例和恢复全服务等变化。
+- 域可选择 `errorCodes: strict` 或 `errorCodes: baseline`。使用 `appkit check -preview-error-baseline` 预览存量，审阅后保存。默认继续提示，缺少目录和无法解析的值仍单列为未核验。
+- `appkit viz -events` 按宿主目标展示声明、发布及订阅证据。可通过 `-event-policy` 核对必需的订阅、固定版本及 JSON 解码兼容性。静态结果不证明实际投递和业务终态。
+
+直接从 v0.25.3 或更早的 v0.25.x 升级可同时获得 v0.25.4 的任务和投递诊断。未启用新配置的项目无需补录声明。采用前先升级工具和模块，按 docs/CONSUMER_METHODS.md、docs/APPLICATIONS.md 和 docs/EVENT_POLICY.md 准备受信契约缓存及审批输入。回退前先撤回新配置并恢复匹配的生成物和契约版本。
+
 ## v0.25.4（2026-12-21）
 
 让值班人员能区分任务已经派发、外部结果待查证和数据库已经保存，并定位事件重投的原因。
