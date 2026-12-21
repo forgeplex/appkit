@@ -102,6 +102,14 @@ func execute(ctx context.Context,args []string)error{return ctx.Err()}
 	if b, _, err := required(host, declaration); err != nil || string(b) != old {
 		t.Fatal("preview wrote changes")
 	}
+	// A host approval also binds the inspected domain revision. Changing a
+	// declaration without changing its parsed semantics still expires approval.
+	write(t, legacy, APIFile, []byte(ops+readOp+"# reviewed again\n"))
+	revised, err := preview(next, routes)
+	if err != nil || revised.Digest == m.Digest {
+		t.Fatalf("stale domain approval: %v", err)
+	}
+	write(t, legacy, APIFile, []byte(ops+readOp))
 	write(t, host, "go.mod", []byte("module example.org/shop\n"))
 	if _, err := workspace.Apply(t.Context(), host, m.Plan); err == nil {
 		t.Fatal("changed dependencies accepted")
