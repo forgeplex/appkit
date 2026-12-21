@@ -52,7 +52,8 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
-	Labels map[string]string
+	ConsumerMethods map[string][]gen.ConsumerMethod
+	Labels          map[string]string
 
 	packages           packageInputs
 	SDK                map[string][]byte

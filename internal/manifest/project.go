@@ -79,10 +79,12 @@ type Instance struct {
 	Name string `yaml:"name"`
 }
 type Use struct {
-	NameFrom string `yaml:"nameFrom"`
-	Instance `yaml:",inline"`
-	Field    string `yaml:"field"`
-	Optional bool   `yaml:"optional"`
+	Methods     []string `yaml:"methods,omitempty"`
+	MethodsLine int      `yaml:"-"`
+	NameFrom    string   `yaml:"nameFrom"`
+	Instance    `yaml:",inline"`
+	Field       string `yaml:"field"`
+	Optional    bool   `yaml:"optional"`
 }
 type Remote struct {
 	Instance `yaml:",inline"`
