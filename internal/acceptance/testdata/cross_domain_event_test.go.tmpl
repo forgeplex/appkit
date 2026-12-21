@@ -79,13 +79,20 @@ func TestDelivery(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	req := httptest.NewRequestWithContext(ctx, "POST", "/catalog/v1/items", strings.NewReader(`{"id":"item-1"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(idem.HeaderKey, "create-one")
-	rec := httptest.NewRecorder()
-	app.Handler().ServeHTTP(rec, req)
-	if rec.Code != 201 {
-		t.Fatal(rec.Code, rec.Body.String())
+	create := func() string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "POST", "/catalog/v1/items", strings.NewReader(`{"id":"item-1"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(idem.HeaderKey, "create-one")
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		if rec.Code != 201 {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if first, replay := create(), create(); first == "" || replay != first {
+		t.Fatalf("HTTP idempotency mismatch: %s vs %s", first, replay)
 	}
 	var evt appkit.Event
 	wait, cancel := context.WithTimeout(ctx, 12*time.Second)

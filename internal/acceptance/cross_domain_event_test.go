@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/contracttest"
@@ -104,6 +105,18 @@ func(w *Writer)Record(ctx context.Context,id string)error{
 	if len(inv.Unknown) != 0 || len(inv.Entries) != 3 || inv.Entries[0].Subscriber != "billing.CreateInvoice" ||
 		inv.Entries[1].Operation != "CreateItem" || inv.Entries[1].Kind != "publish" {
 		t.Fatal(inv.Text())
+	}
+	const required = `version: 1
+host: shop
+requirements:
+  - target: shop
+    producer: catalog
+    topic: catalog.item.created.v1
+    version: v0.8.0
+    subscribers: [{name: billing.CreateInvoice, version: v0.7.0}]
+`
+	if findings, err := viz.CheckEventPolicy(inv, []byte(required), time.Now()); err != nil || len(findings) != 0 {
+		t.Fatal(findings, err, inv.Text())
 	}
 	// Use those same local files in a separate build graph, without changing
 	// the measured host pins or materializing synthetic versions in the user cache.
