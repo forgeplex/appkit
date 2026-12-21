@@ -2,6 +2,17 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.8（2026-12-22）
+
+升级 AppKit 时，可以在同一份可审查的计划里更新依赖、校验和与受管规则。升级前后能够区分已有契约差异、本次新增问题和无法继续核验的内容，减少逐版维护替换脚本和手工比对报告的工作。
+
+- 用目标正式版 CLI 执行 `appkit plan upgrade -dir . -to v0.25.8`，审查计划和复核提示后用现有 `appkit apply` 应用。默认包含直属契约，其他模块用可重复的 `-module-dir` 指定。三个 AppKit 模块必须来自同一提交。手写测试和定制工作流中的固定版本或特定 PR 条件只提示复核。
+- 用 `appkit doctor -modules -target v0.25.8` 核对本机实际选版。选版未知、替换或与目标不一致时返回 3。未指定目标时保留原有诊断方式。
+- `appkit viz -upgrade` 支持独立契约根、目标声明和基线比较。用同一版 CLI 对固定的旧提交重新生成基线，再用 `-baseline` 和 `-strict-new` 检查新增问题与证据丢失。旧报告缺少必要的源码摘要时需重扫。原有 `-strict` 仍检查全部问题。
+- 受管域 CI 在 Go 模块代理传输中断时，对发生故障的 `go mod tidy -diff` 最多重试两次。真实文件差异、权限错误、校验和冲突和混合错误直接报告失败。
+
+本次不改变运行时公开 Go API。升级操作与核验范围见 docs/AGENT_WORKFLOW.md 和 docs/UPGRADE_PLAN.md。
+
 ## v0.25.7（2026-12-22）
 
 只读检查已有 SQLite 文件时，应用可以在执行迁移前识别旧数据。这样，版本回退和启动探测不会提前改动数据库，也能识别只允许读取的文件。
