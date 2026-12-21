@@ -12,11 +12,16 @@ import (
 
 func TestGetItem(t *testing.T){
  var actor appkit.Actor
- app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Log:slog.Default()})},appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"}),appkit.Security(appkit.SecurityUserFacing),
+ modules:=[]appkit.Module{catalog.Module(catalog.Options{Log:slog.Default()})}
+ opts:=[]appkit.Option{appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"}),appkit.Security(appkit.SecurityUserFacing),
  appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
     if actor.UserID!=""{r=r.WithContext(appkit.WithActor(r.Context(),actor))}
     h.ServeHTTP(w,r)
- })}))
+ })})}
+ report,err:=appkit.InspectOperations(modules,opts...)
+ if err!=nil||report.HasFailures()||len(report.Operations)!=1{t.Fatal(report,err)}
+ for _,op:=range report.Operations{if !op.Bound{t.Fatal(op)}}
+ app:=appkit.New(modules,opts...)
  if err:=app.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
  for _,tc:=range []struct{user,perm,path string;want int;calls int64}{
     {"","","/catalog/ping",204,0},

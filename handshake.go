@@ -25,7 +25,7 @@ func (r *Registry) MountHandshake(name, pattern, permission string, h http.Handl
 		panic("appkit: MountHandshake outside Register")
 	}
 	key := r.current + "." + name
-	b, ok := r.operations[key]
+	b, ok := r.selectedOperation(key)
 	if !ok {
 		return
 	}

@@ -35,7 +35,8 @@ type Registry struct {
 	boundOperations map[string]bool
 	operationErr    error
 	runtimeErr      error
-	inspectRuntime  map[string]int // non-nil only in InspectDependencies
+	inspectRuntime  map[string]int // non-nil during declaration-only inspection
+	inspectOps      *operationInspection
 	needs           []requirement
 	settingUp       bool
 	bindings        map[bindingKey]*binding

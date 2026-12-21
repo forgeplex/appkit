@@ -39,6 +39,13 @@ func (r *Registry) UserSessionPolicy(name string, check func(ctx context.Context
 		panic("appkit: UserSessionPolicy outside Register")
 	}
 	if !validPolicyName(name) || check == nil || r.userSessions[name].verify != nil {
+		if r.inspectOps != nil && r.userSessions[name].verify != nil {
+			for key, binding := range r.operations {
+				if binding.Audience == "user" && binding.Policy == name {
+					r.inspectOps.issue(key, "session_duplicate")
+				}
+			}
+		}
 		r.RequireRuntime(fmt.Errorf("appkit: invalid or repeated user session policy %q", name))
 		return
 	}
@@ -146,6 +153,17 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 	}
 }
 
+// Record an attempted registration even when the host did not expose it.
+// The selected map, including target and provider filtering, is shared by
+// both startup and inspection.
+func (r *Registry) selectedOperation(key string) (OperationBinding, bool) {
+	if r.inspectOps != nil {
+		r.inspectOps.entry(key)
+	}
+	b, ok := r.operations[key]
+	return b, ok
+}
+
 // MountUserProtocol binds a generated permission-protected wire adapter.
 // The target must select the protocol by name. Its identity source cannot
 // be changed to an API key or a service by the host. Only a selected
@@ -156,7 +174,7 @@ func (r *Registry) MountUserProtocol(name, pattern, permission string, h http.Ha
 		panic("appkit: MountUserProtocol outside Register")
 	}
 	key := r.current + "." + name
-	b, ok := r.operations[key]
+	b, ok := r.selectedOperation(key)
 	if !ok {
 		return false
 	}
@@ -188,11 +206,14 @@ func (r *Registry) mountOperation(name, pattern, permission string, h http.Handl
 		panic("appkit: MountOperation outside Register")
 	}
 	key := r.current + "." + name
-	b, ok := r.operations[key]
+	b, ok := r.selectedOperation(key)
 	if !ok {
 		return
 	}
 	if r.boundOperations[key] || h == nil {
+		if r.boundOperations[key] {
+			r.inspectOps.issue(key, "operation_duplicate")
+		}
 		r.RequireRuntime(fmt.Errorf("invalid or repeated operation %q", key))
 		return
 	}
@@ -250,6 +271,12 @@ func (r *Registry) mountOperation(name, pattern, permission string, h http.Handl
 	if len(r.mounts) > before {
 		r.mounts[before].operation = true
 		r.mounts[before].authProvider = b.Provider
+		if r.inspectOps != nil {
+			r.inspectOps.entry(key).Bound = true
+			if b.Audience == "api" {
+				r.inspectOps.apiMounts[key] = r.mounts[before]
+			}
+		}
 	}
 }
 
@@ -277,8 +304,18 @@ func (a *App) validateOperations() error {
 	if r.operationErr != nil {
 		return r.operationErr
 	}
+	for _, err := range a.operationFailures {
+		return err
+	}
+	return nil
+}
+
+// Startup stops at the first failure in declaration order. Inspection uses
+// the same checks, retaining every finding but none of the error text.
+func (a *App) operationFailures(yield func(OperationIssue, error) bool) {
+	r := a.reg
 	if !a.cfg.httpEnabled && len(r.operationSurfaces) == 0 {
-		return nil
+		return
 	}
 	for _, b := range a.cfg.operations {
 		module, _, _ := strings.Cut(b.Operation, ".")
@@ -286,16 +323,25 @@ func (a *App) validateOperations() error {
 			continue
 		}
 		if !a.cfg.httpEnabled && r.operationSurfaces[module] == "" {
-			return fmt.Errorf("appkit: missing operation surface for %q", module)
+			if !yield(OperationIssue{Operation: b.Operation, Code: "surface_missing"}, fmt.Errorf("appkit: missing operation surface for %q", module)) {
+				return
+			}
 		}
 		if b.Audience == "user" && b.Policy != "" && r.userSessions[b.Policy].provider != b.Provider {
-			return fmt.Errorf("appkit: operation %q has no user session policy %q", b.Operation, b.Policy)
+			code := "session_missing"
+			if _, ok := r.userSessions[b.Policy]; ok {
+				code = "session_provider_mismatch"
+			}
+			if !yield(OperationIssue{Operation: b.Operation, Code: code}, fmt.Errorf("appkit: operation %q has no user session policy %q", b.Operation, b.Policy)) {
+				return
+			}
 		}
 		if !r.boundOperations[b.Operation] {
-			return fmt.Errorf("appkit: unbound HTTP operation %q", b.Operation)
+			if !yield(OperationIssue{Operation: b.Operation, Code: "operation_unbound"}, fmt.Errorf("appkit: unbound HTTP operation %q", b.Operation)) {
+				return
+			}
 		}
 	}
-	return nil
 }
 
 type serviceOperationKey struct{}
