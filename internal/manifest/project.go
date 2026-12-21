@@ -36,6 +36,7 @@ type Job struct {
 	Attempts int    `yaml:"maxAttempts"`
 }
 type Project struct {
+	ErrorCodes        string                  `yaml:"errorCodes,omitempty"`
 	Deployment        *Deployment             `yaml:"deployment"`
 	Jobs              []Job                   `yaml:"jobs"`
 	Exposure          map[string]HTTPExposure `yaml:"exposure"`
@@ -225,6 +226,9 @@ func (p Project) ContractModule(path string) string {
 }
 
 func (p Project) validate() error {
+	if p.ErrorCodes != "" && (p.Kind != "domain" || p.ErrorCodes != "strict" && p.ErrorCodes != "baseline") {
+		return fmt.Errorf("errorCodes 仅用于域，支持 strict 或 baseline")
+	}
 	if len(p.Jobs) > 0 && (p.Kind != "domain" || !p.Postgres || p.Embedded) {
 		return fmt.Errorf("jobs 需要 PostgreSQL 域宿主")
 	}

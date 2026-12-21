@@ -154,7 +154,9 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 			return nil, nil, &CheckError{Sources, err}
 		}
 		record(Sources, findings, sourceHints...)
-		record(ErrorCodes, nil, business.checkErrorCodes(cfg.Module, report.ErrorDeclarations)...)
+		codes := business.checkErrorCodes(cfg.Module, report.ErrorDeclarations)
+		blocking, notices := business.applyErrorPolicy(dir, cfg.Project, codes, len(report.ErrorDeclarations) != 0)
+		record(ErrorCodes, blocking, notices...)
 	}
 	vs, err = CheckMigrations(dir)
 	if err != nil {

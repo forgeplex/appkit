@@ -24,14 +24,16 @@ type ErrorCodeDiagnostic struct {
 	Declaration     string `json:"declaration,omitempty"`
 	DeclarationLine int    `json:"declarationLine,omitempty"`
 	DeclaredStatus  int    `json:"declaredStatus,omitempty"`
+	Baselined       bool   `json:"baselined,omitempty"`
 }
 
 // Reuse the domain scanner's ASTs and exclusion policy. Files without an
 // apperr import can still define constants used elsewhere in the package.
 type businessSources struct {
-	fset  *token.FileSet
-	files map[string][]*ast.File
-	paths map[*ast.File]string
+	unreadable []string
+	fset       *token.FileSet
+	files      map[string][]*ast.File
+	paths      map[*ast.File]string
 }
 
 func newBusinessSources() *businessSources {

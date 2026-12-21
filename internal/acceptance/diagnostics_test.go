@@ -91,6 +91,19 @@ operations:
 				}
 			}
 			check(true)
+			// The gate must reject the source without changing live responses
+			// or requiring regeneration when a domain toggles its policy.
+			project := filepath.Join(dir, ".appkit.yml")
+			original := read(t, project)
+			write(t, project, append(original, []byte("\nerrorCodes: strict\n")...))
+			failures, err := archcheck.Run(dir)
+			if err != nil || len(failures) != 1 || failures[0].RuleID != archcheck.ErrorCodes ||
+				failures[0].ErrorCode == nil || failures[0].ErrorCode.Code != "SAMPLE_UNLISTED" {
+				t.Fatalf("strict check: %v %v", failures, err)
+			}
+			request()
+			write(t, project, original)
+			check(true)
 			lost := []string{"internal/catalog/op_getitem.gen.go", "internal/http/op_getitem.gen.go"}
 			for _, name := range lost {
 				if err := os.Remove(filepath.Join(dir, name)); err != nil {
