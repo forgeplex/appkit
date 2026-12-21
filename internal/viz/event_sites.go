@@ -2,11 +2,14 @@ package viz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -19,8 +22,8 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
-// Scope constant resolution to this checkout. The broad topology view in
-// ScanWorkspace may find other definitions of the same Go identifier.
+// Limit symbolic references to declarations in this checkout. A second
+// domain can have a different event with the same Go identifier.
 func (p *eventProject) calls(ctx context.Context, dir string) error {
 	return filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -35,6 +38,13 @@ func (p *eventProject) calls(ctx context.Context, dir string) error {
 		if d.IsDir() {
 			if strings.HasPrefix(d.Name(), ".") || slices.Contains([]string{"vendor", "node_modules", "testdata", "contract"}, d.Name()) {
 				return filepath.SkipDir
+			}
+			// A nested Go module is a separate checkout, even when the
+			// caller supplied its parent as the host.
+			if _, err := os.Lstat(filepath.Join(name, "go.mod")); err == nil {
+				return filepath.SkipDir
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
 			}
 			return nil
 		}
@@ -58,6 +68,17 @@ func (p *eventProject) calls(ctx context.Context, dir string) error {
 		if ast.IsGenerated(f) {
 			return nil
 		}
+		conditional := false
+		for _, group := range f.Comments {
+			if group.Pos() > f.Package {
+				break
+			}
+			for _, c := range group.List {
+				if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
+					conditional = true
+				}
+			}
+		}
 		imports := map[string]string{}
 		for _, imp := range f.Imports {
 			pkg, _ := strconv.Unquote(imp.Path.Value)
@@ -73,10 +94,17 @@ func (p *eventProject) calls(ctx context.Context, dir string) error {
 			if !ok || fn.Body == nil {
 				continue
 			}
+			if target.Mode == "postgres" && f.Name.Name == "main" && fn.Name.Name == "options" && fn.Recv == nil {
+				mount := targetMounts{source: fmt.Sprintf("%s:%d", rel, fset.PositionFor(fn.Pos(), false).Line)}
+				if _, duplicate := p.mounts[target.Name]; !duplicate && !conditional {
+					mount.modules = literalMounts(fn.Body, imports)
+				}
+				p.mounts[target.Name] = mount
+			}
 			var op *gen.Operation
-			if fn.Recv == nil && p.Postgres && path.Dir(rel) == "internal/"+p.Domain {
+			if !conditional && fn.Recv == nil && p.Postgres && path.Dir(rel) == "internal/"+p.Domain {
 				for _, o := range p.ops {
-					if fn.Name.Name == o.Command() {
+					if o.Write() && fn.Name.Name == o.Command() {
 						op = &o
 					}
 				}
@@ -92,11 +120,6 @@ func (p *eventProject) calls(ctx context.Context, dir string) error {
 				}
 				site := EventEntry{Kind: "dynamic", Source: fmt.Sprintf("%s:%d", rel, fset.PositionFor(call.Pos(), false).Line), Target: target.Name}
 				switch fun.Sel.Name {
-				case "Module":
-					if target.Name != "" {
-						p.moduleSite(target.Name, imports, fun, call)
-					}
-					continue
 				case "Publish":
 					if len(call.Args) < 2 {
 						continue
@@ -148,42 +171,102 @@ func imported(pkg map[string]string, x ast.Expr) string {
 	return pkg[id.Name]
 }
 
-// A custom target owns its options. Only directly visible literal options
-// give static evidence. Conflicting or computed options remain unknown.
-func (p *eventProject) moduleSite(target string, imports map[string]string, sel *ast.SelectorExpr, c *ast.CallExpr) {
-	mod := imported(imports, sel.X)
-	if mod == "" || len(c.Args) != 1 {
-		return
+// target.tmpl takes the regular module list from options().Modules.
+// Only direct literal returns give a closed set. A helper, a branch, or
+// any other custom installation path must not look like an empty list.
+func literalMounts(body *ast.BlockStmt, imports map[string]string) map[string]string {
+	opts := returnedLiteral(body)
+	if opts == nil {
+		return nil
 	}
-	state := "unknown"
-	if opts, ok := ast.Unparen(c.Args[0]).(*ast.CompositeLit); ok {
-		if typ, ok := opts.Type.(*ast.SelectorExpr); ok && typ.Sel.Name == "Options" && imported(imports, typ.X) == mod {
-			state = "enabled"
-			for _, v := range opts.Elts {
-				field, ok := v.(*ast.KeyValueExpr)
-				if !ok {
-					state = "unknown"
-					break
-				}
-				if !isIdent(field.Key, "DisableWorkers") {
-					continue
-				}
-				switch {
-				case isIdent(field.Value, "true"):
-					state = "disabled"
-				case !isIdent(field.Value, "false"):
-					state = "unknown"
-				}
+	typ, ok := opts.Type.(*ast.SelectorExpr)
+	if !ok || typ.Sel.Name != "Options" || imported(imports, typ.X) != manifest.Framework+"/bootstrap" {
+		return nil
+	}
+	var list *ast.CompositeLit
+	for _, item := range opts.Elts {
+		field, ok := item.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		if isIdent(field.Key, "Modules") {
+			fn, ok := field.Value.(*ast.FuncLit)
+			if !ok || list != nil {
+				return nil
 			}
+			list = returnedLiteral(fn.Body)
 		}
 	}
-	if p.mounts[target] == nil {
-		p.mounts[target] = map[string]string{}
+	if list == nil {
+		return nil
 	}
-	if prev := p.mounts[target][mod]; prev != "" && prev != state {
-		state = "unknown"
+	arr, ok := list.Type.(*ast.ArrayType)
+	if !ok || arr.Len != nil {
+		return nil
 	}
-	p.mounts[target][mod] = state
+	el, ok := arr.Elt.(*ast.SelectorExpr)
+	if !ok || el.Sel.Name != "Module" || imported(imports, el.X) != manifest.Framework {
+		return nil
+	}
+	modules := map[string]string{}
+	for _, item := range list.Elts {
+		c, ok := item.(*ast.CallExpr)
+		if !ok || len(c.Args) != 1 {
+			return nil
+		}
+		sel, ok := c.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Module" {
+			return nil
+		}
+		mod := imported(imports, sel.X)
+		if mod == "" || modules[mod] != "" {
+			return nil
+		}
+		modules[mod] = workerOption(c.Args[0], mod, imports)
+	}
+	return modules
+}
+
+func returnedLiteral(body *ast.BlockStmt) *ast.CompositeLit {
+	if len(body.List) != 1 {
+		return nil
+	}
+	ret, ok := body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 2 || !isIdent(ret.Results[1], "nil") {
+		return nil
+	}
+	lit, _ := ast.Unparen(ret.Results[0]).(*ast.CompositeLit)
+	return lit
+}
+
+func workerOption(x ast.Expr, mod string, imports map[string]string) string {
+	opts, ok := ast.Unparen(x).(*ast.CompositeLit)
+	if !ok {
+		return "unknown"
+	}
+	typ, ok := opts.Type.(*ast.SelectorExpr)
+	if !ok || typ.Sel.Name != "Options" || imported(imports, typ.X) != mod {
+		return "unknown"
+	}
+	for _, v := range opts.Elts {
+		field, ok := v.(*ast.KeyValueExpr)
+		if !ok {
+			return "unknown"
+		}
+		if !isIdent(field.Key, "DisableWorkers") {
+			continue
+		}
+		if value, ok := field.Value.(*ast.Ident); !ok || value.Obj != nil {
+			return "unknown"
+		}
+		if isIdent(field.Value, "true") {
+			return "disabled"
+		}
+		if !isIdent(field.Value, "false") {
+			return "unknown"
+		}
+	}
+	return "enabled"
 }
 
 func isIdent(x ast.Expr, name string) bool {
@@ -191,7 +274,7 @@ func isIdent(x ast.Expr, name string) bool {
 	return ok && id.Name == name
 }
 
-var eventTopic = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)
+var eventTopic = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 
 func literalTopic(x ast.Expr) string {
 	text, ok := resolveStringExpr(x, "", nil)

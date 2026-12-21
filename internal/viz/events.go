@@ -20,11 +20,20 @@ import (
 // EventInventory describes only the supplied checkouts and host targets.
 // Missing source or dynamic wiring must stay visible as a coverage gap.
 type EventInventory struct {
-	Host    string       `json:"host"`
-	Targets []string     `json:"targets"`
-	Domains []string     `json:"domains"`
-	Entries []EventEntry `json:"entries"`
-	Unknown []string     `json:"unknown"`
+	Host     string          `json:"host"`
+	Targets  []string        `json:"targets"`
+	Domains  []string        `json:"domains"`
+	Coverage []EventCoverage `json:"coverage"`
+	Entries  []EventEntry    `json:"entries"`
+	Unknown  []string        `json:"unknown"`
+}
+
+// EventCoverage counts logical subscriptions, never physical replicas.
+// An empty slice is meaningful only for this target and supplied domains.
+type EventCoverage struct {
+	Target             string   `json:"target"`
+	Topic              string   `json:"topic"`
+	EnabledSubscribers []string `json:"enabledSubscribers"`
 }
 
 // EventEntry separates declarations, call sites, Inbox bindings and
@@ -65,13 +74,13 @@ type eventProject struct {
 	ops                      []gen.Operation
 	schemas                  []gen.EventDeclaration
 	sites                    []EventEntry
-	mounts                   map[string]map[string]string // command -> imported module -> worker state
+	mounts                   map[string]targetMounts // command -> static module list
 }
 
 // ScanEvents only reads the named source directories. It never executes
 // project code, loads a Go workspace or queries a module proxy.
 func ScanEvents(ctx context.Context, host string, domains []string) (EventInventory, error) {
-	inv := EventInventory{Entries: []EventEntry{}, Unknown: []string{}}
+	inv := EventInventory{Coverage: []EventCoverage{}, Entries: []EventEntry{}, Unknown: []string{}}
 	h, err := readEventProject(ctx, host)
 	if err != nil || h.Kind != "system" {
 		return inv, fmt.Errorf("events: check the system declaration and source files")
@@ -125,6 +134,22 @@ func ScanEvents(ctx context.Context, host string, domains []string) (EventInvent
 		return cmp.Or(cmp.Compare(a.Target, b.Target), cmp.Compare(a.Topic, b.Topic), cmp.Compare(a.Domain, b.Domain),
 			cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Operation, b.Operation))
 	})
+	for _, e := range inv.Entries {
+		if e.Topic == "" {
+			continue
+		}
+		last := len(inv.Coverage) - 1
+		if last < 0 || inv.Coverage[last].Target != e.Target || inv.Coverage[last].Topic != e.Topic {
+			inv.Coverage = append(inv.Coverage, EventCoverage{Target: e.Target, Topic: e.Topic, EnabledSubscribers: []string{}})
+			last++
+		}
+		if e.Kind == "inbox" && e.Workers == "enabled" {
+			c := &inv.Coverage[last]
+			if !slices.Contains(c.EnabledSubscribers, e.Subscriber) {
+				c.EnabledSubscribers = append(c.EnabledSubscribers, e.Subscriber)
+			}
+		}
+	}
 	return inv, nil
 }
 
@@ -150,7 +175,7 @@ func (inv *EventInventory) add(row EventEntry) {
 }
 
 func readEventProject(ctx context.Context, dir string) (p eventProject, err error) {
-	p.mounts = map[string]map[string]string{}
+	p.mounts = map[string]targetMounts{}
 	err = workspace.WithReadLock(ctx, dir, func() error {
 		var e error
 		p.Project, p.schemas, p.ops, p.snapshot, e = assembly.EventInputs(dir)
@@ -284,23 +309,37 @@ func eventDeclarationFile(name string) bool {
 	return name == "contract.yaml" || strings.HasSuffix(name, ".appkit") || strings.HasSuffix(name, "/contract.yaml")
 }
 
+type targetMounts struct {
+	source  string
+	modules map[string]string
+}
+
 func (h eventProject) workers(target string, d eventProject) (string, string) {
 	idx := slices.IndexFunc(h.Modules, func(m manifest.Module) bool { return m.Path == d.Module })
-	if idx < 0 {
-		return "unmounted", ".appkit.yml modules"
+	if idx >= 0 && h.Modules[idx].Postgres != d.Postgres {
+		return "unknown", ".appkit.yml modules: incompatible storage"
 	}
 	if len(h.Targets) == 0 {
-		if h.Modules[idx].Postgres != d.Postgres {
-			return "unknown", ".appkit.yml modules: incompatible storage"
+		if idx < 0 {
+			return "unmounted", ".appkit.yml modules"
 		}
 		return "enabled", fmt.Sprintf(".appkit.yml modules[%d]", idx)
 	}
-	source := "cmd/" + target
-	state := h.mounts[target][d.Module]
-	if state == "" {
-		return "unknown", source
+	mount := h.mounts[target]
+	if mount.source == "" {
+		return "unknown", "cmd/" + target
 	}
-	return state, source
+	if mount.modules == nil {
+		return "unknown", mount.source
+	}
+	state := mount.modules[d.Module]
+	if state == "" {
+		return "unmounted", mount.source
+	}
+	if idx < 0 {
+		return "unknown", mount.source
+	}
+	return state, mount.source
 }
 
 func (inv EventInventory) Text() string {
@@ -309,6 +348,9 @@ func (inv EventInventory) Text() string {
 	for _, e := range inv.Entries {
 		fmt.Fprintf(&b, "%s/%s %s %s operation=%s source=%s contract=%s format=%d version=%s (%s) contractEvidence=%s declaration=%s workers=%s (%s) subscriber=%s inbox=%s group=%s published=%s registered=%s consumed=%s\n",
 			e.Target, e.Domain, e.Kind, e.Topic, e.Operation, e.Source, e.Contract, e.Format, e.Version, e.VersionSource, e.ContractEvidence, e.Declaration, e.Workers, e.WorkerSource, e.Subscriber, e.InboxID, e.Group, e.Published, e.Registration, e.Consumed)
+	}
+	for _, c := range inv.Coverage {
+		fmt.Fprintf(&b, "%s %s enabledSubscribers=[%s]\n", c.Target, c.Topic, strings.Join(c.EnabledSubscribers, ","))
 	}
 	for _, gap := range inv.Unknown {
 		fmt.Fprintf(&b, "unknown: %s\n", gap)
