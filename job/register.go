@@ -25,7 +25,7 @@ func Register(reg *appkit.Registry, pool *pgxpool.Pool, name string, interval, t
 			return err
 		}
 		policy := Policy{MaxAttempts: attempts, Timeout: timeout, Backoff: backoff, Dispatch: work.Dispatch, Verify: work.Verify, Save: work.Save}
-		return policy.Advance(ctx, work.Execution, time.Now().UTC())
+		return policy.advance(ctx, work.Execution, time.Now().UTC(), sourceScheduler)
 	}}))
 	return nil
 }
