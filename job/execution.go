@@ -71,37 +71,18 @@ func (p Policy) delay(doublings int) time.Duration {
 // Advance performs at most one dispatch or verification. It never sleeps
 // inside the transaction or keeps database locks over an external call.
 func (p Policy) Advance(ctx context.Context, e Execution, now time.Time) error {
-	if err := p.validate(); err != nil {
+	d, err := p.decide(e, now)
+	if err != nil || d.Action == ActionStop {
 		return err
-	}
-	if e.Key == "" || e.Revision < 0 || e.Checks < 0 || e.Checks > p.MaxAttempts || e.Attempts < 0 || e.Attempts > p.MaxAttempts || now.IsZero() {
-		return errors.New("job: invalid execution")
-	}
-	switch e.Phase {
-	case Complete, Dead:
-		return nil
-	case Ready:
-		if e.Attempts >= p.MaxAttempts {
-			return errors.New("job: exhausted execution")
-		}
-	case Checking:
-		if e.Checks >= p.MaxAttempts {
-			return errors.New("job: exhausted verification")
-		}
-		if e.Attempts == 0 {
-			return errors.New("job: missing prior attempt")
-		}
-	default:
-		return errors.New("job: unknown phase")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if now.Before(e.Next) {
+	if d.Action == ActionWait {
 		return nil
 	}
 	call := p.Verify
-	dispatch := e.Phase == Ready
+	dispatch := d.Action == ActionDispatch
 	if dispatch {
 		e.Phase = Checking
 		e.Attempts++
@@ -167,7 +148,7 @@ func (p Policy) Recover(ctx context.Context, e Execution) error {
 	if err := p.validate(); err != nil {
 		return err
 	}
-	if e.Key == "" || e.Phase != Dead || e.Attempts < 1 || e.Revision < 0 {
+	if !recoverable(e) {
 		return errors.New("job: expected a failed execution")
 	}
 	e.Phase = Checking
