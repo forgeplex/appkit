@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -27,7 +28,15 @@ func runViz(args []string) error {
 
 	root := fs.String("root", defaultRoot, "工作区根目录（包含一个或多个 AppKit 仓库）")
 	explain := fs.String("explain", "", "按目标解释 domain.Operation 的静态绑定与运行时检查")
-	domain := fs.String("domain", "", "配合 -explain 指定域仓库根目录")
+	events := fs.Bool("events", false, "只读核对指定域在宿主各目标的事件声明和订阅")
+	var domains []string
+	fs.Func("domain", "配合 -explain 指定域仓库根目录，-events 可重复指定", func(dir string) error {
+		if strings.TrimSpace(dir) == "" {
+			return fmt.Errorf("域仓库路径不能为空")
+		}
+		domains = append(domains, dir)
+		return nil
+	})
 	addr := fs.String("addr", "127.0.0.1:4317", "本地 HTTP 监听地址（默认仅 loopback）")
 	lintAll := fs.Bool("lint", false, "运行工作区统一治理 Lint（权限一致性 + RLS + @route）并退出")
 	lintRoutes := fs.Bool("lint-routes", false, "仅运行 @route 路由注释 Lint 并退出")
@@ -39,17 +48,31 @@ func runViz(args []string) error {
 	includeExternal := fs.Bool("include-external", false, "配合 -lint：输出上游共享域 ($GOMODCACHE) 的 advisory 告警")
 	noFix := fs.Bool("no-fix", false, "配合 -lint：精简文本输出，隐藏 fix 修复建议")
 	strictLint := fs.Bool("strict", false, "配合 -lint/-lint-routes：存在 error 级告警时返回非零退出码")
-	lintJSON := fs.Bool("json", false, "配合 -lint/-lint-routes/-explain 输出 JSON")
+	lintJSON := fs.Bool("json", false, "配合 -lint/-lint-routes/-explain/-events 输出 JSON")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	if *explain != "" || *domain != "" {
-		if *lintAll || *lintRoutes || *domain == "" || *explain == "" || fs.NArg() != 0 {
+	if *events {
+		invalid := len(domains) == 0 || fs.NArg() != 0
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "events", "root", "domain", "json":
+			default:
+				invalid = true
+			}
+		})
+		if invalid {
+			return fmt.Errorf("viz -events -root SYSTEM -domain DOMAIN [-domain DOMAIN ...] [-json]")
+		}
+		return runVizEvents(os.Stdout, *root, domains, *lintJSON)
+	}
+	if *explain != "" || len(domains) > 0 {
+		if *lintAll || *lintRoutes || len(domains) != 1 || *explain == "" || fs.NArg() != 0 {
 			return fmt.Errorf("viz -root SYSTEM -domain DOMAIN -explain domain.Operation [-json]")
 		}
-		e, err := assembly.Explain(context.Background(), *root, *domain, *explain)
+		e, err := assembly.Explain(context.Background(), *root, domains[0], *explain)
 		if err != nil {
 			if *lintJSON {
 				if err := json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()}); err != nil {
@@ -125,4 +148,22 @@ func runViz(args []string) error {
 	}
 
 	return viz.Serve(*root, *addr)
+}
+
+func runVizEvents(out io.Writer, root string, domains []string, asJSON bool) error {
+	inv, err := viz.ScanEvents(context.Background(), root, domains)
+	if err != nil {
+		if !asJSON {
+			return err
+		}
+		if err := json.NewEncoder(out).Encode(map[string]string{"error": err.Error()}); err != nil {
+			return err
+		}
+		return &agentExit{code: 1}
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(inv)
+	}
+	_, err = io.WriteString(out, inv.Text())
+	return err
 }
