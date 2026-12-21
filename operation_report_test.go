@@ -217,6 +217,37 @@ func TestInspectOperationsDryMuxAndSuppressedHTTP(t *testing.T) {
 	}
 }
 
+func TestInspectOperationsHeadlessSelection(t *testing.T) {
+	modules := []ak.Module{ak.ModuleFunc("records", func(r *ak.Registry) error {
+		r.MountOperation("Read", "GET /records", "", http.NotFoundHandler())
+		return nil
+	})}
+	for _, tc := range []struct {
+		selected string
+		want     []ak.OperationIssue
+	}{
+		{"", nil},
+		{"records.Typo", []ak.OperationIssue{
+			{Operation: "records.Typo", Code: "operation_unbound"},
+			{Operation: "records.Typo", Code: "surface_missing"},
+		}},
+		{"records.Read", []ak.OperationIssue{{Operation: "records.Read", Code: "surface_missing"}}},
+	} {
+		opts := []ak.Option{ak.Headless()}
+		if tc.selected != "" {
+			opts = append(opts, ak.ExposeOperations(ak.OperationBinding{Operation: tc.selected, Audience: "public"}))
+		}
+		report, err := ak.InspectOperations(modules, opts...)
+		if err != nil || report.HasFailures() != (tc.selected != "") || !slices.Equal(report.Issues, tc.want) {
+			t.Fatal(report, err)
+		}
+		// Headless startup still rejects only actual HTTP mounts.
+		if err := ak.New(modules, opts...).BuildHandlers(t.Context()); (err != nil) != (tc.selected == "records.Read") {
+			t.Fatal(tc.selected, err)
+		}
+	}
+}
+
 func TestInspectOperationsNoPartialResults(t *testing.T) {
 	bad := ak.OperationBinding{Operation: "records.Read", Audience: "user"}
 	for _, tc := range []struct {

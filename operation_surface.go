@@ -304,6 +304,11 @@ func (a *App) validateOperations() error {
 	if r.operationErr != nil {
 		return r.operationErr
 	}
+	// Headless startup without operation surfaces checks only actual
+	// mounts. Inspection also reports selected but unreachable operations.
+	if !a.cfg.httpEnabled && len(r.operationSurfaces) == 0 {
+		return nil
+	}
 	for _, err := range a.operationFailures {
 		return err
 	}
@@ -314,9 +319,6 @@ func (a *App) validateOperations() error {
 // the same checks, retaining every finding but none of the error text.
 func (a *App) operationFailures(yield func(OperationIssue, error) bool) {
 	r := a.reg
-	if !a.cfg.httpEnabled && len(r.operationSurfaces) == 0 {
-		return
-	}
 	for _, b := range a.cfg.operations {
 		module, _, _ := strings.Cut(b.Operation, ".")
 		if _, selected := r.operations[b.Operation]; !selected {

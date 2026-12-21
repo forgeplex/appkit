@@ -36,7 +36,7 @@ func checkTarget(t *testing.T, modules []appkit.Module, opts ...appkit.Option) {
 | `api_provider_missing` | 指定 API 提供方未同时登记方案包装器和路由策略 |
 | `confirmation_missing`、`confirmation_duplicate` | 找不到有效的确认函数，或同一策略与身份绑定有多个确认器 |
 | `confirmation_mismatch` | 作用域与身份来源冲突，或同名策略仅有其他身份绑定。API 还需匹配方案和路由策略 |
-| `surface_missing` | 宿主使用具名操作监听面但漏掉该操作所属模块 |
+| `surface_missing` | 已选操作在 `Headless()` 下缺少对应的具名操作监听面。即使没有声明任何监听面，检查也会报告不可达的选择 |
 | `security_invalid`、`surface_invalid` | 检查目标的安全模式和监听面声明 |
 | `permission_missing`、`consumer_invalid`、`migration_invalid` | 检查权限声明、订阅端和迁移配置。此处按启动所需条件检查订阅端 |
 | `route_invalid` | 在前述检查无具体问题时，启动流程的路由预检仍失败。检查模式、监听面、认证声明和路由冲突 |
