@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.4（2026-12-21）
+
+让值班人员能区分任务已经派发、外部结果待查证和数据库已经保存，并定位事件重投的原因。
+
+- `job.Policy.Inspect` 只读解释下一步动作、到期时间和人工恢复条件。它不执行回调、不写指标，实际派发仍须先通过修订号检查。存储实现可用 `job.ErrRevisionConflict` 标明修订冲突。
+- `appkit.job.execution` 分别记录同步首发、后台查证和结果保存。`appkit.outbox.relay.events` 区分总线调用、数据库标记、重试、死信、释放和租约丢失。原指标含义保持不变。
+- 增加受管任务中断与同版本竞争验收，验证 Inbox 已提交但发布标记尚未写入时的接管和重投。排障步骤见 docs/JOB_DIAGNOSTICS.md 和 docs/RELAY_DIAGNOSTICS.md。
+
+升级无需修改任务表、事件表或业务声明。投递仍为至少一次，消息确认不能单独证明业务完成。外部终态和人工恢复仍由领域核实。
+
 ## v0.25.3（2026-12-21）
 
 增加四项只读诊断，帮助开发者在修改生成文件或启动服务之前分清声明差异、版本来源和运行依赖缺口。
