@@ -12,9 +12,10 @@ import (
 )
 
 type packageInputs struct {
-	errors   []gen.ErrorDeclaration
-	domain   map[string][]byte
-	httpSets map[string]gen.HTTPSet
+	consumers map[string]ConsumerContract
+	errors    []gen.ErrorDeclaration
+	domain    map[string][]byte
+	httpSets  map[string]gen.HTTPSet
 
 	invocationLimits map[string]int
 	files            map[string][]byte

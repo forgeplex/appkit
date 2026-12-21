@@ -110,6 +110,9 @@ func ParseV2(data []byte) (*Project, error) {
 	if err := Strict(data, &p); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析失败: %w", err)
 	}
+	if err := p.consumerMethods(data); err != nil {
+		return nil, err
+	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}

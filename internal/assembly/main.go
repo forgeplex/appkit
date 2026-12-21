@@ -115,7 +115,19 @@ func resolve(p *manifest.Project, api []byte) (model, error) {
 }
 
 func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs) (model, error) {
-	m := model{Project: p, Modules: p.Modules, packages: packages}
+	m := model{Project: p, Modules: p.Modules, packages: packages, ConsumerMethods: map[string][]gen.ConsumerMethod{}}
+	for _, pkg := range p.Packages {
+		for _, use := range pkg.Consumes {
+			if use.Methods == nil {
+				continue
+			}
+			methods := packages.consumers[use.Field].Methods
+			if len(methods) == 0 || len(methods) != len(use.Methods) {
+				return model{}, fmt.Errorf(".appkit.yml:%d: %s methods 未核验，必须从固定版本的项目生成", use.MethodsLine, use.Field)
+			}
+			m.ConsumerMethods[use.Field] = methods
+		}
+	}
 	if p.Kind == "system" && api != nil {
 		copy := *p
 		copy.Domain = p.System
