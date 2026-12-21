@@ -147,6 +147,10 @@ func (r eventRequirement) check(inv EventInventory, base EventFinding, now time.
 		add(base, "producer_unknown", "")
 	} else if pub.Version != r.Version {
 		add(base, "producer_version", "")
+	} else if pub.ContractEvidence == "mismatch" {
+		add(base, "producer_snapshot_mismatch", "")
+	} else if pub.ContractEvidence != "verified" {
+		add(base, "producer_unknown", "")
 	}
 	if pub.Workers == "unmounted" || pub.Workers == "disabled" {
 		add(base, "producer_disabled", "")
@@ -201,6 +205,10 @@ func (r eventRequirement) check(inv EventInventory, base EventFinding, now time.
 		}
 		if sub.Version != want.Version {
 			add(item, "subscriber_version", "")
+		} else if sub.ContractEvidence == "mismatch" {
+			add(item, "subscriber_snapshot_mismatch", "")
+		} else if sub.ContractEvidence != "verified" {
+			add(item, "subscriber_unknown", "")
 		}
 		if pub.Fields != nil {
 			compareEventFields(pub.Fields, sub.Fields, func(kind, field string) { add(item, kind, field) })

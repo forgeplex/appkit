@@ -15,7 +15,7 @@ import (
 
 func TestReportEventPolicy(t *testing.T) {
 	inv := viz.EventInventory{Host: "shop", Targets: []string{"shop"}, Domains: []string{"catalog", "billing"}, Entries: []viz.EventEntry{
-		{Domain: "catalog", Target: "shop", Kind: "publish", Source: "publish.go:11", Declaration: "contract.yaml:9", Version: "v0.8.0", Topic: "item.created", Workers: "enabled", Fields: []gen.EventField{}},
+		{Domain: "catalog", Target: "shop", Kind: "publish", Source: "publish.go:11", Declaration: "contract.yaml:9", Version: "v0.8.0", Topic: "item.created", Workers: "enabled", ContractEvidence: "verified", Fields: []gen.EventField{}},
 	}}
 	path := filepath.Join(t.TempDir(), "events.yaml")
 	const policy = `version: 1

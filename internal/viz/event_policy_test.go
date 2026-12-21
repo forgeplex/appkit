@@ -26,8 +26,8 @@ func TestEventRequirements(t *testing.T) {
 	state := func() EventInventory {
 		fields := []gen.EventField{{Name: "id", Type: "string", Required: true}}
 		return EventInventory{Host: "shop", Domains: []string{"catalog", "billing"}, Targets: []string{"shop"}, Entries: []EventEntry{
-			{Target: "shop", Domain: "catalog", Topic: "catalog.item.created.v1", Kind: "publish", Source: "catalog.go:23", Declaration: "contract.yaml:7", Workers: "enabled", Fields: fields, Version: "v0.8.0"},
-			{Target: "shop", Domain: "billing", Topic: "catalog.item.created.v1", Kind: "inbox", Source: "contract.yaml:11", Subscriber: "billing.CreateInvoice", InboxID: "billing.catalog.item.created.v1", Workers: "enabled", Fields: slices.Clone(fields), Version: "v0.7.0"},
+			{Target: "shop", Domain: "catalog", Topic: "catalog.item.created.v1", Kind: "publish", Source: "catalog.go:23", Declaration: "contract.yaml:7", Workers: "enabled", ContractEvidence: "verified", Fields: fields, Version: "v0.8.0"},
+			{Target: "shop", Domain: "billing", Topic: "catalog.item.created.v1", Kind: "inbox", Source: "contract.yaml:11", Subscriber: "billing.CreateInvoice", InboxID: "billing.catalog.item.created.v1", Workers: "enabled", ContractEvidence: "verified", Fields: slices.Clone(fields), Version: "v0.7.0"},
 		}}
 	}
 	check := func(inv EventInventory, policy string, kinds ...string) {
@@ -76,6 +76,10 @@ func TestEventRequirements(t *testing.T) {
 	check(inv, ext)
 	check(inv, strings.Replace(ext, "02T", "01T", 1), "external_expired")
 	check(inv, strings.Replace(ext, "}]", ", revoked: true}]", 1), "external_revoked")
+	inv = state()
+	inv.Entries[0].ContractEvidence = "unverified"
+	inv.Entries[1].ContractEvidence = "unverified"
+	check(inv, policyLocal, "producer_unknown", "subscriber_unknown")
 	inv = state()
 	inv.Entries[0].Version = "v0.8.1"
 	inv.Entries[1].Version = "v0.7.2"
