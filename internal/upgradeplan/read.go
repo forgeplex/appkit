@@ -56,6 +56,9 @@ func readRoot(root string) ([]*source, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasSuffix(owner.Path, "/contract") {
+		return nil, fmt.Errorf("%s 应提供契约所属项目的根目录", owner.Path)
+	}
 	data, st, err := workspace.ReadFile(root, ".appkit.yml", maxFile)
 	if err != nil {
 		return nil, err

@@ -168,3 +168,39 @@ func TestDeclaredConsumerMethods(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestInputsCannotBypassContractReview(t *testing.T) {
+	dir := fixture(t)
+	if _, err := Inspect(t.Context(), []string{filepath.Join(dir, "contract")}); err == nil {
+		t.Fatal("direct contract root silently skipped")
+	}
+	shared := t.TempDir()
+	const sharedPath = "example.org/shared/go"
+	write(t, shared, "go.mod", "module "+sharedPath+"\n")
+	write(t, dir, "go.mod", "module "+domain+"\n"+pin+"require "+sharedPath+" v0.8.1\n")
+	write(t, dir, ".appkit.yml", "version: 2\nkind: domain\ndomain: catalog\nmodule: "+domain+"\ncontracts: "+sharedPath+"\npackages:\n- path: "+contract+"/rpc\n  provides: [{type: ServiceV2}]\n- path: "+sharedPath+"/common\n")
+	r := inspect(t, dir, shared)
+	if !r.NeedsReview || len(r.Dependencies) != 2 || !slices.Equal(r.Dependencies[0].Missing, []string{contract + "/rpc.ServiceV2"}) || !slices.Contains(r.Dependencies[1].Issues, "shared_contract_unverified") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestServiceReferences(t *testing.T) {
+	sources, err := readRoot(fixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, target := sources[0], sources[1]
+	consumer.project = &manifest.Project{Module: domain, Packages: []manifest.Package{{Path: contract + "/rpc", Consumes: []manifest.Use{{Instance: manifest.Instance{Type: "ServiceV2"}}}, Remotes: []manifest.Remote{{Instance: manifest.Instance{Type: "StreamingServiceV2"}}}}}}
+	e := Edge{}
+	e.inspectContract(consumer, target)
+	if !slices.Equal(e.Missing, []string{contract + "/rpc.ServiceV2", contract + "/rpc.StreamingServiceV2"}) {
+		t.Fatal(e)
+	}
+	target.packages.add(contract, "rpc/alias.go", []byte("package rpc; type ServiceV2 = Service"))
+	e = Edge{}
+	e.inspectContract(consumer, target)
+	if len(e.Missing) != 0 || e.Packages[0].Status != "unverified" {
+		t.Fatal(e)
+	}
+}

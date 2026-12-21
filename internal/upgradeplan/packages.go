@@ -10,7 +10,6 @@ import (
 	"maps"
 	"path"
 	"slices"
-	"strings"
 
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/gosource"
@@ -70,7 +69,8 @@ func (inv inventory) add(module, name string, data []byte) {
 			}
 			iface, ok := t.Type.(*ast.InterfaceType)
 			if !ok {
-				if t.Name.Name == "Service" || t.Assign.IsValid() && strings.HasPrefix(t.Name.Name, "Service") {
+				switch t.Name.Name {
+				case "Service", "ServiceV2", "StreamingServiceV2":
 					p.unknown = true
 				}
 				continue

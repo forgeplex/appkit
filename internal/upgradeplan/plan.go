@@ -94,6 +94,9 @@ func Inspect(ctx context.Context, roots []string) (Report, error) {
 				if target.Kind == "contract" {
 					compared[dep] = true
 					e.inspectContract(s, target)
+				} else if s.project != nil && s.project.Contracts == dep {
+					e.Baseline = "unverified"
+					e.Issues = append(e.Issues, "shared_contract_unverified")
 				}
 			}
 			if len(e.Issues) > 0 || len(e.Missing) > 0 {
@@ -157,7 +160,7 @@ func (s *source) dependencies(all map[string]*source) map[string]*modfile.Requir
 	}
 	for _, r := range s.file.Require {
 		path := r.Mod.Path
-		if _, declared := deps[path]; declared || all[path] != nil || strings.HasSuffix(path, "/contract") {
+		if _, declared := deps[path]; declared || all[path] != nil || strings.HasSuffix(path, "/contract") || s.project != nil && s.project.Contracts == path {
 			deps[path] = r
 		}
 	}
@@ -178,7 +181,23 @@ func (e *Edge) inspectContract(consumer, target *source) {
 			if src.unknown {
 				continue
 			}
+			checkType := func(name string) bool {
+				if !src.services[name] {
+					e.Missing = append(e.Missing, pkg.Path+"."+name)
+					return false
+				}
+				return true
+			}
+			for _, instance := range pkg.Provides {
+				checkType(instance.Type)
+			}
+			for _, remote := range pkg.Remotes {
+				checkType(remote.Type)
+			}
 			for _, use := range pkg.Consumes {
+				if !checkType(use.Type) {
+					continue
+				}
 				for _, method := range use.Methods {
 					key := use.Type + "." + method
 					if src.methods[key] == "" {
