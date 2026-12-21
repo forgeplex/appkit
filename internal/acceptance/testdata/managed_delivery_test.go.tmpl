@@ -86,6 +86,19 @@ func TestDelivery(t *testing.T){
  trace:=new(inboxTrace)
  admin,pool:=database(t,trace)
  ctx:=t.Context()
+ // This registry contains the real generated module, before a bus starts.
+ for _,disabled:=range []bool{false,true}{
+    var consumers []appkit.ConsumerReg
+    inspect:=appkit.ModuleFunc("observe",func(reg *appkit.Registry)error{ consumers=reg.Consumers(); return nil })
+    module:=catalog.Module(catalog.Options{Pool:pool,Log:slog.Default(),DisableWorkers:disabled})
+    if _,err:=appkit.InspectDependencies([]appkit.Module{module,inspect});err!=nil{t.Fatal(err)}
+    if disabled {
+       if len(consumers)!=0{t.Fatal("workers disabled but consumer registered")}
+    } else if len(consumers)!=1 || consumers[0].Module!="catalog" || consumers[0].Topic!="catalog.item.create.v1" || consumers[0].Name!="" || consumers[0].Handler==nil {
+       t.Fatal("unexpected generated consumer registration")
+    }
+    t.Logf("event evidence DisableWorkers=%t registered=%d",disabled,len(consumers))
+ }
  bus:=outbox.NewDirectBus()
  app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"},appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"}),
     appkit.HTTPAddr("127.0.0.1:0"),appkit.DrainDelay(0),appkit.SkipMigrations(),appkit.Bus(bus),appkit.Security(appkit.SecurityUserFacing),
@@ -305,6 +318,13 @@ func TestDelivery(t *testing.T){
  for range 2{if err:=bus.Publish(ctx,evt);err!=nil{t.Fatal(err)}}
  checkEvent(4,3,2)
  counts(8,3,3,1)
+ // The separate admin connection can only see the committed Inbox receipt
+ // and business effect. A bus acknowledgement alone would not prove either.
+ var delivered bool
+ if err:=admin.QueryRow(ctx,`SELECT EXISTS (SELECT 1 FROM catalog.inbox WHERE consumer=$1 AND event_id=$2 AND topic=$3)
+    AND EXISTS (SELECT 1 FROM catalog.items WHERE id='c' AND title='Event')`,
+    "catalog.catalog.item.create.v1",evt.ID,evt.Topic).Scan(&delivered);err!=nil||!delivered{t.Fatalf("missing committed delivery: %v",err)}
+ t.Log("event evidence committed Inbox and item confirmed")
  domain.Denied.Store(true)
  if err:=bus.Publish(ctx,evt);err==nil||!strings.Contains(err.Error(),"object access revoked"){t.Fatalf("revoked replay: %v",err)}
  checkEvent(5,3,2)
