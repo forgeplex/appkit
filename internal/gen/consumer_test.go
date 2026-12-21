@@ -64,3 +64,73 @@ func TestConsumerInterfaceAmbiguity(t *testing.T) {
 		}
 	}
 }
+
+// A selected method must not expose the original service again through its
+// response, either directly or hidden behind an exported "DTO" identifier.
+func TestConsumerDTOEvidence(t *testing.T) {
+	const prefix = `package stock
+import "context"
+type Service interface {
+    Lookup(context.Context,Request)(Result,error)
+    Extra(context.Context) error
+}
+`
+	const plain = "type Request struct{}\ntype Result struct{}\n"
+	for _, decl := range []string{
+		"type Result = Service",
+		"type Result func() Service",
+		"type Result interface{ Extra(context.Context) error }",
+		"type Result[T any] struct{Value T}",
+		"type Result struct{Service}",
+		"type Result struct{Next []Item}; type Item struct{API Service}",
+		"type Result struct{Next *Result}",
+		"type Result struct{Run func() Service}",
+		"type Result struct{Data any}",
+		"type Result struct{Data foreign.Service}",
+	} {
+		src := prefix + "type Request struct{}\n" + decl + "\n"
+		if m, err := SelectConsumerMethods(map[string][]byte{"stock.go": []byte(src)}, "Service", []string{"Lookup"}); err == nil || m != nil || !strings.Contains(err.Error(), "导出 DTO") {
+			t.Errorf("accepted %s: %v %v", decl, m, err)
+		}
+	}
+	for _, src := range []string{
+		strings.Replace(prefix+plain, "(Result,error)", "(Service,error)", 1),
+		strings.Replace(prefix+plain, "Context,Request", "Context,Service", 1),
+		prefix + plain + "type error = Service\n",
+	} {
+		if m, err := SelectConsumerMethods(map[string][]byte{"stock.go": []byte(src)}, "Service", []string{"Lookup"}); err == nil || m != nil || !strings.Contains(err.Error(), "未核验") {
+			t.Errorf("accepted %s: %v %v", src, m, err)
+		}
+	}
+	const shapes = `package stock
+import ("time"; refs "github.com/forgeplex/appkit/refs")
+type Request struct{ID *string; Labels map[string]string}
+type Result struct{A []Item; B *Item; C struct{ID string}}
+type Item struct{At time.Time; Values []refs.Values; N int64; Ready bool}
+`
+	if m, err := SelectConsumerMethods(map[string][]byte{"api.go": []byte(prefix), "shapes.go": []byte(shapes)}, "Service", []string{"Lookup"}); err != nil || len(m) != 1 {
+		t.Fatal(m, err)
+	}
+}
+
+func TestConsumerBuildConditions(t *testing.T) {
+	const contract = "package stock\nimport \"context\"\ntype Service interface{Fetch(context.Context)(Data,error)}\n"
+	const dto = "package stock\ntype Data struct{ID string}\n"
+	for _, files := range []map[string][]byte{
+		{"service.go": []byte("//go:build ignore\n\n" + contract), "dto.go": []byte(dto)},
+		{"service_linux.go": []byte(contract), "dto.go": []byte(dto)},
+		{"service.go": []byte(contract), "dto_arm64.go": []byte(dto)},
+		{"service.go": []byte(contract), "dto.go": []byte("// +build feature\n\n" + dto)},
+		{"service.go": []byte(contract), "dto.go": []byte(dto), "extra_linux.go": []byte(dto)},
+	} {
+		if m, err := SelectConsumerMethods(files, "Service", []string{"Fetch"}); err == nil || m != nil || !strings.Contains(err.Error(), "未核验") {
+			t.Errorf("conditional declaration accepted: %v %v", m, err)
+		}
+	}
+	// Build-specific declarations unrelated to the selected method cannot
+	// change its scope. A hidden file is never evidence on any platform.
+	files := map[string][]byte{"service.go": []byte(contract), "dto.go": []byte(dto), "unused_linux.go": []byte("package stock\ntype Other struct{}"), "_other.go": []byte(contract)}
+	if m, err := SelectConsumerMethods(files, "Service", []string{"Fetch"}); err != nil || len(m) != 1 {
+		t.Fatal(m, err)
+	}
+}

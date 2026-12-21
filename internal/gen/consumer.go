@@ -9,7 +9,8 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
+
+	"github.com/forgeplex/appkit/internal/gosource"
 )
 
 // ConsumerMethod is one unary method from a pinned service interface.
@@ -29,9 +30,10 @@ func SelectConsumerMethods(files map[string][]byte, service string, names []stri
 	var src *ast.File
 	var iface *ast.InterfaceType
 	var pkg string
-	types := map[string]int{}
+	types := consumerTypes{}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if !eligibleWrapSource(name) || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		ignored, conditional := gosource.Classify(name, files[name])
+		if ignored {
 			continue
 		}
 		f, err := parser.ParseFile(fset, name, bytes.NewReader(files[name]), parser.SkipObjectResolution)
@@ -49,9 +51,18 @@ func SelectConsumerMethods(files map[string][]byte, service string, names []stri
 			}
 			for _, spec := range group.Specs {
 				typ := spec.(*ast.TypeSpec)
-				types[typ.Name.Name]++
+				// A second declaration, including a build-specific alternative,
+				// leaves the exported data type unverified on this platform.
+				if _, exists := types[typ.Name.Name]; exists || conditional {
+					types[typ.Name.Name] = nil
+				} else {
+					types[typ.Name.Name] = &consumerType{file: f, spec: typ}
+				}
 				if typ.Name.Name != service {
 					continue
+				}
+				if conditional {
+					return nil, fmt.Errorf("未核验：%s 依赖构建条件 %s", service, name)
 				}
 				if src != nil {
 					return nil, fmt.Errorf("%s 声明存在歧义", service)
@@ -68,6 +79,9 @@ func SelectConsumerMethods(files map[string][]byte, service string, names []stri
 		return nil, fmt.Errorf("固定契约包未声明 %s", service)
 	}
 	imp := findImport(src, "context")
+	if _, shadowed := types["error"]; shadowed {
+		return nil, fmt.Errorf("未核验：%s 的 error 被契约包重新定义", service)
+	}
 	if imp == nil {
 		return nil, fmt.Errorf("%s 未引入 context", service)
 	}
@@ -91,7 +105,7 @@ func SelectConsumerMethods(files map[string][]byte, service string, names []stri
 			return "", true
 		}
 		id, ok := expr.(*ast.Ident)
-		if !ok || !id.IsExported() || types[id.Name] != 1 {
+		if !ok || !id.IsExported() || !types.isDTO(id.Name) {
 			return "", false
 		}
 		return id.Name, true
@@ -109,7 +123,7 @@ func SelectConsumerMethods(files map[string][]byte, service string, names []stri
 		req, reqOK := dto(m.req)
 		resp, respOK := dto(m.resp)
 		if !reqOK || !respOK {
-			return nil, fmt.Errorf("%s.%s 要求同一契约包中无歧义的导出 DTO", service, name)
+			return nil, fmt.Errorf("未核验：%s.%s 要求同一契约包中无构建条件、无歧义的导出 DTO 结构体", service, name)
 		}
 		out = append(out, ConsumerMethod{Name: name, Request: req, Response: resp})
 	}
