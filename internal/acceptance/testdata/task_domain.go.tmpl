@@ -1,0 +1,59 @@
+package catalog
+
+import (
+	"context"
+
+	"github.com/forgeplex/appkit/callctx"
+)
+
+// The fixture has one authorized tenant and one command per process. The
+// worker is given its scope, never the request's execution state or receipt.
+const Tenant = "fixture"
+
+var CommandID string
+var Connect func(*JobWork)
+
+type Store interface {
+	Ping(context.Context) error
+	Load(context.Context, string) (JobExecution, error)
+}
+type Writes interface {
+	Start(context.Context, JobExecution) error
+	Save(context.Context, JobExecution, int64) error
+}
+
+func (*Service) AuthorizeCreateItem(context.Context, CreateItemInput) error { return nil }
+
+func createItem(ctx context.Context, scope CommandScope, in CreateItemInput) (string, error) {
+	return in.CommandID, scope.Start(ctx, JobExecution{Key: in.CommandID, Phase: JobReady})
+}
+func (s *Service) readCreateItemResult(_ context.Context, id string) (CreateItemOutput, error) {
+	return CreateItemOutput{ID: id}, nil
+}
+func (s *Service) loadCreateItemWork(ctx context.Context, key string) (*JobWork, error) {
+	state, err := s.store.Load(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	work := &JobWork{Execution: state, Save: func(c context.Context, e JobExecution, rev int64) error {
+		return s.write(callctx.With(c, callctx.Meta{TenantID: Tenant}), func(tc context.Context, w Writes) error {
+			return w.Save(tc, e, rev)
+		})
+	}}
+	Connect(work)
+	return work, nil
+}
+
+func (s *Service) Selected(ctx context.Context) (*JobWork, error) {
+	return s.loadCreateItemWork(callctx.With(ctx, callctx.Meta{TenantID: Tenant}), CommandID)
+}
+func (s *Service) NextDecide(ctx context.Context) (*JobWork, error) {
+	w, err := s.Selected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if w.Execution.Phase == JobDead || w.Execution.Phase == JobComplete || s.inputs.Now().Before(w.Execution.Next) {
+		return nil, nil
+	}
+	return w, nil
+}

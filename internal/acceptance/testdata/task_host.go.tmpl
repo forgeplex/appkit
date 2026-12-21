@@ -1,0 +1,180 @@
+// Independent consumer of the generated request entry point and scheduler.
+package main_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"example.test/catalog"
+	domain "example.test/catalog/internal/catalog"
+	"example.test/catalog/internal/postgres"
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/idem"
+	"github.com/forgeplex/appkit/job"
+	"github.com/forgeplex/appkit/pgtx"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdk "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+var reader = sdk.NewManualReader()
+
+func counters(ctx context.Context) map[string]int64 {
+	var out metricdata.ResourceMetrics
+	must(reader.Collect(ctx, &out))
+	counts := map[string]int64{}
+	for _, s := range out.ScopeMetrics {
+		for _, m := range s.Metrics {
+			if m.Name != "appkit.job.execution" {
+				continue
+			}
+			for _, p := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				if p.Attributes.Len() != 3 {
+					panic("unexpected metric labels")
+				}
+				label := func(k attribute.Key) string { v, _ := p.Attributes.Value(k); return v.AsString() }
+				counts[label("appkit.job.source")+"/"+label("appkit.job.stage")+"/"+label("appkit.outcome")] += p.Value
+			}
+		}
+	}
+	return counts
+}
+
+func TestManagedTaskHost(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 16*time.Second)
+	defer stop()
+	otel.SetMeterProvider(sdk.NewMeterProvider(sdk.WithReader(reader)))
+	pool, err := pgxpool.New(ctx, os.Getenv("TASK_DATABASE_URL"))
+	must(err)
+	defer pool.Close()
+	id, mode, addr := flag.Arg(0), flag.Arg(1), flag.Arg(2)
+	worker := mode == "worker" || mode == "race-worker"
+	domain.CommandID = id
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	snapshot := func() { must(json.NewEncoder(os.Stdout).Encode(counters(ctx))) }
+	call := func(c context.Context, method, path string) int {
+		req, err := http.NewRequestWithContext(c, method, addr+path, nil)
+		must(err)
+		res, err := http.DefaultClient.Do(req)
+		must(err)
+		must(res.Body.Close())
+		return res.StatusCode
+	}
+	domain.Connect = func(w *job.Work) {
+		w.Dispatch = func(c context.Context, key string) job.Verdict {
+			if mode == "before" {
+				snapshot()
+				os.Exit(23)
+			} // first claim committed, no network call
+			if call(c, "POST", "/"+key) != 201 {
+				panic("provider rejected command")
+			}
+			if mode == "cancel" {
+				cancel()
+			}
+			return job.Succeeded
+		}
+		w.Verify = func(c context.Context, key string) job.Verdict {
+			switch call(c, "GET", "/"+key) {
+			case 200:
+				return job.Succeeded
+			case 404:
+				return job.SafeToRetry // fixture guarantees a definitive absence
+			case 503:
+				return job.Unknown
+			}
+			panic("unexpected provider verdict")
+		}
+		save := w.Save
+		w.Save = func(c context.Context, e job.Execution, rev int64) error {
+			if mode == "after" && e.Phase == job.Complete {
+				snapshot()
+				os.Exit(24)
+			} // provider replied, CAS not attempted
+			if strings.HasPrefix(mode, "race-") && rev == 0 {
+				if call(c, "POST", "/barrier/"+mode) != 204 {
+					panic("lost barrier")
+				}
+			}
+			err := save(c, e, rev)
+			if errors.Is(err, postgres.Conflict) {
+				return job.ErrRevisionConflict
+			}
+			return err
+		}
+	}
+	if mode == "recover" {
+		svc := postgres.NewService(domain.Dependencies{}, pgtx.NewTenant(pool))
+		w, err := svc.Selected(ctx)
+		must(err)
+		p := job.Policy{MaxAttempts: 2, Timeout: 2 * time.Second, Backoff: time.Second, Save: w.Save, Verify: w.Verify, Dispatch: w.Dispatch}
+		must(p.Recover(ctx, w.Execution))
+		snapshot()
+		return
+	}
+	m := catalog.Module(catalog.Options{Pool: pool, DisableWorkers: !worker})
+	app := appkit.New([]appkit.Module{m}, appkit.SkipMigrations(), appkit.DrainDelay(0), appkit.HTTPAddr("127.0.0.1:0"),
+		appkit.Security(appkit.SecurityUserFacing),
+		appkit.ExposeOperations(appkit.OperationBinding{Operation: "catalog.CreateItem", Audience: "user"}),
+		appkit.Middleware(func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c := callctx.With(r.Context(), callctx.Meta{TenantID: domain.Tenant})
+				c = appkit.WithActor(c, appkit.Actor{UserID: "test", TenantID: domain.Tenant, Perms: []string{"catalog:create"}})
+				h.ServeHTTP(w, r.WithContext(c))
+			})
+		}))
+	host, err := app.Start(ctx)
+	must(err)
+	if worker {
+		// A worker processes exactly one due revision. Wait for the actual CAS
+		// observation before shutting down, without guessing the scheduler's jitter.
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+	loop:
+		for {
+			select {
+			case <-ctx.Done():
+				panic("worker did not reach a save")
+			case <-ticker.C:
+				for key := range counters(ctx) {
+					if strings.HasPrefix(key, "scheduler/save/") || key == "scheduler/claim/conflict" {
+						break loop
+					}
+				}
+			}
+		}
+	} else {
+		r := httptest.NewRequestWithContext(request, "POST", "/catalog/v1/items", strings.NewReader(`{"command_id":"`+id+`"}`))
+		r.Header.Set("Content-Type", "application/json")
+		// A new HTTP attempt must consult the persisted command, not a cached HTTP response.
+		r.Header.Set(idem.HeaderKey, uuid.NewString())
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, r)
+		success := mode == "replay" || mode == "race-caller" && counters(ctx)["caller/save/complete"] == 1
+		if success && (rec.Code != 201 || !strings.Contains(rec.Body.String(), id)) || !success && rec.Code < 400 {
+			panic(fmt.Sprintf("unexpected HTTP response %d %s", rec.Code, rec.Body.String()))
+		}
+	}
+	must(host.Shutdown(ctx))
+	snapshot()
+}

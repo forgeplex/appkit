@@ -1157,9 +1157,11 @@ reg.Worker("cleanup", job.Every(m.opts.Pool, job.Task{
 |---|---|---|
 | `appkit.contract.call.duration` | system, method, outcome, error_code | 跨模块调用的 RED——进程内与远程同口径 |
 | `appkit.outbox.delivery.duration` | topic, outcome | 投递速率与失败率 |
+| `appkit.outbox.relay.events` | stage, outcome | 按事件区分总线调用、确认、持有租约的收尾和失去租约。按[投递排障说明](RELAY_DIAGNOSTICS.md)分别核对生产方和 Inbox 的提交 |
 | `appkit.outbox.dead` | topic | 进死信的事件数，非零就该有人看：`appkit outbox` 列出失败原因，修好后按 ID 放回 |
 | `appkit.outbox.pending` / `.oldest_pending.age` | schema | **告警看年龄不看条数**：积压 1000 条 200ms 清掉是正常的，积压 3 条最老的躺了 20 分钟说明投递停了 |
 | `appkit.job.run.duration` | job, outcome（ok/error/skipped） | 任务悄悄停了（曲线归零）比任务报错更难发现 |
+| `appkit.job.execution` | source, stage, outcome | 按[任务排障说明](JOB_DIAGNOSTICS.md)区分同步首发、后台查证、人工恢复和实际保存结果。只统计阶段，不带任务键 |
 | `appkit.db.query.duration` | db.operation, outcome | 最常见的故障源，也最常没埋点 |
 
 HTTP 入站不在此列：`otelhttp` 已经产出 `http.server.request.duration`（带正确的
