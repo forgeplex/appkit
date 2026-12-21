@@ -34,6 +34,7 @@ appkit gen app -inspect-migration -dir ../shop -domain ../catalog \
 ## 验证边界
 
 - 使用现行生成器解析 `contract/contract.yaml`、`contract/*.appkit`、`http/*.appkit`、项目声明和 RPC 契约。指定消费方法的项目还需要生成器要求的离线模块缓存。仅读取受管业务入口和声明的协议组，框架隐式探针、手写路由和运行时动态装配另行核对。
-- 对仍有可解析 v2 项目声明和旧 `api/http.yaml` 的域，只能提取支持的 version 1 声明供人工比对。旧操作标记为 `legacy_http`，旧版平铺响应与当前 `data` 包装分别列出。保持[旧基线的独立复核要求](BOUNDARY.md)。输入冲突、声明解析失败、必要归档不可用时命令失败，不生成成功报告。
+- 对仍有可解析 v2 项目声明和旧 `api/http.yaml` 的域，只能提取支持的 version 1 声明供人工比对。旧操作标记为 `legacy_http`，旧版平铺响应与当前 `data` 包装分别列出。保持[旧基线的独立复核要求](BOUNDARY.md)。无法解析入口或获取必要归档时命令失败。
+- 历史域可能同时保留旧 HTTP 路由和先行发布的契约。只有用 `-compare` 明确替换该域时，才允许旧侧同时有 `api/http.yaml` 和 `contract/contract.yaml`。宿主替换依赖还须指定 `-compare-domain`。此时仅从旧 HTTP 声明提取入口，另一份契约仅记录文件摘要 `parallelContractSHA256` 和 `parallel_contract_unverified`，不解析其内容或推断哪个版本已上线。单独盘点、候选侧、生成和迁移写入仍拒绝这种并存输入。
 - 退出码 0 表示报告生成成功，允许有差异或未核验项。工作副本分别加读锁，多个目录间没有原子快照。报告含项目接口与权限信息，按源项目的可见范围保管。
 - 用旧新客户端和真实处理器逐目标测试成功、拒绝和未挂载场景。核对状态码、响应体和调用次数。需要写入时按[受管应用迁移步骤](APPLICATIONS.md#核对并迁移显式宿主入口)单独运行 `-migrate` 预览，重新核对摘要。盘点与 `-migrate`、`-apply`、`-fmt`、`-check` 等互斥。

@@ -298,3 +298,59 @@ func TestMigrationInspectionConfirmationAudience(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrationInspectionHistoricalContract(t *testing.T) {
+	old, next, host := t.TempDir(), packageProject(t), t.TempDir()
+	write(t, old, declaration, []byte(project))
+	write(t, old, retiredAPIFile, []byte(empty+`protocols:
+- name: Adapter
+  routes:
+  - pattern: /internal/v1/items/
+    internal: true
+`))
+	write(t, old, APIFile, []byte(ops+readOp))
+	write(t, next, APIFile, []byte(ops+readOp))
+	write(t, host, declaration, []byte(`version: 2
+kind: system
+system: shop
+module: example.org/shop
+modules: [{path: example.org/catalog, postgres: true}]
+targets: [{name: shop, mode: postgres}]
+`))
+	check := func() string {
+		t.Helper()
+		result, err := InspectMigration(t.Context(), old, "", next, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		prior := inventoryEntry(t, result.Baseline, "catalogd", "Adapter", "unverified")
+		if prior.Method != "" || prior.Path != "/internal/v1/items/" || prior.Source != retiredAPIFile || len(result.Baseline.Entries) != 1 ||
+			len(result.Baseline.ParallelContractSHA256) != 64 || !slices.Contains(result.Baseline.Review, "parallel_contract_unverified") ||
+			result.Candidate.ParallelContractSHA256 != "" {
+			t.Fatal(result)
+		}
+		return result.Baseline.ParallelContractSHA256
+	}
+	digest := check()
+	write(t, old, APIFile, []byte("not parsed: PRIVATE_DATA"))
+	if check() == digest {
+		t.Fatal("stale contract digest")
+	}
+	result, err := InspectMigration(t.Context(), host, old, host, next)
+	if err != nil || result.Baseline.ParallelContractSHA256 == "" {
+		t.Fatal(result, err)
+	}
+	inventoryEntry(t, result.Baseline, "shop", "Adapter", "unverified")
+	for _, args := range [][4]string{{old, "", "", ""}, {next, "", old, ""}, {host, old, host, ""}, {host, next, host, old}} {
+		if _, err := InspectMigration(t.Context(), args[0], args[1], args[2], args[3]); err == nil || strings.Contains(err.Error(), "PRIVATE_DATA") {
+			t.Fatal("unexpected mixed input result", err)
+		}
+	}
+	if _, err := Plan(t.Context(), old); err == nil {
+		t.Fatal("mixed input accepted by generator")
+	}
+	write(t, old, "contract/items.appkit", []byte("invalid"))
+	if _, err := InspectMigration(t.Context(), old, "", next, ""); err == nil {
+		t.Fatal("mixed DSL")
+	}
+}

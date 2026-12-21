@@ -3,6 +3,7 @@ package assembly
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -27,15 +28,18 @@ type MigrationInspection struct {
 }
 
 type MigrationInventory struct {
-	Kind         string            `json:"kind"`
-	Name         string            `json:"name"`
-	Domain       string            `json:"domain,omitempty"`
-	Module       string            `json:"module"`
-	DomainModule string            `json:"domainModule,omitempty"`
-	Requires     map[string]string `json:"requires,omitempty"`
-	Targets      []MigrationTarget `json:"targets"`
-	Entries      []MigrationEntry  `json:"entries"`
-	Review       []string          `json:"review"`
+	// Only present for a historical HTTP baseline with a separate, unverified
+	// contract. This fingerprint is evidence for review, not an approval token.
+	ParallelContractSHA256 string            `json:"parallelContractSHA256,omitempty"`
+	Kind                   string            `json:"kind"`
+	Name                   string            `json:"name"`
+	Domain                 string            `json:"domain,omitempty"`
+	Module                 string            `json:"module"`
+	DomainModule           string            `json:"domainModule,omitempty"`
+	Requires               map[string]string `json:"requires,omitempty"`
+	Targets                []MigrationTarget `json:"targets"`
+	Entries                []MigrationEntry  `json:"entries"`
+	Review                 []string          `json:"review"`
 }
 
 type MigrationTarget struct {
@@ -107,20 +111,20 @@ func InspectMigration(ctx context.Context, base, domain, candidate, nextDomain s
 	}
 	var dep *inspectionSource
 	if domain != "" {
-		d, err := readInspection(ctx, domain, "domain")
+		d, err := readInspection(ctx, domain, "domain", nextDomain != "")
 		if err != nil {
 			return report, err
 		}
 		dep = &d
 	}
-	inspect := func(dir, role string) (MigrationInventory, error) {
-		m, err := readInspection(ctx, dir, role)
+	inspect := func(dir, role string, historical bool) (MigrationInventory, error) {
+		m, err := readInspection(ctx, dir, role, historical)
 		if err != nil {
 			return MigrationInventory{}, err
 		}
 		return m.inventory(dep)
 	}
-	before, err := inspect(base, "baseline")
+	before, err := inspect(base, "baseline", candidate != "")
 	if err != nil {
 		return report, err
 	}
@@ -130,13 +134,13 @@ func InspectMigration(ctx context.Context, base, domain, candidate, nextDomain s
 		return report, nil
 	}
 	if nextDomain != "" {
-		d, err := readInspection(ctx, nextDomain, "compare-domain")
+		d, err := readInspection(ctx, nextDomain, "compare-domain", false)
 		if err != nil {
 			return MigrationInspection{}, err
 		}
 		dep = &d
 	}
-	after, err := inspect(candidate, "candidate")
+	after, err := inspect(candidate, "candidate", false)
 	if err != nil {
 		return MigrationInspection{}, err
 	}
@@ -150,11 +154,12 @@ func InspectMigration(ctx context.Context, base, domain, candidate, nextDomain s
 
 type inspectionSource struct {
 	model
-	requires map[string]string
-	legacy   map[string]string // old operation name -> declared idempotency
+	parallelContractSHA256 string
+	requires               map[string]string
+	legacy                 map[string]string // old operation name -> declared idempotency
 }
 
-func readInspection(ctx context.Context, dir, role string) (inspectionSource, error) {
+func readInspection(ctx context.Context, dir, role string, historical bool) (inspectionSource, error) {
 	var src inspectionSource
 	stage := declaration
 	err := workspace.WithReadLock(ctx, dir, func() error {
@@ -164,7 +169,7 @@ func readInspection(ctx context.Context, dir, role string) (inspectionSource, er
 		}
 		if state.Exists {
 			stage = retiredAPIFile
-			src, err = readLegacyInspection(dir, old)
+			src, err = readLegacyInspection(dir, old, historical)
 			return err
 		}
 		stage = "project declarations"
@@ -207,7 +212,7 @@ func readInspection(ctx context.Context, dir, role string) (inspectionSource, er
 
 // A narrow reader for the retired v2 project input. Keep this out of the
 // generator and never reinterpret adapter paths as operation declarations.
-func readLegacyInspection(dir string, raw []byte) (inspectionSource, error) {
+func readLegacyInspection(dir string, raw []byte, historical bool) (inspectionSource, error) {
 	var src inspectionSource
 	data, _, err := required(dir, declaration)
 	if err != nil {
@@ -223,9 +228,20 @@ func readLegacyInspection(dir string, raw []byte) (inspectionSource, error) {
 	}
 	invalid := errors.New("unsupported or ambiguous legacy declarations")
 	if p.Kind != "domain" || p.Exposure != nil || slices.ContainsFunc(tree.Entries, func(e workspace.DirectoryEntry) bool {
-		return e.Path == "contract.yaml" || strings.HasSuffix(e.Path, ".appkit")
+		return strings.HasSuffix(e.Path, ".appkit")
 	}) {
 		return src, invalid
+	}
+	// Some contract-first releases already shipped the future SDK while
+	// the old root still used api/http.yaml. Never merge the two declarations.
+	// Extract old routes only for an explicit comparison with a replacement.
+	if parallel, state, err := workspace.ReadFile(dir, APIFile, maxFile); err != nil {
+		return src, err
+	} else if state.Exists {
+		if !historical {
+			return src, invalid
+		}
+		src.parallelContractSHA256 = fmt.Sprintf("%x", sha256.Sum256(parallel))
 	}
 	var doc struct {
 		Version    int
@@ -301,6 +317,10 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 	for _, src := range sources {
 		if src.legacy != nil {
 			inv.Review = append(inv.Review, "legacy_http")
+			if src.parallelContractSHA256 != "" {
+				inv.Review = append(inv.Review, "parallel_contract_unverified")
+				inv.ParallelContractSHA256 = src.parallelContractSHA256
+			}
 		}
 		if src.Exposure != nil && src.Module == s.Module {
 			inv.Review = append(inv.Review, "explicit_exposure")
@@ -484,7 +504,10 @@ func (s inspectionSource) appendProtocols(inv *MigrationInventory, t MigrationTa
 			}
 		}
 		for _, route := range g.Routes {
-			method, path, _ := strings.Cut(route.Pattern, " ")
+			method, path, hasMethod := strings.Cut(route.Pattern, " ")
+			if !hasMethod {
+				method, path = "", route.Pattern
+			}
 			row := MigrationEntry{
 				Target: t.Target, Operation: name, Kind: "protocol", Source: source,
 				Method: method, Path: path, When: g.When, Unless: g.Unless, Selection: "adapter",
