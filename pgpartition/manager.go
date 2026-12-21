@@ -271,19 +271,30 @@ func EnsurePartitions(ctx context.Context, pool *pgxpool.Pool, opts Options) (Re
 			continue
 		}
 
-		for i, stmt := range plan.CreateSQL {
+		for _, stmt := range plan.CreateSQL {
 			if _, execErr := pool.Exec(ctx, stmt); execErr != nil {
 				errs = append(errs, fmt.Errorf("pgpartition: create partition on %s.%s: %w", spec.Schema, spec.Table, execErr))
 				continue
 			}
-			if spec.PropagateTenantRLS && parentHasRLS {
-				policySQL := pgtx.TenantPolicySQL(spec.Schema, plan.CreatedNames[i])
-				if _, rlsErr := pool.Exec(ctx, policySQL); rlsErr != nil {
-					errs = append(errs, fmt.Errorf("pgpartition: propagate RLS on %s.%s: %w", spec.Schema, plan.CreatedNames[i], rlsErr))
-					continue
+			tr.Created++
+		}
+
+		// Apply the tenant RLS policy to every child partition missing it —
+		// including partitions created in a previous run whose propagation
+		// failed then. This pass (not the create loop) owns propagation, so a
+		// failed propagation never leaves a partition permanently without RLS.
+		if spec.PropagateTenantRLS && parentHasRLS {
+			missing, rlsErr := childPartitionsMissingRLS(ctx, pool, spec.Schema, spec.Table)
+			if rlsErr != nil {
+				errs = append(errs, fmt.Errorf("pgpartition: list RLS-missing partitions for %s.%s: %w", spec.Schema, spec.Table, rlsErr))
+			} else {
+				for _, child := range missing {
+					policySQL := pgtx.TenantPolicySQL(spec.Schema, child)
+					if _, execErr := pool.Exec(ctx, policySQL); execErr != nil {
+						errs = append(errs, fmt.Errorf("pgpartition: propagate RLS on %s.%s: %w", spec.Schema, child, execErr))
+					}
 				}
 			}
-			tr.Created++
 		}
 
 		for _, stmt := range plan.ExpireSQL {
@@ -298,6 +309,38 @@ func EnsurePartitions(ctx context.Context, pool *pgxpool.Pool, opts Options) (Re
 	}
 
 	return report, errors.Join(errs...)
+}
+
+// childPartitionsMissingRLS returns the child partitions of the table that
+// either have RLS disabled (relrowsecurity = false) or lack the tenant_isolation
+// policy. The policy name is fixed by pgtx (see pgtx/tenant.go).
+func childPartitionsMissingRLS(ctx context.Context, pool *pgxpool.Pool, schema, table string) ([]string, error) {
+	rows, err := pool.Query(ctx, `
+		SELECT child.relname
+		FROM pg_inherits i
+		JOIN pg_class parent ON parent.oid = i.inhparent
+		JOIN pg_namespace pn ON pn.oid = parent.relnamespace
+		JOIN pg_class child ON child.oid = i.inhrelid
+		WHERE pn.nspname = $1 AND parent.relname = $2
+		  AND (NOT child.relrowsecurity OR NOT EXISTS (
+		      SELECT 1 FROM pg_policies p
+		      WHERE p.schemaname = $1 AND p.tablename = child.relname
+		        AND p.policyname = 'tenant_isolation'))
+		ORDER BY child.relname
+	`, schema, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
 }
 
 func listChildPartitions(ctx context.Context, pool *pgxpool.Pool, schema, table string) ([]string, error) {

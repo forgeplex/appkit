@@ -215,7 +215,12 @@ func (c *Cache[V]) load(ctx context.Context, key string, loader Loader[V], cl *c
 	if first {
 		c.recordStats(false, true, false, 0)
 	}
-	cl.val, cl.ok, cl.err = loader(ctx, key)
+	// The shared loader runs on a context decoupled from the leader's
+	// cancellation/timeout: a leader that is cancelled or times out must not
+	// fail healthy concurrent waiters, which are driven by their own ctx.
+	// The loader itself stays bounded by the cache's caller-visible semantics
+	// (the shared result is published either way).
+	cl.val, cl.ok, cl.err = loader(context.WithoutCancel(ctx), key)
 	if cl.err != nil {
 		var zero V
 		return zero, cl.err

@@ -471,7 +471,13 @@ func (b *Batcher) Flush(ctx context.Context) error {
 			batch := slices.Clone(b.buf)
 			clear(b.buf)
 			b.buf = b.buf[:0]
-			return b.sink.WriteBatch(ctx, batch)
+			if err := b.sink.WriteBatch(ctx, batch); err != nil {
+				// Do not drop the batch: re-buffer it (at-least-once). The
+				// sink must be idempotent for retries to be safe.
+				b.buf = append(batch, b.buf...)
+				return err
+			}
+			return nil
 		}
 	}
 }
@@ -497,6 +503,11 @@ func (b *Batcher) Run(ctx context.Context) error {
 		defer cancel()
 		if err := b.sink.WriteBatch(wctx, batch); err != nil {
 			b.log.Warn("audit: 批量归档写入失败", "count", len(batch), "err", err)
+			// Do not drop the batch on a failed periodic flush: re-buffer it
+			// ahead of anything queued since, and let the next flush retry.
+			b.mu.Lock()
+			b.buf = append(batch, b.buf...)
+			b.mu.Unlock()
 		}
 	}
 

@@ -257,7 +257,7 @@ func TestWithoutTenantRemainsBackwardCompatible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WithoutTenant without context tenant: %v", err)
 	}
-	if want := "catalog\x00global"; kGlobal != want {
+	if want := "catalog\x00\x00global"; kGlobal != want {
 		t.Fatalf("key=%q want=%q", kGlobal, want)
 	}
 

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/forgeplex/appkit/apperr"
@@ -67,8 +68,18 @@ func Parse(r *http.Request, opts ...Option) (Params, error) {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	p := Params{Limit: cfg.def, Cursor: r.URL.Query().Get("cursor")}
-	s := r.URL.Query().Get("limit")
+	// r.URL.Query() silently drops pairs with malformed percent-encoding
+	// (e.g. ?limit=%zz), which would turn a bad request into the default
+	// limit. Parse the raw query string explicitly and reject the whole
+	// query with 422 instead.
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return Params{}, apperr.InvalidArgument("分页查询串含非法百分号编码").
+			WithDetail("field", "query").
+			WithDetail("value", r.URL.RawQuery)
+	}
+	p := Params{Limit: cfg.def, Cursor: values.Get("cursor")}
+	s := values.Get("limit")
 	if s == "" {
 		return p, nil
 	}
@@ -129,6 +140,11 @@ type List[T any] struct {
 // 返回的末行（不是被截掉的那行：keyset (排序键) < 游标 从末行之后继续，
 // 用被截行会跳过整个本页末尾）。next 非 nil 时由调用方 Encode 进信封。
 func Trim[T any](rows []T, limit int) (items []T, next *T) {
+	// limit<=0 is degenerate (Parse rejects it); guard instead of slicing a
+	// negative offset or indexing rows[-1].
+	if limit <= 0 {
+		return nil, nil
+	}
 	if len(rows) <= limit {
 		return rows, nil
 	}
