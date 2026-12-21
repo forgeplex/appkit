@@ -285,31 +285,56 @@ func compareEventFields(sent, received []gen.EventField, add func(string, string
 			continue
 		}
 		delete(byName, want.Name)
-		if f.Type == "" || want.Type == "" || f.Type == "unknown" || want.Type == "unknown" {
-			add("field_unknown", want.Name)
-			continue
-		}
-		if f.Type != want.Type {
-			add("field_type", want.Name)
-			continue
-		}
-		if want.Required && (!f.Required || f.Omit != "") {
-			add("field_optional", want.Name)
-		}
-		if want.Constraints {
-			add("field_unknown", want.Name)
-		}
-		if len(want.Enum) > 0 {
-			if len(f.Enum) == 0 {
-				add("field_unknown", want.Name)
-			} else if slices.ContainsFunc(f.Enum, func(s string) bool { return !slices.Contains(want.Enum, s) }) {
-				add("field_enum", want.Name)
-			}
-		}
+		compareEventValue(f, want, want.Name, add)
 	}
 	for _, f := range sent {
 		if _, ok := byName[f.Name]; ok {
 			add("field_extra", f.Name)
+		}
+	}
+}
+
+// Compare JSON shapes, not the names of schema types. DecodeFields only
+// accepts JSON strings for scalar inputs. Every array item and object field
+// is decoded recursively. Value limits still need actual payloads.
+func compareEventValue(f, want gen.EventField, path string, add func(string, string)) {
+	if f.WireType == "" || want.WireType == "" || f.WireType == "unknown" || want.WireType == "unknown" {
+		add("field_unknown", path)
+		return
+	}
+	if f.WireType != want.WireType {
+		add("field_type", path)
+		return
+	}
+	// The top-level required flag is meaningful only on a string event
+	// field. Other types are always emitted unless tagged omitempty.
+	if want.Required && !f.Required && (f.Omit != "" && f.Type != "timestamp" || f.Type == "string") {
+		add("field_optional", path)
+	}
+	switch f.WireType {
+	case "array":
+		if f.Items == nil || want.Items == nil {
+			add("field_unknown", path)
+			return
+		}
+		compareEventValue(*f.Items, *want.Items, path+"[]", add)
+	case "object":
+		if f.Fields == nil || want.Fields == nil {
+			add("field_unknown", path)
+			return
+		}
+		compareEventFields(f.Fields, want.Fields, func(kind, field string) {
+			add(kind, path+"."+field)
+		})
+	}
+	if want.Constraints {
+		add("field_unknown", path)
+	}
+	if len(want.Enum) > 0 {
+		if len(f.Enum) == 0 {
+			add("field_unknown", path)
+		} else if slices.ContainsFunc(f.Enum, func(s string) bool { return !slices.Contains(want.Enum, s) }) {
+			add("field_enum", path)
 		}
 	}
 }

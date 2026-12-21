@@ -105,7 +105,7 @@ func renderDomain(p *manifest.Project, doc *contractDoc) (DomainContract, error)
 	if err != nil {
 		return DomainContract{}, err
 	}
-	return DomainContract{Operations: ops, Protocols: protocols, SDK: sdk, Labels: doc.labels, Errors: doc.errorDeclarations(), Events: eventDeclarations(doc.Package, "contract/contract.yaml", doc.Version, doc.Events)}, nil
+	return DomainContract{Operations: ops, Protocols: protocols, SDK: sdk, Labels: doc.labels, Errors: doc.errorDeclarations(), Events: eventDeclarations(doc.Package, "contract/contract.yaml", doc.Version, doc.Events, doc.Types)}, nil
 }
 
 func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc, error) {

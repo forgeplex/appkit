@@ -49,7 +49,16 @@ methods:
 	if _, err := RenderPublishedPackage("contract.yaml", []byte(publishedEvents+rpc), "fixture"); err == nil || !strings.Contains(err.Error(), "omit") {
 		t.Fatalf("shared RPC value: %v", err)
 	}
-	p, err := RenderPublishedPackage("contract.yaml", []byte(publishedEvents), "fixture")
+	const encoded = `  - name: Summary
+    topic: fixture.summary.v1
+    fields:
+      - {name: at, type: timestamp}
+      - {name: amount, type: decimal}
+      - {name: entries, type: "[]Entry", omit: empty}
+      - {name: number, type: int64, omit: empty}
+      - {name: active, type: bool, omit: empty}
+`
+	p, err := RenderPublishedPackage("contract.yaml", []byte(publishedEvents+encoded), "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +67,28 @@ methods:
 	}
 	dir := newTransportFixture(t)
 	p.Files["events_test.go"] = []byte(`package fixture
-import("testing";"time";"strings")
+import("testing";"time";"strings";"github.com/forgeplex/appkit/contract/wire")
+func TestInbox(t *testing.T) {
+ rules:=map[string]wire.Rule{
+    "amount":{}, "at":{}, "number":{Optional:true}, "active":{Optional:true},
+    "entries":{Optional:true,MaxItems:2,Items:&wire.Rule{Fields:map[string]wire.Rule{"id":{},"label":{Optional:true}}}},
+ }
+ s:=Summary{At:time.Unix(1,0).UTC(),Amount:"10.00",Entries:[]Entry{{ID:"first"}}}
+ read:=func(ok bool){
+    t.Helper()
+    e,err:=s.Event()
+    if err!=nil{t.Fatal(err)}
+    fields,err:=wire.DecodeFields(e.Payload,rules)
+    if (err==nil)!=ok{t.Fatalf("payload=%s err=%v",e.Payload,err)}
+    if ok && (fields["amount"]!="10.00" || fields["at"]!="1970-01-01T00:00:01Z"){t.Fatal(fields)}
+ }
+ read(true)
+ s.Number=1
+ read(false)
+ s.Number=0
+ s.Active=true
+ read(false)
+}
 func TestRoundTrip(t *testing.T){
  sent:=Sent{ID:"a", Entries:[]Entry{{ID:"b"}},Count:1,Labels:[]string{"one"}}
  event,err:=sent.Event()

@@ -24,7 +24,7 @@ const policyLocal = policyHeader + "    subscribers: [{name: billing.CreateInvoi
 func TestEventRequirements(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	state := func() EventInventory {
-		fields := []gen.EventField{{Name: "id", Type: "string", Required: true}}
+		fields := []gen.EventField{{Name: "id", Type: "string", WireType: "string", Required: true}}
 		return EventInventory{Host: "shop", Domains: []string{"catalog", "billing"}, Targets: []string{"shop"}, Entries: []EventEntry{
 			{Target: "shop", Domain: "catalog", Topic: "catalog.item.created.v1", Kind: "publish", Source: "catalog.go:23", Declaration: "contract.yaml:7", Workers: "enabled", ContractEvidence: "verified", Fields: fields, Version: "v0.8.0"},
 			{Target: "shop", Domain: "billing", Topic: "catalog.item.created.v1", Kind: "inbox", Source: "contract.yaml:11", Subscriber: "billing.CreateInvoice", InboxID: "billing.catalog.item.created.v1", Workers: "enabled", ContractEvidence: "verified", Fields: slices.Clone(fields), Version: "v0.7.0"},
@@ -107,8 +107,8 @@ func TestEventRequirements(t *testing.T) {
 }
 
 func TestEventFieldDirection(t *testing.T) {
-	f := gen.EventField{Name: "id", Type: "string", Required: true}
-	future := gen.EventField{Name: "note", Type: "string", Omit: "empty"}
+	f := gen.EventField{Name: "id", Type: "string", WireType: "string", Required: true}
+	future := gen.EventField{Name: "note", Type: "string", WireType: "string", Omit: "empty"}
 	old := []gen.EventField{f}
 	newer := []gen.EventField{f, future}
 	check := func(sent, received []gen.EventField, want ...string) {
@@ -132,7 +132,7 @@ func TestEventFieldDirection(t *testing.T) {
 	x.Name = "code"
 	check(old, mod(x), "field_missing.code", "field_extra.id")
 	x = f
-	x.Type = "bool"
+	x.Type, x.WireType = "bool", "bool"
 	check(old, mod(x), "field_type.id")
 	x = f
 	x.Required = false
@@ -149,4 +149,10 @@ func TestEventFieldDirection(t *testing.T) {
 	y.Enum = []string{"a"}
 	check(mod(y), mod(x))
 	check(mod(x), mod(y), "field_enum.id")
+	x = gen.EventField{Name: "id", Type: "*timestamp", WireType: "string", Omit: "empty"}
+	check(mod(x), old, "field_optional.id")
+	x = gen.EventField{Name: "id", Type: "timestamp", WireType: "string"}
+	check(mod(x), old)
+	x.WireType = "unknown"
+	check(mod(x), old, "field_unknown.id")
 }

@@ -258,7 +258,7 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		}
 		if len(doc.Events) > 0 {
 			if published != nil {
-				published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events)
+				published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events, doc.Types)
 			}
 			files[v2EventsFile], err = doc.renderEvents(sourceName)
 			if err != nil {
@@ -286,7 +286,7 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		}
 	}
 	if published != nil {
-		published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events)
+		published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events, doc.Types)
 		published.Errors = doc.errorDeclarations()
 	}
 	for _, method := range doc.Methods {
