@@ -719,11 +719,12 @@ tenant 形态的机制四件（全部在 `pgtx`，DDL 库函数是唯一事实�
 | [消费方法](CONSUMER_METHODS.md) | 可选 `methods` 从固定契约生成接口和适配器。独立边界报告比较实例、范围与已选签名 | ▲ 生成与编译约束业务依赖。离线证据缺失时拒绝生成受限接口，未选择时仍注入原服务。服务端授权独立执行 |
 | [事件清单](EVENT_INVENTORY.md)与[消费要求](EVENT_POLICY.md) | `viz -events` 按宿主目标列出生产、订阅和证据。显式指定 `-event-policy` 时核对必需订阅、固定版本和解码方向 | ▲ 受信输入上的静态检查。缺失或不确定的必需证据阻断检查。运行时注册、真实投递、外部凭据有效性和业务效果须另验 |
 | 受管文件与当前声明 | `gen app -check -report json` 复用生成与归属检查 | ▲ 检查失败或有差异时返回非零。摘要不能证明修改者身份，检查未完成时不能推断其余文件一致 |
-| 实际模块版本来源 | `doctor -modules` 在隔离副本中离线核对独立模块和工作区 | ▲ 可选诊断。仅代表本机可解析的模块图，不证明正式分发或 CI 构建通过 |
+| 升级依赖与规则 | [升级已发布的 AppKit](AGENT_WORKFLOW.md#升级已发布的-appkit) 通过现有 `plan` 和 `apply` 写入，断言所选模块、受管文件及命中的手工项 | ▲ 显式选择范围内的文件前置检查。不能证明清单完整、任意脚本没有固定版本或真实调用兼容 |
+| 实际模块版本来源 | `doctor -modules` 在隔离副本中离线核对独立模块和工作区 | ▲ 默认诊断，指定 `-target` 时未知、替换或选版不符会失败。仅代表本机可解析的模块图，不证明正式分发或 CI 构建通过 |
 | 迁移前的目标入口 | [迁移盘点](MIGRATION_INSPECTION.md) 比对域与宿主的声明、选用和未核验入口 | ▲ 可选静态检查。无写入权限，不能代替迁移审批或运行时验证 |
 | 目标操作装配 | [InspectOperations](OPERATION_PREFLIGHT.md) 在同一次注册中检查实际挂载、确认器和声明依赖 | ▲ 启动前诊断。调用方须核对期望集合，另验构造、授权和监听 |
 | 双向 RPC | [contract-check -directions](CONTRACT_COMPATIBILITY.md) 分方向报告静态风险，apptest.CheckRPCMatrix 运行指定客户端和服务端 | ▲ 可选静态报告和测试。实际验证限于传入的版本与样本 |
-| 多模块升级 | [viz -upgrade](UPGRADE_PLAN.md) 从显式输入推导依赖顺序，核对锁定归档和候选契约包 | ▲ 只读源码比较。未核验实际 MVS、线上报文及范围外调用方 |
+| 多模块升级 | [viz -upgrade](UPGRADE_PLAN.md) 从显式输入推导依赖顺序，核对锁定归档和候选契约包，`-strict-new` 比对指定基线的新增问题和证据丢失 | ▲ 只读源码比较。未核验实际 MVS、线上报文及范围外调用方 |
 | 目标依赖声明 | `InspectDependencies` 汇总所选目标在 Register 声明的依赖、闭环和运行条件缺口 | ▲ 启动前诊断。构造、回调内解析、资源可用性仍由运行时检查 |
 | http 包不写 SQL、业务包零 infra import、通用正确性与安全基线 | depguard + go-arch-lint + golangci-lint 后端基线（`bidichk`/`bodyclose`/`contextcheck`/`durationcheck`/`errchkjson`/`errorlint`/`exhaustive`/`fatcontext`/`gosec`/`modernize`/`nilerr`/`nilnil`/`noctx`/`rowserrcheck`/`sloglint`/`sqlclosecheck` + `forbidigo` 禁 `fmt.Print*`、`time.NewTicker/Tick`、`http.Error`、全局 `http.Get/Post/DefaultClient`、`os.Exit`、`log.Fatal*/Panic*`、`http.ListenAndServe*`、`signal.Notify*`）：配置由 `appkit sync` 物化，CI 先验未漂移**再按它跑这两个检查器**，版本与域仓库 `make lint` 同源（`ruleset.GolangciLintVersion` / `ArchLintVersion`） | ▲ CI 级，nolint 需写理由 |
 | 公开内置适配器的依赖方向 | 域在 `.appkit.yml` 声明 `builtinPackages: true` 后，`appkit sync` 将 `builtin/` 及其子目录归入 `builtin-adapters` 组件。域名仍可取 `builtin`，其业务包位于 `internal/builtin/`，属于 `domain` 组件。适配器可使用同组件、合约、领域代码和模块根公开 API，不能直接依赖 PostgreSQL 或 HTTP 适配器。 | CI 检查 |

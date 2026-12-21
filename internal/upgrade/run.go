@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 	"golang.org/x/mod/semver"
 )
 
@@ -149,7 +150,7 @@ func (r runner) lane(root, version string, upgrade bool, cfg input) (execution, 
 		e.Checks[name] = res
 		return strings.TrimSpace(string(data)), res.Status == "pass"
 	}
-	if !release(version) {
+	if !frameworkpin.Release(version) {
 		return e, fmt.Errorf("need pinned AppKit release")
 	}
 	cli := func(name string, args ...string) bool {
@@ -167,12 +168,12 @@ func (r runner) lane(root, version string, upgrade bool, cfg input) (execution, 
 	e.Generator = appkit + "/cmd/appkit@" + version
 	if cfg.Kind == archcheck.KindDomain {
 		out, ok := step(root, "workflow source", "go", "mod", "download", "-json", appkit+"@"+version)
-		var meta struct{ Origin struct{ Hash string } }
-		if !ok || json.Unmarshal([]byte(out), &meta) != nil || !revision.MatchString(meta.Origin.Hash) {
+		commit, err := frameworkpin.WorkflowCommit(version, []byte(out))
+		if !ok || err != nil {
 			e.Checks["workflow source"] = result{Status: "unavailable"}
 			return e, nil
 		}
-		e.Workflow = meta.Origin.Hash
+		e.Workflow = commit
 		e.Lint = appkit + "/lint@" + version
 	}
 	var nested string
@@ -195,15 +196,20 @@ func (r runner) lane(root, version string, upgrade bool, cfg input) (execution, 
 			continue
 		}
 		if upgrade && mod.AppKit != "" {
-			args := []string{"go", "mod", "edit"}
-			for _, dep := range []string{appkit, appkit + "/cache/redis", appkit + "/lint"} {
-				if _, ok := mod.Dependencies[dep]; ok {
-					args = append(args, "-require="+dep+"@"+version)
-				}
+			path := filepath.Join(dir, "go.mod")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return e, err
 			}
-			if _, ok := step(dir, key+"pin", args...); !ok {
+			pinned, _, err := frameworkpin.Repin(data, version)
+			if err != nil {
+				e.Checks[key+"pin"] = result{Status: "fail"}
 				continue
 			}
+			if err = os.WriteFile(path, pinned, 0644); err != nil {
+				return e, err
+			}
+			e.Checks[key+"pin"] = result{Status: "pass"}
 			if _, ok := step(dir, key+"tidy", "go", "mod", "tidy"); !ok {
 				continue
 			}
@@ -259,8 +265,4 @@ func (r runner) lane(root, version string, upgrade bool, cfg input) (execution, 
 		}
 	}
 	return e, nil
-}
-
-func release(v string) bool {
-	return semver.IsValid(v) && semver.Canonical(v) == v && semver.Prerelease(v) == ""
 }

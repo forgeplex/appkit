@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"slices"
 	"time"
+
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 )
 
 type report struct {
@@ -74,7 +76,7 @@ func (p *report) compare() {
 
 func (r runner) compare(repo, commit, target string) (report, error) {
 	p := report{Commit: commit, Target: target, Go: runtime.Version(), PostgreSQL: r.pg}
-	if !release(target) {
+	if !frameworkpin.Release(target) {
 		return p, fmt.Errorf("need a full released -to version")
 	}
 	for _, up := range []bool{false, true} {
@@ -134,7 +136,7 @@ func execute() error {
 	target := flag.String("to", "", "published AppKit version, e.g. v0.20.0")
 	baseline := flag.String("verify", "", "only verify a previous plan's commit, version and file preconditions")
 	flag.Parse()
-	if *repo == "" || *commit == "" || !release(*target) || flag.NArg() != 0 {
+	if *repo == "" || *commit == "" || !frameworkpin.Release(*target) || flag.NArg() != 0 {
 		return fmt.Errorf("require -repo DIR -commit SHA -to vX.Y.Z")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)

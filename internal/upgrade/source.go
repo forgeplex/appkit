@@ -16,11 +16,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 	"github.com/forgeplex/appkit/internal/workspace"
 	"golang.org/x/mod/modfile"
 )
 
-const appkit = "github.com/forgeplex/appkit"
+const appkit = frameworkpin.Root
 
 var revision = regexp.MustCompile("^[0-9a-f]{40}$")
 

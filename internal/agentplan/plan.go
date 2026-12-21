@@ -86,44 +86,60 @@ func build(ctx context.Context, root, source string, render func([]byte) (map[st
 		if _, overlaps := files[source]; overlaps {
 			return fmt.Errorf("%w: generated output overlaps input %q", workspace.ErrInvalidChange, source)
 		}
-		names := make([]string, 0, len(files))
-		for name := range files {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		states := map[string]workspace.File{source: input}
-		changes := []workspace.Change{{Path: source, Operation: workspace.OperationAssert}}
-		for _, name := range names {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			content, state, err := workspace.ReadFile(root, name, workspace.MaxPlanContentBytes)
-			if err != nil {
-				return err
-			}
-			states[name] = state
-			change := workspace.Change{Path: name, Operation: workspace.OperationAssert}
-			switch {
-			case !state.Exists:
-				change.Operation, change.Content, change.Mode = workspace.OperationCreate, files[name], 0o644
-			case !bytes.Equal(content, files[name]):
-				change.Operation, change.Content, change.Mode = workspace.OperationUpdate, files[name], state.Mode
-			}
-			changes = append(changes, change)
-		}
-		plan, err = workspace.BuildPlan(root, changes)
-		if err != nil {
-			return err
-		}
-		for _, state := range plan.Preconditions() {
-			if state != states[state.Path] {
-				return fmt.Errorf("%w: %s changed while planning", workspace.ErrChanged, state.Path)
-			}
-		}
-		return nil
+		inputs := map[string]workspace.File{source: input}
+		plan, err = planFiles(ctx, root, inputs, files)
+		return err
 	})
 	if err != nil {
 		return workspace.Plan{}, err
+	}
+	return plan, nil
+}
+
+// planFiles is shared by regular generator plans and in-place dependency edits.
+// Assert every input, including absent ones. Recheck snapshots both when
+// comparing the new contents and when binding them to the final plan.
+func planFiles(ctx context.Context, root string, inputs map[string]workspace.File, files map[string][]byte) (workspace.Plan, error) {
+	var changes []workspace.Change
+	for name := range inputs {
+		if _, written := files[name]; !written {
+			changes = append(changes, workspace.Change{Path: name, Operation: workspace.OperationAssert})
+		}
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return workspace.Plan{}, err
+		}
+		content, state, err := workspace.ReadFile(root, name, workspace.MaxPlanContentBytes)
+		if err != nil {
+			return workspace.Plan{}, err
+		}
+		if prev, ok := inputs[name]; ok && prev != state {
+			return workspace.Plan{}, fmt.Errorf("%w: %s changed during planning", workspace.ErrChanged, name)
+		}
+		inputs[name] = state
+		change := workspace.Change{Path: name, Operation: workspace.OperationAssert}
+		switch {
+		case !state.Exists:
+			change.Operation, change.Content, change.Mode = workspace.OperationCreate, files[name], 0644
+		case !bytes.Equal(content, files[name]):
+			change.Operation, change.Content, change.Mode = workspace.OperationUpdate, files[name], state.Mode
+		}
+		changes = append(changes, change)
+	}
+	plan, err := workspace.BuildPlan(root, changes)
+	if err != nil {
+		return workspace.Plan{}, err
+	}
+	for _, state := range plan.Preconditions() {
+		if state != inputs[state.Path] {
+			return workspace.Plan{}, fmt.Errorf("%w: %s changed while planning", workspace.ErrChanged, state.Path)
+		}
 	}
 	return plan, nil
 }

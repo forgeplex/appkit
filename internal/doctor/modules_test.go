@@ -301,3 +301,20 @@ func TestWorkspaceAddsOrRaisesTransitiveModule(t *testing.T) {
 		}
 	}
 }
+
+func TestRequiredVersionUsesActualGraph(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOMODCACHE", cache)
+	cached(t, cache, sampleKit, "v0.1.0", "")
+	put(t, root, "go.mod", "module example.com/sample\n\ngo 1.24\nrequire "+sampleKit+" v0.1.0\n")
+	r := CheckModules(root, sampleKit, "(devel)")
+	if !r.RequireVersion("v0.1.0") || r.RequireVersion("v0.1.1") || r.Modules[0].Status != "different" {
+		t.Fatal(r)
+	}
+	put(t, root, "contract/go.mod", "module example.com/sample/contract\n\ngo 1.24\n")
+	r = CheckModules(root, sampleKit, "(devel)")
+	if r.RequireVersion("v0.1.0") {
+		t.Fatal("absent contract selection accepted")
+	}
+}
