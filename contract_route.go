@@ -50,7 +50,7 @@ func (r *Registry) MountContractOperation(name, method, permission string, input
 		panic("appkit: MountContractOperation outside Register")
 	}
 	key := r.current + "." + name
-	if _, ok := r.operations[key]; !ok {
+	if _, ok := r.selectedOperation(key); !ok {
 		return nil
 	}
 	route, ok := r.contractRoutes[key]

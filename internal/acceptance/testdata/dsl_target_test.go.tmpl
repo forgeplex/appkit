@@ -59,13 +59,31 @@ func TestSurface(t *testing.T) {
 	}
 	requestIssuer, requestAudience := issuer, audience
 	identityHeader := false
-	opts = append(opts, appkit.Migrator(pgmigrate.Runner(pool)), appkit.Security(appkit.SecurityUserFacing), appkit.Middleware(verifier.Middleware), appkit.ConfirmCommands("update_fee", func(_ context.Context, c appkit.ConfirmationRequest) error {
+	opts = append(opts, appkit.Migrator(pgmigrate.Runner(pool)), appkit.Security(appkit.SecurityUserFacing), appkit.Middleware(verifier.Middleware))
+	modules := []appkit.Module{sessions, merchant.Module(merchant.Options{Log: slog.Default(), Pool: pool})}
+	report, err := appkit.InspectOperations(modules, opts...)
+	wantCommand := "POLICY" == "opsSession"
+	if err != nil || len(report.Operations) != 3 || report.HasFailures() != wantCommand {
+		t.Fatal(report, err)
+	}
+	if wantCommand && (len(report.Issues) != 1 || report.Issues[0].Operation != "merchant.UpdateMerchantFee" || report.Issues[0].Code != "confirmation_missing") {
+		t.Fatal(report)
+	}
+	for _, op := range report.Operations {
+		if op.Bound != (wantCommand || op.Operation == "merchant.GetMerchantProfile") {
+			t.Fatal(op)
+		}
+	}
+	opts = append(opts, appkit.ConfirmCommands("update_fee", func(_ context.Context, c appkit.ConfirmationRequest) error {
 		if c.Operation != "merchant.UpdateMerchantFee" || c.ID != "approved" {
 			return apperr.PermissionDenied("unconfirmed")
 		}
 		return nil
 	}))
-	a := appkit.New([]appkit.Module{sessions, merchant.Module(merchant.Options{Log: slog.Default(), Pool: pool})}, opts...)
+	if report, err := appkit.InspectOperations(modules, opts...); err != nil || report.HasFailures() {
+		t.Fatal(report, err)
+	}
+	a := appkit.New(modules, opts...)
 	if err := a.BuildHandlers(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +123,9 @@ func TestSurface(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		if method == "PATCH" {
-			req.Header.Set("Idempotency-Key", key)
+			if key != "" {
+				req.Header.Set("Idempotency-Key", key)
+			}
 			if proof != "" {
 				req.Header.Set("X-Action-Auth-ID", proof)
 			}
@@ -179,6 +199,8 @@ func TestSurface(t *testing.T) {
 		actor.Perms = []string{"merchant:fee_update"}
 		send("PATCH", fee, payload, "", 403)
 		send("PATCH", fee, `{"merchant_rate":"0.0150","provider_rate":"0"}`, "approved", 422)
+		key = ""
+		send("PATCH", fee, payload, "approved", 400)
 		key = other
 		send("PATCH", fee, `{"merchant_rate":"0.0000"}`, "approved", 422)
 		events(0)

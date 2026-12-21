@@ -236,6 +236,13 @@ func (a *App) preflight(start bool) error {
 			return errors.Join(err, a.reg.runtimeErr)
 		}
 	}
+	if err := a.preflightRoutes(start); err != nil {
+		return err
+	}
+	return a.reg.runtimeErr
+}
+
+func (a *App) preflightRoutes(start bool) error {
 	surfaces, err := a.validateRoutes(start)
 	if err != nil {
 		return err
@@ -250,5 +257,5 @@ func (a *App) preflight(start bool) error {
 			return err
 		}
 	}
-	return a.reg.runtimeErr
+	return nil
 }

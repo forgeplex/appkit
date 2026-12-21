@@ -135,6 +135,17 @@ func (r *DriftReport) add(m model, name string, want, got []byte, exists bool) {
 	r.Issues = append(r.Issues, d)
 }
 
+// GeneratedBody strips only an intact ownership stamp, using the same
+// path rules as drift inspection. It does not establish generator freshness.
+func GeneratedBody(name string, data []byte) []byte {
+	if !verifiedOutput(name, data) {
+		return data
+	}
+	_, tail, _ := bytes.Cut(data, []byte("\n"))
+	_, body, _ := bytes.Cut(tail, []byte("\n"))
+	return body
+}
+
 func verifiedOutput(name string, data []byte) bool {
 	if key, ok := strings.CutPrefix(name, "contract/api/"); ok {
 		return gen.IntactSDK(key, data)

@@ -100,7 +100,8 @@ func TestDelivery(t *testing.T){
     t.Logf("event evidence DisableWorkers=%t registered=%d",disabled,len(consumers))
  }
  bus:=outbox.NewDirectBus()
- app:=appkit.New([]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})},appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"},appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"}),
+ modules:=[]appkit.Module{catalog.Module(catalog.Options{Pool:pool,Log:slog.Default()})}
+ opts:=[]appkit.Option{appkit.ExposeOperations(appkit.OperationBinding{Operation:"catalog.GetItem",Audience:"user"},appkit.OperationBinding{Operation:"catalog.CreateItem",Audience:"user"}),
     appkit.HTTPAddr("127.0.0.1:0"),appkit.DrainDelay(0),appkit.SkipMigrations(),appkit.Bus(bus),appkit.Security(appkit.SecurityUserFacing),
     appkit.Middleware(func(h http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
        // Synthetic trusted verifier, inside the identity-clearing boundary.
@@ -113,7 +114,11 @@ func TestDelivery(t *testing.T){
        }
        {{if .WrongContext}}r=r.WithContext(context.WithValue(r.Context(),domain.OuterContext{},r.Context())){{end}}
        h.ServeHTTP(w,r)
-    })}))
+    })})}
+ report,err:=appkit.InspectOperations(modules,opts...)
+ if err!=nil||report.HasFailures()||len(report.Operations)!=2{t.Fatal(report,err)}
+ for _,op:=range report.Operations{if !op.Bound{t.Fatal(op)}}
+ app:=appkit.New(modules,opts...)
  host,err:=app.Start(ctx)
  if err!=nil{t.Fatal(err)}
  defer func(){

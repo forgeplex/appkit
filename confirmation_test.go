@@ -12,6 +12,17 @@ import (
 	"github.com/forgeplex/appkit/callctx"
 )
 
+// Check the same declaration against both the report and actual startup.
+func inspectConfirmation(t *testing.T, m Module, pass bool, opts ...Option) *App {
+	t.Helper()
+	options := append([]Option{Security(SecurityMixed)}, opts...)
+	report, err := InspectOperations([]Module{m}, options...)
+	if err != nil || report.HasFailures() == pass {
+		t.Fatalf("inspection expected pass=%v, report=%+v err=%v", pass, report, err)
+	}
+	return New([]Module{m}, options...)
+}
+
 func TestCommandConfirmationPreflight(t *testing.T) {
 	const op = "records.CloseRecord"
 	user := ExposeOperations(OperationBinding{Operation: op, Audience: "user"})
@@ -42,7 +53,7 @@ func TestCommandConfirmationPreflight(t *testing.T) {
 				r.Setup(func(context.Context) error { setup = true; return nil })
 				return nil
 			})
-			app := New([]Module{m}, append([]Option{Security(SecurityMixed)}, tc.options...)...)
+			app := inspectConfirmation(t, m, tc.pass, tc.options...)
 			if err := app.BuildHandlers(t.Context()); (err == nil) != tc.pass || setup != tc.pass {
 				t.Fatalf("setup=%v err=%v", setup, err)
 			}
@@ -157,7 +168,7 @@ func TestAPIConfirmationBinding(t *testing.T) {
 				r.Setup(func(context.Context) error { setup = true; return nil })
 				return nil
 			})
-			app := New([]Module{m}, append([]Option{Security(SecurityMixed)}, tc.opts...)...)
+			app := inspectConfirmation(t, m, tc.pass, tc.opts...)
 			if err := app.BuildHandlers(t.Context()); (err == nil) != tc.pass || setup != tc.pass {
 				t.Fatalf("setup=%v err=%v", setup, err)
 			}
@@ -229,7 +240,7 @@ func TestPlatformConfirmation(t *testing.T) {
 				r.Setup(func(context.Context) error { setup = true; return nil })
 				return nil
 			})
-			app := New([]Module{m}, append([]Option{Security(SecurityMixed)}, tc.opts...)...)
+			app := inspectConfirmation(t, m, tc.pass, tc.opts...)
 			if err := app.BuildHandlers(t.Context()); (err == nil) != tc.pass || setup != tc.pass {
 				t.Fatalf("setup=%v err=%v", setup, err)
 			}
@@ -292,7 +303,7 @@ func TestDispatchRequiresUserConfirmationBeforeSetup(t *testing.T) {
 				r.Setup(func(context.Context) error { setup = true; return nil })
 				return nil
 			})
-			app := New([]Module{m}, Security(SecurityMixed), ExposeOperations(tc.binding), tc.provider)
+			app := inspectConfirmation(t, m, tc.ok, ExposeOperations(tc.binding), tc.provider)
 			if err := app.BuildHandlers(t.Context()); (err == nil) != tc.ok || setup != tc.ok {
 				t.Fatalf("setup=%v err=%v", setup, err)
 			}
