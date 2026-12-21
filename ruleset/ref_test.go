@@ -96,7 +96,7 @@ test "$GOWORK" = off && test -z "$GOFLAGS" || exit 91
 test "$*" = 'mod download -json github.com/forgeplex/appkit@v1.2.3' || exit 92
 pwd > "$APPKIT_REF_TEST_LOG"
 printf 'scratch only\n' > go.sum
-printf '{"Origin":{"Hash":"`+refTestSHA+`"}}\n'
+printf '{"Path":"github.com/forgeplex/appkit","Version":"v1.2.3","Origin":{"Hash":"`+refTestSHA+`"}}\n'
 `)
 	if err := os.Chmod(fake, 0o700); err != nil {
 		t.Fatal(err)

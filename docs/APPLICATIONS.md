@@ -769,7 +769,7 @@ cp ../errors.proposed.json .appkit-errors.json
 
 将 `errorCodes: baseline` 和已审阅的 `.appkit-errors.json` 一起提交。基线按相对文件、差异种类、错误码、实际与声明状态记录次数，忽略行号。存量显示 `baselined: true`，超出次数的新增调用会失败。缺失或损坏的基线也会失败。CI 只运行检查，禁止自动刷新存量。修复后重新预览，核对差异只减少存量，再替换基线。清零后改用 `strict`。撤回时移除 `errorCodes` 即恢复默认建议，降级到旧工具前也须移除此字段。
 
-**Go 模块来源**。用 `doctor -modules` 查看文本，按需指定 `-dir`。先比较根模块和嵌套 `contract` 的 `standalone` 结果，再查看生效的 `workspace`。可用 `GOWORK=off` 单独复核。检查使用临时元数据副本和本机下载缓存，独立解析时允许 Go 在副本中计算版本选择。缓存不全、工具版本不明等情况标为 `unknown`。版本偏差是诊断信息，仍需独立构建验证。工具栏只反映当前 CLI 及本机可识别的 appkit-lint，不代表 CI 安装的版本。
+**Go 模块来源**。[升级已发布的 AppKit](AGENT_WORKFLOW.md#升级已发布的-appkit) 时用 `doctor -modules -target vX.Y.Z` 检查实际选版，证据不全或不匹配会返回 3。用 `doctor -modules` 查看文本，按需指定 `-dir`。先比较根模块和嵌套 `contract` 的 `standalone` 结果，再查看生效的 `workspace`。可用 `GOWORK=off` 单独复核。检查使用临时元数据副本和本机下载缓存，独立解析时允许 Go 在副本中计算版本选择。缓存不全、工具版本不明等情况标为 `unknown`。版本偏差是诊断信息，仍需独立构建验证。工具栏只反映当前 CLI 及本机可识别的 appkit-lint，不代表 CI 安装的版本。
 
 **实例依赖**。在宿主中传入与启动时一致的模块和选项。使用无敏感信息的目标名、模块名和绑定名。
 

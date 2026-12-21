@@ -12,6 +12,8 @@ import (
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
+
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 )
 
 // ModulesReport deliberately contains roles and versions only. Paths, module
@@ -80,34 +82,29 @@ func (r *ModulesReport) inspect(dir, role, framework string, m *modfile.File) {
 	if env.Work != "" && env.Work != "off" {
 		graphs = append(graphs, resolveModules(dir, m, env.Cache, env.Work))
 	}
-	paths := []struct{ name, path string }{
-		{"appkit", framework},
-		{"cache/redis", framework + "/cache/redis"},
-		{"lint", framework + "/lint"},
-	}
-	for _, dep := range paths {
-		row := Selection{Module: role, Dependency: dep.name}
+	for _, dep := range frameworkpin.Paths(framework) {
+		row := Selection{Module: role, Dependency: frameworkpin.Role(framework, dep)}
 		for _, req := range m.Require {
-			if req.Mod.Path == dep.path {
+			if req.Mod.Path == dep {
 				row.Declared, row.Indirect = req.Mod.Version, req.Indirect
 			}
 		}
 		// An optional dependency of a sibling workspace member is not
 		// evidence that this module uses it.
-		if dep.name != "appkit" && row.Declared == "" && alone.modules[dep.path] == nil {
+		if dep != framework && row.Declared == "" && alone.modules[dep] == nil {
 			continue
 		}
 		var standalone Selection
 		for _, graph := range graphs {
-			result := row.resolve(dep.path, graph)
+			result := row.resolve(dep, graph)
 			if graph.mode == "standalone" {
 				standalone = result
 			} else {
 				result.compareWorkspace(standalone)
 			}
 			kit := graph.version(framework)
-			if dep.name != "appkit" {
-				if selected := graph.version(dep.path); kit != "" && selected != "" && kit != selected {
+			if dep != framework {
+				if selected := graph.version(dep); kit != "" && selected != "" && kit != selected {
 					result.Status = "different"
 					result.Detail += "，子模块版本与同一构建的 AppKit " + kit + " 不同"
 					result.Fix = "核对所需子模块版本和对应的发布标签"
@@ -277,4 +274,22 @@ func (r ModulesReport) WriteText(w io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// RequireVersion checks the module graphs only. Tools have independent
+// provenance and remain diagnostic, e.g. when replaying with a newer CLI.
+func (r *ModulesReport) RequireVersion(target string) bool {
+	ok := len(r.Modules) > 0
+	for i := range r.Modules {
+		row := &r.Modules[i]
+		if row.Status == "ok" && (row.Source != "module" || row.Selected != target) {
+			row.Status = "different"
+			row.Detail += "，未选中目标版本 " + target
+			row.Fix = "检查构建图中的 AppKit 版本和来源"
+		}
+		if row.Status != "ok" {
+			ok = false
+		}
+	}
+	return ok
 }

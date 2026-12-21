@@ -3,6 +3,7 @@ package upgradeplan
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
@@ -18,6 +19,7 @@ import (
 // PackageDiff compares Go source, not wire semantics or type compatibility.
 type PackageDiff struct {
 	Path    string   `json:"path"`
+	Change  string   `json:"change_sha256,omitempty"`
 	Status  string   `json:"status"`
 	Added   []string `json:"methods_added,omitempty"`
 	Removed []string `json:"methods_removed,omitempty"`
@@ -121,6 +123,11 @@ func compare(old, next inventory) []PackageDiff {
 		default:
 			diff.Status = "go_changed"
 		}
+		if diff.Status != "same" && diff.Status != "ownership_only" {
+			// A second edit to the same method (or to a DTO) can leave
+			// the same status and method names. Compare both Go bodies.
+			diff.Change = goDigest(a, b)
+		}
 		if diff.Status != "unverified" {
 			if a == nil {
 				a = &sourcePackage{}
@@ -144,4 +151,27 @@ func compare(old, next inventory) []PackageDiff {
 		diffs = append(diffs, diff)
 	}
 	return diffs
+}
+
+// goDigest binds package paths and normalized Go bodies. The separator
+// distinguishes an empty side of a comparison from the other side.
+func goDigest(pkgs ...*sourcePackage) string {
+	h := sha256.New()
+	for _, pkg := range pkgs {
+		if pkg != nil {
+			for _, name := range slices.Sorted(maps.Keys(pkg.body)) {
+				fmt.Fprintf(h, "%q%x", name, pkg.body[name])
+			}
+		}
+		h.Write([]byte{0})
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func (inv inventory) digest() string {
+	var pkgs []*sourcePackage
+	for _, name := range slices.Sorted(maps.Keys(inv)) {
+		pkgs = append(pkgs, inv[name])
+	}
+	return goDigest(pkgs...)
 }

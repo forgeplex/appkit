@@ -63,6 +63,9 @@ func TestAgentJSONFailures(t *testing.T) {
 		exit    int
 	}{
 		{"plan", nil, "invalid_arguments", 2},
+		{"plan", []string{"upgrade"}, "invalid_arguments", 2},
+		{"plan", []string{"upgrade", "-to", "latest"}, "invalid_arguments", 2},
+		{"plan", []string{"upgrade", "-to", "v0.2.0", "-workflow-ref", agentWorkflowRef}, "invalid_arguments", 2},
 		{"plan", []string{"sync", "-bogus"}, "invalid_arguments", 2},
 		{"plan", []string{"contract"}, "invalid_arguments", 2},
 		{"plan", []string{"sync", "extra"}, "invalid_arguments", 2},

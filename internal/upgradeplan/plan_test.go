@@ -26,7 +26,7 @@ func write(t *testing.T, dir, name, body string) {
 }
 func inspect(t *testing.T, dirs ...string) Report {
 	t.Helper()
-	r, err := Inspect(t.Context(), dirs)
+	r, err := Inspect(t.Context(), Inputs{Roots: dirs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestGoSourceLimitations(t *testing.T) {
 	next.add(contract, "new/api.go", []byte(rpc))
 	next.add(contract, "api/api_test.go", []byte("invalid"))
 	diff := compare(old, next)
-	if len(diff) != 6 || !reflect.DeepEqual(diff[0], PackageDiff{contract + "/api", "go_changed", []string{"Service.Create"}, []string{"Service.Delete"}, []string{"Service.Update"}}) {
+	if len(diff) != 6 || len(diff[0].Change) != 64 || !reflect.DeepEqual(diff[0], PackageDiff{contract + "/api", diff[0].Change, "go_changed", []string{"Service.Create"}, []string{"Service.Delete"}, []string{"Service.Update"}}) {
 		t.Fatal(diff)
 	}
 	for i, want := range []string{"go_changed", "unverified", "unverified", "unverified", "added", "removed"} {
@@ -124,7 +124,7 @@ func TestMissingOrUntrustedBaseline(t *testing.T) {
 
 func TestUnsupportedInputs(t *testing.T) {
 	dir := fixture(t)
-	if _, err := Inspect(t.Context(), []string{dir, dir}); err == nil {
+	if _, err := Inspect(t.Context(), Inputs{Roots: []string{dir, dir}}); err == nil {
 		t.Fatal("duplicate")
 	}
 	write(t, dir, ".appkit.yml", "version: 1\n")
@@ -137,7 +137,7 @@ func TestUnsupportedInputs(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "go.mod"), filepath.Join(dir, "contract", "link.go")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Inspect(t.Context(), []string{dir}); err == nil {
+	if _, err := Inspect(t.Context(), Inputs{Roots: []string{dir}}); err == nil {
 		t.Fatal("symlink")
 	}
 }
@@ -155,7 +155,7 @@ func TestCycleAlsoBlocksDownstream(t *testing.T) {
 
 func TestDeclaredConsumerMethods(t *testing.T) {
 	dir := fixture(t)
-	s, err := readRoot(dir)
+	s, err := readRoot(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestDeclaredConsumerMethods(t *testing.T) {
 
 func TestInputsCannotBypassContractReview(t *testing.T) {
 	dir := fixture(t)
-	if _, err := Inspect(t.Context(), []string{filepath.Join(dir, "contract")}); err == nil {
+	if _, err := Inspect(t.Context(), Inputs{Roots: []string{filepath.Join(dir, "contract")}}); err == nil {
 		t.Fatal("direct contract root silently skipped")
 	}
 	shared := t.TempDir()
@@ -186,7 +186,7 @@ func TestInputsCannotBypassContractReview(t *testing.T) {
 }
 
 func TestServiceReferences(t *testing.T) {
-	sources, err := readRoot(fixture(t))
+	sources, err := readRoot(fixture(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,11 +10,19 @@ import (
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/contractpin"
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 	"github.com/forgeplex/appkit/internal/workspace"
 	"golang.org/x/mod/modfile"
 )
 
+type Inputs struct {
+	Roots, Contracts []string
+	Target           string
+}
+
 type Report struct {
+	Target       string     `json:"target,omitempty"`
+	Delta        *Delta     `json:"delta,omitempty"`
 	Scope        string     `json:"scope"`
 	Resolution   string     `json:"mvs"`
 	Wire         string     `json:"wire"`
@@ -25,10 +33,12 @@ type Report struct {
 	NeedsReview  bool       `json:"needs_review"`
 }
 type Module struct {
-	Path   string   `json:"path"`
-	Kind   string   `json:"kind"`
-	AppKit string   `json:"appkit_require,omitempty"`
-	Issues []string `json:"issues,omitempty"`
+	Source string            `json:"go_sha256,omitempty"`
+	Pins   map[string]string `json:"pins,omitempty"`
+	Path   string            `json:"path"`
+	Kind   string            `json:"kind"`
+	AppKit string            `json:"appkit_require,omitempty"`
+	Issues []string          `json:"issues,omitempty"`
 }
 type Edge struct {
 	Consumer   string        `json:"consumer"`
@@ -44,19 +54,32 @@ type Edge struct {
 
 // Inspect locks each input only while reading it. Supply immutable checkouts
 // for a reproducible comparison across repositories.
-func Inspect(ctx context.Context, roots []string) (Report, error) {
-	r := Report{Scope: "explicit_roots_only", Resolution: "not_verified", Wire: "not_verified", Dependencies: []Edge{}, Waves: [][]string{}}
-	if len(roots) == 0 {
+func Inspect(ctx context.Context, in Inputs) (Report, error) {
+	r := Report{Target: in.Target, Scope: "explicit_roots_only", Resolution: "not_verified", Wire: "not_verified", Dependencies: []Edge{}, Waves: [][]string{}}
+	if in.Target != "" && !frameworkpin.Release(in.Target) {
+		return Report{}, fmt.Errorf("-target 需要正式版 vX.Y.Z")
+	}
+	if len(in.Roots)+len(in.Contracts) == 0 {
 		return Report{}, fmt.Errorf("至少需要一个模块根目录")
 	}
 	all := map[string]*source{}
-	for _, root := range roots {
+	for i, root := range slices.Concat(in.Roots, in.Contracts) {
 		err := workspace.WithReadLock(ctx, root, func() error {
-			sources, err := readRoot(root)
+			sources, err := readRoot(root, i >= len(in.Roots))
 			if err != nil {
 				return err
 			}
 			for _, s := range sources {
+				if in.Target != "" {
+					for _, dep := range frameworkpin.Paths(frameworkpin.Root) {
+						if version, ok := s.Pins[dep]; ok && version != in.Target {
+							s.Issues = append(s.Issues, "target_mismatch "+dep)
+						}
+					}
+					if len(s.Pins) == 0 {
+						s.Issues = append(s.Issues, "target_missing")
+					}
+				}
 				if all[s.Path] != nil {
 					return fmt.Errorf("重复模块 %s", s.Path)
 				}
@@ -99,14 +122,6 @@ func Inspect(ctx context.Context, roots []string) (Report, error) {
 					e.Issues = append(e.Issues, "shared_contract_unverified")
 				}
 			}
-			if len(e.Issues) > 0 || len(e.Missing) > 0 {
-				r.NeedsReview = true
-			}
-			for _, p := range e.Packages {
-				if p.Status != "same" && p.Status != "ownership_only" {
-					r.NeedsReview = true
-				}
-			}
 			r.Dependencies = append(r.Dependencies, e)
 		}
 	}
@@ -114,9 +129,6 @@ func Inspect(ctx context.Context, roots []string) (Report, error) {
 		s := all[name]
 		if s.Kind == "contract" && !compared[name] {
 			s.Issues = append(s.Issues, "no_consumer_pin")
-		}
-		if len(s.Issues) > 0 {
-			r.NeedsReview = true
 		}
 		r.Modules = append(r.Modules, s.Module)
 	}
@@ -129,7 +141,6 @@ func Inspect(ctx context.Context, roots []string) (Report, error) {
 		}
 		if len(ready) == 0 {
 			r.Blocked = slices.Sorted(maps.Keys(waits))
-			r.NeedsReview = true
 			break
 		}
 		r.Waves = append(r.Waves, ready)
@@ -142,6 +153,7 @@ func Inspect(ctx context.Context, roots []string) (Report, error) {
 			}
 		}
 	}
+	r.NeedsReview = len(r.observations().issues) > 0
 	return r, nil
 }
 

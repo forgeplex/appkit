@@ -1,11 +1,14 @@
 package scaffold
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -159,6 +162,14 @@ func TestDomainCIModuleIsolation(t *testing.T) {
 	write("contract/api_test.go", "package contract\nimport \"testing\"\nfunc TestAlone(t *testing.T) {t.Fatal(\"nested-only error\")}\n")
 	command("go", "mod", "tidy")
 	commit()
+	tidy := steps["tidy"]
+	if tidy.Optional || tidy.If != "" || tidy.Run == "" {
+		t.Fatal("mandatory tidy step missing")
+	}
+	testDomainTidy(t, bash, dir, proxy, env, tidy.Run)
+	if diff := command("git", "status", "--porcelain", "--untracked-files=all"); diff != "" {
+		t.Fatalf("tidy modified checkout: %s", diff)
+	}
 	check("published", module+" v0.1.0", "")
 	check("nested", module+" main", "nested-only error")
 
@@ -194,4 +205,66 @@ func TestDomainCIModuleIsolation(t *testing.T) {
 	command("go", "mod", "edit", "-replace="+module+"=./contract")
 	commit()
 	check("published", module+" v0.1.1 => ./contract", "根模块引用本地目录")
+}
+
+// Serve the fixture through a real proxy. Truncating a successful response
+// exercises Go's module download and archive validation with an empty cache.
+func testDomainTidy(t *testing.T, bash, dir, proxy string, env []string, script string) {
+	env = append(env, "GITHUB_REPOSITORY=example/alpha", "GH_TOKEN=fixture")
+	script = "sleep() { :; }\n" + script
+	files := http.FileServer(http.Dir(proxy))
+	for _, tc := range []struct {
+		name      string
+		interrupt int32
+		requests  int32
+		failure   string
+	}{
+		{"recovered download", 1, 2, ""},
+		{"persistent interruption", 3, 3, "unexpected EOF"},
+		{"permission denied", 0, 1, "403 Forbidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, ".zip") {
+					n := requests.Add(1)
+					if tc.interrupt == 0 {
+						http.Error(w, "denied", http.StatusForbidden)
+						return
+					}
+					if n <= tc.interrupt {
+						w.Header().Set("Content-Length", "100")
+						_, _ = w.Write([]byte("short"))
+						return
+					}
+				}
+				files.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			e := append(env, "GOPROXY="+srv.URL, "GOMODCACHE="+t.TempDir())
+			out, err := runToolMake(t, bash, dir, e, "-c", script)
+			if (err != nil) != (tc.failure != "") || !strings.Contains(out, tc.failure) || requests.Load() != tc.requests {
+				t.Fatalf("archive requests=%d, err=%v\n%s", requests.Load(), err, out)
+			}
+		})
+	}
+	// Replay HTTP/2 diagnostics in the nested module only. A mixed failure
+	// would falsely pass if the workflow retried it and accepted the next run.
+	const failOnce = `go() {
+		if [[ "$PWD" == */contract && -n "$DIAGNOSTIC" ]]; then
+			echo "$DIAGNOSTIC" >&2
+			DIAGNOSTIC=""
+			return 1
+		fi
+		command go "$@"
+	}
+`
+	const interrupted = "go: example.test/app imports\n\texample.test/dep: example.test/dep@v1.0.0: read \"https://proxy.golang.org/example.test/dep/@v/v1.0.0.zip\": stream error: stream ID 227; INTERNAL_ERROR; received from peer"
+	for _, extra := range []string{"", "\nverifying example.test/dep: checksum mismatch", "\ndiff current/go.mod tidy/go.mod"} {
+		e := append(env, "DIAGNOSTIC="+interrupted+extra)
+		out, err := runToolMake(t, bash, dir, e, "-c", failOnce+script)
+		if (err != nil) != (extra != "") || !strings.Contains(out, interrupted) {
+			t.Fatalf("unexpected result for HTTP/2 interruption with %q: %v\n%s", extra, err, out)
+		}
+	}
 }

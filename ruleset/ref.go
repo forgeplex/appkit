@@ -2,7 +2,6 @@ package ruleset
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,9 +10,11 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 )
 
-const appkitModule = "github.com/forgeplex/appkit"
+const appkitModule = frameworkpin.Root
 
 var commitSHARE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -38,34 +39,11 @@ func ResolveWorkflowRefContext(ctx context.Context, version string) (string, err
 		return develWorkflowRef(ctx)
 	}
 
-	dir, err := os.MkdirTemp("", "appkit-workflow-ref-")
+	out, err := frameworkpin.Download(ctx, version, appkitModule)
 	if err != nil {
-		return "", fmt.Errorf("准备 workflow 来源解析: %w", err)
-	}
-	defer os.RemoveAll(dir)
-	cmd := exec.CommandContext(ctx, "go", "mod", "download", "-json", appkitModule+"@"+version)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GO111MODULE=on")
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
 		return "", fmt.Errorf("解析 appkit %s workflow commit: %w", version, err)
 	}
-	var result struct {
-		Origin struct {
-			Hash string `json:"Hash"`
-		} `json:"Origin"`
-	}
-	if err := json.Unmarshal(out, &result); err != nil {
-		return "", fmt.Errorf("解析 go mod download 输出: %w", err)
-	}
-	if result.Origin.Hash == "" {
-		return "", fmt.Errorf("appkit %s 缺少模块来源 commit，拒绝生成可移动 workflow 引用", version)
-	}
-	return validateWorkflowRef(result.Origin.Hash)
+	return frameworkpin.WorkflowCommit(version, out)
 }
 
 // NormalizeWorkflowRef validates and normalizes an explicit immutable reference

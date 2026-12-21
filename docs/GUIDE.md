@@ -1384,6 +1384,8 @@ jobs:
 **单仓测试。** 只检出本仓，准备好已发布的私有模块访问权限。共享 CI 使用一次性 PostgreSQL，
 以 `go mod tidy -diff` 检查模块文件，分别记录下表中的结果。CI 记录进入测试的模块版本、
 替换来源与 `go test` 用时，禁用测试结果缓存。构建缓存和模块缓存仍可复用。
+当 `tidy` 仅报告模块代理下载中断（意外 EOF、TLS 握手超时或 HTTP/2 流内部错误）时，
+CI 在当前模块最多重试两次。文件差异、校验和冲突、权限失败或混合错误直接报错。
 
 | 结果 | 运行条件 | 依赖来源 |
 |---|---|---|
@@ -1836,7 +1838,7 @@ sqlc 的结构输入固定为 `db/migrations`。业务查询放在 `db/queries`�
 
 ## Agent 的计划/应用与命名实例
 
-对多个 AI Agent 维护的仓库，流程是 `appkit plan sync|contract|events|errors|wrap|new` 先生成只读计划，
+对多个 AI Agent 维护的仓库，流程是 `appkit plan sync|upgrade|contract|events|errors|wrap|new` 先生成只读计划，
 审查后 `appkit apply -plan <file>`；存在输入/输出漂移就拒绝应用。
 schema 文档使用 `appkit plan schema -allow-temp-db`：临时库执行需显式授权，
 不写目标文件；计划还绑定迁移/输出目录成员，apply 无需数据库。

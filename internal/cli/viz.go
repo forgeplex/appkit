@@ -40,6 +40,17 @@ func runViz(args []string) error {
 		policy = file
 		return nil
 	})
+	var opts upgradeOptions
+	fs.Func("contract-root", "配合 -upgrade 指定独立契约的模块目录，可重复", func(dir string) error {
+		if strings.TrimSpace(dir) == "" {
+			return fmt.Errorf("契约目录不能为空")
+		}
+		opts.Contracts = append(opts.Contracts, dir)
+		return nil
+	})
+	fs.StringVar(&opts.Target, "target", "", "配合 -upgrade 检查各模块声明的 AppKit 正式版本")
+	fs.StringVar(&opts.baseline, "baseline", "", "配合 -upgrade 对比经审阅的原版报告")
+	fs.BoolVar(&opts.strictNew, "strict-new", false, "配合 -upgrade -baseline，仅在有新增、证据降级或目标版本问题时返回 3")
 	var domains []string
 	fs.Func("domain", "配合 -explain 指定域仓库根目录，-events/-upgrade 可重复指定", func(dir string) error {
 		if strings.TrimSpace(dir) == "" {
@@ -65,19 +76,36 @@ func runViz(args []string) error {
 		return err
 	}
 
-	if *upgrade {
-		invalid := fs.NArg() != 0
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "upgrade", "root", "domain", "strict", "json":
-			default:
+	var upgradeFlag, rootFlag bool
+	invalid := fs.NArg() != 0
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "upgrade", "domain", "strict", "json":
+		case "root":
+			rootFlag = true
+		case "contract-root", "strict-new":
+			upgradeFlag = true
+		case "target", "baseline":
+			upgradeFlag = true
+			if strings.TrimSpace(f.Value.String()) == "" {
 				invalid = true
 			}
-		})
-		if invalid {
-			return fmt.Errorf("viz -upgrade -root MODULE [-domain DOMAIN ...] [-strict] [-json]")
+		default:
+			invalid = true
 		}
-		return runUpgrade(os.Stdout, append([]string{*root}, domains...), *lintJSON, *strictLint)
+	})
+	if *upgrade {
+		if invalid || opts.strictNew && (*strictLint || opts.baseline == "") {
+			return fmt.Errorf("viz -upgrade [-root MODULE] [-domain MODULE ...] [-contract-root DIR ...] [-target VERSION] [-baseline FILE] [-strict | -strict-new (需 -baseline)] [-json]")
+		}
+		opts.Roots = domains
+		if rootFlag || len(opts.Contracts) == 0 {
+			opts.Roots = append([]string{*root}, domains...)
+		}
+		return runUpgrade(os.Stdout, opts, *lintJSON, *strictLint)
+	}
+	if upgradeFlag {
+		return fmt.Errorf("-target、-baseline、-contract-root 和 -strict-new 仅供 -upgrade 使用")
 	}
 	if policy != "" && !*events {
 		return fmt.Errorf("-event-policy 必须配合 -events 使用")
@@ -199,10 +227,21 @@ func runVizEvents(out io.Writer, root string, domains []string, asJSON bool, pol
 	return err
 }
 
-func runUpgrade(out io.Writer, roots []string, compact, strict bool) error {
-	r, err := upgradeplan.Inspect(context.Background(), roots)
+type upgradeOptions struct {
+	upgradeplan.Inputs
+	baseline  string
+	strictNew bool
+}
+
+func runUpgrade(out io.Writer, opts upgradeOptions, compact, strict bool) error {
+	r, err := upgradeplan.Inspect(context.Background(), opts.Inputs)
 	if err != nil {
 		return err
+	}
+	if opts.baseline != "" {
+		if err := r.Compare(opts.baseline); err != nil {
+			return err
+		}
 	}
 	enc := json.NewEncoder(out)
 	if !compact {
@@ -211,7 +250,7 @@ func runUpgrade(out io.Writer, roots []string, compact, strict bool) error {
 	if err := enc.Encode(r); err != nil {
 		return err
 	}
-	if strict && r.NeedsReview {
+	if strict && r.NeedsReview || opts.strictNew && r.NeedsNewReview() {
 		return &agentExit{code: 3}
 	}
 	return nil

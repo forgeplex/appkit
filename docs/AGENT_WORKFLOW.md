@@ -90,6 +90,41 @@ appkit sync -dir . -check
 仅检查 SHA 格式不证明其已发布或可被 GitHub 获取，来源核验仍是调用方责任。
 渲染只消费固定 SHA；计划捕获最终字节，apply 不解析版本或访问网络。
 
+### 升级已发布的 AppKit
+
+**升级已有依赖用 `plan upgrade`，仍由 `apply` 写入。** 仅刷新同版域规则时用 `plan sync`。
+多仓先用 [viz -upgrade](UPGRADE_PLAN.md) 固定旧提交、模块清单与待复核差异。
+用目标正式版 CLI 生成计划，`target` 为已验证的版本号，`work` 为一个仓库根目录。
+
+```sh
+task_plan_dir=$(mktemp -d)
+appkit plan upgrade -dir "$work" -to "$target" > "$task_plan_dir/upgrade.json"
+# 先审阅计划和标准错误中的提示，将审阅时的 planDigest 保存为 digest
+appkit apply -dir "$work" -plan "$task_plan_dir/upgrade.json" -digest "$digest"
+GOWORK=off appkit doctor -modules -dir "$work" -target "$target" -json
+```
+
+- 默认选择 `.`，自动带上同一模块拥有的直属 `contract/go.mod`。没有根模块或有多个入口时，
+  在同一次计划中用 `-module-dir server -module-dir shared/go` 显式列出相对目录。
+  指定后不隐含 `.`。不从 `go.work`、相邻项目或其他嵌套模块猜测范围。
+  应用后对每个入口目录分别运行上面的 `doctor`。需要工作区构建时再核对启用 `go.work` 的结果。
+- 在工作区锁外通过 Go 模块下载解析目标，遵循当前代理和校验策略，可能写入缓存。
+  根、`lint`、`cache/redis` 必须解析到同一完整提交，并校验归档和模块声明摘要。
+  离线回放需预置三者的源码归档、元数据及来源提交。源码构建用于框架开发回放，
+  由维护者事先核对内嵌规则模板与目标版本一致。正式安装的 CLI 必须与 `-to` 同版。
+- 计划只替换已声明的 AppKit 依赖及其对应的两条 `go.sum` 记录。
+  含 `replace`、`exclude`、缺失或冲突校验和时先查清来源。受管域同时使用 `sync`
+  的渲染器更新三份规则。已有文件无法匹配原版或目标渲染时停止，先独立复核规则差异。
+  升级不会运行项目代码、执行 `tidy`、改写其他生成物或自动提交。
+- 工具提示选中模块的 Go 源码、仓库根 GitHub 工作流中的固定版本，以及工作流里的 PR 编号等式。
+  命中内容只记录为输入，不改写测试期望或运行器策略。该提示不覆盖表达式拼接、
+  `testdata`、隐藏目录、依赖目录或所有脚本。复核手写内容后仍需检查生成漂移，
+  逐模块运行独立构建、测试、`go mod tidy -diff` 并分析已有差异。
+- `doctor -modules -target` 对实际构建图中未选中、未知、替换或偏离目标的依赖返回 3。
+  先准备完整的本地依赖元数据。CLI 和 lint 工具来源仍单列诊断，不参与此退出码。
+  对照 [跨仓报告](UPGRADE_PLAN.md) 检查范围和契约差异，再运行实际调用方及数据库验收。
+
+
 ### 事件、错误码、wrapper 与新项目
 
 下面命令在 AppKit 仓库内运行。单文件生成使用 `-target` 指定输出 .go 文件；
