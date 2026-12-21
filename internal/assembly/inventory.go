@@ -3,6 +3,7 @@ package assembly
 import (
 	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
+	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 // Inventory counts declarations before target selection. A protocol group
@@ -101,10 +102,10 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 
 // EventInputs shares the generator's domain, package and Inbox resolution.
 // Callers holding a workspace read lock can inspect source sites alongside it.
-func EventInputs(dir string) (*manifest.Project, []gen.EventDeclaration, []gen.Operation, error) {
-	m, _, err := readSources(dir)
+func EventInputs(dir string) (*manifest.Project, []gen.EventDeclaration, []gen.Operation, []workspace.File, error) {
+	m, snapshot, err := readSources(dir)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return m.Project, m.packages.events, m.Operations, nil
+	return m.Project, m.packages.events, m.Operations, snapshot, nil
 }

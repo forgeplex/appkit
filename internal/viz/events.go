@@ -3,6 +3,7 @@ package viz
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/mod/modfile"
 
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/contractpin"
 	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -29,37 +31,41 @@ type EventInventory struct {
 // unverified registrations. A known empty schema is [], an unknown one null.
 // Version identifies this row's owner, not the other end of the delivery.
 type EventEntry struct {
-	WorkerSource  string           `json:"workerSource,omitempty"`
-	Published     string           `json:"published"`
-	Target        string           `json:"target"`
-	Domain        string           `json:"domain"`
-	Topic         string           `json:"topic"`
-	Kind          string           `json:"kind"` // schema, publish, inbox, dynamic
-	Operation     string           `json:"operation,omitempty"`
-	Source        string           `json:"source"`
-	Contract      string           `json:"contract,omitempty"`
-	Declaration   string           `json:"declaration,omitempty"`
-	Format        int              `json:"format,omitempty"`
-	Version       string           `json:"version"`
-	VersionSource string           `json:"versionSource"`
-	Subscriber    string           `json:"subscriber,omitempty"`
-	InboxID       string           `json:"inboxId,omitempty"`
-	Workers       string           `json:"workers"` // enabled, disabled, unmounted, unknown
-	Registration  string           `json:"registration"`
-	Consumed      string           `json:"consumed"`
-	Group         string           `json:"group"`
-	Fields        []gen.EventField `json:"fields"`
+	ContractEvidence string           `json:"contractEvidence"` // verified, unverified, mismatch
+	WorkerSource     string           `json:"workerSource,omitempty"`
+	Published        string           `json:"published"`
+	Target           string           `json:"target"`
+	Domain           string           `json:"domain"`
+	Topic            string           `json:"topic"`
+	Kind             string           `json:"kind"` // schema, publish, inbox, dynamic
+	Operation        string           `json:"operation,omitempty"`
+	Source           string           `json:"source"`
+	Contract         string           `json:"contract,omitempty"`
+	Declaration      string           `json:"declaration,omitempty"`
+	Format           int              `json:"format,omitempty"`
+	Version          string           `json:"version"`
+	VersionSource    string           `json:"versionSource"`
+	Subscriber       string           `json:"subscriber,omitempty"`
+	InboxID          string           `json:"inboxId,omitempty"`
+	Workers          string           `json:"workers"` // enabled, disabled, unmounted, unknown
+	Registration     string           `json:"registration"`
+	Consumed         string           `json:"consumed"`
+	Group            string           `json:"group"`
+	Fields           []gen.EventField `json:"fields"`
 }
 
 const maxEventInput = 4 << 20
 
 type eventProject struct {
 	*manifest.Project
-	mod     *modfile.File
-	ops     []gen.Operation
-	schemas []gen.EventDeclaration
-	sites   []EventEntry
-	mounts  map[string]map[string]string // command -> imported module -> worker state
+	mod                      *modfile.File
+	modData, sums            []byte
+	snapshot                 []workspace.File
+	modulePath, contractPath string
+	ops                      []gen.Operation
+	schemas                  []gen.EventDeclaration
+	sites                    []EventEntry
+	mounts                   map[string]map[string]string // command -> imported module -> worker state
 }
 
 // ScanEvents only reads the named source directories. It never executes
@@ -82,6 +88,7 @@ func ScanEvents(ctx context.Context, host string, domains []string) (EventInvent
 		for _, site := range h.sites {
 			if site.Target == "" || site.Target == target {
 				site.Target, site.Domain, site.Workers = target, h.System, "unknown"
+				site.ContractEvidence = "unverified"
 				inv.add(site)
 			}
 		}
@@ -94,13 +101,14 @@ func ScanEvents(ctx context.Context, host string, domains []string) (EventInvent
 		}
 		seen[d.Module] = true
 		inv.Domains = append(inv.Domains, d.Domain)
+		version, origin := eventVersion(h.mod, d.Module+"/contract")
+		evidence := h.checkContract(d, version)
 		for _, target := range inv.Targets {
 			workers, source := h.workers(target, d)
-			version, origin := eventVersion(h.mod, d.Module+"/contract")
 			for _, row := range d.sites {
 				row.Target, row.Domain = target, d.Domain
 				row.Workers, row.WorkerSource = workers, source
-				row.Version, row.VersionSource = version, origin
+				row.Version, row.VersionSource, row.ContractEvidence = version, origin, evidence
 				inv.add(row)
 			}
 		}
@@ -132,6 +140,8 @@ func (inv *EventInventory) add(row EventEntry) {
 		}
 		if row.Version == "" {
 			inv.Unknown = append(inv.Unknown, prefix+row.VersionSource)
+		} else if row.ContractEvidence != "verified" {
+			inv.Unknown = append(inv.Unknown, prefix+"contract declarations "+row.ContractEvidence)
 		}
 		if row.Fields == nil {
 			inv.Unknown = append(inv.Unknown, prefix+row.Source+": no unique event schema")
@@ -143,7 +153,7 @@ func readEventProject(ctx context.Context, dir string) (p eventProject, err erro
 	p.mounts = map[string]map[string]string{}
 	err = workspace.WithReadLock(ctx, dir, func() error {
 		var e error
-		p.Project, p.schemas, p.ops, e = assembly.EventInputs(dir)
+		p.Project, p.schemas, p.ops, p.snapshot, e = assembly.EventInputs(dir)
 		if e != nil {
 			return e
 		}
@@ -153,11 +163,19 @@ func readEventProject(ctx context.Context, dir string) (p eventProject, err erro
 				return e
 			}
 			if f.Exists {
+				p.modData = data
 				p.mod, e = modfile.Parse("go.mod", data, nil)
 				if e != nil || p.mod.Module == nil || p.mod.Module.Mod.Path != p.Module {
 					return fmt.Errorf("invalid system go.mod")
 				}
 			}
+			p.sums, _, _ = workspace.ReadFile(dir, "go.sum", maxEventInput)
+		} else {
+			// Optional local evidence. A read failure must never upgrade the
+			// declaration to a verified contract or hide other source sites.
+			mod, _, _ := workspace.ReadFile(dir, "go.mod", maxEventInput)
+			contract, _, _ := workspace.ReadFile(dir, "contract/go.mod", maxEventInput)
+			p.modulePath, p.contractPath = modfile.ModulePath(mod), modfile.ModulePath(contract)
 		}
 		for _, d := range p.schemas {
 			row := EventEntry{Kind: "schema", Topic: d.Topic, Source: d.Source}
@@ -215,6 +233,57 @@ func eventVersion(m *modfile.File, module string) (string, string) {
 	return found.Mod.Version, fmt.Sprintf("host go.mod:%d require", found.Syntax.Start.Line)
 }
 
+// checkContract uses the exact inputs parsed by assembly, without reopening
+// their files. A verified module hash alone says nothing about the checkout.
+func (h eventProject) checkContract(d eventProject, version string) string {
+	if version == "" || d.modulePath == "" || d.contractPath == "" {
+		return "unverified"
+	}
+	if d.modulePath != d.Module || d.contractPath != d.Module+"/contract" {
+		return "mismatch"
+	}
+	archive, err := contractpin.Load(h.modData, h.sums, d.contractPath)
+	if err != nil || archive.Version != version {
+		return "unverified"
+	}
+	pinned := map[string][]byte{}
+	for name, body := range archive.Files {
+		if eventDeclarationFile(name) {
+			pinned[name] = body
+		}
+	}
+	if len(pinned) == 0 {
+		return "unverified"
+	}
+	missing := false
+	for _, state := range d.snapshot {
+		name, ok := strings.CutPrefix(state.Path, "contract/")
+		if !ok || !state.Exists || !eventDeclarationFile(name) {
+			continue
+		}
+		body, ok := pinned[name]
+		if !ok {
+			missing = true
+			continue
+		}
+		if fmt.Sprintf("sha256:%x", sha256.Sum256(body)) != state.Digest {
+			return "mismatch"
+		}
+		delete(pinned, name)
+	}
+	if len(pinned) != 0 {
+		return "mismatch"
+	}
+	if missing {
+		return "unverified"
+	}
+	return "verified"
+}
+
+func eventDeclarationFile(name string) bool {
+	return name == "contract.yaml" || strings.HasSuffix(name, ".appkit") || strings.HasSuffix(name, "/contract.yaml")
+}
+
 func (h eventProject) workers(target string, d eventProject) (string, string) {
 	idx := slices.IndexFunc(h.Modules, func(m manifest.Module) bool { return m.Path == d.Module })
 	if idx < 0 {
@@ -238,8 +307,8 @@ func (inv EventInventory) Text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "host=%s targets=%s domains=%s\n", inv.Host, strings.Join(inv.Targets, ","), strings.Join(inv.Domains, ","))
 	for _, e := range inv.Entries {
-		fmt.Fprintf(&b, "%s/%s %s %s operation=%s source=%s contract=%s format=%d version=%s (%s) declaration=%s workers=%s (%s) subscriber=%s inbox=%s group=%s published=%s registered=%s consumed=%s\n",
-			e.Target, e.Domain, e.Kind, e.Topic, e.Operation, e.Source, e.Contract, e.Format, e.Version, e.VersionSource, e.Declaration, e.Workers, e.WorkerSource, e.Subscriber, e.InboxID, e.Group, e.Published, e.Registration, e.Consumed)
+		fmt.Fprintf(&b, "%s/%s %s %s operation=%s source=%s contract=%s format=%d version=%s (%s) contractEvidence=%s declaration=%s workers=%s (%s) subscriber=%s inbox=%s group=%s published=%s registered=%s consumed=%s\n",
+			e.Target, e.Domain, e.Kind, e.Topic, e.Operation, e.Source, e.Contract, e.Format, e.Version, e.VersionSource, e.ContractEvidence, e.Declaration, e.Workers, e.WorkerSource, e.Subscriber, e.InboxID, e.Group, e.Published, e.Registration, e.Consumed)
 	}
 	for _, gap := range inv.Unknown {
 		fmt.Fprintf(&b, "unknown: %s\n", gap)

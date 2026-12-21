@@ -1,6 +1,7 @@
 package viz
 
 import (
+	"github.com/forgeplex/appkit/internal/contracttest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -80,7 +81,28 @@ operations:
     permission: billing:create
     inbox: catalog.item.created.v1
 `)
+	pinEventFixture(t, host, producer, consumer)
 	return
+}
+
+func eventRead(t *testing.T, dir, file string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func pinEventFixture(t *testing.T, host, producer, consumer string) {
+	t.Helper()
+	eventFile(t, host, "go.sum", "")
+	cache := contracttest.New(t)
+	for _, pin := range []struct{ domain, dir, version string }{{"catalog", producer, "v0.8.0"}, {"billing", consumer, "v0.7.0"}} {
+		cache.Pin(t, host, "example.test/"+pin.domain+"/contract", pin.version, map[string]string{
+			"contract.yaml": eventRead(t, pin.dir, "contract/contract.yaml"),
+		})
+	}
 }
 
 func TestEventInventory(t *testing.T) {
