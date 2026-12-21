@@ -38,8 +38,9 @@ func (p Policy) Inspect(e Execution, now time.Time) Decision {
 
 // recoverable is independent of the clock and the automatic retry budget.
 // Existing recovery resets the check count and starts with verification.
+// The transition needs a revision to reopen and another to save its result.
 func recoverable(e Execution) bool {
-	return e.Key != "" && e.Phase == Dead && e.Attempts >= 1 && e.Revision >= 0 && e.Revision < math.MaxInt64
+	return e.Key != "" && e.Phase == Dead && e.Attempts >= 1 && e.Revision >= 0 && e.Revision <= math.MaxInt64-2
 }
 
 func (p Policy) decide(e Execution, now time.Time) (Decision, error) {

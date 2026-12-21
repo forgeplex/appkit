@@ -46,6 +46,8 @@ func TestInspectMatchesAdvanceAndRecover(t *testing.T) {
 		{"negative revision", with(dead, func(e *Execution) { e.Revision = -1 }), Decision{Action: ActionInvalid, Reason: "invalid_revision"}, ""},
 		{"claim overflow", with(ready, func(e *Execution) { e.Revision = math.MaxInt64 - 1 }), Decision{Action: ActionInvalid, Reason: "invalid_revision"}, ""},
 		{"result overflow", with(checking, func(e *Execution) { e.Revision = math.MaxInt64 }), Decision{Action: ActionInvalid, Reason: "invalid_revision"}, ""},
+		{"last recoverable revision", with(dead, func(e *Execution) { e.Revision = math.MaxInt64 - 2 }), Decision{Action: ActionStop, Reason: "dead", CanRecover: true}, ""},
+		{"recover cannot verify", with(dead, func(e *Execution) { e.Revision = math.MaxInt64 - 1 }), Decision{Action: ActionStop, Reason: "dead"}, ""},
 		{"recover overflow", with(dead, func(e *Execution) { e.Revision = math.MaxInt64 }), Decision{Action: ActionStop, Reason: "dead"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
