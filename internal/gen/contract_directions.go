@@ -151,7 +151,9 @@ func compareRPC(client, server rpcModel) ContractDirection {
 }
 
 func compareRPCFields(at string, sent, received []fieldDef, from, to rpcModel, request bool, add func(string, string)) {
-	if (len(sent) == 0) != (len(received) == 0) {
+	// Only requests switch between no body and a JSON object. A method
+	// returning only error still writes {} and its client ignores extra keys.
+	if request && (len(sent) == 0) != (len(received) == 0) {
 		add(at, "body_shape_changed")
 	}
 	expected := make(map[string]fieldDef, len(received))

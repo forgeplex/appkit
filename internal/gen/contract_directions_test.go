@@ -95,3 +95,41 @@ func TestContractDirectionsUnsupported(t *testing.T) {
 		t.Fatalf("version mismatch: %+v %v", r, err)
 	}
 }
+
+func TestContractDirectionsFirstField(t *testing.T) {
+	for _, version := range []string{"1", "2"} {
+		t.Run("v"+version, func(t *testing.T) {
+			empty := "version: " + version + "\npackage: probe\nsystem: probe\nmethods:\n  - name: Ping\n    path: /ping\n    doc: Ping.\n"
+			if version == "2" {
+				empty += "    kind: unary\n"
+			}
+			// Both servers write a JSON object, even when returning only
+			// error. Only the client expecting a field may lose data.
+			for _, tc := range []struct{ field, reason string }{
+				{"type: string", "response_field_unavailable"},
+				{"type: string, required: true", "required_field_missing"},
+			} {
+				next := empty + "    response: [{name: id, " + tc.field + "}]\n"
+				before, after := []byte(empty), []byte(next)
+				r, err := CompareContractDirections(before, after)
+				want := []ContractCompatibilityIssue{{"methods.Ping.response.id", tc.reason}}
+				if err != nil || len(r.Directions[0].Issues) != 0 || !slices.Equal(r.Directions[1].Issues, want) {
+					t.Fatalf("first response field: %+v, %v", r, err)
+				}
+				if err := CheckContractCompatibilitySources("base", before, "candidate", after); err == nil {
+					t.Fatal("default source check must still reject a changed Go signature")
+				}
+			}
+			// Requests distinguish an absent body from an object.
+			r, err := CompareContractDirections([]byte(empty), []byte(empty+"    request: [{name: id, type: string}]\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range r.Directions {
+				if !slices.Contains(d.Issues, ContractCompatibilityIssue{"methods.Ping.request", "body_shape_changed"}) {
+					t.Fatalf("missing request body risk: %+v", d)
+				}
+			}
+		})
+	}
+}
