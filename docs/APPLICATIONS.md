@@ -1198,6 +1198,10 @@ tenantChildren，也只为实际依赖父表的子表配置间接归属，不能
 从嵌入的 sqlite 或 duckdb 目录加载连续编号的迁移文件（从 000001_init.sql 起）。
 迁移必须支持事务，不得自行提交。启动先核对所有历史版本及校验和。
 以 Store.Atomic 执行单库事务，退出时由宿主 Close。执行器不暴露提交或回滚方法。
+SQLite 只读探测或回退时，使用 `localstore.OpenSQLiteReadOnly(ctx, path, src)`。
+传入已有文件的路径和同一份迁移目录。只读打开会检查已有迁移记录的版本、文件名及校验和，
+不创建数据库、迁移表或执行待应用的迁移。旧文件没有迁移记录时，由宿主检查所需的表和数据。
+读取可见的 WAL 内容仍需 SQLite 的常规共享内存访问条件。
 不同数据库的 SQL 分开维护。运行 scripts/test-localstore.sh sqlite 或
 scripts/test-localstore.sh duckdb 独立验收驱动。
 

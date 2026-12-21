@@ -191,7 +191,7 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		sel := x.Sel.Name
 		switch {
 		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open"):
-			report(x.Sel, "本地存储只能通过 localstore.Open 装配")
+			report(x.Sel, "本地存储只能通过 localstore.Open 或 localstore.OpenSQLiteReadOnly 装配")
 		case target.RequestGuard && imp == manifest.Framework && sel == "New":
 			report(x.Sel, "声明 requestGuard 的目标必须使用生成的 newHTTPApp")
 		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ObserveResponse"):
