@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/upgradeplan"
 	"github.com/forgeplex/appkit/internal/viz"
 )
 
@@ -29,6 +30,7 @@ func runViz(args []string) error {
 
 	root := fs.String("root", defaultRoot, "工作区根目录（包含一个或多个 AppKit 仓库）")
 	explain := fs.String("explain", "", "按目标解释 domain.Operation 的静态绑定与运行时检查")
+	upgrade := fs.Bool("upgrade", false, "只读列出指定模块的依赖顺序和契约 Go 包差异")
 	events := fs.Bool("events", false, "只读核对指定域在宿主各目标的事件声明和订阅")
 	var policy string
 	fs.Func("event-policy", "配合 -events 使用经审阅的消费要求文件，未满足时失败", func(file string) error {
@@ -39,7 +41,7 @@ func runViz(args []string) error {
 		return nil
 	})
 	var domains []string
-	fs.Func("domain", "配合 -explain 指定域仓库根目录，-events 可重复指定", func(dir string) error {
+	fs.Func("domain", "配合 -explain 指定域仓库根目录，-events/-upgrade 可重复指定", func(dir string) error {
 		if strings.TrimSpace(dir) == "" {
 			return fmt.Errorf("域仓库路径不能为空")
 		}
@@ -56,13 +58,27 @@ func runViz(args []string) error {
 	includeInfo := fs.Bool("include-info", false, "配合 -lint：输出 info 级提示（如声明但未绑 HTTP 路由的权限）")
 	includeExternal := fs.Bool("include-external", false, "配合 -lint：输出上游共享域 ($GOMODCACHE) 的 advisory 告警")
 	noFix := fs.Bool("no-fix", false, "配合 -lint：精简文本输出，隐藏 fix 修复建议")
-	strictLint := fs.Bool("strict", false, "配合 -lint/-lint-routes：存在 error 级告警时返回非零退出码")
-	lintJSON := fs.Bool("json", false, "配合 -lint/-lint-routes/-explain/-events 输出 JSON")
+	strictLint := fs.Bool("strict", false, "配合 -lint/-lint-routes 遇到 error 或 -upgrade 需复核时非零退出")
+	lintJSON := fs.Bool("json", false, "配合 -lint/-lint-routes/-explain/-events/-upgrade 输出 JSON")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	if *upgrade {
+		invalid := fs.NArg() != 0
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "upgrade", "root", "domain", "strict", "json":
+			default:
+				invalid = true
+			}
+		})
+		if invalid {
+			return fmt.Errorf("viz -upgrade -root MODULE [-domain DOMAIN ...] [-strict] [-json]")
+		}
+		return runUpgrade(os.Stdout, append([]string{*root}, domains...), *lintJSON, *strictLint)
+	}
 	if policy != "" && !*events {
 		return fmt.Errorf("-event-policy 必须配合 -events 使用")
 	}
@@ -181,4 +197,22 @@ func runVizEvents(out io.Writer, root string, domains []string, asJSON bool, pol
 	}
 	_, err = io.WriteString(out, inv.Text())
 	return err
+}
+
+func runUpgrade(out io.Writer, roots []string, compact, strict bool) error {
+	r, err := upgradeplan.Inspect(context.Background(), roots)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(out)
+	if !compact {
+		enc.SetIndent("", "  ")
+	}
+	if err := enc.Encode(r); err != nil {
+		return err
+	}
+	if strict && r.NeedsReview {
+		return &agentExit{code: 3}
+	}
+	return nil
 }
