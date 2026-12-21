@@ -1,0 +1,17 @@
+package {{.}}
+
+import (
+ "context"
+ "errors"
+ "example.test/contracts/sample"
+)
+
+func(s *Service) Bound() Dependencies{return s.deps}
+
+func(s *Service)getItem(ctx context.Context,in GetItemInput)(GetItemOutput,error){
+ if s.deps.Standby!=nil{return GetItemOutput{},errors.New("unexpected optional dependency")}
+ if err:=s.deps.Health.Ping(ctx);err!=nil{return GetItemOutput{},err}
+ v,err:=s.deps.Primary.Echo(ctx,sample.EchoRequest{Payload:in.ID})
+ if err!=nil{return GetItemOutput{},err}
+ return GetItemOutput{ID:v.Message,Title:"wrapped"},nil
+}

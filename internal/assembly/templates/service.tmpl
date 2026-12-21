@@ -5,13 +5,15 @@ import (
  {{if .Jobs}}"github.com/forgeplex/appkit/job"{{end}}
  "github.com/forgeplex/appkit/runtimeinput"
     "context"
-    {{range $i,$pkg:=.Packages}}{{if $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
+    {{range $i,$pkg:=.Packages}}{{if $.ConsumerImport $i false}}c{{$i}} "{{$pkg.Path}}"
     {{end}}{{end}}
 )
 
+{{- if .ConsumerMethods}}{{template "consumerInterfaces" .}}{{end}}
+
 type Dependencies struct {
     {{if .Composition}}DeclaredPermissions []appkit.PermissionDecl{{end}}
-    {{range $i,$pkg:=.Packages}}{{range .Consumes}}{{.Field}} c{{$i}}.{{.Type}}
+    {{range $i,$pkg:=.Packages}}{{range .Consumes}}{{.Field}} {{if .Methods}}{{.Field}}Consumer{{else}}c{{$i}}.{{.Type}}{{end}}
     {{end}}{{end}}
 }
 

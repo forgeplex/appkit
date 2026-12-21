@@ -1,0 +1,23 @@
+package bravo
+
+import (
+	"context"
+	"errors"
+	"example.test/contracts/sample"
+	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/tx"
+)
+
+func (*Service) Echo(ctx context.Context, in sample.EchoRequest) (sample.EchoReply, error) {
+	switch in.Payload {
+	case "private":
+		return sample.EchoReply{}, errors.New("private fixture cause")
+	case "refused":
+		return sample.EchoReply{}, apperr.New("FIXTURE_REJECTED", 409, "rejected")
+	case "wait":
+		<-ctx.Done()
+		return sample.EchoReply{}, ctx.Err()
+	}
+	_, deadline := ctx.Deadline()
+	return sample.EchoReply{Message: in.Payload, HasDeadline: deadline, Forbidden: ctx.Value("fixture-private") != nil || tx.ReadsAllTenants(ctx) || tx.HasTx(ctx)}, nil
+}

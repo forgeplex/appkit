@@ -1,0 +1,18 @@
+package {{.}}
+
+import (
+ "context"
+ "testing"
+ "example.test/contracts/sample"
+)
+
+type probe struct{}
+func(probe)Echo(_ context.Context,in sample.EchoRequest)(sample.EchoReply,error){
+ return sample.EchoReply{Message:in.Payload},nil
+}
+func(probe)Ping(context.Context)error{return nil}
+func TestGetItem(t *testing.T){
+ svc:=NewService(Dependencies{Primary:probe{},Health:probe{}})
+ got,err:=svc.getItem(t.Context(),GetItemInput{ID:"key"})
+ if err!=nil||got.ID!="key"{t.Fatal(got,err)}
+}

@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"example.test/bravo"
+	"example.test/catalog"
+	"example.test/contracts/sample"
+	"example.test/shop/internal/module"
+	"example.test/shop/internal/shop"
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/contract"
+	"github.com/forgeplex/appkit/tx"
+)
+
+func TestSelectedConsumer(t *testing.T) {
+	// Obtain the generated provider's wrapped service through the normal registry.
+	var provider sample.Service
+	expose := appkit.ModuleFunc("probe", func(r *appkit.Registry) error {
+		r.Setup(func(context.Context) error {
+			var err error
+			provider, err = appkit.Resolve[sample.Service](r)
+			return err
+		})
+		return nil
+	})
+	origin := appkit.New([]appkit.Module{bravo.Module(bravo.Options{}), expose}, appkit.Security(appkit.SecurityUserFacing))
+	if err := origin.BuildHandlers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int64
+	inner := sample.NewHTTPHandler(provider)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		inner.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	client, err := sample.NewSecureClient(server.URL, contract.SecureClientOptions{
+		HTTPClient: server.Client(), Audience: "fixture",
+		Credentials: contract.ServiceCredentialProviderFunc(func(ctx context.Context, _ contract.ServiceScope) (contract.ServiceCredential, error) {
+			if ctx.Value("fixture-private") != nil {
+				t.Error("private value reached credential provider")
+			}
+			return contract.ServiceCredential{Token: "fixture-only", ExpiresAt: time.Now().Add(time.Minute)}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := func(*appkit.Registry) (sample.Service, error) { return client, nil }
+	build := func(local, fail bool) (*appkit.App, shop.Dependencies, error) {
+		var deps shop.Dependencies
+		observer := appkit.ModuleFunc("inspect", func(r *appkit.Registry) error {
+			r.Setup(func(context.Context) error {
+				svc, err := appkit.Resolve[*shop.Service](r)
+				if err == nil {
+					deps = svc.Bound()
+				}
+				return err
+			})
+			return nil
+		})
+		modules := []appkit.Module{module.New(module.Options{}, nil), catalog.Module(catalog.Options{}), observer}
+		if local {
+			modules = append(modules, bravo.Module(bravo.Options{}))
+		}
+		opts := []appkit.Option{
+			appkit.Security(appkit.SecurityUserFacing),
+			appkit.ExposeOperations(appkit.OperationBinding{Operation: "shop.GetItem", Audience: "user"}, appkit.OperationBinding{Operation: "catalog.GetItem", Audience: "user"}),
+			appkit.Middleware(func(h http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					h.ServeHTTP(w, r.WithContext(appkit.WithActor(r.Context(), appkit.Actor{UserID: "test", Perms: []string{"catalog:read", "shop:read"}})))
+				})
+			}),
+			appkit.Remote[sample.Service](remote), appkit.RemoteNamed[sample.Service]("east", remote),
+		}
+		if fail {
+			opts = append(opts, appkit.RemoteNamed[sample.Service]("backup", func(*appkit.Registry) (sample.Service, error) { return nil, errors.New("unavailable fixture") }))
+		}
+		a := appkit.New(modules, opts...)
+		err := a.BuildHandlers(t.Context())
+		return a, deps, err
+	}
+	if _, _, err := build(false, true); err == nil || !strings.Contains(err.Error(), "unavailable fixture") {
+		t.Fatalf("optional factory failure swallowed: %v", err)
+	}
+	for _, local := range []bool{true, false} {
+		a, d, err := build(local, false)
+		if err != nil || d.Standby != nil {
+			t.Fatalf("binding local=%t: %+v %v", local, d, err)
+		}
+		narrow := os.Getenv("FIXTURE_SELECTED") == "yes"
+		_, ping := any(d.Primary).(interface{ Ping(context.Context) error })
+		_, echo := any(d.Health).(interface {
+			Echo(context.Context, sample.EchoRequest) (sample.EchoReply, error)
+		})
+		if ping == narrow || echo == narrow {
+			t.Fatalf("incorrect method set local=%t narrow=%t ping=%t echo=%t", local, narrow, ping, echo)
+		}
+		for _, path := range []string{"/catalog/v1/items/key", "/shop/v1/items/key"} {
+			rec := httptest.NewRecorder()
+			a.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", path, nil))
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":"key"`) {
+				t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+			}
+		}
+		ctx := tx.WithReadAllTenants(context.WithValue(t.Context(), "fixture-private", "private"))
+		out, err := d.Primary.Echo(ctx, sample.EchoRequest{Payload: "plain"})
+		if err != nil || out.Forbidden || !out.HasDeadline || out.Message != "plain" {
+			t.Fatal(out, err)
+		}
+		expect := func(c context.Context, value, code string) {
+			t.Helper()
+			_, err := d.Primary.Echo(c, sample.EchoRequest{Payload: value})
+			if !apperr.Is(err, code) {
+				t.Fatalf("local=%t value=%s got %v want %s", local, value, err, code)
+			}
+		}
+		before := hits.Load()
+		expect(tx.With(ctx, new(int)), "tx", apperr.CodeTxBoundary)
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		expect(canceled, "canceled", apperr.CodeUnavailable)
+		if hits.Load() != before {
+			t.Fatal("guarded call reached server")
+		}
+		expect(ctx, "private", apperr.CodeInternal)
+		expect(ctx, "refused", "FIXTURE_REJECTED")
+		short, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+		expect(short, "wait", apperr.CodeUnavailable)
+		deadline := short.Err()
+		stop()
+		if !errors.Is(deadline, context.DeadlineExceeded) {
+			t.Fatalf("adapter lost caller deadline: %v", deadline)
+		}
+		if (local && hits.Load() != 0) || (!local && hits.Load() != 8) {
+			t.Fatalf("unexpected HTTP call count local=%t hits=%d", local, hits.Load())
+		}
+	}
+}

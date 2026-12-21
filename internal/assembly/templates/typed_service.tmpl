@@ -2,8 +2,9 @@ package {{.Domain}}
 import (
  {{if .Jobs}}"github.com/forgeplex/appkit/job"{{end}}
  "github.com/forgeplex/appkit/runtimeinput"
-{{if .Writes}}"context"{{end}}
-)
+{{if or .Writes .ConsumerMethods}}"context"{{end}}{{range $i,$pkg:=.Packages}}{{if $.ConsumerImport $i true}}
+ c{{$i}} "{{$pkg.Path}}"{{end}}{{end}}
+){{if .ConsumerMethods}}{{template "consumerInterfaces" .}}{{end}}
 
 // Service is the sole application boundary, including typed wire adapters.
 // state contains the domain-specific collaborators and never embeds a transport.
