@@ -134,10 +134,22 @@ func TestGetItem(t *testing.T){
 			const file = ".appkit-errors.json"
 			policy("baseline")
 			check(true, "error/baseline_invalid", "error/undeclared", "error/status_mismatch", "advice/dynamic")
-			for _, raw := range []string{"null", "{", orig + "[]", strings.Replace(orig, `"count": 1`, `"count": -1`, 1), strings.Replace(orig, "version", "typo", 1)} {
+			for _, raw := range []string{
+				"null", "{", orig + "[]",
+				strings.Replace(orig, `"count": 1`, `"count": -1`, 1),
+				strings.Replace(orig, "version", "typo", 1),
+				strings.Replace(orig, `"status": 400,`, "", 1),
+				strings.Replace(orig, `"status": 400`, `"status": null`, 1),
+				strings.Replace(orig, `"count": 1`, `"count": 1, "count": 2`, 1),
+				strings.Replace(orig, `"count": 1`, `"count": 1, "Count": 2`, 1),
+				strings.Replace(orig, `"version": 1`, `"version": 1, "version": 1`, 1),
+			} {
 				write(file, raw)
 				check(true, "error/baseline_invalid", "error/undeclared", "error/status_mismatch", "advice/dynamic")
 			}
+			fixture(strings.Replace(call, "400", "0", 1))
+			write(file, preview())
+			check(false, "advice/undeclared*")
 			write(file, orig)
 			fixture("", "", call, mismatch, unknown)
 			if preview() != orig {
@@ -171,6 +183,11 @@ func TestGetItem(t *testing.T){
 				t.Fatal(err)
 			}
 			check(false, "advice/no_catalog", "advice/no_catalog")
+			// Isolate the only remaining dynamic call from the sample use case.
+			const sample = "internal/catalog/errors.go"
+			write(sample, strings.Replace(read(sample), `"CATALOG_NOT_FOUND"`, "apperr.CodeNotFound", 1))
+			fixture(unknown)
+			check(false, "advice/no_catalog", "advice/dynamic")
 		})
 	}
 }

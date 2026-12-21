@@ -1,11 +1,12 @@
 package archcheck
 
 import (
-	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/gen"
@@ -13,20 +14,24 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
-const errorBaselineFile = ".appkit-errors.json"
+// ErrorBaselineFile is protected by the independent boundary comparison.
+const ErrorBaselineFile = ".appkit-errors.json"
 
 // Freeze a multiset, as for the lint baseline. Moving a line or translating a
 // message must not change identity. A different declared HTTP status must.
 type errorKey struct {
+	File, Kind, Code string
+	Status, Declared int
+}
+
+// A recorded zero is distinct from a missing or null status.
+type errorEntry struct {
 	File     string `json:"file"`
 	Kind     string `json:"kind"`
 	Code     string `json:"code"`
-	Status   int    `json:"status"`
+	Status   *int   `json:"status"`
 	Declared int    `json:"declaredStatus,omitempty"`
-}
-type errorEntry struct {
-	errorKey
-	Count int `json:"count"`
+	Count    int    `json:"count"`
 }
 type errorBaseline struct {
 	Version int          `json:"version"`
@@ -56,7 +61,10 @@ func PreviewErrorBaseline(out io.Writer, blocking []Violation) error {
 			continue
 		}
 		indices[key] = len(result.Entries)
-		result.Entries = append(result.Entries, errorEntry{key, 1})
+		result.Entries = append(result.Entries, errorEntry{
+			File: key.File, Kind: key.Kind, Code: key.Code,
+			Status: &key.Status, Declared: key.Declared, Count: 1,
+		})
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
@@ -64,24 +72,27 @@ func PreviewErrorBaseline(out io.Writer, blocking []Violation) error {
 }
 
 func readErrorBaseline(dir, domain string) (map[errorKey]int, error) {
-	data, f, err := workspace.ReadFile(dir, errorBaselineFile, 4<<20)
+	data, f, err := workspace.ReadFile(dir, ErrorBaselineFile, 4<<20)
 	if err != nil || !f.Exists {
 		return nil, fmt.Errorf("错误码基线缺失或不可读，请核对受审文件")
 	}
 	var base errorBaseline
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&base) != nil || dec.Decode(new(any)) != io.EOF || base.Version != 1 || base.Entries == nil {
+	// v2 requires exact field names and rejects duplicate keys and invalid UTF-8.
+	if jsonv2.Unmarshal(data, &base, jsonv2.RejectUnknownMembers(true)) != nil || base.Version != 1 || base.Entries == nil {
 		return nil, fmt.Errorf("错误码基线格式或版本无效，请重新预览并审阅")
 	}
 	counts := map[errorKey]int{}
 	for i, e := range base.Entries {
-		validKind := e.Kind == "undeclared" && e.Declared == 0 || e.Kind == "status_mismatch" && e.Declared >= 400 && e.Declared < 600 && e.Status != e.Declared
+		if e.Status == nil {
+			return nil, fmt.Errorf("错误码基线第 %d 项缺失 status", i+1)
+		}
+		key := errorKey{e.File, e.Kind, e.Code, *e.Status, e.Declared}
+		validKind := e.Kind == "undeclared" && e.Declared == 0 || e.Kind == "status_mismatch" && e.Declared >= 400 && e.Declared < 600 && key.Status != e.Declared
 		if !validKind || !fs.ValidPath(e.File) || !underDir(e.File, "internal/"+domain) || !strings.HasSuffix(e.File, ".go") ||
-			!gen.ValidErrorCode(e.Code) || len(e.Code) > 128 || e.Count < 1 || counts[e.errorKey] != 0 {
+			!gen.ValidErrorCode(e.Code) || len(e.Code) > 128 || e.Count < 1 || counts[key] != 0 {
 			return nil, fmt.Errorf("错误码基线第 %d 项无效或重复", i+1)
 		}
-		counts[e.errorKey] = e.Count
+		counts[key] = e.Count
 	}
 	return counts, nil
 }
@@ -98,13 +109,15 @@ func (b *businessSources) applyErrorPolicy(dir string, p *manifest.Project, code
 		var err error
 		counts, err = readErrorBaseline(dir, p.Domain)
 		if err != nil {
-			blocking = append(blocking, issue(errorBaselineFile, "baseline_invalid", err.Error()))
+			blocking = append(blocking, issue(ErrorBaselineFile, "baseline_invalid", err.Error()))
 		}
 	}
 	for _, file := range b.unreadable {
 		blocking = append(blocking, issue(file, "scan_failed", "无法读取或解析业务源码，错误码检查未完成"))
 	}
-	if !hasCatalog && len(codes) == 0 {
+	if !hasCatalog && !slices.ContainsFunc(codes, func(v Violation) bool {
+		return v.ErrorCode != nil && v.ErrorCode.Kind == "no_catalog"
+	}) {
 		advice = append(advice, issue("contract", "no_catalog", "未核验：本域没有可用的 errors 目录"))
 	}
 	for _, v := range codes {
