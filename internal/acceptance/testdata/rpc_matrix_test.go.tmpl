@@ -1,0 +1,157 @@
+package consumer
+
+import (
+	"context"
+	"crypto/ed25519"
+	"net/http"
+	"strings"
+	"testing"
+
+	base "example.test/contracts/base"
+	next "example.test/contracts/candidate"
+	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/apptest"
+	"github.com/forgeplex/appkit/authn"
+	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/contract"
+)
+
+type input struct{ Labels, Extra []string }
+type greeting struct{ Name, Locale string }
+type reply struct{ Message, Capability string }
+type oldService struct{ record func(any) }
+type newService struct{ record func(any) }
+
+func (s oldService) Echo(_ context.Context, req base.EchoRequest) (base.EchoReply, error) {
+	s.record(input{Labels: req.Labels})
+	return base.EchoReply{Message: "old"}, nil
+}
+func (s newService) Echo(_ context.Context, req next.EchoRequest) (next.EchoReply, error) {
+	s.record(input{Labels: req.Labels, Extra: req.Extra})
+	return next.EchoReply{Message: "new", Capability: "enabled"}, nil
+}
+func (s oldService) Greet(_ context.Context, req base.GreetRequest) (base.GreetReply, error) {
+	s.record(greeting{req.Name, ""})
+	return base.GreetReply{Message: "old"}, nil
+}
+func (s newService) Greet(_ context.Context, req next.GreetRequest) (next.GreetReply, error) {
+	s.record(greeting{req.Name, req.Locale})
+	return next.GreetReply{Message: "new", Capability: "enabled"}, nil
+}
+
+func TestRPC(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := authn.NewServiceSigner(authn.ServiceSignerOptions{Issuer: "services", Subject: "caller", KeyID: "current", Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify, err := authn.NewServiceVerifier(authn.ServiceVerifierOptions{Audience: "probe",
+		Issuers: map[string]authn.ServiceIssuer{"services": {Keys: map[string]ed25519.PublicKey{"current": pub}, Subjects: []string{"caller"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secure := func(h http.Handler) http.Handler {
+		return verify.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if callctx.From(r.Context()).Caller != "caller" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			h.ServeHTTP(w, r)
+		}))
+	}
+	options := func(h *http.Client) contract.SecureClientOptions {
+		return contract.SecureClientOptions{HTTPClient: h, Audience: "probe", Credentials: contract.ServiceCredentialProviderFunc(func(ctx context.Context, s contract.ServiceScope) (contract.ServiceCredential, error) {
+			token, exp, err := signer.SignWithExpiry(ctx, s.Audience, authn.ServiceDelegation{})
+			return contract.ServiceCredential{Token: token, ExpiresAt: exp}, err
+		})}
+	}
+	for _, test := range []struct {
+		name string
+		in   input
+	}{
+		{"missing", input{}},
+		{"empty", input{Labels: []string{}}},
+		{"populated", input{Labels: []string{"a"}}},
+		{"added", input{Extra: []string{}}},
+		{"null", input{}},
+		{"scalar-zero", input{}},
+		{"scalar-value", input{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			scalar := strings.HasPrefix(test.name, "scalar-")
+			locale := ""
+			if test.name == "scalar-value" {
+				locale = "en"
+			}
+			old := apptest.RPCVersion{Name: "old",
+				Handler: func(observe func(any)) http.Handler { return secure(base.NewHTTPHandler(oldService{observe})) },
+				Call: func(ctx context.Context, url string, h *http.Client) (any, error) {
+					if test.name == "null" {
+						// Exercise an explicit legacy payload that the current SDK never emits.
+						client, err := contract.NewSecureHTTPClient(url, options(h))
+						if err != nil {
+							return nil, err
+						}
+						req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/echo", strings.NewReader(`{"labels":null}`))
+						if err != nil {
+							return nil, err
+						}
+						req.Header.Set("Content-Type", "application/json")
+						resp, err := client.Do(req)
+						if err != nil {
+							return nil, err
+						}
+						return contract.DecodeUnaryResponse[base.EchoReply](resp)
+					}
+					c, err := base.NewSecureClient(url, options(h))
+					if err != nil {
+						return nil, err
+					}
+					if scalar {
+						res, err := c.Greet(ctx, base.GreetRequest{Name: "user"})
+						return reply{Message: res.Message}, err
+					}
+					res, err := c.Echo(ctx, base.EchoRequest{Labels: test.in.Labels})
+					return reply{Message: res.Message}, err
+				},
+			}
+			candidate := apptest.RPCVersion{Name: "new",
+				Handler: func(observe func(any)) http.Handler { return secure(next.NewHTTPHandler(newService{observe})) },
+				Call: func(ctx context.Context, url string, h *http.Client) (any, error) {
+					c, err := next.NewSecureClient(url, options(h))
+					if err != nil {
+						return nil, err
+					}
+					if scalar {
+						res, err := c.Greet(ctx, next.GreetRequest{Name: "user", Locale: locale})
+						return reply{res.Message, res.Capability}, err
+					}
+					res, err := c.Echo(ctx, next.EchoRequest{Labels: test.in.Labels, Extra: test.in.Extra})
+					return reply{res.Message, res.Capability}, err
+				},
+			}
+			apptest.CheckRPCMatrix(t, old, candidate, func(client, server string) apptest.RPCExpectation {
+				if client == "old" && test.name == "null" || client == "new" && server == "old" && (test.name == "added" || scalar) {
+					return apptest.RPCExpectation{Status: 422, Code: apperr.CodeInvalidArgument}
+				}
+				in, wantLocale := test.in, locale
+				if client == "old" {
+					in.Extra = nil
+					wantLocale = ""
+				}
+				var decoded any = in
+				if scalar {
+					decoded = greeting{"user", wantLocale}
+				}
+				want := reply{Message: server}
+				if client == "new" && server == "new" {
+					want.Capability = "enabled"
+				}
+				return apptest.RPCExpectation{Status: 200, Calls: []any{decoded}, Reply: want}
+			})
+		})
+	}
+}
