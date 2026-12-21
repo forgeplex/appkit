@@ -67,6 +67,12 @@ func TestManagedConsumerMethods(t *testing.T) {
 		w.goOK(t, dir, []string{"GOPROXY=" + proxy, "GOFLAGS=-modcacherw"}, "mod", "tidy")
 	}
 	write(t, filepath.Join(bravo, "internal/bravo/echo.go"), render(t, "selected_provider.go.tmpl", nil))
+	write(t, filepath.Join(bravo, assembly.APIFile), []byte(`version: 1
+operations: []
+errors:
+  - {code: BRAVO_NOT_FOUND, status: 404, message: not found}
+  - {code: FIXTURE_REJECTED, status: 409, message: rejected}
+`))
 	write(t, filepath.Join(bravo, "contract_test.go"), render(t, "managed_conform_test.go.tmpl", nil))
 	setup(bravo, "    provides: [{type: Service}, {type: Service, name: east}]\n")
 	w.validate(t, bravo)
@@ -89,6 +95,11 @@ func TestManagedConsumerMethods(t *testing.T) {
 	}
 	limited := strings.NewReplacer("field: Primary", "field: Primary, methods: [Echo]", "field: Health", "field: Health, methods: [Ping]", "field: Standby", "field: Standby, methods: [Echo]").Replace(needs)
 	t.Setenv("FIXTURE_SELECTED", "yes")
+	// The same wrapped calls must preserve error codes and statuses while
+	// the provider enforces the catalog and consumers select their methods.
+	const strict = "\nerrorCodes: strict\n"
+	declare(t, bravo, func(s string) string { return s + strict })
+	w.validate(t, bravo)
 	for _, dir := range []string{catalog, shop} {
 		declare(t, dir, func(s string) string { return strings.Replace(s, needs, limited, 1) })
 		if err := assembly.Generate(t.Context(), dir, true); err != nil {
@@ -105,6 +116,8 @@ func TestManagedConsumerMethods(t *testing.T) {
 		t.Fatalf("expected an unavailable method, got %v %s", err, out)
 	}
 	t.Setenv("FIXTURE_SELECTED", "")
+	declare(t, bravo, func(s string) string { return strings.TrimSuffix(s, strict) })
+	w.validate(t, bravo)
 	for _, dir := range []string{catalog, shop} {
 		declare(t, dir, func(s string) string { return strings.Replace(s, limited, needs, 1) })
 		w.validate(t, dir)

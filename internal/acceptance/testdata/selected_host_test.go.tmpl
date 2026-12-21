@@ -124,6 +124,9 @@ func TestSelectedConsumer(t *testing.T) {
 			if !apperr.Is(err, code) {
 				t.Fatalf("local=%t value=%s got %v want %s", local, value, err, code)
 			}
+			if code == "FIXTURE_REJECTED" && apperr.From(err).Status() != http.StatusConflict {
+				t.Fatalf("local=%t rejection status=%d", local, apperr.From(err).Status())
+			}
 		}
 		before := hits.Load()
 		expect(tx.With(ctx, new(int)), "tx", apperr.CodeTxBoundary)
