@@ -20,6 +20,7 @@ type eventsDoc struct {
 }
 
 type eventDef struct {
+	file   string
 	Name   string     `yaml:"name"`
 	Topic  string     `yaml:"topic"`
 	Fields []fieldDef `yaml:"fields"`

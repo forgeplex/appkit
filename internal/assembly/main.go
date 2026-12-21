@@ -157,6 +157,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			}
 		}
 		m.packages.errors = slices.Concat(m.packages.errors, domain.Errors)
+		m.packages.events = slices.Concat(m.packages.events, domain.Events)
 		ops, protocols := domain.Operations, domain.Protocols
 		m.Labels = domain.Labels
 		if !m.Composition {

@@ -12,6 +12,7 @@ import (
 )
 
 type packageInputs struct {
+	events    []gen.EventDeclaration
 	consumers map[string]ConsumerContract
 	errors    []gen.ErrorDeclaration
 	domain    map[string][]byte
@@ -76,6 +77,7 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 				return packageInputs{}, err
 			}
 			inputs.errors = append(inputs.errors, files.Errors...)
+			inputs.events = append(inputs.events, files.Events...)
 			if pkg == p.Domain+"v2" {
 				inputs.invocationLimits = files.InvocationLimits
 			}

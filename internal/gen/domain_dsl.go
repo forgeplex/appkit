@@ -82,6 +82,7 @@ func child(n *yaml.Node, key string) *yaml.Node {
 // DomainContract is the normalized domain including definitions that no
 // operation currently references. Catalog membership never implies a grant.
 type DomainContract struct {
+	Events     []EventDeclaration
 	Errors     []ErrorDeclaration
 	Operations []Operation
 	Protocols  []Protocol
@@ -104,7 +105,7 @@ func renderDomain(p *manifest.Project, doc *contractDoc) (DomainContract, error)
 	if err != nil {
 		return DomainContract{}, err
 	}
-	return DomainContract{Operations: ops, Protocols: protocols, SDK: sdk, Labels: doc.labels, Errors: doc.errorDeclarations()}, nil
+	return DomainContract{Operations: ops, Protocols: protocols, SDK: sdk, Labels: doc.labels, Errors: doc.errorDeclarations(), Events: eventDeclarations(doc.Package, "contract/contract.yaml", doc.Version, doc.Events)}, nil
 }
 
 func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc, error) {
@@ -124,6 +125,9 @@ func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc,
 		}
 		if src.Version != 1 || src.Domain != p.Domain {
 			return nil, fmt.Errorf("%s: expected version 1 and domain %s", path, p.Domain)
+		}
+		for i := range src.Events {
+			src.Events[i].file = path
 		}
 		d.Events = append(d.Events, src.Events...)
 		for i := range src.Errors {

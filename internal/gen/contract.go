@@ -167,6 +167,7 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 // PublishedPackage describes both artifacts and the explicitly opted-in
 // internal methods from a single decoded package declaration.
 type PublishedPackage struct {
+	Events []EventDeclaration
 	Errors []ErrorDeclaration
 	// InvocationLimits carries the validated caps of service-only, non-retrying unary methods.
 	InvocationLimits map[string]int
@@ -256,6 +257,9 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 			files[name] = formatted
 		}
 		if len(doc.Events) > 0 {
+			if published != nil {
+				published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events)
+			}
 			files[v2EventsFile], err = doc.renderEvents(sourceName)
 			if err != nil {
 				return nil, err
@@ -282,6 +286,7 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		}
 	}
 	if published != nil {
+		published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events)
 		published.Errors = doc.errorDeclarations()
 	}
 	for _, method := range doc.Methods {
