@@ -91,9 +91,11 @@ type instruments struct {
 	httpClient         metric.Int64Counter
 	httpClientDuration metric.Float64Histogram
 	outbox             metric.Float64Histogram
+	relay              metric.Int64Counter
 	dead               metric.Int64Counter
 	retention          metric.Int64Counter
 	job                metric.Float64Histogram
+	jobStage           metric.Int64Counter
 	db                 metric.Float64Histogram
 	streamActive       metric.Int64UpDownCounter
 	streamOpened       metric.Int64Counter
@@ -126,9 +128,11 @@ var inst = sync.OnceValue(func() *instruments {
 			"出站 HTTP 请求耗时"),
 		outbox: histogram(m, "appkit.outbox.delivery.duration",
 			"outbox relay 单条事件的投递耗时"),
+		relay:     counter(m, "appkit.outbox.relay.events", "Relay 各阶段观测到的事件数"),
 		dead:      counter(m, "appkit.outbox.dead", "投递重试达上限、转入死信的事件数"),
 		retention: counter(m, "appkit.retention.operations", "已提交的保留操作行数或失败批次数"),
 		job:       histogram(m, "appkit.job.run.duration", "周期任务单轮执行耗时"),
+		jobStage:  counter(m, "appkit.job.execution", "持久任务各执行阶段的结果次数"),
 		db:        histogram(m, "appkit.db.query.duration", "数据库查询耗时"),
 		streamActive: upDownCounter(m, "appkit.contract.stream.active",
 			"当前活动的本地契约流数量", "{stream}"),

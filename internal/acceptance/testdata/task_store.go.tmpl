@@ -1,0 +1,50 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"example.test/catalog/internal/catalog"
+	"example.test/catalog/internal/postgres/sqlc"
+	"github.com/forgeplex/appkit/pgtx"
+)
+
+var Conflict = errors.New("stale revision")
+
+func (w *Writer) Start(ctx context.Context, e catalog.JobExecution) error {
+	state, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	return sqlc.New(w.db).StartTask(ctx, sqlc.StartTaskParams{ID: e.Key, State: state})
+}
+func (s *Store) Load(ctx context.Context, id string) (e catalog.JobExecution, err error) {
+	err = s.read(ctx, func(tc context.Context, db pgtx.DB) error {
+		rec, err := sqlc.New(db).LoadTask(tc, id)
+		if err != nil {
+			return err
+		}
+		if err = json.Unmarshal(rec.State, &e); err != nil {
+			return err
+		}
+		if e.Key != id || e.Revision != rec.Revision {
+			return errors.New("inconsistent task identity or version")
+		}
+		return nil
+	})
+	return
+}
+func (w *Writer) Save(ctx context.Context, e catalog.JobExecution, prev int64) error {
+	state, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	n, err := sqlc.New(w.db).SaveTask(ctx, sqlc.SaveTaskParams{State: state, Revision: e.Revision, ID: e.Key, Prior: prev})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return Conflict
+	}
+	return nil
+}
