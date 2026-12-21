@@ -29,7 +29,7 @@ appkit gen app -inspect-migration -dir ../shop -domain ../catalog \
 | `unmounted` | 目标声明未选择该操作。对比候选并验证未开放的地址仍返回 404。 |
 | `unverified` | 需要核对 `reason`，例如缺少声明、权限上限不符、条件协议或旧格式。 |
 
-`next` 给出后续工作。普通独立域的 `preview` 可尝试现有迁移预览，`check_dsl` 需验证新 DSL 与调用方。遇到 `review` 应人工审阅绑定、策略和协议。遇到 `verify` 应先补齐证据。签名、条件启用、适配器载荷、动态作用域、嵌套字段和确认器等风险列在 `review` 或 `reason` 中。业务代码决定的字段裁剪、对象授权和实际验签需另行测试。
+`next` 给出后续工作。普通独立域的 `preview` 可尝试现有迁移预览，`check_dsl` 需验证新 DSL 与调用方。遇到 `review` 应人工审阅绑定、策略和协议。遇到 `verify` 应先补齐证据。签名、条件启用、适配器载荷、动态作用域、嵌套字段和确认器等风险列在 `review` 或 `reason` 中。逐笔确认与目标身份不匹配时标记为 `confirmation_audience_mismatch`。平台命令和 `dispatch` 需要用户身份，普通租户命令也可使用签名 API。业务代码决定的字段裁剪、对象授权和实际验签需另行测试。
 
 ## 验证边界
 

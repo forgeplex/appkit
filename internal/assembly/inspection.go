@@ -450,6 +450,10 @@ func (s inspectionSource) appendEntries(inv *MigrationInventory, t MigrationTarg
 				row.Status, row.Reason = "unverified", "contract_binding_mismatch"
 			case b.route == nil && o.Declaration != nil:
 				row.Status, row.Reason = "unverified", "http_contract_required"
+			// CommandConfirmation accepts API credentials only for tenant scope.
+			// The template binds platform and tenant-user (dispatch) to users.
+			case o.Confirmation != "" && b.Audience != "user" && (b.Audience != "api" || o.Platform() || o.Dispatch()):
+				row.Status, row.Reason = "unverified", "confirmation_audience_mismatch"
 			case o.Public != (b.Audience == "public") || o.Handshake() && (b.Audience != "user" || b.Policy == ""):
 				row.Status, row.Reason = "unverified", "audience_mismatch"
 			}

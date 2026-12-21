@@ -257,3 +257,44 @@ func TestMigrationInspectionNestedAndRPC(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrationInspectionConfirmationAudience(t *testing.T) {
+	const api = "{audience: api, provider: signed, scheme: merchant, policy: create}"
+	const service = "{audience: service}"
+	const user = "{audience: user}"
+	tenant := ops + strings.Replace(writeOp, "inbox: catalog.item.create.v1", "confirmation: approve_item", 1) + typedRoutes
+	platform := strings.Replace(tenantAPI(), "invalidateLocal: true", "scope: platform\n    confirmation: approve_item", 1)
+	dispatch := ops + recallDispatch + typedRoutes
+	for _, tc := range []struct{ name, spec, operation, binding, status string }{
+		{"tenant-service", tenant, "CreateItem", service, "unverified"},
+		{"tenant-api", tenant, "CreateItem", api, "mounted"},
+		{"tenant-unselected", tenant, "CreateItem", "", "unmounted"},
+		{"platform-api", platform, "CreateItem", api, "unverified"},
+		{"platform-user", platform, "CreateItem", user, "mounted"},
+		{"dispatch-api", dispatch, "DispatchRecall", api, "unverified"},
+		{"dispatch-user", dispatch, "DispatchRecall", user, "mounted"},
+		{"no-confirmation", ops + writeOp + typedRoutes, "CreateItem", service, "mounted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := packageProject(t)
+			config := tenantProject
+			if tc.binding != "" {
+				config += "exposure:\n  catalog." + tc.operation + ": " + tc.binding + "\n"
+			}
+			write(t, dir, declaration, []byte(config))
+			write(t, dir, APIFile, []byte(tc.spec))
+			report, err := InspectMigration(t.Context(), dir, "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := inventoryEntry(t, report.Baseline, "catalogd", tc.operation, tc.status)
+			if tc.status == "unverified" {
+				if row.Reason != "confirmation_audience_mismatch" || row.Next != "verify" {
+					t.Fatal(row)
+				}
+			} else if row.Reason != "" {
+				t.Fatal(row)
+			}
+		})
+	}
+}
