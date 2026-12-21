@@ -101,8 +101,39 @@ func CheckEventPolicy(inv EventInventory, data []byte, now time.Time) ([]EventFi
 
 func (r eventRequirement) check(inv EventInventory, base EventFinding, now time.Time) []EventFinding {
 	var out []EventFinding
+	// Locate both sides even when one is absent or the producer itself
+	// failed verification. Fall back to the requirement, never to an
+	// inferred location in a different domain or target.
+	policy := fmt.Sprintf("requirements[%d]", base.Requirement)
+	base.From = policy + ".producer"
+	sources := map[string]string{}
+	for _, e := range inv.Entries {
+		if e.Target == r.Target && e.Topic == r.Topic && e.Kind == "inbox" && e.Source != "" {
+			sources[e.Subscriber] = e.Source
+		}
+	}
 	add := func(item EventFinding, kind, field string) {
 		item.Kind, item.Field = kind, field
+		if item.Subscriber == "" {
+			for _, want := range r.Subscribers {
+				item.Subscriber, item.To = want.Name, sources[want.Name]
+				if item.To == "" {
+					item.To = policy + ".subscribers"
+				}
+				out = append(out, item)
+			}
+			for _, ext := range r.External {
+				item.Subscriber, item.To = ext.Name, policy+".external"
+				out = append(out, item)
+			}
+			if item.Subscriber != "" {
+				return
+			}
+			item.To = policy + ".noConsumerReason"
+		}
+		if item.To == "" {
+			item.To = policy + ".subscribers"
+		}
 		out = append(out, item)
 	}
 	if !slices.Contains(inv.Targets, r.Target) {
@@ -130,13 +161,15 @@ func (r eventRequirement) check(inv EventInventory, base EventFinding, now time.
 				return out
 			}
 			pub = e
-			base.From = e.Source
+			if e.Source != "" {
+				base.From = e.Source
+			}
 		case "inbox":
 			inbox = append(inbox, *e)
 		}
 	}
 	if pub == nil {
-		if slices.Contains(inv.Domains, r.Producer) && !dynamic[r.Producer] {
+		if slices.Contains(inv.Domains, r.Producer) && !dynamic[r.Producer] && !dynamic[inv.Host] {
 			add(base, "producer_missing", "")
 		} else {
 			add(base, "producer_unknown", "")
@@ -152,9 +185,11 @@ func (r eventRequirement) check(inv EventInventory, base EventFinding, now time.
 	} else if pub.ContractEvidence != "verified" {
 		add(base, "producer_unknown", "")
 	}
-	if pub.Workers == "unmounted" || pub.Workers == "disabled" {
+	// DisableWorkers disables Inbox registration. A mounted domain can
+	// still write to Outbox. Relay is wired independently via opts.Bus.
+	if pub.Workers == "unmounted" {
 		add(base, "producer_disabled", "")
-	} else if pub.Workers != "enabled" {
+	} else if pub.Workers != "enabled" && pub.Workers != "disabled" {
 		add(base, "producer_unknown_workers", "")
 	}
 	for _, want := range r.Subscribers {
@@ -176,7 +211,7 @@ func (r eventRequirement) check(inv EventInventory, base EventFinding, now time.
 		}
 		if sub == nil {
 			domain, _, _ := strings.Cut(want.Name, ".")
-			if !slices.Contains(inv.Domains, domain) || dynamic[domain] {
+			if !slices.Contains(inv.Domains, domain) || dynamic[domain] || dynamic[inv.Host] {
 				add(item, "subscriber_unknown", "")
 			} else {
 				add(item, "subscriber_missing", "")

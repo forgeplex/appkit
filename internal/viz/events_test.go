@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/forgeplex/appkit/internal/contracttest"
 )
@@ -316,6 +317,9 @@ func options(entry.Flags)(bootstrap.Options,error){
 		"helper":  "b.Module(b.Options{})",
 	} {
 		body := strings.Replace(program, "#consumers", list, 1)
+		if target == "shop" {
+			body = strings.Replace(body, "c.Options{}", "c.Options{DisableWorkers:true}", 1)
+		}
 		if target == "helper" {
 			body = strings.Replace(body, "func options", "func ignored", 1)
 		}
@@ -325,6 +329,9 @@ func options(entry.Flags)(bootstrap.Options,error){
 		eventFile(t, host, "cmd/"+target+"/program.go", body)
 	}
 	inv := mustInventory(t, host, producer, shipping, consumer)
+	if findings, err := CheckEventPolicy(inv, []byte(policyLocal), time.Now()); err != nil || len(findings) > 0 {
+		t.Fatal(findings, err, inv.Text())
+	}
 	checkEventOrder(t, inv, host, consumer, producer, shipping)
 	if len(inv.Targets) != 6 || len(inv.Coverage) != 6 || len(inv.Unknown) == 0 || strings.Contains(inv.Text(), "private-name") {
 		t.Fatal(inv.Text())

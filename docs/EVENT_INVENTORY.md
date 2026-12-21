@@ -11,6 +11,8 @@ appkit viz -events -root ./shop -domain ./catalog -domain ./billing -json
 
 ## 先看范围
 
+要把指定目标下的订阅及字段兼容性作为必需检查，请参见[事件消费要求](EVENT_POLICY.md)。
+
 `host`、`targets` 和 `domains` 列出宿主、目标和本次提供的域。未声明自定义目标时使用宿主名。`coverage` 按目标和主题列出静态启用的受管处理器。比如 `enabledSubscribers=[billing.CreateInvoice,shipping.ShipItem]` 表示两个独立订阅。同一个处理器在不同目标出现时仍使用相同的逻辑身份，不能据此断定副本数。
 
 `enabledSubscribers=[]` 只说明在本次提供的源码和该目标下，没找到能确认启用的受管订阅。先查看 `unknown` 中缺少的模块、动态调用和契约证据。外部消费方、明确无需内置消费的主题应由宿主策略标明，不能从空列表推出责任归属。

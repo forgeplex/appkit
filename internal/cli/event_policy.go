@@ -14,13 +14,22 @@ import (
 // The policy is an explicit input. A project cannot enable, replace or
 // relax a CI policy by adding a file to its own checkout.
 func reportEventPolicy(out io.Writer, inventory viz.EventInventory, file string, machine bool, now time.Time) error {
+	fail := func(err error) error {
+		if !machine {
+			return err
+		}
+		if err := json.NewEncoder(out).Encode(map[string]string{"error": err.Error()}); err != nil {
+			return err
+		}
+		return &agentExit{code: 1}
+	}
 	data, st, err := workspace.ReadFile(filepath.Dir(file), filepath.Base(file), 1<<20)
 	if err != nil || !st.Exists {
-		return fmt.Errorf("无法读取事件策略，请检查路径、大小及文件类型")
+		return fail(fmt.Errorf("无法读取事件策略，请检查路径、大小及文件类型"))
 	}
 	findings, err := viz.CheckEventPolicy(inventory, data, now)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if machine {
 		result := struct {

@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/forgeplex/appkit/internal/gen"
-	"github.com/forgeplex/appkit/internal/viz"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/forgeplex/appkit/internal/gen"
+	"github.com/forgeplex/appkit/internal/viz"
 )
 
 func TestReportEventPolicy(t *testing.T) {
@@ -28,8 +29,16 @@ requirements:
 `
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var out bytes.Buffer
-	if err := reportEventPolicy(&out, inv, path, true, now); err == nil || strings.Contains(err.Error(), path) {
-		t.Fatal(err)
+	for _, invalid := range []string{"", "untrusted: confidential"} {
+		if invalid != "" {
+			if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out.Reset()
+		if err := reportEventPolicy(&out, inv, path, true, now); err == nil || strings.Contains(err.Error(), path) || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "\"error\"") || strings.Contains(out.String(), "confidential") || strings.Contains(out.String(), path) {
+			t.Fatal(err, out.String())
+		}
 	}
 	for _, machine := range []bool{true, false} {
 		for _, tc := range []struct {

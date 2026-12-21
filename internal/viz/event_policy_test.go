@@ -44,7 +44,7 @@ func TestEventRequirements(t *testing.T) {
 			if a[i].Kind != k || a[i].Requirement != 1 || a[i].Topic == "" {
 				t.Fatal(k, a)
 			}
-			if strings.HasPrefix(k, "field_") && (a[i].Field == "" || a[i].From == "" || a[i].To == "") {
+			if a[i].From == "" || a[i].To == "" || strings.HasPrefix(k, "field_") && a[i].Field == "" {
 				t.Fatal(a[i])
 			}
 		}
@@ -67,6 +67,8 @@ func TestEventRequirements(t *testing.T) {
 	check(inv, policyLocal, "subscriber_unknown_workers")
 	inv.Entries[1].Kind = "dynamic"
 	check(inv, policyLocal, "subscriber_unknown")
+	inv.Entries[1].Domain = inv.Host
+	check(inv, policyLocal, "subscriber_unknown")
 	inv.Entries = inv.Entries[:1]
 	check(inv, policyLocal, "subscriber_missing")
 	inv.Domains = []string{"catalog"}
@@ -84,6 +86,9 @@ func TestEventRequirements(t *testing.T) {
 	inv.Entries[0].Version = "v0.8.1"
 	inv.Entries[1].Version = "v0.7.2"
 	check(inv, policyLocal, "producer_version", "subscriber_version")
+	if problems, _ := CheckEventPolicy(inv, []byte(policyLocal), now); problems[0].Subscriber != "billing.CreateInvoice" || problems[0].From != "catalog.go:23" || problems[0].To != "contract.yaml:11" {
+		t.Fatal(problems)
+	}
 	inv.Entries[0].Fields = nil
 	inv.Entries[1].Version = ""
 	check(inv, policyLocal, "producer_unknown", "subscriber_unknown")
