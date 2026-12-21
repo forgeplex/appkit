@@ -28,7 +28,7 @@ func (p *Project) consumerMethods(data []byte) error {
 		for j := range pkg.Consumes {
 			u := &pkg.Consumes[j]
 			n := locations.Packages[i].Consumes[j].Methods
-			if n.Kind == 0 {
+			if n.Kind == 0 && u.Methods == nil {
 				continue
 			}
 			u.MethodsLine = n.Line

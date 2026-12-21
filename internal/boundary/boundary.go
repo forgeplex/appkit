@@ -77,6 +77,7 @@ func CompareProjects(ctx Context, base, candidate, roots string) (Report, error)
 		return Report{}, fmt.Errorf("应用目录发生变化 %q → %q，需要重新建立受保护基线", before.project, after.project)
 	}
 	var r Report
+	r.Changes = consumptionChanges(before.consumers, after.consumers)
 	for k, v := range before.values {
 		if frozen(k) {
 			r.Inventory = append(r.Inventory, k+" "+v)
@@ -129,6 +130,7 @@ func frozen(k string) bool {
 func hash(data []byte) string { d := sha256.Sum256(data); return hex.EncodeToString(d[:]) }
 
 type state struct {
+	consumers               map[string]consumption
 	project                 string
 	values                  map[string]string
 	authenticatedOperations map[string]bool
@@ -212,11 +214,14 @@ func snapshot(root, roots string) (*state, error) {
 	if len(projects) == 1 {
 		return snapshotProject(root, projects[0], nil)
 	}
-	all := &state{project: strings.Join(projects, ","), values: make(map[string]string), authenticatedOperations: make(map[string]bool)}
+	all := &state{consumers: map[string]consumption{}, project: strings.Join(projects, ","), values: make(map[string]string), authenticatedOperations: make(map[string]bool)}
 	for _, project := range projects {
 		part, err := snapshotProject(root, project, projects)
 		if err != nil {
 			return nil, fmt.Errorf("应用 %q: %w", project, err)
+		}
+		for k, v := range part.consumers {
+			all.consumers[fmt.Sprintf("应用 %q %s", project, k)] = v
 		}
 		for k, v := range part.values {
 			if strings.HasPrefix(k, "仓库 ") {
@@ -260,6 +265,7 @@ func snapshotProject(root, project string, projects []string) (*state, error) {
 		v := managedApp.Problems[0]
 		return nil, fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
 	}
+	consumers := consumerScopes(p, managedApp, s)
 	for _, target := range p.Targets {
 		for role, name := range target.ExposurePresets {
 			s["访问 HTTP "+target.Name+"/预设 "+role] = name
@@ -368,6 +374,7 @@ func snapshotProject(root, project string, projects []string) (*state, error) {
 			if err := yaml.Unmarshal(data, &decl); err != nil {
 				return err
 			}
+			normalizeMethodSets(decl)
 			for k, v := range decl {
 				enc, err := json.Marshal(v)
 				if err != nil {
@@ -419,7 +426,7 @@ func snapshotProject(root, project string, projects []string) (*state, error) {
 	for _, v := range vs {
 		s[fmt.Sprintf("存量违规 %s:%d %s", v.File, v.Line, v.Msg)] = "仅此位置"
 	}
-	return &state{project: project, values: s, authenticatedOperations: ordinary}, nil
+	return &state{project: project, values: s, authenticatedOperations: ordinary, consumers: consumers}, nil
 }
 
 var exemption = regexp.MustCompile(`(?i)(//\s*(nolint\b|lint:ignore|lint:file-ignore|#nosec)|appkit:\s*(ignore|allow-|exempt)|--\s*nolint)`)

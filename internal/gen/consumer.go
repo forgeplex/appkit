@@ -1,6 +1,7 @@
 package gen
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -33,7 +34,7 @@ func SelectConsumerMethods(files map[string][]byte, service string, names []stri
 		if !eligibleWrapSource(name) || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 			continue
 		}
-		f, err := parser.ParseFile(fset, name, files[name], parser.SkipObjectResolution)
+		f, err := parser.ParseFile(fset, name, bytes.NewReader(files[name]), parser.SkipObjectResolution)
 		if err != nil {
 			return nil, fmt.Errorf("未核验：无法解析契约文件 %s", name)
 		}

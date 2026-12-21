@@ -368,11 +368,15 @@ func (p Project) validate() error {
 			provided[v] = true
 		}
 		for _, v := range pkg.Consumes {
+			where := pkg.Path
+			if v.MethodsLine > 0 {
+				where = fmt.Sprintf(".appkit.yml:%d: %s", v.MethodsLine, pkg.Path)
+			}
 			if v.NameFrom != "" && (v.Name != "" || !token.IsIdentifier(v.NameFrom) || !token.IsExported(v.NameFrom)) {
-				return fmt.Errorf("%s: nameFrom 必须是唯一的导出选项名", pkg.Path)
+				return fmt.Errorf("%s: nameFrom 必须是唯一的导出选项名", where)
 			}
 			if !v.valid() || consumed[v.Instance] || provided[v.Instance] || !token.IsIdentifier(v.Field) || !token.IsExported(v.Field) || fields[v.Field] {
-				return fmt.Errorf("%s consumes 需要唯一的服务实例及导出字段，得到 %v", pkg.Path, v)
+				return fmt.Errorf("%s consumes 需要唯一的服务实例及导出字段，得到 %v", where, v)
 			}
 			fields[v.Field] = true
 			consumed[v.Instance] = true

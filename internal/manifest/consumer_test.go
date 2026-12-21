@@ -33,6 +33,16 @@ func TestConsumerMethods(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	for _, suffix := range []string{
+		"  - {type: Service, field: Same, methods: [Lookup]}",
+		"  - {type: Service, field: Stock, name: west, methods: [Lookup]}",
+		"  - {type: Service, field: Other, name: west, nameFrom: Region, methods: [Lookup]}",
+		"  - {type: ServiceV3, field: Another, methods: [Lookup]}",
+	} {
+		if _, err := ParseV2([]byte(methodManifest + suffix)); err == nil || !strings.Contains(err.Error(), ".appkit.yml:10") {
+			t.Errorf("expected location for %q: %v", suffix, err)
+		}
+	}
 	p, err := ParseV2([]byte(methodManifest))
 	if err != nil || p.Packages[0].Consumes[0].Methods != nil {
 		t.Fatal(p, err)
