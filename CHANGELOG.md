@@ -2,6 +2,17 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.3（2026-12-21）
+
+增加四项只读诊断，帮助开发者在修改生成文件或启动服务之前分清声明差异、版本来源和运行依赖缺口。
+
+- `appkit check -json` 用 AK021 对照手写 `apperr.New` 的常量错误码、HTTP 状态和本域错误目录。未登记与状态不一致会给出建议，缺少目录、动态值或无法解析的引用单列为未核验。默认退出码不变。
+- `appkit gen app -check -report text` 或 `-report json` 汇总缺失、过期、退役和冲突的生成物，给出相对路径、声明来源和处理建议。检查不完整时保留可判断的差异。请先核对归属，再执行受管生成。
+- `appkit doctor -modules -json` 利用本机模块缓存，分别解释根模块和契约在独立构建与工作区中的版本选择、替换和工具来源。缓存不全会报告未知，不自动更新项目依赖。
+- `appkit.InspectDependencies` 在独立注册表检查选中目标的具名绑定、缺失服务、循环路径和运行条件。检查不执行服务构造、迁移或网络探测。绑定存在时仍需运行时验证。
+
+旧 YAML 和新领域声明均可使用。使用嵌入式 RPC 且共享 `RPCMux` 的宿主，请先同步升级生成工具和运行依赖，执行 `appkit gen app` 更新装配，再使用依赖检查。手写模块的 Register 应只声明资源，可通过 `Registry.InspectingDependencies` 跳过对宿主外部对象的写入。
+
 ## v0.25.2（2026-12-21）
 
 分离领域契约与实例 HTTP 入口，让多个实例复用同一份业务实现，并各自限制开放的操作和字段。
