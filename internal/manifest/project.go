@@ -36,6 +36,7 @@ type Job struct {
 	Attempts int    `yaml:"maxAttempts"`
 }
 type Project struct {
+	ErrorCodes        string                  `yaml:"errorCodes,omitempty"`
 	Deployment        *Deployment             `yaml:"deployment"`
 	Jobs              []Job                   `yaml:"jobs"`
 	Exposure          map[string]HTTPExposure `yaml:"exposure"`
@@ -78,10 +79,12 @@ type Instance struct {
 	Name string `yaml:"name"`
 }
 type Use struct {
-	NameFrom string `yaml:"nameFrom"`
-	Instance `yaml:",inline"`
-	Field    string `yaml:"field"`
-	Optional bool   `yaml:"optional"`
+	Methods     []string `yaml:"methods,omitempty"`
+	MethodsLine int      `yaml:"-"`
+	NameFrom    string   `yaml:"nameFrom"`
+	Instance    `yaml:",inline"`
+	Field       string `yaml:"field"`
+	Optional    bool   `yaml:"optional"`
 }
 type Remote struct {
 	Instance `yaml:",inline"`
@@ -106,6 +109,9 @@ func ParseV2(data []byte) (*Project, error) {
 	var p Project
 	if err := Strict(data, &p); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析失败: %w", err)
+	}
+	if err := p.consumerMethods(data); err != nil {
+		return nil, err
 	}
 	if err := p.validate(); err != nil {
 		return nil, err
@@ -225,6 +231,9 @@ func (p Project) ContractModule(path string) string {
 }
 
 func (p Project) validate() error {
+	if p.ErrorCodes != "" && (p.Kind != "domain" || p.ErrorCodes != "strict" && p.ErrorCodes != "baseline") {
+		return fmt.Errorf("errorCodes 仅用于域，支持 strict 或 baseline")
+	}
 	if len(p.Jobs) > 0 && (p.Kind != "domain" || !p.Postgres || p.Embedded) {
 		return fmt.Errorf("jobs 需要 PostgreSQL 域宿主")
 	}
@@ -359,11 +368,15 @@ func (p Project) validate() error {
 			provided[v] = true
 		}
 		for _, v := range pkg.Consumes {
+			where := pkg.Path
+			if v.MethodsLine > 0 {
+				where = fmt.Sprintf(".appkit.yml:%d: %s", v.MethodsLine, pkg.Path)
+			}
 			if v.NameFrom != "" && (v.Name != "" || !token.IsIdentifier(v.NameFrom) || !token.IsExported(v.NameFrom)) {
-				return fmt.Errorf("%s: nameFrom 必须是唯一的导出选项名", pkg.Path)
+				return fmt.Errorf("%s: nameFrom 必须是唯一的导出选项名", where)
 			}
 			if !v.valid() || consumed[v.Instance] || provided[v.Instance] || !token.IsIdentifier(v.Field) || !token.IsExported(v.Field) || fields[v.Field] {
-				return fmt.Errorf("%s consumes 需要唯一的服务实例及导出字段，得到 %v", pkg.Path, v)
+				return fmt.Errorf("%s consumes 需要唯一的服务实例及导出字段，得到 %v", where, v)
 			}
 			fields[v.Field] = true
 			consumed[v.Instance] = true

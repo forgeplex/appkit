@@ -29,6 +29,7 @@ func runCheck(args []string) error {
 func checkProject(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	machine := fs.Bool("json", false, "输出带规则编号的 JSON 诊断")
+	preview := fs.Bool("preview-error-baseline", false, "仅输出候选 AK021 存量 JSON，供审阅后保存")
 	dir := fs.String("dir", ".", "仓库根目录（须含 .appkit.yml）")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -46,6 +47,14 @@ func checkProject(args []string, out io.Writer) error {
 	if err != nil {
 		return failure(archcheck.Declaration, ".appkit.yml", err)
 	}
+	if *preview {
+		if *machine || cfg.Kind != archcheck.KindDomain {
+			return fmt.Errorf("-preview-error-baseline 仅支持域，独立输出 JSON，不能与 -json 组合")
+		}
+		// A preview collects all confirmed differences, even when the
+		// current baseline is missing. Never silently grant an exception.
+		cfg.Project.ErrorCodes = "strict"
+	}
 	vs, advice, err := archcheck.RunWithAdvice(*dir, cfg)
 	if err != nil {
 		var cause *archcheck.CheckError
@@ -56,6 +65,9 @@ func checkProject(args []string, out io.Writer) error {
 	}
 	if err := checkRuleset(*dir, cfg.Kind); err != nil {
 		vs = append(vs, archcheck.Violation{RuleID: archcheck.RuleDrift, File: ".", Msg: err.Error()})
+	}
+	if *preview {
+		return archcheck.PreviewErrorBaseline(out, vs)
 	}
 	if len(vs) == 0 {
 		if err := scaffold.CheckSQLC(context.Background(), *dir, cfg.Project); err != nil {

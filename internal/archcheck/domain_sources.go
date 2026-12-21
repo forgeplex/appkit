@@ -64,6 +64,9 @@ func checkDomainSources(dir string, cfg *Config, business *businessSources) (vio
 		rel = filepath.ToSlash(rel)
 		f, e := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if e != nil {
+			if underDir(rel, "internal/"+cfg.Domain) && !strings.HasSuffix(rel, "_test.go") {
+				business.unreadable = append(business.unreadable, rel)
+			}
 			return nil
 		} // syntax/compile errors are reported by Go
 		if ast.IsGenerated(f) && !(cfg.Project != nil && rel == "internal/module/module.go") {

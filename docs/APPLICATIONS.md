@@ -4,6 +4,14 @@
 
 ## 升级已有项目
 
+消费方法、业务错误码与事件消费要求均可逐项启用。保持原声明时无需补录。先在独立环境对照生成物与现有测试，再按需采用以下检查。
+
+- 在调用方选择[消费方法](CONSUMER_METHODS.md)，对照变更前后的独立边界报告。授权仍由提供方执行。
+- 按[验收与迁移](#验收与迁移)启用 `errorCodes`。变更存量次数或撤回限制时一并审阅审批范围。
+- 在组合宿主核对[事件清单](EVENT_INVENTORY.md)，按目标配置[消费要求](EVENT_POLICY.md)，再用真实处理器验证投递和去重。
+
+回退时先撤回检查参数及新声明，恢复匹配的生成物、契约版本和校验和并复核范围变化，再切换工具和框架依赖。重新执行生成物核对、编译和测试。
+
 v0.22.0 统一了启动和事务写入，v0.23.0 移除了独立数据库快照工具。两次升级都需要改造使用方。已有独立边界检查的仓库，先由维护者核对[首次接入与破坏性升级](BOUNDARY.md#首次接入与破坏性升级)。应用清单已经是 v2 的仓库也可能需要重新建立基线。
 
 1. 在独立分支里同时更新主模块和实际使用的嵌套模块。明确领域名或系统名、Go 模块、数据库与租户能力。把可导入的契约包列在 `packages`，提供者、消费者和远端配置按实例声明。仅引用值类型无需虚构 Service。不要批量修改 `contract/contract.yaml`、契约或事件文件的版本。
@@ -745,7 +753,19 @@ appkit doctor -modules -json
 
 **业务错误码**。在 `check -json` 中查找 `rule.id` 为 `AK021` 的建议。若手写代码直接调用 `apperr.New("SAMPLE_UNLISTED", 400, "sample")`，请核对错误归属和 HTTP 状态。使用已有错误常量，或在原契约的 `errors` 中登记并重新生成。旧 YAML 和领域声明使用同一套检查。
 
-`errorCode.kind` 为 `undeclared` 表示当前域有目录但未登记这个码，`status_mismatch` 同时列出声明位置和预期状态。`no_catalog`、`dynamic`、`unresolved` 表示缺少目录或静态证据不足。建议不改变退出码。包装函数、跨包动态值及实际错误响应仍由业务测试核实。
+`errorCode.kind` 为 `undeclared` 表示当前域有目录但未登记这个码，`status_mismatch` 同时列出声明位置和预期状态。`no_catalog`、`dynamic`、`unresolved` 表示缺少目录或静态证据不足。默认只给建议。包装函数、跨包动态值及实际错误响应仍由业务测试核实。
+
+域项目可在 `.appkit.yml` 顶层加入 `errorCodes: strict`。本地和 CI 运行相同的 `appkit check` 即可阻断前两类确定差异。缺少证据仍会提示未核验。源码读取或解析失败会阻断检查，不能将其记作检查通过。该设置只影响静态检查，不改写错误响应和回放内容。
+
+需要分步整改时，先运行 `appkit check -json` 核对调用位置和未核验项，再预览存量。
+
+```sh
+appkit check -preview-error-baseline > ../errors.proposed.json
+# 仅在预览成功并逐项审阅后执行
+cp ../errors.proposed.json .appkit-errors.json
+```
+
+将 `errorCodes: baseline` 和已审阅的 `.appkit-errors.json` 一起提交。基线按相对文件、差异种类、错误码、实际与声明状态记录次数，忽略行号。存量显示 `baselined: true`，超出次数的新增调用会失败。缺失或损坏的基线也会失败。CI 只运行检查，禁止自动刷新存量。修复后重新预览，核对差异只减少存量，再替换基线。清零后改用 `strict`。撤回时移除 `errorCodes` 即恢复默认建议，降级到旧工具前也须移除此字段。
 
 **Go 模块来源**。用 `doctor -modules` 查看文本，按需指定 `-dir`。先比较根模块和嵌套 `contract` 的 `standalone` 结果，再查看生效的 `workspace`。可用 `GOWORK=off` 单独复核。检查使用临时元数据副本和本机下载缓存，独立解析时允许 Go 在副本中计算版本选择。缓存不全、工具版本不明等情况标为 `unknown`。版本偏差是诊断信息，仍需独立构建验证。工具栏只反映当前 CLI 及本机可识别的 appkit-lint，不代表 CI 安装的版本。
 

@@ -9,7 +9,7 @@ import (
  "github.com/forgeplex/appkit"
  domain "{{.Module}}/internal/{{.Domain}}"
  api "{{.Module}}/internal/http"
- {{if or .HasReadiness .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .LoginRole .Operations .Jobs}}"context"{{end}}
+ {{if or .HasReadiness .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .LoginRole .Operations .Jobs .ConsumerMethods}}"context"{{end}}
  {{if or .HasProtocolAdapters .Operations (and .Embedded .HasRPC)}}"net/http"{{end}}
  {{if .HasProtocolAdapters}}"reflect"{{end}}
  {{if or .ReplayWrites .SingleDelivery}}
@@ -26,7 +26,7 @@ import (
  {{end}}{{end}}
 )
 
-const Schema="{{.Domain}}"{{template "operationBridge" .}}
+const Schema="{{.Domain}}"{{template "operationBridge" .}}{{if .ConsumerMethods}}{{template "consumerAdapters" .}}{{end}}
 {{if .Providers}}
 // providers accepts implementations only. AppKit owns registration and
 // wraps every unary service at the contract boundary. Streaming methods
@@ -40,14 +40,17 @@ type providers struct{
 {{end}}
 
 {{range $i,$pkg:=.Packages}}{{range .Consumes}}
-func {{if .NameFrom}}(m *mod){{end}}resolve{{.Field}}(r *appkit.Registry)(c{{$i}}.{{.Type}},{{if .Optional}}bool,{{end}}error){
+func {{if .NameFrom}}(m *mod){{end}}resolve{{.Field}}(r *appkit.Registry)({{if .Methods}}domain.{{.Field}}Consumer{{else}}c{{$i}}.{{.Type}}{{end}},{{if .Optional}}bool,{{end}}error){
  {{if .NameFrom}}
  if name:=m.opts.{{.NameFrom}};name!=""{
   {{if .Optional}}v,err:=appkit.ResolveNamed[c{{$i}}.{{.Type}}](r,name)
-  return v,err==nil,err{{else}}return appkit.ResolveNamed[c{{$i}}.{{.Type}}](r,name){{end}}
+  return {{if .Methods}}select{{.Field}}(v){{else}}v{{end}},err==nil,err{{else if .Methods}}
+  v,err:=appkit.ResolveNamed[c{{$i}}.{{.Type}}](r,name)
+  return select{{.Field}}(v),err{{else}}return appkit.ResolveNamed[c{{$i}}.{{.Type}}](r,name){{end}}
  }
  {{end}}
- return appkit.Resolve{{if .Optional}}Optional{{end}}{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](r{{if .Name}},{{printf "%q" .Name}}{{end}})
+ {{if .Methods}}v,{{if .Optional}}ok,{{end}}err:={{else}}return {{end}}appkit.Resolve{{if .Optional}}Optional{{end}}{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](r{{if .Name}},{{printf "%q" .Name}}{{end}}){{if .Methods}}
+ return select{{.Field}}(v),{{if .Optional}}ok,{{end}}err{{end}}
 }
 {{end}}{{end}}
 {{if not .Postgres}}

@@ -55,6 +55,7 @@ jobs:
         shell: bash
         env:
           APPKIT_BOUNDARY_PROJECTS: ${{ vars.APPKIT_BOUNDARY_PROJECTS }}
+          APPKIT_CONTRACT_CACHE: ${{ vars.APPKIT_CONTRACT_CACHE }}
           APPKIT_APPROVED_BOUNDARY: ${{ vars.APPKIT_APPROVED_BOUNDARY }}
         run: |
           set -euo pipefail

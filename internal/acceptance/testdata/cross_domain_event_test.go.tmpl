@@ -1,0 +1,135 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/apptest/pgtest"
+	"github.com/forgeplex/appkit/bootstrap"
+	"github.com/forgeplex/appkit/idem"
+	"github.com/forgeplex/appkit/outbox"
+	"github.com/forgeplex/appkit/pgmigrate"
+)
+
+func TestDelivery(t *testing.T) {
+	ctx := t.Context()
+	admin, err := pgxpool.New(ctx, os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	cfg := pgtest.Login(t, admin).Config()
+	db := "evt" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+db+" OWNER "+cfg.ConnConfig.User); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := admin.Exec(c, "DROP DATABASE "+db+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg.ConnConfig.Database = db
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	// A separate connection never sees the relay's uncommitted changes.
+	reader, err := pgx.ConnectConfig(ctx, cfg.ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close(ctx)
+	bus := outbox.NewDirectBus()
+	// Exercise the generated host's actual module list, not a second list
+	// constructed by the test.
+	modules, err := options().Modules(bootstrap.Deps{Pool: pool, Bus: bus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := appkit.New(modules, appkit.Bus(bus), appkit.Migrator(pgmigrate.Runner(pool)), appkit.DrainDelay(0), appkit.HTTPAddr("127.0.0.1:0"),
+		appkit.Security(appkit.SecurityUserFacing), appkit.ExposeOperations(appkit.OperationBinding{Operation: "catalog.CreateItem", Audience: "user"}),
+		appkit.Middleware(func(h http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				actor := appkit.Actor{UserID: "u", TenantID: "t", Perms: []string{"catalog:create"}}
+				h.ServeHTTP(w, r.WithContext(appkit.WithActor(r.Context(), actor)))
+			})
+		}))
+	server, err := app.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(c); err != nil {
+			t.Error(err)
+		}
+	}()
+	create := func() string {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, "POST", "/catalog/v1/items", strings.NewReader(`{"id":"item-1"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(idem.HeaderKey, "create-one")
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		if rec.Code != 201 {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if first, replay := create(), create(); first == "" || replay != first {
+		t.Fatalf("HTTP idempotency mismatch: %s vs %s", first, replay)
+	}
+	var evt appkit.Event
+	wait, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	for {
+		err = reader.QueryRow(wait, "SELECT id::text,topic,payload FROM catalog.outbox WHERE published_at IS NOT NULL").Scan(&evt.ID, &evt.Topic, &evt.Payload)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		select {
+		case <-wait.Done():
+			t.Fatal("relay did not publish")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if evt.ID == "" || evt.Topic != "catalog.item.created.v1" {
+		t.Fatal("unexpected published event")
+	}
+	check := func() {
+		t.Helper()
+		var sent, receipts, effects int
+		if err := reader.QueryRow(ctx, `SELECT (SELECT count(*) FROM catalog.outbox),
+            (SELECT count(*) FROM billing.inbox WHERE consumer='billing.catalog.item.created.v1' AND event_id=$1 AND topic=$2),
+            (SELECT count(*) FROM billing.receipts WHERE item_id='item-1')`, evt.ID, evt.Topic).Scan(&sent, &receipts, &effects); err != nil {
+			t.Fatal(err)
+		}
+		if sent != 1 || receipts != 1 || effects != 1 {
+			t.Fatalf("outbox/inbox/effects=%d/%d/%d", sent, receipts, effects)
+		}
+	}
+	check()
+	if err := bus.Publish(ctx, evt); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	t.Log("committed delivery and replay verified")
+}

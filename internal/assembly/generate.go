@@ -35,6 +35,7 @@ type UseCase struct {
 	Write bool
 }
 type Report struct {
+	ConsumerContracts map[string]ConsumerContract
 	// ErrorDeclarations come from the same input snapshot as Files.
 	ErrorDeclarations []gen.ErrorDeclaration
 
@@ -105,6 +106,9 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 			return model{}, workspace.File{}, err
 		}
 	}
+	if err := packages.loadConsumerContracts(dir, p); err != nil {
+		return model{}, workspace.File{}, err
+	}
 	m, err := resolveWithPackages(p, api, packages)
 	if err != nil || p.Kind != "domain" || !p.Postgres {
 		return m, workspace.File{}, err
@@ -152,6 +156,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
 	report.ErrorDeclarations = m.packages.errors
+	report.ConsumerContracts = m.packages.consumers
 	if drift != nil {
 		// Include the generation plan's retired paths in this comparison.
 		// They must not also be scanned as unrelated Go sources.
@@ -389,10 +394,10 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 	if m.packages.tree.Path != "" {
 		packages := m.packages
 		guards = append(guards, packages.tree)
-		for _, f := range packages.sources {
-			before[f.Path] = f
-			changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
-		}
+	}
+	for _, f := range m.packages.sources {
+		before[f.Path] = f
+		changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
 	}
 	if err := retireOutputs(dir, m, out, nil); err != nil {
 		return workspace.Plan{}, err

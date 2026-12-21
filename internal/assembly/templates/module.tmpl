@@ -25,7 +25,7 @@ import (
     {{range $i,$pkg:=.Packages}}{{if or .Consumes .Provides}}c{{$i}} "{{$pkg.Path}}"
     {{end}}{{end}}
 )
-const Schema="{{.Domain}}"{{template "operationBridge" .}}
+const Schema="{{.Domain}}"{{template "operationBridge" .}}{{if .ConsumerMethods}}{{template "consumerAdapters" .}}{{end}}
 type Options struct {
     Log *slog.Logger
     {{if .Postgres}}
@@ -74,7 +74,7 @@ func New(opts Options,migrations fs.FS)appkit.Module{
             {
                 v,{{if .Optional}}_,{{end}}err:=appkit.Resolve{{if .Optional}}Optional{{end}}{{if .Name}}Named{{end}}[c{{$i}}.{{.Type}}](r{{if .Name}},"{{.Name}}"{{end}})
                 if err!=nil{return nil,err}
-                deps.{{.Field}}=v
+                deps.{{.Field}}={{if .Methods}}select{{.Field}}(v){{else}}v{{end}}
             }
             {{end}}{{end}}
             return {{if .Postgres}}postgres.NewService(deps,txr){{else}}domain.NewService(deps){{end}},nil

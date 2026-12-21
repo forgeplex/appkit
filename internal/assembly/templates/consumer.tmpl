@@ -1,0 +1,37 @@
+{{define "consumerInterfaces"}}
+{{range $i,$pkg:=.Packages}}{{range .Consumes}}{{if .Methods}}
+// {{.Field}}Consumer lists the methods selected for this binding.
+type {{.Field}}Consumer interface{
+ {{range index $.ConsumerMethods .Field}}
+ {{.Name}}(context.Context{{if .Request}}, c{{$i}}.{{.Request}}{{end}}) ({{if .Response}}c{{$i}}.{{.Response}}, {{end}}error)
+ {{end}}
+}
+{{end}}{{end}}{{end}}
+{{end}}
+
+{{define "consumerAdapters"}}
+{{range $i,$pkg:=.Packages}}{{range .Consumes}}{{if .Methods}}
+{{$field:=.Field}}{{$methods:=index $.ConsumerMethods .Field}}
+// Bind only the selected methods of the resolved contract. Passing the
+// full interface through a narrower field would allow a type assertion
+// to recover every unselected method.
+type selected{{$field}} struct{
+ {{range $j,$method:=$methods}}
+ call{{$j}} func(context.Context{{if .Request}}, c{{$i}}.{{.Request}}{{end}}) ({{if .Response}}c{{$i}}.{{.Response}}, {{end}}error)
+ {{end}}
+}
+func select{{$field}}(v c{{$i}}.{{.Type}}) domain.{{$field}}Consumer{
+ if v==nil{return nil}
+ return &selected{{$field}}{
+ {{range $j,$method:=$methods}}
+ call{{$j}}: v.{{.Name}},
+ {{end}}
+ }
+}
+{{range $j,$method:=$methods}}
+func (s *selected{{$field}}) {{.Name}}(ctx context.Context{{if .Request}}, req c{{$i}}.{{.Request}}{{end}}) ({{if .Response}}c{{$i}}.{{.Response}}, {{end}}error){
+ return s.call{{$j}}(ctx{{if .Request}},req{{end}})
+}
+{{end}}
+{{end}}{{end}}{{end}}
+{{end}}

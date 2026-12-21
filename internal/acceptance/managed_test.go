@@ -14,6 +14,7 @@ import (
 	"github.com/forgeplex/appkit/internal/gen/lifecycle"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/scaffold"
+	"github.com/forgeplex/appkit/internal/viz"
 	"github.com/forgeplex/appkit/pgtx"
 	"github.com/forgeplex/appkit/ruleset"
 )
@@ -166,7 +167,7 @@ func (w *workspace) validate(t *testing.T, dir string) {
 	w.goOK(t, dir, nil, "build", "-mod=readonly", "./...")
 	logs := w.goOK(t, dir, nil, "test", "-v", "-count=1", "-mod=readonly", "./...")
 	for line := range strings.SplitSeq(string(logs), "\n") {
-		if strings.Contains(line, "attempts/items/events/inbox") || strings.Contains(line, "authorization/inbox attempts/commands") {
+		if strings.Contains(line, "event evidence") || strings.Contains(line, "attempts/items/events/inbox") || strings.Contains(line, "authorization/inbox attempts/commands") {
 			t.Log(strings.TrimSpace(line))
 		}
 	}
@@ -364,6 +365,24 @@ func testDelivery(t *testing.T, tenant bool) {
 	w.goOK(t, dir, []string{"GOPROXY=" + proxy}, "run", "github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0", "generate")
 	w.validate(t, dir)
 	w.validate(t, system)
+	inv, err := viz.ScanEvents(t.Context(), system, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, e := range inv.Entries {
+		if e.Kind != "inbox" {
+			continue
+		}
+		if e.Domain != "catalog" || e.Topic != "catalog.item.create.v1" || e.Subscriber != "catalog.CreateItem" ||
+			e.InboxID != "catalog.catalog.item.create.v1" || e.Workers != "enabled" || e.Registration != "unknown" || e.Consumed != "unknown" {
+			t.Fatalf("unexpected static Inbox evidence: %s", inv.Text())
+		}
+		found++
+	}
+	if found != 1 {
+		t.Fatalf("want one static Inbox: %s", inv.Text())
+	}
 	for _, d := range []string{dir, system} {
 		deps := w.goOK(t, d, nil, "list", "-mod=readonly", "-deps", "./cmd/...")
 		if !bytes.Contains(deps, []byte("github.com/jackc/pgx/v5/pgxpool")) {
