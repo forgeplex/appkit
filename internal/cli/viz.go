@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/viz"
@@ -29,6 +30,14 @@ func runViz(args []string) error {
 	root := fs.String("root", defaultRoot, "工作区根目录（包含一个或多个 AppKit 仓库）")
 	explain := fs.String("explain", "", "按目标解释 domain.Operation 的静态绑定与运行时检查")
 	events := fs.Bool("events", false, "只读核对指定域在宿主各目标的事件声明和订阅")
+	var policy string
+	fs.Func("event-policy", "配合 -events 使用经审阅的消费要求文件，未满足时失败", func(file string) error {
+		if policy != "" || strings.TrimSpace(file) == "" {
+			return fmt.Errorf("需要唯一的事件策略文件")
+		}
+		policy = file
+		return nil
+	})
 	var domains []string
 	fs.Func("domain", "配合 -explain 指定域仓库根目录，-events 可重复指定", func(dir string) error {
 		if strings.TrimSpace(dir) == "" {
@@ -54,19 +63,22 @@ func runViz(args []string) error {
 		return err
 	}
 
+	if policy != "" && !*events {
+		return fmt.Errorf("-event-policy 必须配合 -events 使用")
+	}
 	if *events {
 		invalid := len(domains) == 0 || fs.NArg() != 0
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "events", "root", "domain", "json":
+			case "events", "root", "domain", "json", "event-policy":
 			default:
 				invalid = true
 			}
 		})
 		if invalid {
-			return fmt.Errorf("viz -events -root SYSTEM -domain DOMAIN [-domain DOMAIN ...] [-json]")
+			return fmt.Errorf("viz -events -root SYSTEM -domain DOMAIN [-domain DOMAIN ...] [-event-policy FILE] [-json]")
 		}
-		return runVizEvents(os.Stdout, *root, domains, *lintJSON)
+		return runVizEvents(os.Stdout, *root, domains, *lintJSON, policy)
 	}
 	if *explain != "" || len(domains) > 0 {
 		if *lintAll || *lintRoutes || len(domains) != 1 || *explain == "" || fs.NArg() != 0 {
@@ -150,7 +162,7 @@ func runViz(args []string) error {
 	return viz.Serve(*root, *addr)
 }
 
-func runVizEvents(out io.Writer, root string, domains []string, asJSON bool) error {
+func runVizEvents(out io.Writer, root string, domains []string, asJSON bool, policy string) error {
 	inv, err := viz.ScanEvents(context.Background(), root, domains)
 	if err != nil {
 		if !asJSON {
@@ -160,6 +172,9 @@ func runVizEvents(out io.Writer, root string, domains []string, asJSON bool) err
 			return err
 		}
 		return &agentExit{code: 1}
+	}
+	if policy != "" {
+		return reportEventPolicy(out, inv, policy, asJSON, time.Now())
 	}
 	if asJSON {
 		return json.NewEncoder(out).Encode(inv)
