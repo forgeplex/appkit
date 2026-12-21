@@ -82,3 +82,15 @@ operations:
 `)
 	return
 }
+
+func TestEventInventory(t *testing.T) {
+	host, producer, consumer := eventFixture(t)
+	inv, err := ScanEvents(t.Context(), host, []string{producer, consumer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(inv.Text())
+	if len(inv.Entries) != 3 || len(inv.Unknown) != 0 {
+		t.Fatalf("unexpected inventory %+v", inv)
+	}
+}
