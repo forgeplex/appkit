@@ -301,6 +301,7 @@ func (r *Relay) relayOnce(ctx context.Context) (n int, err error) {
 		return 0, err
 	}
 
+	metrics.RelayEvents(ctx, "claim", metrics.OutcomeOK, int64(len(claimed)))
 	var (
 		delivered []string // 已成功投递的事件 id
 		rest      []string // 失败后未尝试投递的事件 id
@@ -326,6 +327,11 @@ func (r *Relay) relayOnce(ctx context.Context) (n int, err error) {
 	var finErrs []error
 	if len(delivered) > 0 {
 		tag, err := r.pool.Exec(finCtx, r.publishedSQL, delivered, claimed[0].claimToken)
+		stage := "mark"
+		if r.deleteOnPublish {
+			stage = "delete"
+		}
+		metrics.RelaySettlement(finCtx, stage, int64(len(delivered)), tag.RowsAffected(), err)
 		if err != nil {
 			finErrs = append(finErrs, fmt.Errorf("outbox: 标记 published_at: %w", err))
 		} else if tag.RowsAffected() != int64(len(delivered)) {
@@ -339,7 +345,9 @@ func (r *Relay) relayOnce(ctx context.Context) (n int, err error) {
 		}
 	}
 	if len(rest) > 0 {
-		if _, err := r.pool.Exec(finCtx, r.releaseSQL, rest, claimed[0].claimToken); err != nil {
+		tag, err := r.pool.Exec(finCtx, r.releaseSQL, rest, claimed[0].claimToken)
+		metrics.RelaySettlement(finCtx, "release", int64(len(rest)), tag.RowsAffected(), err)
+		if err != nil {
 			finErrs = append(finErrs, fmt.Errorf("outbox: 释放未投递事件的租约: %w", err))
 		}
 	}
@@ -407,6 +415,7 @@ func (r *Relay) claim(ctx context.Context) ([]claimedEvent, error) {
 func (r *Relay) deliver(ctx context.Context, ce claimedEvent) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
+			metrics.RelayEvents(ctx, "publish", "panic", 1)
 			err = fmt.Errorf("handler panic: %v", p)
 			r.log.Error("outbox: 投递时 handler panic，已恢复并转入退避重试",
 				"schema", r.schema, "event_id", ce.id, "topic", ce.topic,
@@ -416,15 +425,25 @@ func (r *Relay) deliver(ctx context.Context, ce claimedEvent) (err error) {
 	var m map[string]string
 	if len(ce.meta) > 0 {
 		if err := json.Unmarshal(ce.meta, &m); err != nil {
+			metrics.RelayEvents(ctx, "decode", metrics.OutcomeError, 1)
 			return fmt.Errorf("meta 反序列化: %w", err)
 		}
 	}
 	// 还原发布时的 callctx 白名单：消费者的日志与再发出的事件由此接上原请求的
 	// request id，异步链路不断。ctx 的取消/超时仍是 relay 自己的。
 	ctx = callctx.With(ctx, callctx.FromMap(m))
+	metrics.RelayEvents(ctx, "publish", "started", 1)
 	start := time.Now()
 	perr := r.bus.Publish(ctx, appkit.Event{ID: ce.id, Topic: ce.topic, Payload: ce.payload, Meta: m})
 	metrics.OutboxDelivery(ctx, ce.topic, perr, start)
+	outcome := metrics.Outcome(perr)
+	switch {
+	case errors.Is(perr, context.Canceled):
+		outcome = metrics.OutcomeCanceled
+	case errors.Is(perr, context.DeadlineExceeded):
+		outcome = metrics.OutcomeTimeout
+	}
+	metrics.RelayEvents(ctx, "publish", outcome, 1)
 	return perr
 }
 
@@ -434,6 +453,7 @@ func (r *Relay) recordFailure(ctx context.Context, ce claimedEvent, cause error)
 	attempts := ce.attempts + 1
 	if attempts >= r.maxAttempts {
 		tag, err := r.pool.Exec(ctx, r.deadSQL, ce.id, cause.Error(), ce.claimToken)
+		metrics.RelaySettlement(ctx, "dead", 1, tag.RowsAffected(), err)
 		if err != nil {
 			return fmt.Errorf("outbox: 标记死信: %w", err)
 		}
@@ -448,6 +468,7 @@ func (r *Relay) recordFailure(ctx context.Context, ce claimedEvent, cause error)
 	}
 	delay := backoff(r.interval, ce.attempts)
 	tag, err := r.pool.Exec(ctx, r.retrySQL, ce.id, delay.Milliseconds(), cause.Error(), ce.claimToken)
+	metrics.RelaySettlement(ctx, "retry", 1, tag.RowsAffected(), err)
 	if err != nil {
 		return fmt.Errorf("outbox: 记录失败退避: %w", err)
 	}
