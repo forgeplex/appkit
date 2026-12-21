@@ -179,10 +179,16 @@ import (
  "github.com/forgeplex/appkit"
  "github.com/forgeplex/appkit/callctx"
  "github.com/forgeplex/appkit/tx"
+ "go.opentelemetry.io/otel"
+ sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+ "go.opentelemetry.io/otel/sdk/metric/metricdata"
+ "maps"
 )
 type memory struct{Store;work JobWork}
 func(m *memory)Load()*JobWork{w:=m.work;return &w}
 func TestFirstAttempt(t *testing.T){
+ reader:=sdkmetric.NewManualReader()
+ otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
  ctx:=appkit.WithActor(callctx.With(t.Context(),callctx.Meta{TenantID:"tenant"}),appkit.Actor{TenantID:"tenant",UserID:"actor",Perms:[]string{"catalog:create"}})
  var committed bool
  sends:=0
@@ -208,6 +214,25 @@ func TestFirstAttempt(t *testing.T){
   out,err:=s.CreateItem(ctx,CreateItemInput{ID:"row",Title:"item",CommandID:"11223344-5566-4788-99aa-bbccddeeff00"})
   if err!=nil||out.Title!="done"||sends!=1{t.Fatal(out,err,sends)}
  }
+ // The second request only reads the persisted response. It must not add
+ // another job step, even as a scheduler round or a terminal decision.
+ var data metricdata.ResourceMetrics
+ if err:=reader.Collect(ctx,&data);err!=nil{t.Fatal(err)}
+ got:=map[string]int64{}
+ for _,scope:=range data.ScopeMetrics{
+  for _,m:=range scope.Metrics{
+   if m.Name=="appkit.job.run.duration"{t.Fatal("unexpected scheduler run")}
+   if m.Name!="appkit.job.execution"{continue}
+   for _,pt:=range m.Data.(metricdata.Sum[int64]).DataPoints{
+    source,_:=pt.Attributes.Value("appkit.job.source")
+    stage,_:=pt.Attributes.Value("appkit.job.stage")
+    outcome,_:=pt.Attributes.Value("appkit.outcome")
+    if source.AsString()!="caller" || pt.Attributes.Len()!=3 {t.Fatal(pt.Attributes)}
+    got[stage.AsString()+"/"+outcome.AsString()]+=pt.Value
+   }
+  }
+ }
+ if !maps.Equal(got,map[string]int64{"claim/checking":1,"dispatch/succeeded":1,"save/complete":1}){t.Fatal(got)}
 }
 `))
 	for _, check := range []bool{false, true} {
