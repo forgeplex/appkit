@@ -34,6 +34,8 @@ AppKit 依赖固定为根模块使用的版本。在该目录执行 `GOWORK=off 
 
 ## 按业务能力拆分契约和 HTTP 入口
 
+`.appkit` 文件使用[专用语法](DSL.md)。旧版 YAML 写法先用 `appkit gen app -migrate-syntax` 预览，核对摘要后显式应用。
+
 已使用 `contract/contract.yaml` 的仓库继续沿用原命令。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方。不能在同一个域同时保存两套普通操作，也不能在同一个目标把 `exposure` 与 `http` 并用。
 
 - 复制[商户契约](../internal/gen/testdata/roles/contract/merchant.appkit)到示例域的 `contract/merchant.appkit`。个人资料与运营详情可见字段和权限不同，分别使用 GetMerchantProfile 和 GetMerchantDetail。只改变 URL 或查询范围时，复用 GetMerchantProfile，并由领域在取数前检查对象归属。写入费率的 UpdateMerchantFee 单独要求 fee_update 和逐笔确认 update_fee，回执仅含 id。需要由事件触发的普通写入单独声明 inbox 主题，不能借事件跳过逐笔确认。
@@ -721,7 +723,7 @@ adapters:
 
 ### 在目标上声明请求中间件
 
-在 `postgres` 目标用 `middleware` 列出准入步骤。步骤覆盖该目标的默认监听面和使用 `SurfaceOperations` 的监听面，包括其公开路由。独立监听面使用自己的链。不同目标可以共用函数、选择不同顺序。只对部分请求生效的判断留在宿主回调里。框架不另建一张路径表。
+在 `postgres` 目标用 `middleware` 列出准入步骤。步骤覆盖该目标的默认监听面和使用 `SurfaceOperations` 的监听面，包括其公开路由。独立监听面使用自己的链。不同目标可以共用函数、选择不同顺序。只在某个操作执行的检查写在对应 `@handler` 前的 [`@middleware`](DSL.md)，和目标检查共享生成字段。下文的配置签名同样适用于只声明了操作检查的目标。框架不另建一张路径表。
 
 以上面的 `shop` 为例，执行 `appkit gen app`，在 `cmd/shop/program.go` 填充生成的 `targetMiddleware`。下面的 `quota` 和 `checkReceipt` 均为宿主提供的 `httpserver.Admission`。需要依赖的函数可以捕获本实例在 `Modules` 装配时初始化的资源。
 
@@ -735,7 +737,7 @@ func options(f entry.Flags, checks *targetMiddleware) (bootstrap.Options, error)
 
 名称须以大写英文字母开头，只含英文字母和数字，不能重复。生成器拒绝空列表与无效名称。Go 编译器检查字段与函数类型。除了纯迁移，启动前检查每个回调非空，包括 `-minimal`。手写 `appkit.Middleware` 和 `httpserver.Admit` 仍会被检查器拒绝。未声明列表的旧目标继续支持 `Options.Admission`，迁移时把原函数移入列表并清空旧字段，混用会导致启动失败。声明了列表的集成测试与生成入口都调用一次 `bound, err := withTargetBindings(opts, checks, flags)`，预设也从 `flags.Target` 读取。
 
-宿主身份校验后按声明顺序调用，每步接收上下文和请求快照，返回 `httpserver.Permit` 及错误。任何错误都终止分发，后续步骤、响应观察和处理器不会执行。全部通过才进入原来的业务路由，路由授权和对象校验照常生效。回调拿不到 `next` 或响应写入器。通常返回标准错误，按需设置 `RetryAfterSeconds`。有既定响应格式时可直接返回 `httpserver.RejectJSON(status, body)`，仅允许 4xx 或 5xx 和可公开的合法 JSON。无效格式会被转换为标准内部错误。
+目标级检查在宿主身份校验后按声明顺序调用，每步接收上下文和请求快照，返回 `httpserver.Permit` 及错误。任何错误都终止分发，后续步骤、响应观察和处理器不会执行。全部通过才进入原来的业务路由，路由授权和对象校验照常生效。回调拿不到 `next` 或响应写入器。通常返回标准错误，按需设置 `RetryAfterSeconds`。有既定响应格式时可直接返回 `httpserver.RejectJSON(status, body)`，仅允许 4xx 或 5xx 和可公开的合法 JSON。无效格式会被转换为标准内部错误。
 
 取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。
 

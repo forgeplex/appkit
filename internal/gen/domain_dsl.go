@@ -9,7 +9,6 @@ import (
 
 	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/manifest"
-	yaml "go.yaml.in/yaml/v3"
 )
 
 // Definition preserves semantic names and diagnostics after lowering to Operation.
@@ -36,47 +35,6 @@ type domainSource struct {
 	Operations  map[string]Definition
 	Events      []eventDef
 	Errors      []codeDef
-}
-
-func decodeDSL(path string, data []byte, out any) (*yaml.Node, error) {
-	var tree yaml.Node
-	if err := yaml.Unmarshal(data, &tree); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(tree.Content) != 1 || tree.Content[0].Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s: expected a mapping", path)
-	}
-	var walk func(*yaml.Node) error
-	walk = func(n *yaml.Node) error {
-		if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Tag == "!!merge" || n.Tag == "!!null" || n.Style&yaml.TaggedStyle != 0 {
-			return fmt.Errorf("%s:%d:%d: aliases, tags and null are not supported", path, n.Line, n.Column)
-		}
-		for i, c := range n.Content {
-			if n.Kind == yaml.MappingNode && i%2 == 0 && c.Tag != "!!str" {
-				return fmt.Errorf("%s:%d:%d: expected a string key", path, c.Line, c.Column)
-			}
-			if err := walk(c); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := walk(&tree); err != nil {
-		return nil, err
-	}
-	if err := manifest.Strict(data, out); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return tree.Content[0], nil
-}
-
-func child(n *yaml.Node, key string) *yaml.Node {
-	for i := 0; i < len(n.Content); i += 2 {
-		if n.Content[i].Value == key {
-			return n.Content[i+1]
-		}
-	}
-	return n
 }
 
 // DomainContract is the normalized domain including definitions that no
@@ -118,8 +76,7 @@ func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc,
 	locations := map[string]string{}
 	defs := map[string]Definition{}
 	for _, path := range slices.Sorted(maps.Keys(files)) {
-		var src domainSource
-		tree, err := decodeDSL(path, files[path], &src)
+		src, err := parseSource(path, files[path])
 		if err != nil {
 			return nil, err
 		}
@@ -134,44 +91,36 @@ func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc,
 			src.Errors[i].file = path
 		}
 		d.Errors = append(d.Errors, src.Errors...)
-		for _, section := range []string{"permissions", "types", "operations"} {
-			entries := child(tree, section)
-			if entries == tree {
-				continue
+		for _, key := range slices.Sorted(maps.Keys(src.locations)) {
+			section, name, _ := strings.Cut(key, ".")
+			loc := src.locations[key]
+			if prev := locations[key]; prev != "" {
+				return nil, fmt.Errorf("%s: duplicate %s (first at %s)", loc, key, prev)
 			}
-			for i := 0; i < len(entries.Content); i += 2 {
-				node := entries.Content[i]
-				name := node.Value
-				loc := fmt.Sprintf("%s:%d:%d", path, node.Line, node.Column)
-				key := section + "." + name
-				if prev := locations[key]; prev != "" {
-					return nil, fmt.Errorf("%s: duplicate %s (first at %s)", loc, key, prev)
+			locations[key] = loc
+			switch section {
+			case "permissions":
+				if !fieldName.MatchString(name) || strings.TrimSpace(src.Permissions[name]) == "" {
+					return nil, fmt.Errorf("%s: invalid permission %q", loc, name)
 				}
-				locations[key] = loc
-				switch section {
-				case "permissions":
-					if !fieldName.MatchString(name) || strings.TrimSpace(src.Permissions[name]) == "" {
-						return nil, fmt.Errorf("%s: invalid permission %q", loc, name)
-					}
-					labels[name] = src.Permissions[name]
-				case "types":
-					if !opName.MatchString(name) {
-						return nil, fmt.Errorf("%s: invalid type %q", loc, name)
-					}
-					for _, f := range slices.Sorted(maps.Keys(src.Types[name])) {
-						if !fieldName.MatchString(f) {
-							return nil, fmt.Errorf("%s: invalid field %s", loc, f)
-						}
-						if err := src.Types[name][f].Check(); err != nil {
-							return nil, fmt.Errorf("%s: %s.%s: %w", loc, name, f, err)
-						}
-					}
-					types[name] = src.Types[name]
-				case "operations":
-					def := src.Operations[name]
-					def.Location = loc
-					defs[name] = def
+				labels[name] = src.Permissions[name]
+			case "types":
+				if !opName.MatchString(name) {
+					return nil, fmt.Errorf("%s: invalid type %q", loc, name)
 				}
+				for _, f := range slices.Sorted(maps.Keys(src.Types[name])) {
+					if !fieldName.MatchString(f) {
+						return nil, fmt.Errorf("%s: invalid field %s", loc, f)
+					}
+					if err := src.Types[name][f].Check(); err != nil {
+						return nil, fmt.Errorf("%s: %s.%s: %w", loc, name, f, err)
+					}
+				}
+				types[name] = src.Types[name]
+			case "operations":
+				def := src.Operations[name]
+				def.Location = loc
+				defs[name] = def
 			}
 		}
 	}

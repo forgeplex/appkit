@@ -26,17 +26,22 @@ func TestDiagnosticReports(t *testing.T) {
 					t.Fatal(err)
 				}
 				path = filepath.Join(dir, "contract/catalog.appkit")
-				spec = `version: 1
-domain: catalog
-permissions: {read: 读取}
-types:
-  Key: {id: {}}
-  Item: {id: {}, title: {}}
-operations:
-  GetItem: {query: read, resource: items, input: Key, output: Item, permission: read}
+				spec = `syntax = "v1"
+domain catalog
+permission read "读取"
+type Key { id string }
+type Item { id string title string }
+
+@permission(read)
+query GetItem(Key) returns (Item) on "items" read
 `
 			}
-			spec += "errors:\n  - {code: CATALOG_NOT_FOUND, status: 404, message: missing}\n"
+			if dsl {
+				spec += `error CATALOG_NOT_FOUND 404 "missing"
+`
+			} else {
+				spec += "errors:\n  - {code: CATALOG_NOT_FOUND, status: 404, message: missing}\n"
+			}
 			write(t, path, []byte(spec))
 			base := filepath.Join(dir, "internal/catalog/usecase_getitem")
 			write(t, base+".go", render(t, "diagnostic.go.tmpl", dsl))
@@ -113,7 +118,11 @@ operations:
 			check(true, lost...)
 			generate()
 			check(true)
-			write(t, path, []byte(spec+"  - {code: SAMPLE_UNLISTED, status: 400, message: sample}\n"))
+			if dsl {
+				write(t, path, []byte(spec+"error SAMPLE_UNLISTED 400 \"sample\"\n"))
+			} else {
+				write(t, path, []byte(spec+"  - {code: SAMPLE_UNLISTED, status: 400, message: sample}\n"))
+			}
 			generate()
 			check(false)
 			request()

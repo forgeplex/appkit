@@ -321,9 +321,25 @@ func (m model) ExposurePresets() map[string]model {
 	return presets
 }
 
+func (m model) Routes() []gen.HTTPRoute { return m.packages.httpSets[m.Target.Name].Routes }
+
+// A name shared by several routes has one binding in this executable.
+func (m model) Checks() []string {
+	names := slices.Clone(m.Target.Middleware)
+	seen := map[string]bool{}
+	for _, route := range m.Routes() {
+		for _, name := range route.Middleware {
+			if !seen[name] {
+				names = append(names, name)
+				seen[name] = true
+			}
+		}
+	}
+	return names
+}
+
 // TargetComposition keeps the System's dependencies out of binaries that
 // serve only domain operations, as well as command-only programs.
-func (m model) Routes() []gen.HTTPRoute { return m.packages.httpSets[m.Target.Name].Routes }
 func (m model) TargetComposition() bool {
 	return m.Composition && slices.ContainsFunc(m.Operations, func(o operation) bool {
 		_, ok := m.Target.Exposure[m.System+"."+o.Name]

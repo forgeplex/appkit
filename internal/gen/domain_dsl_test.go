@@ -53,13 +53,13 @@ func TestDomainAndTargetDSL(t *testing.T) {
 			}
 		}
 	}
-	for _, pair := range [][2]string{{"query: read", "command: read"}, {"detail_read: 读取商户管理详情", "profile_read: duplicate"}, {"permission: profile_read", "permission: missing"}, {"query: read", "query: read\n    path: /me"}, {"GetMerchantDetail:", "GetMerchantProfile:"}, {"output: MerchantProfile", "output: Unknown"}, {"types:", "entity: {}\ntypes:"}, {"format: uuid", "format: invalid"}} {
+	for _, pair := range [][2]string{{"query GetMerchantDetail", "command GetMerchantDetail"}, {"permission detail_read", "permission profile_read"}, {"@permission(profile_read)", "@permission(missing)"}, {"query GetMerchantProfile", "@path(me) query GetMerchantProfile"}, {"GetMerchantDetail(", "GetMerchantProfile("}, {"returns (MerchantProfile)", "returns (Unknown)"}, {"type FeeUpdateReceipt", "entity FeeUpdateReceipt"}, {"id uuid", "id invalid"}} {
 		if _, err := parse(strings.Replace(source, pair[0], pair[1], 1)); err == nil {
 			t.Errorf("accepted %s", pair[1])
 		}
 	}
 	self := roleFile(t, "http/self")
-	for _, s := range []string{self + "    permission: other\n", strings.Replace(self, "principal.tenant_id", "header.id", 1), self + "  - {operation: merchant.GetMerchantDetail, method: GET, path: /v1/me}\n", strings.Replace(self, "/v1/me", "/v1/../me", 1)} {
+	for _, s := range []string{strings.Replace(self, "@handler", "@permission(other) @handler", 1), strings.Replace(self, "principal.tenant_id", "header.id", 1), strings.Replace(self, "\n}", ` @handler merchant.GetMerchantDetail get "/v1/me" {} }`, 1), strings.Replace(self, "/v1/me", "/v1/../me", 1)} {
 		if _, err := ParseHTTP("self", []byte(s)); err == nil {
 			t.Errorf("accepted %s", s)
 		}
@@ -82,17 +82,17 @@ operations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	types := []byte(`version: 1
-domain: catalog
-permissions: {read: Read, private_read: Private}
-types:
-  Key: {id: {format: uuid}}
-  Item: {id: {format: uuid}, title: {}}
+	types := []byte(`syntax = "v1"
+domain catalog
+permission read "Read"
+permission private_read "Private"
+type Key {id uuid}
+type Item {id uuid title string}
 `)
-	ops := []byte(`version: 1
-domain: catalog
-operations:
-  GetItem: {query: read, resource: items, input: Key, output: Item, permission: read}
+	ops := []byte(`syntax = "v1"
+domain catalog
+@permission(read)
+query GetItem(Key) returns (Item) on "items" read
 `)
 	files := map[string][]byte{"contract/b.appkit": types, "contract/a.appkit": ops}
 	model, err := ParseDomain(p, files)

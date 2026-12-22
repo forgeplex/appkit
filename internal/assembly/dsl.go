@@ -16,6 +16,10 @@ import (
 // Read exactly the declarations that generation would consume, without
 // importing, building or executing code from either checkout.
 func readSources(dir string) (model, []workspace.File, error) {
+	return readTransformed(dir, nil)
+}
+
+func readTransformed(dir string, transform sourceTransform) (model, []workspace.File, error) {
 	data, config, err := required(dir, declaration)
 	if err != nil {
 		return model{}, nil, err
@@ -28,7 +32,7 @@ func readSources(dir string) (model, []workspace.File, error) {
 	if err != nil {
 		return model{}, nil, err
 	}
-	m, access, err := resolveWorkspace(dir, p, api)
+	m, access, err := resolveSources(dir, p, api, transform)
 	if err != nil {
 		return model{}, nil, err
 	}
@@ -43,62 +47,85 @@ func readSources(dir string) (model, []workspace.File, error) {
 }
 
 func FormatSources(ctx context.Context, dir string, check bool) error {
-	var plan workspace.Plan
-	var changed []string
+	result, err := sourcePlan(ctx, dir, false)
+	if err != nil || result.AlreadyApplied {
+		return err
+	}
+	if check {
+		var changed []string
+		for _, change := range result.Changes {
+			changed = append(changed, change.Path)
+		}
+		return fmt.Errorf("run appkit gen app -fmt for %s", strings.Join(changed, ", "))
+	}
+	_, err = workspace.Apply(ctx, dir, result.Plan)
+	return err
+}
+
+// PlanSyntaxMigration changes only source declarations. All files are parsed
+// together using the production resolver before an update can be proposed.
+func PlanSyntaxMigration(ctx context.Context, dir string) (Migration, error) {
+	return sourcePlan(ctx, dir, true)
+}
+
+func sourcePlan(ctx context.Context, dir string, migrate bool) (Migration, error) {
+	var result Migration
 	err := workspace.WithReadLock(ctx, dir, func() error {
-		m, states, err := readSources(dir)
+		updates := map[string][]byte{}
+		transform := func(path string, data []byte) ([]byte, error) {
+			var out []byte
+			var err error
+			if migrate {
+				out, err = gen.MigrateSyntax(path, data)
+			} else {
+				out, err = gen.FormatDSL(path, data)
+			}
+			if err == nil && !bytes.Equal(data, out) {
+				updates[path] = out
+			}
+			return out, err
+		}
+		m, states, err := readTransformed(dir, transform)
 		if err != nil {
 			return err
+		}
+		result.Module, result.Domain = m.Module, m.Domain
+		if len(updates) == 0 {
+			result.AlreadyApplied = true
+			return nil
 		}
 		before := map[string]workspace.File{}
 		var changes []workspace.Change
 		for _, f := range states {
 			before[f.Path] = f
 			c := workspace.Change{Path: f.Path, Operation: workspace.OperationAssert}
-			if strings.HasSuffix(f.Path, ".appkit") {
-				data, state, err := required(dir, f.Path)
-				if err != nil {
-					return err
-				}
-				if state != f {
-					return fmt.Errorf("%s changed while formatting", f.Path)
-				}
-				out, err := gen.FormatDSL(f.Path, data)
-				if err != nil {
-					return err
-				}
-				if !bytes.Equal(data, out) {
-					changed = append(changed, f.Path)
-					c.Operation, c.Mode, c.Content = workspace.OperationUpdate, f.Mode, out
-				}
+			if out, ok := updates[f.Path]; ok {
+				c.Operation, c.Mode, c.Content = workspace.OperationUpdate, f.Mode, out
 			}
 			changes = append(changes, c)
 		}
-		if len(changed) == 0 {
-			return nil
-		}
-		if check {
-			return fmt.Errorf("run appkit gen app -fmt for %s", strings.Join(changed, ", "))
-		}
-		plan, err = workspace.BuildPlanWithGuards(dir, changes, []workspace.DirectorySnapshot{m.packages.tree})
+		plan, err := workspace.BuildPlanWithGuards(dir, changes, []workspace.DirectorySnapshot{m.packages.tree})
 		if err != nil {
 			return err
 		}
 		for _, f := range plan.Preconditions() {
 			if before[f.Path] != f {
-				return fmt.Errorf("%s changed while formatting", f.Path)
+				return fmt.Errorf("%s changed while planning", f.Path)
+			}
+		}
+		result.Plan, result.Digest = plan, plan.Digest()
+		for _, c := range plan.Changes() {
+			if c.Operation != workspace.OperationAssert {
+				result.Changes = append(result.Changes, c)
 			}
 		}
 		return nil
 	})
-	if err != nil || len(changed) == 0 {
-		return err
-	}
-	_, err = workspace.Apply(ctx, dir, plan)
-	return err
+	return result, err
 }
 
 type TargetExplanation struct {
+	Middleware                                         []string `json:",omitempty"`
 	Target                                             string
 	Mounted                                            bool
 	Method, Path, Audience, Policy, Provider, Location string
@@ -194,7 +221,7 @@ func Explain(ctx context.Context, host, domain, name string) (Explanation, error
 				return Explanation{}, fmt.Errorf("target %s: %w", t.Name, err)
 			}
 			if r.Operation == name {
-				x = TargetExplanation{Target: t.Name, Mounted: true, Method: r.Method, Path: r.Path, Location: r.Location, Bind: r.Bind, Audience: set.Audience, Policy: set.Auth, Provider: t.Session.Provider}
+				x = TargetExplanation{Target: t.Name, Mounted: true, Middleware: r.Middleware, Method: r.Method, Path: r.Path, Location: r.Location, Bind: r.Bind, Audience: set.Audience, Policy: set.Auth, Provider: t.Session.Provider}
 			}
 		}
 		e.Targets = append(e.Targets, x)

@@ -40,17 +40,24 @@ func TestErrorPolicy(t *testing.T) {
 				if err := os.Remove(filepath.Join(dir, contract)); err != nil {
 					t.Fatal(err)
 				}
-				contract, spec = "contract/catalog.appkit", `version: 1
-domain: catalog
-permissions: {read: 读取}
-types:
-  Key: {id: {}}
-  Item: {id: {}, title: {}}
-operations:
-  GetItem: {query: read, resource: items, input: Key, output: Item, permission: read}
+				contract, spec = "contract/catalog.appkit", `syntax = "v1"
+domain catalog
+permission read "读取"
+type Key { id string }
+type Item { id string title string }
+
+@permission(read)
+query GetItem(Key) returns (Item) on "items" read
 `
 			}
-			write(contract, spec+"\nerrors:\n  - {code: SAMPLE_PRESENT, status: 409, message: conflict}\n  - {code: CATALOG_NOT_FOUND, status: 404, message: not found}\n")
+			if format == "dsl" {
+				write(contract, spec+`
+error SAMPLE_PRESENT 409 "conflict"
+error CATALOG_NOT_FOUND 404 "not found"
+`)
+			} else {
+				write(contract, spec+"\nerrors:\n  - {code: SAMPLE_PRESENT, status: 409, message: conflict}\n  - {code: CATALOG_NOT_FOUND, status: 404, message: not found}\n")
+			}
 			if format == "dsl" {
 				write("internal/catalog/usecase_getitem.go", `package catalog
 import "context"

@@ -403,17 +403,15 @@ func TestEventInventoryDSL(t *testing.T) {
 	if err := os.Remove(filepath.Join(producer, "contract/contract.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	source := `version: 1
-domain: catalog
-permissions: {create: 新建}
-types:
-  Key: {id: {}}
-operations:
-  CreateItem: {command: create, resource: items, input: Key, output: Key, permission: create}
-events:
-  - name: ItemCreated
-    topic: catalog.item.created.v1
-    fields: [{name: id, type: string, required: true}]
+	source := `syntax = "v1"
+domain catalog
+permission create "新建"
+type Key { id string }
+
+@permission(create)
+command CreateItem(Key) returns (Key) on "items" create
+
+event ItemCreated "catalog.item.created.v1" {id "string" required}
 `
 	eventFile(t, producer, "contract/catalog.appkit", source)
 	eventFile(t, host, "go.sum", "")

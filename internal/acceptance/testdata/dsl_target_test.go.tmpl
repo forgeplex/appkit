@@ -15,7 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	sdk "SDKPATH"
+	CHECKIMPORTS
+    sdk "SDKPATH"
 	"example.test/merchant"
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/apperr"
@@ -29,7 +30,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func options(entry.Flags) (bootstrap.Options, error) { return bootstrap.Options{}, nil }
+func options(entry.FlagsCHECKPARAM) (bootstrap.Options, error) { return bootstrap.Options{}, nil }
 
 func TestSurface(t *testing.T) {
 	ctx, pool := pgtest.TenantDatabase(t, "merchant", os.DirFS("MIGRATIONS"))
@@ -46,7 +47,12 @@ func TestSurface(t *testing.T) {
 		})
 		return nil
 	})
-	opts := withTargetBindings(bootstrap.Options{}).AppOptions(bootstrap.Deps{Pool: pool})
+	var trace string
+    var reject bool
+    var confirmations int
+    _ = reject // Only the operations target binds checks.
+    CHECKBINDINGS
+    opts := bound.AppOptions(bootstrap.Deps{Pool: pool})
 	const issuer = "https://POLICY.example.test"
 	const audience = "shop-POLICY"
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -75,7 +81,8 @@ func TestSurface(t *testing.T) {
 		}
 	}
 	opts = append(opts, appkit.ConfirmCommands("update_fee", func(_ context.Context, c appkit.ConfirmationRequest) error {
-		if c.Operation != "merchant.UpdateMerchantFee" || c.ID != "approved" {
+		confirmations++
+        if c.Operation != "merchant.UpdateMerchantFee" || c.ID != "approved" {
 			return apperr.PermissionDenied("unconfirmed")
 		}
 		return nil
@@ -196,7 +203,15 @@ func TestSurface(t *testing.T) {
 		}
 		actor.Perms = []string{"merchant:profile_read"}
 		profile = send("POST", "/v1/profile", "{\"id\":\""+own+"\"}", "", 200)
-		actor.Perms = []string{"merchant:fee_update"}
+		send("PATCH",fee,payload,"approved",403)
+        if trace!="" {t.Fatal("sibling or unauthorized request invoked action checks",trace)}
+        actor.Perms = []string{"merchant:fee_update"}
+        reject=true
+        send("PATCH",fee,payload,"approved",403)
+        if trace!="12ba" || confirmations!=0 {t.Fatal(trace,confirmations)}
+        events(0)
+        reject=false
+        trace=""
 		send("PATCH", fee, payload, "", 403)
 		send("PATCH", fee, `{"merchant_rate":"0.0150","provider_rate":"0"}`, "approved", 422)
 		key = ""
@@ -211,12 +226,15 @@ func TestSurface(t *testing.T) {
 		}
 		SDKREPLAY
 		events(1)
-		active = false
+		if trace!=strings.Repeat("12ba",7) || confirmations==0 {t.Fatal(trace,confirmations)}
+        trace=""
+        active = false
 		send("PATCH", fee, payload, "approved", 403)
 		active = true
 		actor.Perms = nil
 		send("PATCH", fee, payload, "approved", 403)
 		events(1)
+        if trace!="" {t.Fatal("unauthorized check", trace)}
 	}
 	if strings.Contains(profile, "provider_rate") || strings.Contains(profile, "internal_note") || !strings.Contains(profile, "merchant_rate") {
 		t.Fatal(profile)

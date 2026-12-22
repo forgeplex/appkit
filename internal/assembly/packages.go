@@ -28,7 +28,7 @@ type packageInputs struct {
 
 // Discover the published packages once. Bind directory membership as well as
 // the declaration bytes so an added or removed package invalidates a saved plan.
-func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
+func publishedPackages(dir string, p *manifest.Project, transform sourceTransform) (packageInputs, error) {
 	tree, err := workspace.CaptureDirectory(dir, "contract")
 	if err != nil {
 		return packageInputs{}, err
@@ -47,6 +47,12 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 			data, state, err := required(dir, "contract/"+e.Path)
 			if err != nil {
 				return packageInputs{}, err
+			}
+			if transform != nil {
+				data, err = transform(state.Path, data)
+				if err != nil {
+					return inputs, err
+				}
 			}
 			if inputs.domain == nil {
 				inputs.domain = map[string][]byte{}

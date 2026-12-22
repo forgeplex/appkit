@@ -2,8 +2,8 @@ package main
 
 import (
  {{if .TargetComposition}}composition "{{.Module}}/internal/module"{{end}}
- {{if or .Target.HTTP .Target.Exposure .Target.RequestGuard .Target.ObserveResponse .Target.Middleware}}"github.com/forgeplex/appkit"{{end}}
- {{if .Target.RequestGuard}}"log/slog"{{end}}{{if .Target.Middleware}}"errors"{{end}}{{if or .Target.RequestGuard .Target.ObserveResponse .Target.Middleware}}
+ {{if or .Target.HTTP .Target.Exposure .Target.RequestGuard .Target.ObserveResponse .Checks}}"github.com/forgeplex/appkit"{{end}}
+ {{if .Target.RequestGuard}}"log/slog"{{end}}{{if and .Checks (eq .Target.Mode "postgres")}}"errors"{{end}}{{if or .Target.RequestGuard .Target.ObserveResponse .Checks}}
  "github.com/forgeplex/appkit/httpserver"{{end}}
     "github.com/forgeplex/appkit/bootstrap/entry"
     {{if eq .Target.Mode "postgres"}}
@@ -19,10 +19,10 @@ func main() {
     {{if .Target.Tasks}}operation := task(flag.CommandLine){{end}}
     entry.Main(entry.Program(func(ctx context.Context, f entry.Flags) error {
         {{if .Target.Tasks}}if done, err := operation(ctx, f); done || err != nil { return err }{{end}}
-        {{if .Target.Middleware}}var checks targetMiddleware
-        {{end}}opts, err := options(f{{if .Target.Middleware}}, &checks{{end}})
+        {{if .Checks}}var checks targetMiddleware
+        {{end}}opts, err := options(f{{if .Checks}}, &checks{{end}})
         if err != nil { return err }
-        {{if .Target.Middleware}}bound,err:=withTargetBindings(opts,checks,f)
+        {{if .Checks}}bound,err:=withTargetBindings(opts,checks,f)
         if err!=nil {return err}
         return bootstrap.Postgres(bound)(ctx,f)
         {{else}}return bootstrap.Postgres(withTargetBindings(opts{{if .Target.ExposurePresets}}, f.Target{{end}}))(ctx, f){{end}}
@@ -31,20 +31,20 @@ func main() {
     entry.Main(entry.Command(execute))
     {{end}}
 }
-{{if eq .Target.Mode "postgres"}}
-{{if .Target.Middleware}}
-// targetMiddleware is filled by options. Only the declaration controls order.
+{{if .Checks}}
+// targetMiddleware is filled by the host. Only the declaration controls order.
 type targetMiddleware struct {
-    {{range .Target.Middleware}}{{.}} httpserver.Admission
+    {{range .Checks}}{{.}} httpserver.Admission
     {{end}}
 }
 
-{{end}}// withTargetBindings applies this binary's declared HTTP surface and observer.
+{{end}}{{if eq .Target.Mode "postgres"}}
+// withTargetBindings applies this binary's declared HTTP surface and observer.
 // Integration tests that supply their own dependencies use the same bindings.
-func withTargetBindings(opts bootstrap.Options{{if .Target.Middleware}}, checks targetMiddleware, f entry.Flags{{else if .Target.ExposurePresets}}, target string{{end}}) {{if .Target.Middleware}}(bootstrap.Options,error) {
+func withTargetBindings(opts bootstrap.Options{{if .Checks}}, checks targetMiddleware, f entry.Flags{{else if .Target.ExposurePresets}}, target string{{end}}) {{if .Checks}}(bootstrap.Options,error) {
         if !f.MigrateOnly {
             if opts.Admission!=nil {return bootstrap.Options{},errors.New("middleware cannot be combined with Options.Admission")}
-            {{range .Target.Middleware}}if checks.{{.}}==nil {return bootstrap.Options{},errors.New("missing middleware: {{.}}")}
+            {{range .Checks}}if checks.{{.}}==nil {return bootstrap.Options{},errors.New("missing middleware: {{.}}")}
             {{end}}
         }
         {{if .Target.ExposurePresets}}target:=f.Target{{end}}
@@ -72,7 +72,7 @@ func withTargetBindings(opts bootstrap.Options{{if .Target.Middleware}}, checks 
            }
         }
         {{end}}
-        {{if or .Target.HTTP .Target.Exposure .Target.ObserveResponse .Target.Middleware}}
+        {{if or .Target.HTTP .Target.Exposure .Target.ObserveResponse .Checks}}
         previous:=opts.AppOptions
         opts.AppOptions=func(d bootstrap.Deps)[]appkit.Option{
            var extra []appkit.Option
@@ -86,17 +86,17 @@ func withTargetBindings(opts bootstrap.Options{{if .Target.Middleware}}, checks 
            {{else}}if previous!=nil{extra=previous(d)}{{end}}
            {{if .Target.ObserveResponse}}extra=append(extra, appkit.Middleware(httpserver.ObserveResponse(observeResponse))){{end}}
            {{if or .Target.HTTP .Target.Exposure}}// Minimal has its own modules and no data plane.
-           if !d.IsMinimal() {
+           if !d.IsMinimal(){{if .Checks}} && !f.MigrateOnly{{end}} {
            extra=append(extra,{{if .Target.ExposurePresets}}exposure{{else}}{{template "targetExposure" .}}{{end}})
            }{{end}}
            return extra
         }
         {{end}}
- return opts{{if .Target.Middleware}},nil{{end}}
+ return opts{{if .Checks}},nil{{end}}
 }
 {{end}}
 {{if .Target.RequestGuard}}
-func newHTTPApp(modules []appkit.Module, log *slog.Logger, guard httpserver.RequestGuard, opts ...appkit.Option) *appkit.App {
+func newHTTPApp(modules []appkit.Module, log *slog.Logger, guard httpserver.RequestGuard,{{if .Checks}}checks targetMiddleware,{{end}} opts ...appkit.Option) *appkit.App {
     {{if .TargetComposition}}
     modules=append(modules[:len(modules):len(modules)],composition.New(composition.Options{Log:log},nil))
     {{end}}
@@ -106,7 +106,8 @@ func newHTTPApp(modules []appkit.Module, log *slog.Logger, guard httpserver.Requ
 {{define "targetExposure"}}{{if .Target.HTTP}}appkit.ExposeContractRoutes([]string{ {{range .Target.Session.Permissions}}{{printf "%q" .}},{{end}} },
  {{range .Routes}}appkit.ContractRoute{
  Binding:appkit.OperationBinding{Operation:{{printf "%q" .Operation}},Audience:"user",Provider:{{printf "%q" $.Target.Session.Provider}},Policy:{{printf "%q" $.Target.Session.Policy}}},
- Method:{{printf "%q" .Method}},Path:{{printf "%q" .Path}},Inputs:map[string]string{ {{range $field,$src:=.Bind}}{{printf "%q" $field}}:{{printf "%q" $src}},{{end}} },
+ {{if .Middleware}}Middleware:httpserver.ActionMiddleware({{if eq $.Target.Mode "postgres"}}d.Log{{else}}log{{end}},{{range .Middleware}}checks.{{.}},{{end}}),
+ {{end}}Method:{{printf "%q" .Method}},Path:{{printf "%q" .Path}},Inputs:map[string]string{ {{range $field,$src:=.Bind}}{{printf "%q" $field}}:{{printf "%q" $src}},{{end}} },
  },{{end}}){{else}}appkit.ExposeOperations(
            {{range $name,$b:=.Target.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},{{if $b.Provider}}Provider:{{printf "%q" $b.Provider}},{{end}}Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
            {{end}}){{end}}{{end}}

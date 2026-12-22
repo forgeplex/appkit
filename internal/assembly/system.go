@@ -65,7 +65,7 @@ func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(as
 	}
 	// This cross-file identifier belongs to generated main.go. Reject
 	// references (including aliases) that could install the same chain twice.
-	if len(t.Middleware) > 0 {
+	if len(t.Middleware) > 0 || t.HTTP != "" {
 		for _, id := range f.Unresolved {
 			if id.Name == "withTargetBindings" {
 				report(id, "withTargetBindings 只能由生成入口和测试调用")
@@ -203,7 +203,7 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 			report(x.Sel, "本地存储只能通过 localstore.Open 或 localstore.OpenSQLiteReadOnly 装配")
 		case target.RequestGuard && imp == manifest.Framework && sel == "New":
 			report(x.Sel, "声明 requestGuard 的目标必须使用生成的 newHTTPApp")
-		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ObserveResponse"):
+		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ActionMiddleware" || sel == "ObserveResponse"):
 			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
 		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
 			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")

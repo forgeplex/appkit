@@ -70,6 +70,12 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // Resolve the login once from the same optional permission contract used by
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
+	return resolveSources(dir, p, api, nil)
+}
+
+type sourceTransform func(string, []byte) ([]byte, error)
+
+func resolveSources(dir string, p *manifest.Project, api []byte, transform sourceTransform) (model, workspace.File, error) {
 	if p.Kind == "domain" || api != nil {
 		if _, state, err := workspace.ReadFile(dir, retiredAPIFile, maxFile); err != nil {
 			return model{}, workspace.File{}, err
@@ -89,7 +95,7 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 	var packages packageInputs
 	if p.Kind == "domain" {
 		var err error
-		packages, err = publishedPackages(dir, p)
+		packages, err = publishedPackages(dir, p, transform)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
@@ -101,7 +107,7 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 		}
 	} else {
 		var err error
-		packages, err = targetSources(dir, p)
+		packages, err = targetSources(dir, p, transform)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
