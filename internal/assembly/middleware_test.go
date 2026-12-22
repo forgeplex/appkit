@@ -123,3 +123,34 @@ func TestOrder(t *testing.T){
 		t.Fatal("middleware reorder missed by drift check")
 	}
 }
+
+func TestEmbeddedActionMiddleware(t *testing.T) {
+	dir := systemFixture(t)
+	config := strings.Replace(fleet, "requestGuard: true", `requestGuard: true, http: ops, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`, 1)
+	write(t, dir, declaration, []byte(config))
+	write(t, dir, "http/ops.appkit", []byte(`syntax = "v1"
+ @server(auth: "opsSession")
+ service user {
+   @middleware(CheckAccess)
+   @handler catalog.Detail
+   get "/detail" { id = principal.user_id }
+ }`))
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", root)))
+	write(t, dir, "cmd/editor/target_test.go", []byte(`package main
+ import("context";"testing";"log/slog";"github.com/forgeplex/appkit/httpserver")
+ func TestEmbedded(t *testing.T) {
+   checks:=targetMiddleware{CheckAccess:func(context.Context,httpserver.AdmissionRequest)(httpserver.Permit,error){return httpserver.Permit{},nil}}
+   if app:=newHTTPApp(nil,slog.Default(),nil,checks);app==nil{t.Fatal("missing app")}
+   defer func(){ if recover()!="httpserver: missing admission check" {t.Fatal("missing check accepted")} }()
+   newHTTPApp(nil,slog.Default(),nil,targetMiddleware{})
+ }`))
+	run(t, dir, "mod", "tidy")
+	run(t, dir, "test", "-mod=readonly", "./cmd/editor")
+}

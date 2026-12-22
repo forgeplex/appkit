@@ -1,8 +1,9 @@
-version: 1
-audience: user
-auth: selfSession
-routes:
-  - operation: merchant.GetMerchantProfile
-    method: GET
-    path: /v1/me
-    bind: {id: principal.tenant_id}
+syntax = "v1"
+
+@server(auth: "selfSession")
+service user {
+    @handler merchant.GetMerchantProfile
+    get "/v1/me" {
+        id = principal.tenant_id
+    }
+}

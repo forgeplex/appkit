@@ -13,8 +13,8 @@ import (
 
 func TestContractDSL(t *testing.T) {
 	w := newWorkspace(t)
-	domain := w.scaffoldProject(t, "merchant", false, true, true)
-	if err := os.Remove(filepath.Join(domain, assembly.APIFile)); err != nil {
+	domain := w.newProject(t, "merchant", false, true, true)
+	if err := assembly.Generate(t.Context(), domain, true); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(domain, "contract/merchant.appkit")
@@ -44,7 +44,7 @@ func TestContractDSL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, path, append(data, []byte("# changed\n")...))
+	write(t, path, append(data, []byte("// changed\n")...))
 	if _, err := files.Apply(t.Context(), domain, plan); err == nil {
 		t.Fatal("changed source applied")
 	}
@@ -75,7 +75,9 @@ targets:
 	write(t, filepath.Join(host, ".appkit.yml"), []byte(config))
 	for _, name := range []string{"ops", "self"} {
 		file := "http/" + name + ".appkit"
-		write(t, filepath.Join(host, file), read(t, "../gen/testdata/roles/"+file))
+		src := read(t, "../gen/testdata/roles/"+file)
+		src = bytes.Replace(src, []byte("@handler merchant.UpdateMerchantFee"), []byte("@middleware(CheckSession, CheckLimit)\n    @handler merchant.UpdateMerchantFee"), 1)
+		write(t, filepath.Join(host, file), src)
 	}
 	if err := assembly.Generate(t.Context(), host, false); err != nil {
 		t.Fatal(err)
@@ -112,8 +114,14 @@ func testContractInstances(t *testing.T, w *workspace, domain, host string) {
 		write(t, filepath.Join(host, "sdk", target, "sdk.go"), sdk)
 		profile := "sdk.GetMerchantProfileRequest{}"
 		replay := ""
+		param := ""
+		bindings := "bound := withTargetBindings(bootstrap.Options{})"
+		imports := ""
 		if target == "shop" {
 			profile = "sdk.GetMerchantProfileRequest{ID:own}"
+			param = ", *targetMiddleware"
+			imports = `"github.com/forgeplex/appkit/httpserver"`
+			bindings = string(read(t, "testdata/dsl_checks.go.tmpl"))
 			replay = `
  input:=sdk.UpdateMerchantFeeRequest{ID:own,MerchantRate:"0.0150"}
  if _,err:=input.HTTPRequest(ctx,key,"");err==nil{t.Fatal("missing confirmation")}
@@ -126,7 +134,7 @@ func testContractInstances(t *testing.T, w *workspace, domain, host string) {
  if result.Code!=200||json.Unmarshal(result.Body.Bytes(),&reply)!=nil||reply.Data.ID!=own||result.Body.String()!=receipt{t.Fatalf("SDK replay: %d %s",result.Code,result.Body)}
  `
 		}
-		code := strings.NewReplacer("SDKREPLAY", replay, "SDKPATH", "example.test/shop/sdk/"+target, "PROFILEREQUEST", profile, "MIGRATIONS", filepath.ToSlash(filepath.Join(domain, "db/migrations")), "POLICY", policy).Replace(string(read(t, "testdata/dsl_target_test.go.tmpl")))
+		code := strings.NewReplacer("CHECKPARAM", param, "CHECKBINDINGS", bindings, "CHECKIMPORTS", imports, "SDKREPLAY", replay, "SDKPATH", "example.test/shop/sdk/"+target, "PROFILEREQUEST", profile, "MIGRATIONS", filepath.ToSlash(filepath.Join(domain, "db/migrations")), "POLICY", policy).Replace(string(read(t, "testdata/dsl_target_test.go.tmpl")))
 		write(t, filepath.Join(host, "cmd", target, "surface_test.go"), []byte(code))
 	}
 	w.goOK(t, host, nil, "mod", "tidy")
@@ -140,7 +148,7 @@ func testDSLTools(t *testing.T, domain, host string) {
 	t.Helper()
 	for root, rel := range map[string]string{domain: "contract/merchant.appkit", host: "http/self.appkit"} {
 		path := filepath.Join(root, rel)
-		data := append([]byte("# keep this comment\n"), bytes.Replace(read(t, path), []byte("version: 1"), []byte("version:     1"), 1)...)
+		data := append([]byte("// keep this comment\n"), bytes.Replace(read(t, path), []byte("syntax ="), []byte("syntax     ="), 1)...)
 		write(t, path, data)
 		if err := assembly.FormatSources(t.Context(), root, true); err == nil || !bytes.Equal(read(t, path), data) {
 			t.Fatal("format check changed files or missed drift")
@@ -152,7 +160,7 @@ func testDSLTools(t *testing.T, domain, host string) {
 		if err := assembly.FormatSources(t.Context(), root, true); err != nil {
 			t.Fatal(err)
 		}
-		if err := assembly.FormatSources(t.Context(), root, false); err != nil || !bytes.Equal(first, read(t, path)) || !bytes.Contains(first, []byte("# keep this comment")) {
+		if err := assembly.FormatSources(t.Context(), root, false); err != nil || !bytes.Equal(first, read(t, path)) || !bytes.Contains(first, []byte("// keep this comment")) {
 			t.Fatalf("format not stable: %v", err)
 		}
 	}
@@ -163,6 +171,9 @@ func testDSLTools(t *testing.T, domain, host string) {
 		}
 		if len(e.Targets) != 2 || !e.Targets[0].Mounted || e.Targets[1].Mounted != (name == "GetMerchantProfile") || e.PermissionLocation == "" || e.ReplayWrite != (name == "UpdateMerchantFee") {
 			t.Fatalf("bad explanation: %+v", e)
+		}
+		if name == "UpdateMerchantFee" && strings.Join(e.Targets[0].Middleware, ",") != "CheckSession,CheckLimit" {
+			t.Fatalf("missing middleware %+v", e)
 		}
 		for _, file := range []string{e.Entry, e.Implementation, e.Test} {
 			read(t, filepath.Join(domain, file))

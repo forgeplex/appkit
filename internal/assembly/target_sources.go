@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/gen"
@@ -9,7 +10,7 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
-func targetSources(dir string, p *manifest.Project) (packageInputs, error) {
+func targetSources(dir string, p *manifest.Project, transform sourceTransform) (packageInputs, error) {
 	var inputs packageInputs
 	tree, err := workspace.CaptureDirectory(dir, "http")
 	if err != nil {
@@ -24,6 +25,12 @@ func targetSources(dir string, p *manifest.Project) (packageInputs, error) {
 		data, state, err := required(dir, path)
 		if err != nil {
 			return inputs, err
+		}
+		if transform != nil {
+			data, err = transform(state.Path, data)
+			if err != nil {
+				return inputs, err
+			}
 		}
 		set, err := gen.ParseHTTP(path, data)
 		if err != nil {
@@ -44,6 +51,13 @@ func targetSources(dir string, p *manifest.Project) (packageInputs, error) {
 		}
 		if target.Session == nil || set.Auth != target.Session.Policy {
 			return inputs, fmt.Errorf("target %s: http/%s.appkit requires approved session policy", target.Name, target.HTTP)
+		}
+		for _, r := range set.Routes {
+			for _, name := range r.Middleware {
+				if slices.Contains(target.Middleware, name) {
+					return inputs, fmt.Errorf("%s: middleware %s already runs on target %s", r.Location, name, target.Name)
+				}
+			}
 		}
 		inputs.httpSets[target.Name] = set
 		used[target.HTTP] = true

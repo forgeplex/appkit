@@ -45,6 +45,10 @@ type Adapters struct {
 
 var permissionCode = regexp.MustCompile(`^[a-z][a-z0-9]*:[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$`)
 var middlewareName = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+
+// ValidMiddlewareName restricts generated struct fields to exported identifiers.
+func ValidMiddlewareName(name string) bool { return middlewareName.MatchString(name) }
+
 var commandName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 func (p Project) validateTargets() error {
@@ -100,7 +104,7 @@ func (p Project) validateTargets() error {
 			}
 			names := map[string]bool{}
 			for _, name := range v.Middleware {
-				if !middlewareName.MatchString(name) || names[name] {
+				if !ValidMiddlewareName(name) || names[name] {
 					return fmt.Errorf("target %s: invalid or repeated middleware %q", v.Name, name)
 				}
 				names[name] = true

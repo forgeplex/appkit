@@ -1,16 +1,20 @@
-version: 1
-audience: user
-auth: opsSession
-routes:
-  - operation: merchant.GetMerchantDetail
-    method: GET
-    path: /v1/merchants/{id}
-    bind: {id: path.id}
-  - operation: merchant.GetMerchantProfile
-    method: POST
-    path: /v1/profile
-    bind: {id: body.id}
-  - operation: merchant.UpdateMerchantFee
-    method: PATCH
-    path: /v1/merchants/{id}/fee
-    bind: {id: path.id, merchant_rate: body.merchant_rate}
+syntax = "v1"
+
+@server(auth: "opsSession")
+service user {
+    @handler merchant.GetMerchantDetail
+    get "/v1/merchants/{id}" {
+        id = path.id
+    }
+
+    @handler merchant.GetMerchantProfile
+    post "/v1/profile" {
+        id = body.id
+    }
+
+    @handler merchant.UpdateMerchantFee
+    patch "/v1/merchants/{id}/fee" {
+        id = path.id
+        merchant_rate = body.merchant_rate
+    }
+}

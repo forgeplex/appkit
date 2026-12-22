@@ -70,6 +70,12 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // Resolve the login once from the same optional permission contract used by
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
+	return resolveSources(dir, p, api, nil)
+}
+
+type sourceTransform func(string, []byte) ([]byte, error)
+
+func resolveSources(dir string, p *manifest.Project, api []byte, transform sourceTransform) (model, workspace.File, error) {
 	if p.Kind == "domain" || api != nil {
 		if _, state, err := workspace.ReadFile(dir, retiredAPIFile, maxFile); err != nil {
 			return model{}, workspace.File{}, err
@@ -89,7 +95,7 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 	var packages packageInputs
 	if p.Kind == "domain" {
 		var err error
-		packages, err = publishedPackages(dir, p)
+		packages, err = publishedPackages(dir, p, transform)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
@@ -101,7 +107,7 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 		}
 	} else {
 		var err error
-		packages, err = targetSources(dir, p)
+		packages, err = targetSources(dir, p, transform)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
@@ -179,7 +185,11 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 			continue
 		}
 		for _, route := range set.Routes {
-			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)}
+			policy := fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)
+			if len(route.Middleware) > 0 {
+				policy += " middleware=" + strings.Join(route.Middleware, ",")
+			}
+			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: policy}
 		}
 	}
 	for _, o := range m.Operations {

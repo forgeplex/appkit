@@ -134,14 +134,14 @@ targets:
 	write(t, domain, declaration, []byte(project+inspectionExposure))
 	write(t, domain, APIFile, []byte(ops+readOp))
 	write(t, candidate, declaration, []byte(project))
-	write(t, candidate, "contract/items.appkit", []byte(`version: 1
-domain: catalog
-permissions: {read: 读取}
-types:
-  Key: {id: {}}
-  Item: {id: {}, title: {}}
-operations:
-  GetItem: {query: read, resource: items, input: Key, output: Item, permission: read}
+	write(t, candidate, "contract/items.appkit", []byte(`syntax = "v1"
+domain catalog
+permission read "读取"
+type Key { id string }
+type Item { id string title string }
+
+@permission(read)
+query GetItem(Key) returns (Item) on "items" read
 `))
 	write(t, old, declaration, []byte(config+`    exposure:
       catalog.GetItem: {audience: user, provider: sessions, policy: managed}
@@ -154,14 +154,12 @@ operations:
     session: {provider: sessions, policy: managed, permissions: ["catalog:read"]}
 `
 	write(t, next, declaration, []byte(config+session))
-	write(t, next, "http/ops.appkit", []byte(`version: 1
-audience: user
-auth: managed
-routes:
-  - operation: catalog.GetItem
-    method: GET
-    path: /catalog/v1/items/{id}
-    bind: {id: path.id}
+	write(t, next, "http/ops.appkit", []byte(`syntax = "v1"
+@server(auth: "managed")
+service user {
+    @handler catalog.GetItem
+    get "/catalog/v1/items/{id}" { id = path.id }
+}
 `))
 	report, err := InspectMigration(t.Context(), old, domain, next, candidate)
 	if err != nil {

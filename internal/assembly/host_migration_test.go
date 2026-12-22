@@ -46,23 +46,21 @@ targets:
   - name: worker
     mode: command
 `
-	const routes = `version: 1
-audience: user
-auth: managed
-routes:
-  - operation: catalog.GetItem
-    method: GET
-    path: /catalog/v1/items/{id}
-    bind: {id: path.id}
+	const routes = `syntax = "v1"
+@server(auth: "managed")
+service user {
+    @handler catalog.GetItem
+    get "/catalog/v1/items/{id}" { id = path.id }
+}
 `
-	const domain = `version: 1
-domain: catalog
-permissions: {read: 读取}
-types:
-  Key: {id: {}}
-  Item: {id: {}, title: {}}
-operations:
-  GetItem: {query: read, resource: items, input: Key, output: Item, permission: read}
+	const domain = `syntax = "v1"
+domain catalog
+permission read "读取"
+type Key { id string }
+type Item { id string title string }
+
+@permission(read)
+query GetItem(Key) returns (Item) on "items" read
 `
 	write(t, host, declaration, []byte(old))
 	write(t, host, "cmd/shop/program.go", []byte(`package main

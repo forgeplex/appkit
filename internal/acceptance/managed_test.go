@@ -133,7 +133,25 @@ func (w *workspace) project(t *testing.T, name string, system, db bool) string {
 	return w.scaffoldProject(t, name, system, db, false)
 }
 
+// Exercise the independent contract.yaml input on existing applications.
 func (w *workspace) scaffoldProject(t *testing.T, name string, system, db, tenant bool) string {
+	t.Helper()
+	dir := w.newProject(t, name, system, db, tenant)
+	if !system {
+		if err := os.Remove(filepath.Join(dir, "contract", name+".appkit")); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, assembly.APIFile), []byte("version: 1\noperations: []\n"))
+		// Legacy empty catalogs include default permissions. Native domains
+		// start empty until the author declares permissions explicitly.
+		if err := assembly.Generate(t.Context(), dir, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func (w *workspace) newProject(t *testing.T, name string, system, db, tenant bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	o := scaffold.Options{Name: name, Module: "example.test/" + name, Dir: dir, WorkflowRef: frameworkSHA, NoDatabase: !db && !system, Tenant: tenant}

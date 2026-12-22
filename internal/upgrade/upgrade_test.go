@@ -148,3 +148,11 @@ func TestRejectArchiveLinkAndReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewedDSLInputs(t *testing.T) {
+	for name, want := range map[string]bool{"contract/alpha.appkit": true, "http/ops.appkit": true, "deploy/other.appkit": false, "vendor/contract/other.appkit": false, ".env.appkit": false} {
+		if source(name) != want {
+			t.Error(name)
+		}
+	}
+}

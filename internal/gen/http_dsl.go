@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/httpbinding"
+	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 type HTTPSet struct {
@@ -15,30 +16,38 @@ type HTTPSet struct {
 	Routes   []HTTPRoute
 }
 type HTTPRoute struct {
-	Operation string
-	Method    string
-	Path      string
-	Bind      map[string]string
-	Location  string `yaml:"-"`
+	Middleware []string `yaml:"-"`
+	Operation  string
+	Method     string
+	Path       string
+	Bind       map[string]string
+	Location   string `yaml:"-"`
 }
 
 // ParseHTTP validates one independently deployed target. The same pattern
 // in another target is unrelated, even when both use the same domain.
 func ParseHTTP(path string, data []byte) (set HTTPSet, err error) {
-	tree, err := decodeDSL(path, data, &set)
+	src, err := parseSource(path, data)
+	set = src.http
 	if err != nil {
 		return HTTPSet{}, err
 	}
 	if set.Version != 1 || set.Audience != "user" || set.Auth == "" || len(set.Routes) == 0 {
 		return HTTPSet{}, fmt.Errorf("%s: expected version 1, user audience, session policy and routes", path)
 	}
-	nodes := child(tree, "routes")
+
 	seen := map[string]string{}
 	mux := http.NewServeMux()
 	for i := range set.Routes {
 		r := &set.Routes[i]
-		n := nodes.Content[i]
-		r.Location = fmt.Sprintf("%s:%d:%d", path, n.Line, n.Column)
+
+		names := map[string]bool{}
+		for _, name := range r.Middleware {
+			if !manifest.ValidMiddlewareName(name) || names[name] {
+				return HTTPSet{}, fmt.Errorf("%s: invalid or repeated middleware %q", r.Location, name)
+			}
+			names[name] = true
+		}
 		domain, op, _ := strings.Cut(r.Operation, ".")
 		if !rePackage.MatchString(domain) || !ValidOperationName(op) {
 			return HTTPSet{}, fmt.Errorf("%s: expected domain.Operation", r.Location)

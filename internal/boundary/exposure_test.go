@@ -95,3 +95,39 @@ func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},ni
 		t.Fatal(changes)
 	}
 }
+
+func TestActionMiddlewareReview(t *testing.T) {
+	fixture := func(chain string) string {
+		d := t.TempDir()
+		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + `targets:
+- name: alpha
+  mode: postgres
+  http: ops
+  session: {provider: sessions, policy: opsSession, permissions: ["alpha:read"]}
+`
+		write(t, d, ".appkit.yml", config)
+		write(t, d, "go.mod", mod)
+		write(t, d, "http/ops.appkit", `syntax = "v1"
+ @server(auth: "opsSession")
+ service user {
+  @middleware(First, Second) @handler alpha.Detail get "/detail" { id = principal.user_id }
+  `+chain+` @handler alpha.Profile get "/me" { id = principal.user_id }
+ }
+`)
+		write(t, d, "cmd/alpha/program.go", `package main
+import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
+func options(entry.Flags,*targetMiddleware)(bootstrap.Options,error){return bootstrap.Options{},nil}
+`)
+		if err := assembly.Generate(t.Context(), d, false); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	base := fixture("@middleware(First, Second)")
+	for _, chain := range []string{"", "@middleware(Second, First)"} {
+		report, err := Compare(ctx, base, fixture(chain))
+		if err != nil || report.Require("") == nil || !strings.Contains(strings.Join(report.Changes, "\n"), "middleware=First,Second") {
+			t.Fatal(report, err)
+		}
+	}
+}

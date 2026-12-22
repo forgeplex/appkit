@@ -72,7 +72,7 @@ func TestSchemaGuidanceScaffoldMatrix(t *testing.T) {
 				}
 				mustContain(t, "internal/module/module.go", readFile(t, dir, "internal/module/module.go"),
 					"reg.Permissions(domain.PermissionCatalog()...)", "reg.MountPublic(")
-				mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "security.mode", "contract/contract.yaml", "make gen")
+				mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "security.mode", "contract/sample.appkit", "make gen")
 			}
 			if !testing.Short() {
 				dir, workFile := writeGoWork(t, dir)

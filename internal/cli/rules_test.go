@@ -154,10 +154,10 @@ func TestCheckBusinessErrorAdvice(t *testing.T) {
 		t.Fatal(err)
 	}
 	contract := filepath.Join(dir, assembly.APIFile)
-	catalog, err := os.ReadFile(contract)
-	if err != nil {
+	if err := os.Remove(filepath.Join(dir, "contract/catalog.appkit")); err != nil {
 		t.Fatal(err)
 	}
+	catalog := []byte("version: 1\noperations: []\n")
 	catalog = append(catalog, []byte("\nerrors:\n  - {code: CATALOG_NOT_FOUND, status: 404, message: not found}\n")...)
 	if err := os.WriteFile(contract, catalog, 0644); err != nil {
 		t.Fatal(err)

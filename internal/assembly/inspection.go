@@ -53,6 +53,7 @@ type MigrationTarget struct {
 }
 
 type MigrationEntry struct {
+	Middleware      []string             `json:"middleware,omitempty"`
 	Target          string               `json:"target"`
 	Operation       string               `json:"operation"`
 	Kind            string               `json:"kind"`
@@ -174,7 +175,11 @@ func readInspection(ctx context.Context, dir, role string, historical bool) (ins
 			return err
 		}
 		stage = "project declarations"
-		src.model, _, err = readSources(dir)
+		var transform sourceTransform
+		if historical {
+			transform = gen.MigrateSyntax
+		}
+		src.model, _, err = readTransformed(dir, transform)
 		if err != nil || src.Kind != "system" {
 			return err
 		}
@@ -411,6 +416,7 @@ func (b inspectionBinding) apply(row *MigrationEntry) {
 	if r := b.route; r != nil {
 		row.BindingSource = r.Location
 		row.Selection = "http"
+		row.Middleware = r.Middleware
 		row.Method, row.Path, row.Bind = r.Method, r.Path, r.Bind
 	}
 }

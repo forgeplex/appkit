@@ -29,7 +29,7 @@ func TestSystemScaffold(t *testing.T) {
 
 	assertFileSet(t, dir, systemWantFiles)
 	mustContain(t, "Makefile", readFile(t, dir, "Makefile"), "add: check-tool-version", "cd contract &&")
-	mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "action: read", "internal/psp/")
+	mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "action: read", "internal/psp/", "@middleware", "httpserver.Admission")
 	assertRendered(t, dir)
 	assertGoParses(t, dir)
 	assertGofmt(t, dir)

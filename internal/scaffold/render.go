@@ -33,7 +33,7 @@ func RenderDomain(o Options) (map[string][]byte, error) {
 	if o.Tenant {
 		files["db/migrations/0002_demo_notes.sql"] = []byte(tenantDemoSQL(o))
 	}
-	files[assembly.APIFile] = []byte("version: 1\noperations: []\n")
+
 	if err := addAssembly(files); err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func addAssembly(files map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	owned, err := assembly.Render(p, files[assembly.APIFile])
+	owned, err := assembly.RenderScaffold(p)
 	if err != nil {
 		return err
 	}

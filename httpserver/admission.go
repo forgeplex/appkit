@@ -16,6 +16,7 @@ import (
 
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/internal/httpbinding"
 )
 
 // Admission decides whether the authenticated HTTP chain may continue.
@@ -183,4 +184,14 @@ func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission, 
 		ctx = appkit.WithActor(ctx, actor)
 	}
 	return check(ctx, AdmissionRequest{Header: header, Method: r.Method, URL: *r.URL, ReadBody: read, OnRelease: register})
+}
+
+// ActionMiddleware is used by generated route bindings. Request handling,
+// input isolation, rejection and release all use the target admission path.
+func ActionMiddleware(log *slog.Logger, checks ...Admission) appkit.ActionChain {
+	steps := make([]func(http.Handler) http.Handler, len(checks))
+	for i, check := range checks {
+		steps[i] = Admit(log, check)
+	}
+	return httpbinding.NewChain(steps)
 }

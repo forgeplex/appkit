@@ -129,6 +129,9 @@ func (r *Migration) compareTargets(old *manifest.Project, next model, domain str
 		}
 		ceiling := map[string]bool{}
 		for _, route := range set.Routes {
+			if len(route.Middleware) > 0 {
+				return fmt.Errorf("%s: add middleware after migration", route.Location)
+			}
 			prior, ok := t.Exposure[route.Operation]
 			op, exists := ops[route.Operation]
 			if !ok || !exists || prior.Audience != "user" || prior.Policy == "" || prior.Audience != set.Audience || prior.Provider != n.Session.Provider || prior.Policy != set.Auth {
