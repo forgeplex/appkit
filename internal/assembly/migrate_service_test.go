@@ -22,6 +22,7 @@ errors:
 `
 	for _, tc := range []struct{ name, config, api string }{
 		{"empty", project, empty},
+		{"explicit-empty-protocols", project, empty + "protocols: []\n"},
 		{"read", project, ops + readOp},
 		{"rules", project, ops + readOp + "    rules: {id: {}, title: {fields: {text: {max_length: 20}}}}\n"},
 		{"confirmation", project + "tenant: true\n", ops + strings.Replace(writeOp, "inbox: catalog.item.create.v1", "confirmation: approve_item", 1)},

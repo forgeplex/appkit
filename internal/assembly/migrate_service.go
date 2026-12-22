@@ -95,7 +95,7 @@ func sameLocalService(old, next model) bool {
 	old, next = stripLocations(old), stripLocations(next)
 	return next.localService &&
 		gen.EquivalentOperations(old.Operations, next.Operations) &&
-		reflect.DeepEqual(old.Protocols, next.Protocols) &&
+		gen.EquivalentProtocols(old.Protocols, next.Protocols) &&
 		reflect.DeepEqual(old.Permissions, next.Permissions) &&
 		reflect.DeepEqual(old.Labels, next.Labels) &&
 		reflect.DeepEqual(old.SDK, next.SDK) &&

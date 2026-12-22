@@ -127,6 +127,12 @@ func nonzeroRules(r map[string]wire.Rule) map[string]wire.Rule {
 	return r
 }
 
+// EquivalentProtocols treats an omitted optional protocol list as an empty
+// list. Every declared protocol including route order must still match.
+func EquivalentProtocols(a, b []Protocol) bool {
+	return slices.EqualFunc(a, b, func(x, y Protocol) bool { return reflect.DeepEqual(x, y) })
+}
+
 func EquivalentOperations(a, b []Operation) bool {
 	canonical := func(ops []Operation) []Operation {
 		out := slices.Clone(ops)
@@ -192,7 +198,7 @@ func MigrateDomainSource(p *manifest.Project, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !EquivalentOperations(old.Operations, next.Operations) || !reflect.DeepEqual(old.Protocols, next.Protocols) || !reflect.DeepEqual(old.SDK, next.SDK) {
+	if !EquivalentOperations(old.Operations, next.Operations) || !EquivalentProtocols(old.Protocols, next.Protocols) || !reflect.DeepEqual(old.SDK, next.SDK) {
 		return nil, fmt.Errorf("%s: operations, protocols or SDK changed", path)
 	}
 	return b, nil
