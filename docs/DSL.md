@@ -34,7 +34,7 @@ syntax = "v2"
 domain catalog
 
 type Key struct {
-    Id string `json:"id"`
+    ID string `json:"id"`
 }
 type Entry struct {
     Title string `json:"title"`
