@@ -188,15 +188,26 @@ func (m model) outputSource(name string) string {
 		return "internal/" + m.Domain + "/aggregate/" + aggregate + "/state.yaml"
 	}
 	if operationFile.MatchString(base) || strings.HasPrefix(name, "contract/") || name == "api/http.gen.md" {
-		if len(m.packages.domain) == 0 {
-			return APIFile
-		}
 		for _, op := range m.Operations {
 			if op.Declaration != nil && base == "op_"+strings.ToLower(op.Name)+".gen.go" {
 				return op.Declaration.Location
 			}
 		}
-		return strings.Join(slices.Sorted(maps.Keys(m.packages.domain)), ", ")
+		return m.contractSource()
 	}
 	return declaration
+}
+
+func (m model) contractSource() string {
+	if len(m.packages.domain) == 0 {
+		return APIFile
+	}
+	if m.localService {
+		for source := range m.packages.domain {
+			if path.Dir(source) == "contract" {
+				return source
+			}
+		}
+	}
+	return strings.Join(slices.Sorted(maps.Keys(m.packages.domain)), ", ")
 }

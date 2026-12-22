@@ -25,12 +25,12 @@ const conformRule = "contract-conform"
 // checkDomainSources is deliberately source-only: it checks for a wired smoke
 // test, not whether the test is comprehensive, runs on this platform, or covers
 // every registration. The ordinary test suite still owns behavioural evidence.
-func checkDomainSources(dir string, cfg *Config, business *businessSources) (violations, advice []Violation, err error) {
+func checkDomainSources(dir string, cfg *Config, business *businessSources, localTransport bool) (violations, advice []Violation, err error) {
 	// 只有存在第二种部署形态（可生成传输的契约）时，「两种形态语义一致」
 	// 才验得出来：contract.yaml 的 mode: inprocess 只生成进程内 wrapper，
 	// 没有 remote 绑定可对照。没有可对照的形态就不要求 Conform，
 	// 也不许用两个相同绑定凑数。
-	requiresConform := hasTransportContract(dir, cfg.Project)
+	requiresConform := localTransport || hasTransportContract(dir, cfg.Project)
 	var firstProvider *Violation
 	hasConform := false
 	fset := business.fset

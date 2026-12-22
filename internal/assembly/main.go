@@ -58,6 +58,9 @@ type model struct {
 	Labels          map[string]string
 
 	packages           packageInputs
+	localService       bool
+	errors             []gen.ErrorDeclaration
+	events             []gen.EventDeclaration
 	SDK                map[string][]byte
 	Composition        bool
 	Target             manifest.Target
@@ -172,14 +175,18 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			if err != nil {
 				return model{}, err
 			}
+			if p.Exposure != nil && !domain.LocalService {
+				return model{}, fmt.Errorf("contract/*.appkit: exposure requires a local service declaration")
+			}
+			m.localService = domain.LocalService
 		} else {
 			domain, err = gen.ParseOperationContract(m.Project, api)
 			if err != nil {
 				return model{}, fmt.Errorf("%s: %w", APIFile, err)
 			}
 		}
-		m.packages.errors = slices.Concat(m.packages.errors, domain.Errors)
-		m.packages.events = slices.Concat(m.packages.events, domain.Events)
+		m.errors = slices.Concat(packages.errors, domain.Errors)
+		m.events = slices.Concat(packages.events, domain.Events)
 		ops, protocols := domain.Operations, domain.Protocols
 		m.Labels = domain.Labels
 		if !m.Composition {

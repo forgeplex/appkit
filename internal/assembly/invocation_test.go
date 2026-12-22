@@ -76,6 +76,10 @@ methods:
 	if err := Generate(t.Context(), dir, true); err != nil {
 		t.Fatal(err)
 	}
+	// Migration must resolve the same V2 invoke limit from the published package.
+	if _, err := PlanSyntaxMigration(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
 	run(t, dir, "test", "-mod=mod", "./...")
 	p, err := manifest.ParseV2([]byte(files[declaration]))
 	if err != nil {

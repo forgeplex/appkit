@@ -367,8 +367,8 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 			inv.Entries = append(inv.Entries, row)
 		}
 	}
-	// Suggestions never authorize a write. A single explicit exposure or
-	// protocol on the standalone domain still blocks its whole migration plan.
+	// Suggestions refer to host binding migration. Keeping local routes
+	// with -migrate-syntax never authorizes a change to those bindings.
 	for i := range inv.Entries {
 		row := &inv.Entries[i]
 		switch {
@@ -376,7 +376,7 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 			row.Next = "verify"
 		case row.Kind != "operation" || len(row.Review) > 0:
 			row.Next = "review"
-		case row.InputType != "":
+		case row.InputType != "" || strings.HasSuffix(row.Source, ".appkit"):
 			row.Next = "check_dsl"
 		case s.Kind == "domain" && s.Exposure == nil && len(s.Protocols) == 0:
 			row.Next = "preview"
@@ -424,10 +424,11 @@ func (b inspectionBinding) apply(row *MigrationEntry) {
 // Bind only the operations that the generated target selects. A dependency's
 // standalone exposure never participates in host selection.
 func (s inspectionSource) appendEntries(inv *MigrationInventory, t MigrationTarget, bindings map[string]inspectionBinding) {
+	source := s.contractSource()
 	for _, o := range s.Operations {
 		name := s.Domain + "." + o.Name
 		row := MigrationEntry{
-			Target: t.Target, Operation: name, Kind: "operation", Source: APIFile, Selection: "none", Status: "unmounted",
+			Target: t.Target, Operation: name, Kind: "operation", Source: source, Selection: "none", Status: "unmounted",
 			Permission: o.Permission, ScopePermission: o.ScopePermission(), Scope: o.Scope, Tenant: s.Tenant,
 			Public: o.Public, Challenge: o.Challenge, Confirmation: o.Confirmation, Resource: o.Resource,
 			Method: o.Method, Path: o.Path, Action: o.Action, Fields: slices.Sorted(maps.Keys(o.Input)),
@@ -505,7 +506,7 @@ func (s inspectionSource) appendEntries(inv *MigrationInventory, t MigrationTarg
 func (s inspectionSource) appendProtocols(inv *MigrationInventory, t MigrationTarget, bindings map[string]inspectionBinding) {
 	for _, g := range s.Protocols {
 		name := s.Domain + "." + g.Name
-		source := APIFile
+		source := s.contractSource()
 		if g.RPC != "" {
 			for i, p := range s.Packages {
 				// The generator assigns provider aliases by manifest index.

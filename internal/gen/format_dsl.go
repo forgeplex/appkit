@@ -93,6 +93,9 @@ func (f sourceFile) render() []byte {
 			if i != 0 {
 				b.WriteByte('\n')
 			}
+			if o.policy != nil {
+				o.policy.render(&b)
+			}
 			if o.Permission != "" {
 				fmt.Fprintf(&b, "    @permission(%s)\n", o.Permission)
 			}
@@ -116,6 +119,9 @@ func (f sourceFile) render() []byte {
 			fmt.Fprintf(&b, "\n    %s(%s) (%s, error)\n", k, o.Input, o.Output)
 		}
 		b.WriteString("}\n")
+	}
+	if f.service != nil {
+		f.service.render(&b, f.Domain)
 	}
 	return []byte(b.String())
 }

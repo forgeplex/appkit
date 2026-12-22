@@ -90,6 +90,9 @@ func sourcePlan(ctx context.Context, dir string, migrate bool) (Migration, error
 			return err
 		}
 		result.Module, result.Domain = m.Module, m.Domain
+		if migrate && m.Kind == "domain" && len(m.packages.domain) == 0 {
+			return result.planLocalService(dir, m, states)
+		}
 		if len(updates) == 0 {
 			result.AlreadyApplied = true
 			return nil
@@ -151,8 +154,8 @@ func resolveTarget(ctx context.Context, host, domain string) (model, model, map[
 	if err != nil {
 		return model{}, model{}, nil, err
 	}
-	if d.Kind != "domain" || len(d.packages.domain) == 0 {
-		return model{}, model{}, nil, fmt.Errorf("expected a domain with contract/*.appkit")
+	if d.Kind != "domain" || len(d.packages.domain) == 0 || d.localService {
+		return model{}, model{}, nil, fmt.Errorf("expected a domain with a host-bound contract/*.appkit interface")
 	}
 	h, err := load(host)
 	if err != nil {

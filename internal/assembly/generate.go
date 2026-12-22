@@ -36,6 +36,9 @@ type UseCase struct {
 }
 type Report struct {
 	ConsumerContracts map[string]ConsumerContract
+	// LocalServiceRequiresConform excludes a protocol-only root. RPCs from
+	// published packages are checked independently.
+	LocalServiceRequiresConform bool
 	// ErrorDeclarations come from the same input snapshot as Files.
 	ErrorDeclarations []gen.ErrorDeclaration
 
@@ -99,8 +102,8 @@ func resolveSources(dir string, p *manifest.Project, api []byte, transform sourc
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
-		if len(packages.domain) > 0 && (api != nil || p.Exposure != nil) {
-			return model{}, workspace.File{}, fmt.Errorf("contract/*.appkit cannot coexist with %s or exposure", APIFile)
+		if len(packages.domain) > 0 && api != nil {
+			return model{}, workspace.File{}, fmt.Errorf("contract/*.appkit cannot coexist with %s", APIFile)
 		}
 		if api == nil && len(packages.domain) == 0 {
 			return model{}, workspace.File{}, fmt.Errorf("%s: 缺少声明文件", APIFile)
@@ -163,7 +166,8 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
-	report.ErrorDeclarations = m.packages.errors
+	report.LocalServiceRequiresConform = m.localService && (len(m.Operations) > 0 || len(m.Protocols) == len(m.packages.rpc))
+	report.ErrorDeclarations = m.errors
 	report.ConsumerContracts = m.packages.consumers
 	if drift != nil {
 		// Include the generation plan's retired paths in this comparison.
@@ -397,10 +401,19 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 			return workspace.Plan{}, err
 		}
 	}
+	for _, f := range m.packages.sources {
+		before[f.Path] = f
+		changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
+	}
 	out, err := m.renderFiles()
 	if err != nil {
 		return workspace.Plan{}, err
 	}
+	return planOutputs(dir, m, out, before, changes, add)
+}
+
+func planOutputs(dir string, m model, out map[string][]byte, before map[string]workspace.File, changes []workspace.Change, add string) (workspace.Plan, error) {
+	p := m.Project
 	if err := retentionMigration(dir, p, out); err != nil {
 		return workspace.Plan{}, err
 	}
@@ -416,10 +429,6 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 	if m.packages.tree.Path != "" {
 		packages := m.packages
 		guards = append(guards, packages.tree)
-	}
-	for _, f := range m.packages.sources {
-		before[f.Path] = f
-		changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
 	}
 	if err := retireOutputs(dir, m, out, nil); err != nil {
 		return workspace.Plan{}, err

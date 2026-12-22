@@ -96,7 +96,7 @@ func (p *syntaxParser) services() {
 		g.service = p.ident()
 		p.want("{")
 		for !p.take("}") {
-			r := HTTPRoute{Group: g.group, Bind: map[string]string{}, Middleware: slices.Clone(g.middleware), Location: p.s.Position.String()}
+			r := HTTPRoute{Group: g.group, Middleware: slices.Clone(g.middleware), Location: p.s.Position.String()}
 			p.want("@")
 			if p.take("doc") {
 				r.Doc = p.str()
@@ -119,30 +119,7 @@ func (p *syntaxParser) services() {
 			r.Operation = alias + "." + p.ident()
 			r.Method = strings.ToUpper(p.ident())
 			r.Path = g.prefix + p.routePath()
-			if p.take("{") {
-				for !p.take("}") {
-					if p.take(".") {
-						p.want(".")
-						p.want(".")
-						r.Infer = true
-						p.want("}")
-						break
-					}
-					k := p.ident()
-					if k[0] >= 'A' && k[0] <= 'Z' {
-						k = snakeField(k)
-					}
-					if _, ok := r.Bind[k]; ok {
-						p.fail("duplicate binding %s", k)
-					}
-					p.want("=")
-					src := p.ident()
-					p.want(".")
-					r.Bind[k] = src + "." + p.ident()
-				}
-			} else {
-				r.Infer = true
-			}
+			p.bindings(&r)
 			h.Routes = append(h.Routes, r)
 		}
 		g.end = len(h.Routes)
@@ -191,19 +168,50 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 				fmt.Fprintf(b, "    @middleware(%s)\n", strings.Join(checks, ", "))
 			}
 			fmt.Fprintf(b, "    @handler %s\n    %s %s", r.Operation, strings.ToLower(r.Method), strings.TrimPrefix(r.Path, g.prefix))
-			if r.Infer && len(r.Bind) == 0 {
-				b.WriteByte('\n')
-				continue
-			}
-			b.WriteString(" {\n")
-			for _, k := range slices.Sorted(maps.Keys(r.Bind)) {
-				fmt.Fprintf(b, "        %s = %s\n", k, r.Bind[k])
-			}
-			if r.Infer {
-				b.WriteString("        ...\n")
-			}
-			b.WriteString("    }\n")
+			r.renderBindings(b)
 		}
 		b.WriteString("}\n")
 	}
+}
+
+func (p *syntaxParser) bindings(r *HTTPRoute) {
+	r.Bind = map[string]string{}
+	if p.take("{") {
+		for !p.take("}") {
+			if p.take(".") {
+				p.want(".")
+				p.want(".")
+				r.Infer = true
+				p.want("}")
+				break
+			}
+			k := p.ident()
+			if k[0] >= 'A' && k[0] <= 'Z' {
+				k = snakeField(k)
+			}
+			if _, ok := r.Bind[k]; ok {
+				p.fail("duplicate binding %s", k)
+			}
+			p.want("=")
+			src := p.ident()
+			p.want(".")
+			r.Bind[k] = src + "." + p.ident()
+		}
+	} else {
+		r.Infer = true
+	}
+}
+func (r HTTPRoute) renderBindings(b *strings.Builder) {
+	if r.Infer && len(r.Bind) == 0 {
+		b.WriteByte('\n')
+		return
+	}
+	b.WriteString(" {\n")
+	for _, k := range slices.Sorted(maps.Keys(r.Bind)) {
+		fmt.Fprintf(b, "        %s = %s\n", k, r.Bind[k])
+	}
+	if r.Infer {
+		b.WriteString("        ...\n")
+	}
+	b.WriteString("    }\n")
 }

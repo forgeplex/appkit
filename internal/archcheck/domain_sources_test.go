@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -79,7 +81,7 @@ func TestContracts(t *tt.T) {
 					t.Fatal(err)
 				}
 			}
-			issues, advice, err := checkDomainSources(dir, &Config{Domain: "pay"}, newBusinessSources())
+			issues, advice, err := checkDomainSources(dir, &Config{Domain: "pay"}, newBusinessSources(), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,5 +171,59 @@ func TestProtocolManifestDoesNotSupplyRPCBinding(t *testing.T) {
 				t.Fatalf("requires conformance = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLocalServiceConform(t *testing.T) {
+	const local = "version: 1\nmode: inprocess\npackage: payv1\nsystem: pay\nmethods: [{name: Get, doc: Read payment, idempotent: true}]\n"
+	const adapter = "protocols:\n  - name: Export\n    routes: [{pattern: 'GET /pay/export', public: true}]\n"
+	const read = "operations:\n  - {name: GetItem, action: read, resource: pay/v1/items, input: {id: path.id}, output: [id], permission: 'pay:read'}\n"
+	project := &manifest.Project{Kind: "domain", Domain: "pay", Postgres: true, Module: "example.org/pay", Packages: []manifest.Package{{Path: "example.org/pay/contract/payv1", Provides: []manifest.Instance{{Type: "Service"}}}}}
+	for _, tc := range []struct {
+		root    string
+		require bool
+	}{
+		{"operations: []\n" + adapter, false},
+		{"operations: []\n", true},
+		{read + adapter, true},
+	} {
+		dir := t.TempDir()
+		write := func(name string, data []byte) {
+			t.Helper()
+			path := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("contract/payv1/contract.yaml", []byte(local))
+		write("internal/module/provider.go", []byte(`package module
+import "github.com/forgeplex/appkit"
+func register(reg *appkit.Registry) { appkit.ProvideContract[string](reg, nil, nil) }`))
+		api := []byte("version: 1\n" + tc.root)
+		write(assembly.APIFile, api)
+		check := func() {
+			t.Helper()
+			report, err := assembly.Inspect(dir, project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issues, _, err := checkDomainSources(dir, &Config{Domain: "pay", Project: project}, newBusinessSources(), report.LocalServiceRequiresConform)
+			if err != nil || (len(issues) > 0) != tc.require {
+				t.Fatalf("expected Conform=%v, got %v %v", tc.require, issues, err)
+			}
+		}
+		check()
+		source, err := gen.MigrateDomainSource(project, api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, assembly.APIFile)); err != nil {
+			t.Fatal(err)
+		}
+		write("contract/pay.appkit", source)
+		check()
 	}
 }
