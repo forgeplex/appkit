@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.10（2026-12-22）
+
+域内服务声明可直接迁移到 .appkit
+
+已有根 contract/contract.yaml 的域可以继续使用原来的 exposure、协议、租户边界和权限。域接口与 service 路由共用现有的类型、字段绑定、操作验证及生成流程。宿主挂载与授权策略保持原样。迁移不要求切换宿主，不改 SQL 或业务代码。
+
+升级时同步固定使用中的 AppKit 模块和工具版本。先恢复生成基线，运行 appkit gen app -dir . -migrate-syntax，检查 Changes 后使用同一命令追加 -apply 和本次 Digest。成功后只保留新的根声明。子包契约、项目清单和独立协议实现保留。原声明中的注释移到文件头。旧版 .appkit 的升级步骤见 v0.25.9 和 docs/DSL.md。
+
+无法等价表达操作、权限、协议、事件、错误或 SDK，生成文件发生变化或输入已过期时，迁移会停止。运行 appkit gen app -fmt -check、appkit gen app -check、appkit check 和项目测试复核。回退时一起恢复旧声明、工具和依赖版本。本次未变更公开 Go API。
+
 ## v0.25.9（2026-12-22）
 
 领域接口、共享类型与 HTTP 操作级中间件
