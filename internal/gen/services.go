@@ -2,8 +2,10 @@ package gen
 
 import (
 	"fmt"
+	"go/token"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"text/scanner"
 )
@@ -15,9 +17,13 @@ type routeGroup struct {
 }
 
 func (p *syntaxParser) routePath() string {
-	line := p.s.Position.Line
+	// Keep valid numeric suffixes (including leading zeroes) as path text.
+	old := p.s.Mode
+	p.s.Mode &^= scanner.ScanInts
+	defer func() { p.s.Mode = old }()
+	start := p.s.Position.Offset
 	var b strings.Builder
-	for p.tok == "/" && p.s.Position.Line == line {
+	for p.tok == "/" && p.s.Position.Offset == start+b.Len() {
 		b.WriteString(p.next())
 		if p.take("{") {
 			p.want("id")
@@ -26,9 +32,11 @@ func (p *syntaxParser) routePath() string {
 			continue
 		}
 		b.WriteString(p.ident())
-		for p.take("-") {
-			b.WriteString("-")
-			b.WriteString(p.ident())
+		for p.tok == "-" && p.s.Position.Offset == start+b.Len() {
+			b.WriteString(p.next())
+			for p.s.Position.Offset == start+b.Len() && (p.kind == scanner.Ident || p.kind >= '0' && p.kind <= '9') {
+				b.WriteString(p.next())
+			}
 		}
 	}
 	if b.Len() == 0 {
@@ -55,7 +63,15 @@ func (p *syntaxParser) services() {
 			p.want(":")
 			switch k {
 			case "auth":
-				auth := p.ident()
+				var auth string
+				if p.kind == scanner.String {
+					auth = p.str()
+				} else {
+					auth = p.ident()
+				}
+				if strings.TrimSpace(auth) == "" {
+					p.fail("empty auth")
+				}
 				if h.Auth != "" && h.Auth != auth {
 					p.fail("one approved session policy per target")
 				}
@@ -80,7 +96,7 @@ func (p *syntaxParser) services() {
 		g.service = p.ident()
 		p.want("{")
 		for !p.take("}") {
-			r := HTTPRoute{Bind: map[string]string{}, Middleware: slices.Clone(g.middleware), Location: p.s.Position.String()}
+			r := HTTPRoute{Group: g.group, Bind: map[string]string{}, Middleware: slices.Clone(g.middleware), Location: p.s.Position.String()}
 			p.want("@")
 			if p.take("doc") {
 				r.Doc = p.str()
@@ -149,7 +165,11 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(b, "@server (\n    auth: %s\n", h.Auth)
+		auth := h.Auth
+		if !token.IsIdentifier(auth) {
+			auth = strconv.Quote(auth)
+		}
+		fmt.Fprintf(b, "@server (\n    auth: %s\n", auth)
 		if g.group != "" {
 			fmt.Fprintf(b, "    group: %s\n", g.group)
 		}

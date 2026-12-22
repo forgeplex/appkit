@@ -389,7 +389,9 @@ func (o *Operation) route(owner string) error {
 		o.Kind = "query"
 	case "read":
 		o.Method = "GET"
-		o.Path += "/{id}"
+		if o.Declaration == nil || o.Input["id"] != "" {
+			o.Path += "/{id}"
+		}
 		o.Kind = "query"
 	case "intake":
 		o.Method = "POST"

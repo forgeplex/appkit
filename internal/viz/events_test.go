@@ -408,8 +408,8 @@ domain catalog
 permission create "新建"
 type Key struct { ID string }
 
-@permission(create)
-command CreateItem(Key) returns (Key) on "items" create
+type Service interface { @permission(create)
+@command CreateItem(Key) (Key, error) }
 
 event ItemCreated "catalog.item.created.v1" {id "string" required}
 `

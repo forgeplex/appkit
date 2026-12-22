@@ -83,7 +83,7 @@ func check(id string,status int) {
 		line               int
 	}{
 		{"yaml", assembly.APIFile, "version: 1\noperations: []\n", 4},
-		{"dsl", "contract/problems.appkit", "syntax = \"v1\"\ndomain alpha\n", 4},
+		{"dsl", "contract/problems.appkit", "syntax = \"v2\"\ndomain alpha\n", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{

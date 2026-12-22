@@ -1,6 +1,7 @@
 package assembly
 
 import (
+	"bytes"
 	"fmt"
 	"path"
 	"strings"
@@ -36,7 +37,7 @@ func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) 
 			}
 		}
 		module := p.ContractModule(pkgPath)
-		if module == "" || module == p.Module+"/contract" {
+		if module == "" || module == p.Module+"/contract" || !p.AllowsImport(pkgPath) {
 			return nil, fmt.Errorf("unapproved external contract %s", pkgPath)
 		}
 		a := archives[module]
@@ -58,15 +59,26 @@ func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) 
 		return sources, nil
 	}
 	if len(in.domain) > 0 {
+		in.typeImports = map[string]bool{}
 		in.loadTypes = func(pkg string) (map[string][]byte, error) {
 			files, err := load(pkg)
+			if err != nil {
+				return nil, err
+			}
+			// A real Go package lets tidy retain the exact module and its sums.
+			// Consumers never compile the marker into the application binary.
+			marker := "contract/" + path.Base(pkg) + "/" + typeMarker
+			if !bytes.Equal(files[typeMarker], mark(marker, []byte("package "+path.Base(pkg)+"\n"))) {
+				return nil, fmt.Errorf("%s: regenerate and publish shared types with appkit gen app", pkg)
+			}
+			in.typeImports[pkg] = true
 			out := map[string][]byte{}
 			for name, b := range files {
 				if strings.HasSuffix(name, ".appkit") {
 					out[pkg+"/"+name] = b
 				}
 			}
-			return out, err
+			return out, nil
 		}
 	}
 	for _, pkg := range p.Packages {

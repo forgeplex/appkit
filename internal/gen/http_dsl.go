@@ -18,6 +18,7 @@ type HTTPSet struct {
 	Routes   []HTTPRoute
 }
 type HTTPRoute struct {
+	Group      string   `yaml:"-"`
 	Doc        string   `yaml:"-"`
 	Infer      bool     `yaml:"-"`
 	Middleware []string `yaml:"-"`

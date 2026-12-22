@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -16,7 +17,15 @@ func FormatDSL(path string, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.render(), nil
+	out := f.render()
+	after, err := parseSource(path, out)
+	if err != nil {
+		return nil, err
+	}
+	if !reflect.DeepEqual(f.groups, after.groups) || !reflect.DeepEqual(f.normalized(), after.normalized()) {
+		return nil, fmt.Errorf("%s: formatting would change declarations", path)
+	}
+	return out, nil
 }
 func (f sourceFile) render() []byte {
 	var b strings.Builder

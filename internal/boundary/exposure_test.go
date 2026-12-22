@@ -97,7 +97,7 @@ func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},ni
 }
 
 func TestActionMiddlewareReview(t *testing.T) {
-	fixture := func(chain string) string {
+	fixture := func(chain, rest string) string {
 		d := t.TempDir()
 		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + `targets:
 - name: alpha
@@ -111,7 +111,7 @@ func TestActionMiddlewareReview(t *testing.T) {
  @server(auth: opsSession)
  service user {
   @middleware(First, Second) @handler alpha.Detail get /detail { id = principal.user_id }
-  `+chain+` @handler alpha.Profile get /me { id = principal.user_id }
+  `+chain+` @handler alpha.Profile get /me { id = principal.user_id `+rest+` }
  }
 `)
 		write(t, d, "cmd/alpha/program.go", `package main
@@ -123,9 +123,13 @@ func options(entry.Flags,*targetMiddleware)(bootstrap.Options,error){return boot
 		}
 		return d
 	}
-	base := fixture("@middleware(First, Second)")
+	base := fixture("@middleware(First, Second)", "")
+	report, err := Compare(ctx, base, fixture("@middleware(First, Second)", "..."))
+	if err != nil || report.Require("") == nil || !strings.Contains(strings.Join(report.Changes, "\n"), "infer=true") {
+		t.Fatal(report, err)
+	}
 	for _, chain := range []string{"", "@middleware(Second, First)"} {
-		report, err := Compare(ctx, base, fixture(chain))
+		report, err := Compare(ctx, base, fixture(chain, ""))
 		if err != nil || report.Require("") == nil || !strings.Contains(strings.Join(report.Changes, "\n"), "middleware=First,Second") {
 			t.Fatal(report, err)
 		}

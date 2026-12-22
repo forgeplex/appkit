@@ -154,6 +154,11 @@ func (def Definition) operation(domain, name string, types map[string]map[string
 		return Operation{}, fmt.Errorf("choose exactly one query or command")
 	}
 	o := Operation{Declaration: &def, Resource: domain + "/v1/" + def.Resource, Name: name, Permission: domain + ":" + def.Permission, Confirmation: def.Confirmation, Inbox: def.Inbox, AwaitJob: def.AwaitJob, Action: def.Query + def.Command, Input: map[string]string{}, Rules: map[string]wire.Rule{}}
+	// A read by ID needs a trusted object binding. Other typed queries
+	// can take arbitrary filters or no input at all.
+	if _, byID := types[def.Input]["id"]; byID && o.Action == "read" {
+		o.Input["id"] = "path.id"
+	}
 	if err := o.route(domain); err != nil {
 		return Operation{}, err
 	}

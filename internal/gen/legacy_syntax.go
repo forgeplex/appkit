@@ -111,11 +111,29 @@ func MigrateSyntax(path string, data []byte) ([]byte, error) {
 	return migrateFile(path, f)
 }
 func migrateFile(path string, f sourceFile) ([]byte, error) {
+	if f.http.Version != 0 && f.http.Audience != "user" {
+		return nil, fmt.Errorf("%s: expected user audience", path)
+	}
+	// Service is the only reserved interface name. Apply the same
+	// deterministic rename to references even in other source files.
+	if fields, ok := f.Types["Service"]; ok {
+		if _, exists := f.Types["ServiceDTO"]; exists {
+			return nil, fmt.Errorf("%s: rename Service or ServiceDTO before migration", path)
+		}
+		f.Types["ServiceDTO"] = fields
+		delete(f.Types, "Service")
+	}
 	// Domain DSL bindings belong to the host. Drop only the old resource
 	// label; keep HTTP patterns, execution modes and RPC method names.
 	for name, def := range f.Operations {
 		if !resource.MatchString("v1/" + def.Resource) {
 			return nil, fmt.Errorf("%s: invalid resource %s", path, def.Resource)
+		}
+		if def.Input == "Service" {
+			def.Input = "ServiceDTO"
+		}
+		if def.Output == "Service" {
+			def.Output = "ServiceDTO"
 		}
 		def.Resource = strings.ToLower(name)
 		f.Operations[name] = def
