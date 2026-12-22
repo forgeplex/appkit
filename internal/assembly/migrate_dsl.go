@@ -112,6 +112,8 @@ func (r *Migration) convert(dir string, old model, before map[string]workspace.F
 		if len(op.Rules) == 0 && old.Operations[i].Rules == nil {
 			op.Rules = nil
 		}
+		// The previous HTTP path is checked against the host separately.
+		op.Resource, op.Path = old.Operations[i].Resource, old.Operations[i].Path
 		if !reflect.DeepEqual(old.Operations[i], op) {
 			return model{}, fmt.Errorf("%s: %s differs from %s operation %s in order, fields, rules, permission or execution", def.Location, op.Name, APIFile, old.Operations[i].Name)
 		}

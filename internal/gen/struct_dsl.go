@@ -1,0 +1,321 @@
+package gen
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/token"
+	"net/url"
+	"path"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"text/scanner"
+
+	"github.com/forgeplex/appkit/contract/wire"
+	"golang.org/x/mod/module"
+)
+
+// Shared declarations must be publishable as an ordinary importable Go package.
+func ValidTypePackage(name string) bool {
+	return token.IsIdentifier(name) && !strings.HasPrefix(name, "_") && !slices.Contains([]string{"api", "catalog", "internal", "vendor", "main", "testdata"}, name)
+}
+
+func (p *syntaxParser) readImports() {
+	for p.take("import") {
+		group := p.take("(")
+		for {
+			if group && p.take(")") {
+				break
+			}
+			name := ""
+			if p.kind == scanner.Ident {
+				name = p.ident()
+			}
+			pkg := p.str()
+			if name == "" {
+				name = path.Base(pkg)
+			}
+			if !token.IsIdentifier(name) || name == "_" || module.CheckImportPath(pkg) != nil || !ValidTypePackage(path.Base(pkg)) || strings.Contains("/"+pkg+"/", "/internal/") || strings.Contains("/"+pkg+"/", "/vendor/") {
+				p.fail("invalid contract import %q", pkg)
+			}
+			if p.file.imports == nil {
+				p.file.imports = map[string]string{}
+			}
+			if _, ok := p.file.imports[name]; ok {
+				p.fail("duplicate import %s", name)
+			}
+			for _, prev := range p.file.imports {
+				if prev == pkg {
+					p.fail("duplicate import %s", pkg)
+				}
+			}
+			p.file.imports[name] = pkg
+			if !group {
+				break
+			}
+		}
+	}
+}
+
+func (p *syntaxParser) typeName() string {
+	name := p.ident()
+	if !p.legacy && p.take(".") {
+		if p.file.imports[name] == "" {
+			p.fail("undeclared package %s", name)
+		}
+		p.used[name] = true
+		name += "." + p.ident()
+	}
+	return name
+}
+
+func (p *syntaxParser) structDecl() {
+	name := p.name("types")
+	if !opName.MatchString(name) || name == "Service" {
+		p.fail("expected an exported struct name")
+	}
+	p.want("struct")
+	p.file.Types[name] = p.members(0)
+}
+
+func (p *syntaxParser) members(depth int) map[string]wire.Rule {
+	p.want("{")
+	fields := map[string]wire.Rule{}
+	names := map[string]bool{}
+	for !p.take("}") {
+		name := p.ident()
+		r := p.goShape(depth)
+		tags := map[string]string{}
+		if p.kind == scanner.RawString {
+			s := strings.Trim(p.next(), "`")
+			for s != "" {
+				s = strings.TrimLeft(s, " ")
+				k, tail, ok := strings.Cut(s, ":")
+				if !ok || !slices.Contains([]string{"json", "validate", "sensitive"}, k) {
+					p.fail("invalid field tag %q", s)
+				}
+				if _, seen := tags[k]; seen {
+					p.fail("duplicate tag %s", k)
+				}
+				q, err := strconv.QuotedPrefix(tail)
+				if err != nil || q[0] != '"' {
+					p.fail("expected a quoted tag")
+				}
+				tags[k], _ = reflect.StructTag(s).Lookup(k)
+				s = tail[len(q):]
+				if tags[k] == "" || s != "" && s[0] != ' ' {
+					p.fail("invalid tag %s", k)
+				}
+			}
+		}
+		key, opt, _ := strings.Cut(tags["json"], ",")
+		if key == "" {
+			key = snakeField(name)
+		}
+		if !fieldName.MatchString(key) || name != camel(key) || names[name] {
+			p.fail("expected unique exported Go name %s for %q", camel(key), key)
+		}
+		if opt != "" && (opt != "omitempty" || !r.Optional) {
+			p.fail("omitempty requires an optional pointer")
+		}
+		names[name] = true
+		if v := tags["sensitive"]; v != "" {
+			if v != "true" {
+				p.fail("expected sensitive:\"true\"")
+			}
+			r.Sensitive = true
+		}
+		if v := tags["validate"]; v != "" {
+			p.constraints(&r, v)
+		}
+		for n := &r; n != nil; n = n.Items {
+			if n.StringMapBytes < 0 {
+				p.fail("map needs max_bytes")
+			}
+			if n.Items != nil && n.MaxItems < 1 {
+				p.fail("slice needs max_items")
+			}
+		}
+		fields[key] = r
+	}
+	return fields
+}
+
+func snakeField(name string) string {
+	var out strings.Builder
+	for i, c := range name {
+		if i > 0 && c >= 'A' && c <= 'Z' && (name[i-1] < 'A' || name[i-1] > 'Z' || i+1 < len(name) && name[i+1] >= 'a' && name[i+1] <= 'z') {
+			out.WriteByte('_')
+		}
+		out.WriteRune(c)
+	}
+	return strings.ToLower(out.String())
+}
+
+func (p *syntaxParser) goShape(depth int) wire.Rule {
+	if depth > 8 {
+		p.fail("type nesting too deep")
+	}
+	r := wire.Rule{Optional: p.take("*")}
+	switch {
+	case p.take("["):
+		p.want("]")
+		item := p.goShape(depth + 1)
+		r.Items = &item
+	case p.take("map"):
+		p.want("[")
+		p.want("string")
+		p.want("]")
+		p.want("string")
+		r.StringMapBytes = -1
+	case p.take("struct"):
+		r.Fields = p.members(depth + 1)
+	case p.take("string"):
+	default:
+		name := p.typeName()
+		if !token.IsExported(name[strings.LastIndexByte(name, '.')+1:]) {
+			p.fail("expected string or exported type %s", name)
+		}
+		r.Format = "@" + name
+	}
+	return r
+}
+
+func (p *syntaxParser) constraints(r *wire.Rule, v string) {
+	seen := map[string]bool{}
+	for _, part := range strings.Split(v, ",") {
+		k, val, has := strings.Cut(part, "=")
+		if k == "dive" && !has && r.Items != nil {
+			r = r.Items
+			seen = map[string]bool{}
+			continue
+		}
+		if seen[k] || k == "" {
+			p.fail("repeated or empty constraint %s", k)
+		}
+		seen[k] = true
+		if !has {
+			if r.Format != "" || r.Composite() || !slices.Contains([]string{"uuid", "integer", "decimal", "utc", "tenant_key"}, k) {
+				p.fail("invalid constraint %s", k)
+			}
+			r.Format = k
+			continue
+		}
+		if val == "" {
+			p.fail("empty constraint %s", k)
+		}
+		switch k {
+		case "min":
+			r.Min = val
+		case "max":
+			r.Max = val
+		case "distinct_from":
+			r.DistinctFrom = val
+		case "oneof":
+			r.Enum = strings.Fields(val)
+		case "enum":
+			s, err := url.QueryUnescape(val)
+			if err != nil || json.Unmarshal([]byte(s), &r.Enum) != nil || len(r.Enum) == 0 {
+				p.fail("invalid enum")
+			}
+		default:
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 0 {
+				p.fail("invalid constraint %s", part)
+			}
+			switch k {
+			case "min_length":
+				r.MinLength = n
+			case "max_length":
+				r.MaxLength = n
+			case "precision":
+				r.Precision = n
+			case "scale":
+				r.Scale = n
+			case "min_items":
+				r.MinItems = n
+			case "max_items":
+				r.MaxItems = n
+			case "max_bytes":
+				if r.StringMapBytes != -1 || n == 0 {
+					p.fail("max_bytes requires a string map")
+				}
+				r.StringMapBytes = n
+			default:
+				p.fail("unknown constraint %s", k)
+			}
+		}
+		if r.Enum != nil && seen["enum"] && seen["oneof"] {
+			p.fail("duplicate enum")
+		}
+	}
+}
+
+func writeMember(key string, r wire.Rule, indent string) string {
+	name, attrs := goRule(r, indent)
+	jsonName := key
+	if r.Optional {
+		jsonName += ",omitempty"
+	}
+	tags := fmt.Sprintf("json:%q", jsonName)
+	if len(attrs) > 0 {
+		tags += fmt.Sprintf(" validate:%q", strings.Join(attrs, ","))
+	}
+	if r.Sensitive {
+		tags += " sensitive:\"true\""
+	}
+	return fmt.Sprintf("%s%s %s `%s`\n", indent, camel(key), name, tags)
+}
+func goRule(r wire.Rule, indent string) (string, []string) {
+	name := "string"
+	var attrs []string
+	switch {
+	case r.Items != nil:
+		t, inner := goRule(*r.Items, indent)
+		name = "[]" + t
+		if r.MinItems != 0 {
+			attrs = append(attrs, fmt.Sprintf("min_items=%d", r.MinItems))
+		}
+		attrs = append(attrs, fmt.Sprintf("max_items=%d", r.MaxItems))
+		if len(inner) > 0 {
+			attrs = append(attrs, "dive")
+			attrs = append(attrs, inner...)
+		}
+	case r.Fields != nil:
+		name = "struct " + renderFields(r.Fields, indent)
+	case r.StringMapBytes != 0:
+		name = "map[string]string"
+		attrs = append(attrs, fmt.Sprintf("max_bytes=%d", r.StringMapBytes))
+	case strings.HasPrefix(r.Format, "@"):
+		name = r.Format[1:]
+	case r.Format != "":
+		attrs = append(attrs, r.Format)
+	}
+	if r.Optional {
+		name = "*" + name
+	}
+	for _, a := range []struct {
+		k string
+		n int
+	}{{"precision", r.Precision}, {"scale", r.Scale}, {"min_length", r.MinLength}, {"max_length", r.MaxLength}} {
+		if a.n != 0 {
+			attrs = append(attrs, fmt.Sprintf("%s=%d", a.k, a.n))
+		}
+	}
+	for _, a := range []struct{ k, v string }{{"min", r.Min}, {"max", r.Max}, {"distinct_from", r.DistinctFrom}} {
+		if a.v != "" {
+			attrs = append(attrs, a.k+"="+a.v)
+		}
+	}
+	if r.Enum != nil {
+		s := strings.Join(r.Enum, " ")
+		if !strings.ContainsAny(s, ",`") && slices.Equal(strings.Fields(s), r.Enum) && s != "" {
+			attrs = append(attrs, "oneof="+s)
+		} else {
+			b, _ := json.Marshal(r.Enum)
+			attrs = append(attrs, "enum="+url.QueryEscape(string(b)))
+		}
+	}
+	return name, attrs
+}

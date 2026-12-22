@@ -470,6 +470,11 @@ func (s inspectionSource) appendEntries(inv *MigrationInventory, t MigrationTarg
 		}
 		if b, ok := bindings[name]; ok {
 			delete(bindings, name)
+			if b.route != nil {
+				if resolved, err := b.route.Resolve(map[string]operation{name: o}, t.Ceiling); err == nil {
+					b.route = &resolved
+				}
+			}
 			b.apply(&row)
 			row.Status = "mounted"
 			switch {

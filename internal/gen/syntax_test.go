@@ -37,7 +37,7 @@ operations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"// retained", "// final note", "list<object", `enum=["one", "two"]`, "@confirmation(submit)", "action.submit", `event Updated "catalog.updated"`, `400 "invalid \"entry\""`} {
+	for _, fragment := range []string{"// retained", "// final note", "[]struct", `oneof=one two`, "@confirmation(submit)", "action.submit", `event Updated "catalog.updated"`, `400 "invalid \"entry\""`} {
 		if !strings.Contains(string(got), fragment) {
 			t.Fatal(fragment, string(got))
 		}
@@ -55,8 +55,8 @@ operations:
 }
 
 func TestNativeDiagnostics(t *testing.T) {
-	for _, s := range []string{`type A { id uuid id uuid }`, `type A {x string(optional, optional)}`, `type A {} type A {}`, `@permission(read) @permission(read) query Get(A) returns (B) on "x" read`, `@middleware(Check) command X(A) returns (B) on "x" create`, `type A {x string(typo=2)}`, `type A { x ` + strings.Repeat("list<", 30) + `string` + strings.Repeat(">", 30) + ` }`, `permission read "oops`} {
-		if _, err := FormatDSL("decl.appkit", []byte("syntax=\"v1\"\ndomain shop\n"+s)); err == nil || !strings.Contains(err.Error(), "decl.appkit:3:") {
+	for _, s := range []string{`type A struct { ID string ID string }`, `type A {x string(optional, optional)}`, `type A struct {} type A struct {}`, `@permission(read) @permission(read) query Get(A) returns (B) on "x" read`, `@middleware(Check) command X(A) returns (B) on "x" create`, `type A {x string(typo=2)}`, `type A { x ` + strings.Repeat("list<", 30) + `string` + strings.Repeat(">", 30) + ` }`, `permission read "oops`} {
+		if _, err := FormatDSL("decl.appkit", []byte("syntax=\"v2\"\ndomain shop\n"+s)); err == nil || !strings.Contains(err.Error(), "decl.appkit:3:") {
 			t.Fatal(s, err)
 		}
 	}

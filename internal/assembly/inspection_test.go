@@ -134,14 +134,15 @@ targets:
 	write(t, domain, declaration, []byte(project+inspectionExposure))
 	write(t, domain, APIFile, []byte(ops+readOp))
 	write(t, candidate, declaration, []byte(project))
-	write(t, candidate, "contract/items.appkit", []byte(`syntax = "v1"
+	write(t, candidate, "contract/items.appkit", []byte(`syntax = "v2"
 domain catalog
 permission read "读取"
-type Key { id string }
-type Item { id string title string }
+type Key struct { ID string }
+type Item struct { ID string Title string }
 
-@permission(read)
-query GetItem(Key) returns (Item) on "items" read
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `))
 	write(t, old, declaration, []byte(config+`    exposure:
       catalog.GetItem: {audience: user, provider: sessions, policy: managed}
@@ -154,11 +155,11 @@ query GetItem(Key) returns (Item) on "items" read
     session: {provider: sessions, policy: managed, permissions: ["catalog:read"]}
 `
 	write(t, next, declaration, []byte(config+session))
-	write(t, next, "http/ops.appkit", []byte(`syntax = "v1"
-@server(auth: "managed")
+	write(t, next, "http/ops.appkit", []byte(`syntax = "v2"
+@server(auth: managed)
 service user {
     @handler catalog.GetItem
-    get "/catalog/v1/items/{id}" { id = path.id }
+    get /catalog/v1/items/{id} { id = path.id }
 }
 `))
 	report, err := InspectMigration(t.Context(), old, domain, next, candidate)

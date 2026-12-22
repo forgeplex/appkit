@@ -129,6 +129,9 @@ func (r *Migration) compareTargets(old *manifest.Project, next model, domain str
 		}
 		ceiling := map[string]bool{}
 		for _, route := range set.Routes {
+			if route.Infer {
+				return fmt.Errorf("%s: preserve explicit bindings during migration", route.Location)
+			}
 			if len(route.Middleware) > 0 {
 				return fmt.Errorf("%s: add middleware after migration", route.Location)
 			}

@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"fmt"
+
 	"path"
 	"slices"
 	"strings"
@@ -12,11 +13,13 @@ import (
 )
 
 type packageInputs struct {
-	events    []gen.EventDeclaration
-	consumers map[string]ConsumerContract
-	errors    []gen.ErrorDeclaration
-	domain    map[string][]byte
-	httpSets  map[string]gen.HTTPSet
+	events      []gen.EventDeclaration
+	consumers   map[string]ConsumerContract
+	errors      []gen.ErrorDeclaration
+	domain      map[string][]byte
+	loadTypes   gen.PackageLoader
+	typeImports map[string]bool
+	httpSets    map[string]gen.HTTPSet
 
 	invocationLimits map[string]int
 	files            map[string][]byte
@@ -41,8 +44,15 @@ func publishedPackages(dir string, p *manifest.Project, transform sourceTransfor
 			continue
 		}
 		if strings.HasSuffix(e.Path, ".appkit") {
-			if strings.Contains(e.Path, "/") {
-				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit", e.Path)
+			if strings.Count(e.Path, "/") > 1 {
+				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit or contract/<package>/*.appkit", e.Path)
+			}
+			if pkg, _, ok := strings.Cut(e.Path, "/"); ok {
+				if !gen.ValidTypePackage(pkg) {
+					return packageInputs{}, fmt.Errorf("invalid shared type package %s", pkg)
+				}
+				marker := "contract/" + pkg + "/" + typeMarker
+				out[marker] = mark(marker, []byte("package "+pkg+"\n"))
 			}
 			data, state, err := required(dir, "contract/"+e.Path)
 			if err != nil {
@@ -107,7 +117,7 @@ func publishedPackages(dir string, p *manifest.Project, transform sourceTransfor
 				out[target] = mark(target, body)
 			}
 		default:
-			if gen.PublishedOutput(name) {
+			if name == typeMarker || gen.PublishedOutput(name) {
 				candidates = append(candidates, rel)
 			}
 		}

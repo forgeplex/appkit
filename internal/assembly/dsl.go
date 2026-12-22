@@ -217,7 +217,8 @@ func Explain(ctx context.Context, host, domain, name string) (Explanation, error
 			if !strings.HasPrefix(r.Operation, d.Domain+".") {
 				continue
 			}
-			if err := r.Check(ops, t.Session.Permissions); err != nil {
+			r, err := r.Resolve(ops, t.Session.Permissions)
+			if err != nil {
 				return Explanation{}, fmt.Errorf("target %s: %w", t.Name, err)
 			}
 			if r.Operation == name {

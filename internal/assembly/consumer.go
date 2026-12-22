@@ -1,6 +1,7 @@
 package assembly
 
 import (
+	"bytes"
 	"fmt"
 	"path"
 	"strings"
@@ -21,6 +22,65 @@ type ConsumerContract struct {
 func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) error {
 	var mod, sums []byte
 	archives := map[string]*contractpin.Archive{}
+	load := func(pkgPath string) (map[string][]byte, error) {
+		if mod == nil {
+			for _, lock := range []struct {
+				name string
+				data *[]byte
+			}{{"go.mod", &mod}, {"go.sum", &sums}} {
+				raw, f, err := workspace.ReadFile(dir, lock.name, maxFile)
+				if err != nil || !f.Exists {
+					return nil, fmt.Errorf("%s 未核验：缺少可读的 %s", pkgPath, lock.name)
+				}
+				*lock.data = raw
+				in.sources = append(in.sources, f)
+			}
+		}
+		module := p.ContractModule(pkgPath)
+		if module == "" || module == p.Module+"/contract" || !p.AllowsImport(pkgPath) {
+			return nil, fmt.Errorf("unapproved external contract %s", pkgPath)
+		}
+		a := archives[module]
+		if a == nil {
+			var err error
+			a, err = contractpin.Load(mod, sums, module)
+			if err != nil {
+				return nil, err
+			}
+			archives[module] = a
+		}
+		folder := strings.TrimPrefix(pkgPath, module+"/")
+		sources := map[string][]byte{}
+		for name, b := range a.Files {
+			if path.Dir(name) == folder {
+				sources[path.Base(name)] = b
+			}
+		}
+		return sources, nil
+	}
+	if len(in.domain) > 0 {
+		in.typeImports = map[string]bool{}
+		in.loadTypes = func(pkg string) (map[string][]byte, error) {
+			files, err := load(pkg)
+			if err != nil {
+				return nil, err
+			}
+			// A real Go package lets tidy retain the exact module and its sums.
+			// Consumers never compile the marker into the application binary.
+			marker := "contract/" + path.Base(pkg) + "/" + typeMarker
+			if !bytes.Equal(files[typeMarker], mark(marker, []byte("package "+path.Base(pkg)+"\n"))) {
+				return nil, fmt.Errorf("%s: regenerate and publish shared types with appkit gen app", pkg)
+			}
+			in.typeImports[pkg] = true
+			out := map[string][]byte{}
+			for name, b := range files {
+				if strings.HasSuffix(name, ".appkit") {
+					out[pkg+"/"+name] = b
+				}
+			}
+			return out, nil
+		}
+	}
 	for _, pkg := range p.Packages {
 		for _, use := range pkg.Consumes {
 			if use.Methods == nil {
@@ -29,35 +89,12 @@ func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) 
 			at := fmt.Sprintf(".appkit.yml:%d: %s %s.%s methods", use.MethodsLine, pkg.Path, use.Field, use.Type)
 			if in.consumers == nil {
 				in.consumers = map[string]ConsumerContract{}
-				for _, lock := range []struct {
-					name string
-					data *[]byte
-				}{{"go.mod", &mod}, {"go.sum", &sums}} {
-					raw, f, err := workspace.ReadFile(dir, lock.name, maxFile)
-					if err != nil || !f.Exists {
-						return fmt.Errorf("%s 未核验：缺少可读的 %s", at, lock.name)
-					}
-					*lock.data = raw
-					in.sources = append(in.sources, f)
-				}
 			}
-			module := p.ContractModule(pkg.Path)
-			a := archives[module]
-			if a == nil {
-				var err error
-				a, err = contractpin.Load(mod, sums, module)
-				if err != nil {
-					return fmt.Errorf("%s 未核验：%w", at, err)
-				}
-				archives[module] = a
+			sources, err := load(pkg.Path)
+			if err != nil {
+				return fmt.Errorf("%s 未核验：%w", at, err)
 			}
-			folder := strings.TrimPrefix(pkg.Path, module+"/")
-			sources := map[string][]byte{}
-			for name, b := range a.Files {
-				if path.Dir(name) == folder {
-					sources[path.Base(name)] = b
-				}
-			}
+			a := archives[p.ContractModule(pkg.Path)]
 			methods, err := gen.SelectConsumerMethods(sources, use.Type, use.Methods)
 			if err != nil {
 				return fmt.Errorf("%s (%s): %w", at, a.Version, err)

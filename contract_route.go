@@ -21,6 +21,7 @@ type ContractRoute struct {
 	Binding      OperationBinding
 	Method, Path string
 	Inputs       map[string]string
+	Infer        bool // Resolve omitted same-name fields against the owning contract.
 	Middleware   ActionChain
 }
 
@@ -63,11 +64,12 @@ func (r *Registry) MountContractOperation(name, method, permission string, input
 		r.RequireRuntime(fmt.Errorf("appkit: %s requires an explicit HTTP contract binding", key))
 		return nil
 	}
-	if err := httpbinding.Check(route.Method, route.Path, route.Inputs, route.ceiling, method, permission, inputs); err != nil {
+	resolved, err := httpbinding.Resolve(route.Method, route.Path, route.Inputs, route.Infer, route.ceiling, method, permission, inputs)
+	if err != nil {
 		r.RequireRuntime(fmt.Errorf("appkit: %s: %w", key, err))
 		return nil
 	}
-	binding := maps.Clone(route.Inputs)
+	binding := maps.Clone(resolved)
 	for field, src := range binding {
 		if strings.HasPrefix(src, "principal.") {
 			binding[field] = "path.@" + field
@@ -87,7 +89,7 @@ func (r *Registry) MountContractOperation(name, method, permission string, input
 			apperr.WriteProblem(w, apperr.Unauthenticated("missing user"))
 			return
 		}
-		for field, src := range route.Inputs {
+		for field, src := range resolved {
 			if !strings.HasPrefix(src, "principal.") {
 				continue
 			}

@@ -1,6 +1,6 @@
 # .appkit 声明与操作级准入
 
-`appkit new domain merchant` 会创建 `contract/merchant.appkit`。新项目把业务能力写在 `contract/*.appkit`，把每个入口如何调用这些能力写在 `http/*.appkit`。两类文件都用 `syntax = "v1"` 开头。生成、格式化、检查、解释和导出共享解析器与操作模型。项目清单 `.appkit.yml` 继续使用 YAML，负责选择目标、依赖、会话提供方和权限上限。
+`appkit new domain merchant` 会创建 `contract/merchant.appkit`。新项目把业务能力写在 `contract/*.appkit`，把每个入口如何调用这些能力写在 `http/*.appkit`。两类文件都用 `syntax = "v2"` 开头。生成、格式化、检查、解释和导出共享解析器与操作模型。项目清单 `.appkit.yml` 继续使用 YAML，负责选择目标、依赖、会话提供方和权限上限。
 
 ## 从旧 .appkit 迁移
 
@@ -20,52 +20,104 @@ appkit gen app -check
 make verify
 ```
 
-- 迁移器只转换原来以 YAML 编写的 `.appkit` 文件。它保留注释文本并集中放到文件头。新语法文件原样保留。转换后重新解析，逐个比较类型、操作、权限、事件、错误和路由，再对整个项目做引用校验。若输入已变，重新预览。未知字段、锚点、空值、多个文档或不能无损表示的内容会中止计划。
+- 迁移器读取早期 YAML 和 `syntax = "v1"` 的 `.appkit` 文件。旧 `on` 资源名由宿主的实际路径取代，逐条保留 HTTP 方法、路径与显式字段来源。旧结构体 `Service` 及其引用自动改为 `ServiceDTO`，如已重名需先消除冲突。它保留注释文本并集中放到文件头。新语法文件原样保留。转换后重新解析，逐个比较类型、操作、权限、事件、错误和路由，再对整个项目做引用校验。若输入已变，重新预览。未知字段、锚点、空值、多个文档或不能无损表示的内容会中止计划。
 - `-fmt` 统一空白、声明顺序和注释位置。`-inspect-migration` 对比时可读取旧基线。常规生成拒绝旧语法。`contract/contract.yaml`、项目清单、数据库声明和 Go 源码不在语法转换范围。已有独立 YAML 契约的项目按[领域与宿主迁移流程](APPLICATIONS.md)评估操作和 SDK 差异。禁止同时维护两份操作源。
 - 验收时对照调用方、授权范围和生成物。回退时一起恢复本次变更前的源文件、生成物和工具版本。不移动标签，不改 SQL。旧版基线无法由新工具读取时，按[首次接入与破坏性升级](BOUNDARY.md#首次接入与破坏性升级)独立复核。单独提交准入策略的变化，便于审查。
 
-## 一个操作，两处职责
+## 领域接口
 
-领域定义谁有资格调用、操作做什么、是否要求逐笔确认。下例节选自[完整领域](../internal/gen/testdata/roles/contract/merchant.appkit)。
+[完整领域](../internal/gen/testdata/roles/contract/merchant.appkit)可按文件拆分。同域的类型、权限和方法各声明一次，所有 `contract/*.appkit` 合并为一个服务。请求与返回值使用 Go 风格的具名结构体，方法采用 `方法名(请求类型) (结果类型, error)`。运行时的 context、事务和错误转换由生成器接入。
 
-```text
-syntax = "v1"
+```go
+syntax = "v2"
 
 domain merchant
 
 permission fee_update "修改商户费率"
 
-type UpdateFeeReq {
-    id uuid
-    merchant_rate decimal(precision=6, scale=4)
-}
+type (
+    UpdateFeeReq struct {
+        ID           string `validate:"uuid"`
+        MerchantRate string `json:"merchant_rate" validate:"decimal,precision=6,scale=4"`
+    }
+    FeeUpdateReceipt struct {
+        ID string `validate:"uuid"`
+    }
+)
 
-type FeeUpdateReceipt {
-    id uuid
+type Service interface {
+    @permission(fee_update)
+    @confirmation(update_fee)
+    @command(patch)
+    UpdateMerchantFee(UpdateFeeReq) (FeeUpdateReceipt, error)
 }
-
-@permission(fee_update)
-@confirmation(update_fee)
-command UpdateMerchantFee(UpdateFeeReq) returns (FeeUpdateReceipt) on "merchants" patch
 ```
 
-读取用 `query`，写入用 `command`。动作沿用已有操作定义。字符串使用双引号，可写 `//` 和 `/* */` 注释。字段默认必填，例有 `string(optional, max_length=64)`、`string(enum=["open", "closed"])`、`list<uuid>(max_items=20)` 和 `object { id uuid }`。`@inbox("topic")`、`@awaitJob("name")` 沿用既有执行器约束。事件写作 `event Updated "merchant.updated" { id "string" required }`，错误写作 `error INVALID_RATE 400 "费率无效"`。
+- `@query` 读取单条结果，带 `ID` 时按对象标识处理。`@query(list)` 与 `@query(report)` 返回行类型，框架补分页参数和响应元数据。`@query(current)` 不接受输入字段，`@query(search)` 要求敏感正文输入。旧契约的公开令牌检查 `inspect` 不能用于需要权限的领域接口。
+- `@command` 默认创建。需要其他执行语义时标注 `@command(patch)`、`@command(replace)`、`@command(delete)`、`@command(action.cancel)` 或 `@command(dispatch)` 等。HTTP 入口只在宿主声明。`@confirmation` 表达通用逐笔确认要求，`@inbox("topic")`、`@awaitJob("name")` 继续复用执行器。具体校验和授权由业务代码实现。
+- 字段用导出的 Go 名，默认推导 snake_case。显式 `json` 名需与生成的 Go 名一致。`*string` 表示可选，仍受操作规则限制。金额、整数和时间沿用字符串传输，使用 `validate:"decimal,precision=18,scale=2"`、`validate:"integer,min=1"`、`validate:"utc"`。`sensitive:"true"` 声明敏感字段。切片要限定长度，例如 `[]string` 搭配 `validate:"max_items=20,dive,uuid"`。`map[string]string` 需要 `validate:"max_bytes=1024"`。可以引用具名结构体或内嵌 `struct { ... }`。
+- 事件和错误仍写作 `event Updated "merchant.updated" { id "string" required }`、`error INVALID_ENTRY 400 "无效条目"`。支持 `//` 和 `/* */` 注释。`-fmt` 会展开类型分组、补全标签并验证往返一致性。
 
-宿主在一个 `@handler` 前用一次 `@middleware` 选择有序检查。下面只给修改费率加两步检查，其他操作沿用各自的策略。
+## 复用类型
+
+同一域根目录跨文件直接引用。需要独立共享的结构体放在 `contract/shared/types.appkit` 这类单层包中，每个文件只声明包、导入和结构体。
+
+```go
+syntax = "v2"
+package shared
+
+type Key struct {
+    ID string `validate:"uuid"`
+}
+```
+
+使用方在 `domain` 或 `package` 之后写 `import`，别名仅在当前文件生效。下例假设模块名为 `example.org/merchant`。`time.Time` 映射到现有 UTC 字符串规则，生成代码沿用协议字段类型。
+
+```go
+syntax = "v2"
+domain merchant
+
+import (
+    ids "example.org/merchant/contract/shared"
+    "time"
+)
+
+permission read "查看记录"
+type Record struct {
+    CreatedAt time.Time
+}
+
+type Service interface {
+    @permission(read)
+    @query
+    GetRecord(ids.Key) (Record, error)
+}
+```
+
+跨仓共享时，发布方先运行 `appkit gen app`，将 `.appkit` 和生成的 Go 包标记一起纳入契约模块。消费方在 `.appkit.yml` 的 `packages` 中逐包声明，使用 `go get <契约包>@<版本>` 固定版本并缓存归档，再生成并运行 `go mod tidy`。仅供依赖解析的导入文件保留版本与校验和，默认构建不加载该包。生成器按 `go.mod`、`go.sum` 离线核验归档，不执行导入代码。未授权、未固定、未使用、循环导入和递归类型都会失败。`api`、`catalog` 及 Go 特殊目录不可用作共享包。
+
+## HTTP 入口
+
+宿主通过 `@handler 域.方法` 引用契约，沿用项目清单的域模块。请求、响应、权限与字段约束从领域读取。`service` 用于组织路由，已选目标共享同一会话策略。`group` 导出为 OpenAPI 标签，`@doc` 导出为接口摘要。
 
 ```text
-syntax = "v1"
+syntax = "v2"
 
-@server(auth: "opsSession")
-service user {
-    @middleware(CheckSession, CheckLimit)
+@server (
+    auth: opsSession
+    group: merchants
+    prefix: /v1
+    middleware: CheckSession
+)
+service ops {
+    @doc "修改商户费率"
+    @middleware(CheckLimit)
     @handler merchant.UpdateMerchantFee
-    patch "/v1/merchants/{id}/fee" {
-        id = path.id
-        merchant_rate = body.merchant_rate
-    }
+    patch /merchants/{id}/fee
 }
 ```
+
+省略绑定块时，`{id}` 取自路径，GET、DELETE 和分页参数使用同名 query，其他输入使用同名请求体字段。显式块必须列全字段，末尾用 `...` 才推导余项。例如 `{ id = principal.tenant_id ... }`。可信身份必须显式绑定，自动推导不会替代领域授权。已有明确来源的迁移计划保持显式，后续开启自动绑定会进入边界差异。带连字符的策略使用双引号。一个文件可包含多个服务分组，分组中间件在操作中间件前按声明顺序执行。
 
 1. 目标通过 `http: ops` 选中 `http/ops.appkit`，配好 `session`。运行 `appkit gen app`。在 PostgreSQL 宿主的 `options(f entry.Flags, checks *targetMiddleware)` 内给 `checks.CheckSession` 和 `checks.CheckLimit` 赋值，使用[同一套 Admission 回调](APPLICATIONS.md)。嵌入式目标通过生成的 `newHTTPApp` 传入同一类型。缺少回调会阻止服务正常启动。
 2. 所有操作都需要的检查放在目标级 `middleware`。同名检查可以在不同操作间共用，重复声明在同一操作或同时声明在目标和操作上都会被拒绝。禁止在回调中另建路由表或手写第二条绑定链。

@@ -9,6 +9,7 @@ import (
 
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/httpserver"
 )
 
@@ -36,14 +37,14 @@ func TestHTTPContractIsolation(t *testing.T) {
 		for op, code := range map[string]string{"Profile": "merchant:profile_read", "Detail": "merchant:detail_read"} {
 			r.Permissions(appkit.PermissionDecl{Code: code, Name: op, Category: "merchant"})
 			var binding map[string]string
-			binding = r.MountContractOperation(op, "GET", code, map[string]string{"id": "path.id"}, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				fields, err := httpserver.JSONFields(req, binding, nil)
+			binding = r.MountContractOperation(op, "GET", code, map[string]string{"id": "path.id", "filter": "query.filter"}, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				fields, err := httpserver.JSONFields(req, binding, map[string]wire.Rule{"filter": {Optional: true}})
 				if err != nil {
 					apperr.WriteProblem(w, err)
 					return
 				}
 				calls++
-				_, _ = w.Write([]byte(op + "/" + fields["id"]))
+				_, _ = w.Write([]byte(op + "/" + fields["id"] + fields["filter"]))
 			}))
 		}
 		return nil
@@ -52,8 +53,8 @@ func TestHTTPContractIsolation(t *testing.T) {
 		app := appkit.New([]appkit.Module{provider, domain}, append([]appkit.Option{appkit.Security(appkit.SecurityMixed), login}, opts...)...)
 		return app, app.BuildHandlers(t.Context())
 	}
-	self := appkit.ContractRoute{Binding: appkit.OperationBinding{Operation: "merchant.Profile", Audience: "user", Policy: "selfSession", Provider: "sessions"}, Path: "/v1/me", Method: "GET", Inputs: map[string]string{"id": "principal.tenant_id"}}
-	ops := appkit.ContractRoute{Binding: appkit.OperationBinding{Operation: "merchant.Detail", Audience: "user", Policy: "opsSession", Provider: "sessions"}, Path: "/v1/me", Method: "GET", Inputs: map[string]string{"id": "principal.tenant_id"}}
+	self := appkit.ContractRoute{Infer: true, Binding: appkit.OperationBinding{Operation: "merchant.Profile", Audience: "user", Policy: "selfSession", Provider: "sessions"}, Path: "/v1/me", Method: "GET", Inputs: map[string]string{"id": "principal.tenant_id"}}
+	ops := appkit.ContractRoute{Infer: true, Binding: appkit.OperationBinding{Operation: "merchant.Detail", Audience: "user", Policy: "opsSession", Provider: "sessions"}, Path: "/v1/me", Method: "GET", Inputs: map[string]string{"id": "principal.tenant_id"}}
 	allowed := []string{"merchant:profile_read"}
 	for _, invalid := range []appkit.Option{
 		appkit.ExposeOperations(self.Binding),
@@ -97,6 +98,7 @@ func TestHTTPContractIsolation(t *testing.T) {
 	check(hidden, "/v1/me", "", "", 404, "")
 	check(a, "/v1/me", "", "", 200, "Profile/one")
 	check(b, "/v1/me", "", "", 403, "")
+	check(a, "/v1/me?filter=ok", "", "", 200, "Profile/oneok")
 	check(a, "/v1/me?id=two", "", "", 422, "")
 	check(a, "/v1/me", `{"id":"two"}`, "", 422, "")
 	check(a, "/v1/me", "", "X-Tenant-ID", 422, "")
@@ -107,7 +109,7 @@ func TestHTTPContractIsolation(t *testing.T) {
 	check(b, "/v1/me", "", "", 200, "Detail/two")
 	revoked = true
 	check(b, "/v1/me", "", "", 403, "")
-	if calls != 2 {
+	if calls != 3 {
 		t.Fatalf("%d executions", calls)
 	}
 }

@@ -81,3 +81,33 @@ func Check(method, path string, bind map[string]string, ceiling []string, canoni
 	}
 	return nil
 }
+
+// Resolve runs both when a host is compared with a domain and when independently
+// built modules meet at registration. Never infer an identity from client input.
+func Resolve(method, pattern string, bind map[string]string, infer bool, ceiling []string, canonical, permission string, inputs map[string]string) (map[string]string, error) {
+	out := make(map[string]string, len(inputs))
+	maps.Copy(out, bind)
+	if infer {
+		for _, field := range slices.Sorted(maps.Keys(inputs)) {
+			if _, explicit := out[field]; explicit {
+				continue
+			}
+			switch field {
+			case "tenant", "tenant_id", "user_id", "actor_id", "principal_id":
+				return nil, fmt.Errorf("bind trusted field %s explicitly", field)
+			}
+			switch {
+			case field == "id" && strings.Contains(pattern, "{id}"):
+				out[field] = "path.id"
+			case method == "GET" || method == "DELETE" || inputs[field] == "query."+field && (field == "cursor" || field == "limit" || field == "page"):
+				out[field] = "query." + field
+			default:
+				out[field] = "body." + field
+			}
+		}
+	}
+	if err := Check(method, pattern, out, ceiling, canonical, permission, inputs); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

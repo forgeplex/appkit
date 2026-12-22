@@ -1,9 +1,11 @@
-syntax = "v1"
+syntax = "v2"
 
-@server(auth: "selfSession")
+@server (
+    auth: selfSession
+)
 service user {
     @handler merchant.GetMerchantProfile
-    get "/v1/me" {
+    get /v1/me {
         id = principal.tenant_id
     }
 }

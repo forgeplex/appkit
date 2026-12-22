@@ -51,7 +51,10 @@ type DomainContract struct {
 // ParseDomain uses the same semantic checks, execution model and SDK renderer as
 // operations in contract.yaml. No intermediate declaration is written to disk.
 func ParseDomain(p *manifest.Project, files map[string][]byte) (DomainContract, error) {
-	doc, err := domainDocument(p, files)
+	return ParseDomainImports(p, files, nil)
+}
+func ParseDomainImports(p *manifest.Project, files map[string][]byte, load PackageLoader) (DomainContract, error) {
+	doc, err := domainDocumentWithImports(p, files, load)
 	if err != nil {
 		return DomainContract{}, err
 	}
@@ -67,22 +70,22 @@ func renderDomain(p *manifest.Project, doc *contractDoc) (DomainContract, error)
 }
 
 func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc, error) {
+	return domainDocumentWithImports(p, files, nil)
+}
+func domainDocumentWithImports(p *manifest.Project, files map[string][]byte, load PackageLoader) (*contractDoc, error) {
 	if p.Kind != "domain" || len(files) == 0 {
 		return nil, fmt.Errorf("expected contract/*.appkit in a domain")
 	}
 	d := contractDoc{Version: 1, System: p.Domain}
-	types := map[string]map[string]wire.Rule{}
+	sources, types, err := linkSources(p, files, load)
+	if err != nil {
+		return nil, err
+	}
 	labels := map[string]string{}
 	locations := map[string]string{}
 	defs := map[string]Definition{}
-	for _, path := range slices.Sorted(maps.Keys(files)) {
-		src, err := parseSource(path, files[path])
-		if err != nil {
-			return nil, err
-		}
-		if src.Version != 1 || src.Domain != p.Domain {
-			return nil, fmt.Errorf("%s: expected version 1 and domain %s", path, p.Domain)
-		}
+	for _, path := range slices.Sorted(maps.Keys(sources)) {
+		src := sources[path]
 		for i := range src.Events {
 			src.Events[i].file = path
 		}
@@ -104,19 +107,6 @@ func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc,
 					return nil, fmt.Errorf("%s: invalid permission %q", loc, name)
 				}
 				labels[name] = src.Permissions[name]
-			case "types":
-				if !opName.MatchString(name) {
-					return nil, fmt.Errorf("%s: invalid type %q", loc, name)
-				}
-				for _, f := range slices.Sorted(maps.Keys(src.Types[name])) {
-					if !fieldName.MatchString(f) {
-						return nil, fmt.Errorf("%s: invalid field %s", loc, f)
-					}
-					if err := src.Types[name][f].Check(); err != nil {
-						return nil, fmt.Errorf("%s: %s.%s: %w", loc, name, f, err)
-					}
-				}
-				types[name] = src.Types[name]
 			case "operations":
 				def := src.Operations[name]
 				def.Location = loc
@@ -164,6 +154,11 @@ func (def Definition) operation(domain, name string, types map[string]map[string
 		return Operation{}, fmt.Errorf("choose exactly one query or command")
 	}
 	o := Operation{Declaration: &def, Resource: domain + "/v1/" + def.Resource, Name: name, Permission: domain + ":" + def.Permission, Confirmation: def.Confirmation, Inbox: def.Inbox, AwaitJob: def.AwaitJob, Action: def.Query + def.Command, Input: map[string]string{}, Rules: map[string]wire.Rule{}}
+	// A read by ID needs a trusted object binding. Other typed queries
+	// can take arbitrary filters or no input at all.
+	if _, byID := types[def.Input]["id"]; byID && o.Action == "read" {
+		o.Input["id"] = "path.id"
+	}
 	if err := o.route(domain); err != nil {
 		return Operation{}, err
 	}

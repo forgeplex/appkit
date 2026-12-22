@@ -83,7 +83,7 @@ func check(id string,status int) {
 		line               int
 	}{
 		{"yaml", assembly.APIFile, "version: 1\noperations: []\n", 4},
-		{"dsl", "contract/problems.appkit", "syntax = \"v1\"\ndomain alpha\n", 4},
+		{"dsl", "contract/problems.appkit", "syntax = \"v2\"\ndomain alpha\n", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{
@@ -103,14 +103,15 @@ var a = New("A",404,"a"); var b = New("B",404,"b")
 			}
 			if tc.name == "dsl" {
 				files[tc.file] = tc.header + "\nerror SAMPLE_MISSING 404 \"not for diagnostics\"\n"
-				files["contract/ops.appkit"] = `syntax = "v1"
+				files["contract/ops.appkit"] = `syntax = "v2"
 domain alpha
 permission read "读取"
-type Key { id string }
-type Item { id string title string }
+type Key struct { ID string }
+type Item struct { ID string Title string }
 
-@permission(read)
-query GetItem(Key) returns (Item) on "items" read
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `
 			}
 			dir := errorFixture(t, files)

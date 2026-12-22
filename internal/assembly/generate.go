@@ -116,6 +116,8 @@ func resolveSources(dir string, p *manifest.Project, api []byte, transform sourc
 		return model{}, workspace.File{}, err
 	}
 	m, err := resolveWithPackages(p, api, packages)
+	m.packages.sources = packages.sources
+	m.packages.loadTypes = nil
 	if err != nil || p.Kind != "domain" || !p.Postgres {
 		return m, workspace.File{}, err
 	}
@@ -186,6 +188,9 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		}
 		for _, route := range set.Routes {
 			policy := fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)
+			if route.Infer {
+				policy += " infer=true"
+			}
 			if len(route.Middleware) > 0 {
 				policy += " middleware=" + strings.Join(route.Middleware, ",")
 			}
@@ -278,6 +283,13 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
 	}
 	if drift == nil && (p.Kind == "domain" || m.Composition) {
+		if _, ok := out[typePins]; !ok && p.Kind == "domain" {
+			if _, f, e := workspace.ReadFile(dir, typePins, maxFile); e != nil {
+				return Report{}, e
+			} else if f.Exists {
+				report.Problems = append(report.Problems, Problem{typePins, 1, "契约引用已退役，请执行 appkit gen app"})
+			}
+		}
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			path := "contract/api/" + name
 			b, f, e := workspace.ReadFile(dir, path, maxFile)
@@ -503,6 +515,15 @@ func retireOutputs(dir string, m model, out map[string][]byte, reads *driftReads
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" || m.Composition {
+		if _, ok := out[typePins]; !ok && p.Kind == "domain" {
+			if reads != nil {
+				out[typePins] = nil
+			} else if _, f, err := workspace.ReadFile(dir, typePins, maxFile); err != nil {
+				return err
+			} else if f.Exists {
+				out[typePins] = nil
+			}
+		}
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			out["contract/api/"+name] = nil
 		}
