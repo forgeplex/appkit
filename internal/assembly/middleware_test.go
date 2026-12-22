@@ -1,0 +1,125 @@
+package assembly
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+)
+
+func TestMiddlewareDeclaration(t *testing.T) {
+	for _, bad := range []string{
+		"postgres, middleware: null", "postgres, middleware: [Quota, null]", "postgres, middleware: []", "command, middleware: [Check]", "embedded, middleware: [Check]",
+		"postgres, middleware: [Check, Check]", "postgres, middleware: [unexported]",
+		"postgres, middleware: [pkg.Check]", "postgres, middleware: [Check-A]",
+	} {
+		_, err := manifest.ParseV2([]byte(strings.Replace(fleet, "postgres, tasks: true", bad, 1)))
+		if err == nil || !strings.Contains(err.Error(), "middleware") {
+			t.Errorf("accepted %s or unrelated error: %v", bad, err)
+		}
+	}
+	before := MigrationInventory{Targets: []MigrationTarget{{Target: "shop", Middleware: []string{"First", "Second"}}}}
+	after := MigrationInventory{Targets: []MigrationTarget{{Target: "shop", Middleware: []string{"Second", "First"}}}}
+	if changes := inspectionDiff(before, after); len(changes) != 1 || changes[0].Change != "target_changed" {
+		t.Fatal(changes)
+	}
+}
+
+func TestGeneratedMiddleware(t *testing.T) {
+	dir := systemFixture(t)
+	decl := strings.Replace(fleet, "tasks: true", "middleware: [Quota, Check], observeResponse: true", 1)
+	write(t, dir, declaration, []byte(decl))
+	write(t, dir, "cmd/shop/program.go", []byte(`package main
+import(
+ "context"
+ "github.com/forgeplex/appkit/bootstrap"
+ "github.com/forgeplex/appkit/bootstrap/entry"
+ "github.com/forgeplex/appkit/httpserver"
+)
+var events []string
+func options(f entry.Flags, checks *targetMiddleware)(bootstrap.Options,error){
+ checks.Check=check("check")
+ checks.Quota=check("quota")
+ return bootstrap.Options{},nil
+}
+func check(name string)httpserver.Admission{
+ return func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
+  events=append(events,name)
+  r.OnRelease(func(){events=append(events,"release "+name)})
+  if r.Header("X-Test-Deny")==name{return httpserver.Permit{},httpserver.RejectJSON(403,[]byte("{}"))}
+  return httpserver.Permit{},nil
+ }
+}
+func observeResponse(context.Context,httpserver.Response){events=append(events,"observe")}
+`))
+	if err := Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo)))
+	write(t, dir, "cmd/shop/target_test.go", []byte(`package main
+import (
+ "net/http"
+ "net/http/httptest"
+ "strings"
+ "testing"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/bootstrap"
+ "github.com/forgeplex/appkit/bootstrap/entry"
+)
+func TestOrder(t *testing.T){
+ var checks targetMiddleware
+ f:=entry.Flags{}
+ opts,_:=options(f,&checks)
+ for _,bad:=range []targetMiddleware{{Check:checks.Check},{Quota:checks.Quota}}{
+  if _,err:=withTargetBindings(opts,bad,f);err==nil{t.Fatal("missing check")}
+ }
+ if _,err:=withTargetBindings(bootstrap.Options{Admission:checks.Check},checks,f);err==nil{t.Fatal("two admission paths")}
+ mig,err:=withTargetBindings(opts,targetMiddleware{},entry.Flags{MigrateOnly:true})
+ if err!=nil||len(mig.AppOptions(bootstrap.Deps{}))!=1{t.Fatal("migration should only have observer",err)}
+ opts.AppOptions=func(bootstrap.Deps)[]appkit.Option{return []appkit.Option{appkit.Security(appkit.SecurityMixed)}}
+ bound,err:=withTargetBindings(opts,checks,f)
+ if err!=nil{t.Fatal(err)}
+ checks.Quota=nil
+ mod:=appkit.ModuleFunc("shop",func(r *appkit.Registry)error{
+   r.MountPublic("POST /submit",http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+    events=append(events,"handler");w.WriteHeader(204)
+   }))
+   return nil
+ })
+ app:=appkit.New([]appkit.Module{mod},bound.AppOptions(bootstrap.Deps{})...)
+ if err:=app.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
+ for _,tc:=range []struct{deny,want string;status int}{
+    {"","quota,check,handler,observe,release check,release quota",204},
+    {"check","quota,check,release check,release quota",403},
+    {"quota","quota,release quota",403},
+ } {
+   events=nil
+   r:=httptest.NewRequest("POST","/submit",nil);r.Header.Set("X-Test-Deny",tc.deny)
+   w:=httptest.NewRecorder();app.Handler().ServeHTTP(w,r)
+   if strings.Join(events,",")!=tc.want||w.Code!=tc.status{t.Fatalf("%s: %v %d",tc.deny,events,w.Code)}
+ }
+}
+`))
+	run(t, dir, "mod", "tidy")
+	run(t, dir, "test", "-mod=readonly", "./cmd/shop")
+	for _, expr := range []string{"var again = withTargetBindings", "func again(){withTargetBindings(opts,checks,f)}"} {
+		write(t, dir, "cmd/shop/duplicate.go", []byte("package main\n"+expr))
+		if err := Generate(t.Context(), dir, true); err == nil || !strings.Contains(err.Error(), "withTargetBindings") {
+			t.Fatalf("double binding %s: %v", expr, err)
+		}
+	}
+	write(t, dir, "cmd/shop/duplicate.go", []byte("package main"))
+	write(t, dir, declaration, []byte(strings.Replace(decl, "Quota, Check", "Check, Quota", 1)))
+	if err := Generate(t.Context(), dir, true); err == nil {
+		t.Fatal("middleware reorder missed by drift check")
+	}
+}

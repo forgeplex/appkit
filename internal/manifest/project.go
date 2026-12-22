@@ -99,6 +99,9 @@ var binding = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 func ParseV2(data []byte) (*Project, error) {
 	var header struct {
 		Version int `yaml:"version"`
+		Targets []struct {
+			Middleware yaml.Node `yaml:"middleware"`
+		} `yaml:"targets"`
 	}
 	if err := yaml.Unmarshal(data, &header); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析 version: %w", err)
@@ -109,6 +112,22 @@ func ParseV2(data []byte) (*Project, error) {
 	var p Project
 	if err := Strict(data, &p); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析失败: %w", err)
+	}
+	// The YAML slice decoder silently drops null entries. Never lose an
+	// explicitly declared admission step or interpret null as opt-out.
+	for _, target := range header.Targets {
+		n := target.Middleware
+		if n.Kind == 0 {
+			continue
+		}
+		if n.Kind != yaml.SequenceNode {
+			return nil, fmt.Errorf(".appkit.yml:%d: middleware requires a list", n.Line)
+		}
+		for _, name := range n.Content {
+			if name.Kind != yaml.ScalarNode || name.ShortTag() != "!!str" {
+				return nil, fmt.Errorf(".appkit.yml:%d: middleware requires string names", name.Line)
+			}
+		}
 	}
 	if err := p.consumerMethods(data); err != nil {
 		return nil, err

@@ -3,14 +3,18 @@ package httpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
+	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/apperr"
 )
 
@@ -29,6 +33,9 @@ type Permit struct {
 // optional, synchronous and single-use. It returns an isolated copy of at
 // most limit bytes. Failure stops dispatch even if the caller ignores it.
 type AdmissionRequest struct {
+	// Header returns one untrusted custom X- header during the check.
+	// Reserved identity headers and ambiguous or absent values return "".
+	Header   func(string) string
 	Method   string
 	URL      url.URL
 	ReadBody func(limit int64) ([]byte, error)
@@ -38,6 +45,23 @@ type AdmissionRequest struct {
 	// releases immediately. The caller owns resources until registration.
 	OnRelease func(func())
 }
+
+// RejectJSON returns a terminal admission error for protocols with their own
+// rejection envelope. Supply only client-safe JSON and a 4xx or 5xx status.
+// Invalid responses fail closed using the standard internal error.
+func RejectJSON(status int, body []byte) error {
+	if status < 400 || status > 599 || !json.Valid(body) {
+		return errors.New("invalid admission rejection")
+	}
+	return &jsonRejection{status, bytes.Clone(body)}
+}
+
+type jsonRejection struct {
+	status int
+	body   []byte
+}
+
+func (*jsonRejection) Error() string { return "admission rejected" }
 
 // Admit is bound by bootstrap after identity verification. Tests can exercise
 // the same chain without opening a listener.
@@ -61,6 +85,12 @@ func Admit(log *slog.Logger, check Admission) func(http.Handler) http.Handler {
 				if permit.RetryAfterSeconds > 0 {
 					w.Header().Set("Retry-After", strconv.Itoa(permit.RetryAfterSeconds))
 				}
+				if rejection, ok := err.(*jsonRejection); ok {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(rejection.status)
+					_, _ = w.Write(rejection.body)
+					return
+				}
 				WriteError(log, w, err)
 				return
 			}
@@ -77,7 +107,7 @@ func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission, 
 		mu.Lock()
 		defer mu.Unlock()
 		closed = true
-		if readErr != nil {
+		if _, rejected := err.(*jsonRejection); readErr != nil && !rejected {
 			err = readErr
 		}
 	}()
@@ -128,5 +158,29 @@ func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission, 
 		}{bytes.NewReader(data), r.Body}
 		return bytes.Clone(data), nil
 	}
-	return check(r.Context(), AdmissionRequest{Method: r.Method, URL: *r.URL, ReadBody: read, OnRelease: register})
+	header := func(name string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			return ""
+		}
+		key := http.CanonicalHeaderKey(name)
+		if !strings.HasPrefix(key, "X-") || strings.HasPrefix(key, "X-Actor-") {
+			return ""
+		}
+		switch key {
+		case "X-Step-Up", "X-Service-Authorization", "X-Tenant-Id", "X-Caller", "X-Merchant-Id":
+			return ""
+		}
+		if values := r.Header.Values(key); len(values) == 1 {
+			return values[0]
+		}
+		return ""
+	}
+	ctx := r.Context()
+	if actor, ok := appkit.ActorFrom(ctx); ok {
+		actor.Perms = slices.Clone(actor.Perms)
+		ctx = appkit.WithActor(ctx, actor)
+	}
+	return check(ctx, AdmissionRequest{Header: header, Method: r.Method, URL: *r.URL, ReadBody: read, OnRelease: register})
 }

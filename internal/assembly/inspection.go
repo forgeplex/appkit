@@ -48,6 +48,7 @@ type MigrationTarget struct {
 	Roles        map[string]string `json:"roles,omitempty"`
 	Presets      map[string]string `json:"presets,omitempty"`
 	Ceiling      []string          `json:"ceiling,omitempty"`
+	Middleware   []string          `json:"middleware,omitempty"`
 	RequestGuard bool              `json:"requestGuard,omitempty"`
 }
 
@@ -336,7 +337,7 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 		}
 	}
 	for _, target := range targets {
-		t := MigrationTarget{Target: target.Name, Mode: target.Mode, Presets: target.ExposurePresets, RequestGuard: target.RequestGuard}
+		t := MigrationTarget{Target: target.Name, Mode: target.Mode, Presets: target.ExposurePresets, RequestGuard: target.RequestGuard, Middleware: target.Middleware}
 		if s.Deployment != nil && s.Deployment.Target == target.Name {
 			t.Roles = map[string]string{}
 			for _, m := range s.Deployment.Modules {

@@ -23,6 +23,7 @@ type Target struct {
 	HTTP    string   `yaml:"http"`
 	Session *Session `yaml:"session"`
 
+	Middleware      []string                `yaml:"middleware"`
 	ObserveResponse bool                    `yaml:"observeResponse"`
 	RequestGuard    bool                    `yaml:"requestGuard"`
 	ExposurePresets map[string]string       `yaml:"exposurePresets"`
@@ -43,6 +44,7 @@ type Adapters struct {
 }
 
 var permissionCode = regexp.MustCompile(`^[a-z][a-z0-9]*:[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$`)
+var middlewareName = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 var commandName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 func (p Project) validateTargets() error {
@@ -92,6 +94,18 @@ func (p Project) validateTargets() error {
 			return fmt.Errorf("targets 中命令名称无效或重复 %q", v.Name)
 		}
 		seen[v.Name] = true
+		if v.Middleware != nil {
+			if v.Mode != "postgres" || len(v.Middleware) == 0 {
+				return fmt.Errorf("target %s: middleware requires a non-empty list on a postgres target", v.Name)
+			}
+			names := map[string]bool{}
+			for _, name := range v.Middleware {
+				if !middlewareName.MatchString(name) || names[name] {
+					return fmt.Errorf("target %s: invalid or repeated middleware %q", v.Name, name)
+				}
+				names[name] = true
+			}
+		}
 		if v.ObserveResponse && v.Mode != "postgres" {
 			return fmt.Errorf("observeResponse 仅允许 postgres HTTP 目标")
 		}
