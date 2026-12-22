@@ -126,3 +126,71 @@ func TestAdmissionReleasesWhenCheckPanics(t *testing.T) {
 		t.Fatal(order)
 	}
 }
+
+func TestAdmissionIsolatesSteps(t *testing.T) {
+	const body = " { \"q\": 1 }\n"
+	r := httptest.NewRequest("POST", "/catalog?q=1", strings.NewReader(body))
+	r.Header.Set("X-Receipt", "original")
+	r = r.WithContext(appkit.WithActor(r.Context(), appkit.Actor{Perms: []string{"catalog:read"}}))
+	calls := 0
+	verify := func(ctx context.Context, h http.Header, raw []byte) {
+		t.Helper()
+		a, ok := appkit.ActorFrom(ctx)
+		if !ok || a.Perms[0] != "catalog:read" || h.Get("X-Receipt") != "original" || string(raw) != body {
+			t.Fatal("step changed another step's input")
+		}
+		calls++
+		a.Perms[0] = "untrusted"
+		h.Set("X-Receipt", "untrusted")
+		raw[0] = '!'
+	}
+	check := func(ctx context.Context, in AdmissionRequest) (Permit, error) {
+		raw, err := in.ReadBody(128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify(ctx, in.Header, raw)
+		return Permit{}, nil
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify(r.Context(), r.Header, raw)
+	})
+	Admit(nil, check)(Admit(nil, check)(next)).ServeHTTP(httptest.NewRecorder(), r)
+	if calls != 3 {
+		t.Fatal(calls)
+	}
+}
+
+func TestAdmissionProtocolRejection(t *testing.T) {
+	const denied = `{"error":"denied"}`
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   int
+		read   bool
+	}{
+		{403, denied, 403, false}, {503, denied, 503, true}, {200, denied, 500, false}, {600, denied, 500, false}, {400, "bad", 500, false},
+	} {
+		w := httptest.NewRecorder()
+		check := func(_ context.Context, r AdmissionRequest) (Permit, error) {
+			if tc.read {
+				_, _ = r.ReadBody(1)
+			}
+			data := []byte(tc.body)
+			err := RejectJSON(tc.status, data)
+			data[0] = '!'
+			return Permit{RetryAfterSeconds: 2}, err
+		}
+		Admit(nil, check)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })).ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader("abc")))
+		if w.Code != tc.want || w.Header().Get("Retry-After") != "2" {
+			t.Fatalf("%+v: %d", tc, w.Code)
+		}
+		if tc.want != 500 && (w.Header().Get("Content-Type") != "application/json" || w.Body.String() != denied) {
+			t.Fatal(w.Body)
+		}
+	}
+}

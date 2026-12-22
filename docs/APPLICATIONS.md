@@ -717,13 +717,41 @@ adapters:
 
 服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
-在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。迁移命令不安装此回调。
+### 在目标上声明请求中间件
+
+在 `postgres` 目标用 `middleware` 列出准入步骤。目标是作用域，步骤覆盖该入口的请求，包括公开路由。不同目标可以共用函数、选择不同顺序。只对部分请求生效的判断留在宿主回调里。框架不另建一张路径表。
+
+```yaml
+targets:
+  - name: shop
+    mode: postgres
+    middleware: [Quota, CheckReceipt]
+    observeResponse: true
+```
+
+执行 `appkit gen app`，在 `cmd/shop/program.go` 填充生成的 `targetMiddleware`。下面的 `quota` 和 `checkReceipt` 均为宿主提供的 `httpserver.Admission`。需要依赖的函数可以捕获本实例在 `Modules` 装配时初始化的资源。
+
+```go
+func options(f entry.Flags, checks *targetMiddleware) (bootstrap.Options, error) {
+    checks.Quota = quota
+    checks.CheckReceipt = checkReceipt
+    return hostOptions(f)
+}
+```
+
+名称须以大写英文字母开头，只含英文字母和数字，不能重复。生成器拒绝空列表与无效名称。Go 编译器检查字段与函数类型。除了纯迁移，启动前检查每个回调非空，包括 `-minimal`。手写 `appkit.Middleware` 和 `httpserver.Admit` 仍会被检查器拒绝。未声明列表的旧目标继续支持 `Options.Admission`，迁移时把原函数移入列表并清空旧字段，混用会导致启动失败。声明了列表的集成测试与生成入口都调用一次 `bound, err := withTargetBindings(opts, checks, flags)`，预设也从 `flags.Target` 读取。
+
+宿主身份校验后按声明顺序调用，每步接收上下文和请求快照，返回 `httpserver.Permit` 及错误。任何错误都终止分发，后续步骤、响应观察和处理器不会执行。全部通过才进入原来的业务路由，路由授权和对象校验照常生效。回调拿不到 `next` 或响应写入器。通常返回标准错误，按需设置 `RetryAfterSeconds`。有既定响应格式时可直接返回 `httpserver.RejectJSON(status, body)`，仅允许 4xx 或 5xx 和可公开的合法 JSON。无效格式会被转换为标准内部错误。
+
+取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。
 
 业务操作已知冷却时间时，返回 `apperr.New(code, http.StatusTooManyRequests, message).WithRetryAfter(delay)`。框架将正时长向上取整到秒，写入问题详情 `details.retry_after_seconds` 和 HTTP `Retry-After`。已有响应头优先。这个提示不会发起自动重试，也不会改变命令的幂等回放规则。
 
-确实需要查看原始请求时，在回调内同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。此时内容未经业务验签，不得作为授权依据。准入阶段不得写业务数据、占用幂等键或重复下游校验。
+`request.Header` 是副本。每一步可同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。请求头和报文均不可信。凭据内容、验证规则和拒绝信息由宿主决定。准入阶段不得写业务数据、占用幂等键或重复下游校验。已通过 `ConfirmCommands` 声明的命令继续在命令边界确认，不能再在准入中核销一次。
 
-在 `postgres` 目标的命令包内做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
+### 集成与观察
+
+未配置 `middleware` 或预设的 `postgres` 目标做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
 
 需要统计业务响应时，在对应的 `postgres` 目标声明 `observeResponse: true`，并在该命令包实现 `func observeResponse(ctx context.Context, e httpserver.Response)`。生成入口将回调放在宿主选项之后。回调在下游正常返回后执行一次，读取 `e.Method`、`e.Path`、`e.Status`。路径不含查询串，必须先归类再作为指标标签。回调应快速返回。外层拒绝、异常退出和接管连接不触发回调。
 
