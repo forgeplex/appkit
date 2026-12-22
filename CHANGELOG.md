@@ -2,6 +2,19 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.9（2026-12-22）
+
+领域接口、共享类型与 HTTP 操作级中间件
+
+实质变更：.appkit 源文件使用 syntax = "v2"。领域用 Go 风格的结构体、字段标签和 Service 接口表达输入、输出与执行约束。同域文件共享声明，跨包可使用 import。跨仓导入按项目清单逐包授权，使用 go.mod、go.sum 和本地模块归档核验，生成的依赖引用在 go mod tidy 后保留。
+
+宿主通过 @server、service 和 @handler 选择路径与操作。可在目标、服务分组与单个操作上按顺序挂载业务方提供的准入回调。框架检查装配和执行顺序，身份验证策略与对象授权由应用负责。可推导同名字段，可信身份来源需要明确绑定，推导开关纳入边界复核。解释、Go 客户端与 OpenAPI 导出使用同一契约。修正分页响应导出及租户 inbox 生成。
+
+迁移指引
+1. 升级工具和项目依赖后，分别在域与宿主执行 appkit gen app -migrate-syntax 预览旧 YAML 格式的 .appkit 和 v1 源文件。常规生成只读取 v2。核对 Changes 后，用 appkit gen app -migrate-syntax -apply '<Digest>' 应用当前计划，再执行 appkit gen app 和 appkit gen app -check。
+2. 迁移保留现有显式字段来源。单独审查自动推导、中间件与权限变化。项目清单 .appkit.yml 和已有 contract.yaml 沿用各自格式。独立契约切换需按 docs/APPLICATIONS.md 核验域和宿主，不能用语法迁移代替。详见 docs/DSL.md。
+3. 对照 v0.25.8，主模块、lint 和 cache/redis 未检测到不兼容的公开 Go API 变更。回退时同步恢复源文件、生成物和工具版本。
+
 ## v0.25.8（2026-12-22）
 
 升级 AppKit 时，可以在同一份可审查的计划里更新依赖、校验和与受管规则。升级前后能够区分已有契约差异、本次新增问题和无法继续核验的内容，减少逐版维护替换脚本和手工比对报告的工作。
