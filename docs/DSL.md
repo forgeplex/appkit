@@ -53,7 +53,7 @@ type Service interface {
 }
 ```
 
-- `@query` 读取单条结果，带 `ID` 时按对象标识处理。`@query(list)` 与 `@query(report)` 返回行类型，框架补分页参数和响应元数据。`@query(current)`、`@query(search)` 和 `@query(inspect)` 沿用原有的输入限制。
+- `@query` 读取单条结果，带 `ID` 时按对象标识处理。`@query(list)` 与 `@query(report)` 返回行类型，框架补分页参数和响应元数据。`@query(current)` 不接受输入字段，`@query(search)` 要求敏感正文输入。旧契约的公开令牌检查 `inspect` 不能用于需要权限的领域接口。
 - `@command` 默认创建。需要其他执行语义时标注 `@command(patch)`、`@command(replace)`、`@command(delete)`、`@command(action.cancel)` 或 `@command(dispatch)` 等。HTTP 入口只在宿主声明。`@confirmation` 表达通用逐笔确认要求，`@inbox("topic")`、`@awaitJob("name")` 继续复用执行器。具体校验和授权由业务代码实现。
 - 字段用导出的 Go 名，默认推导 snake_case。显式 `json` 名需与生成的 Go 名一致。`*string` 表示可选，仍受操作规则限制。金额、整数和时间沿用字符串传输，使用 `validate:"decimal,precision=18,scale=2"`、`validate:"integer,min=1"`、`validate:"utc"`。`sensitive:"true"` 声明敏感字段。切片要限定长度，例如 `[]string` 搭配 `validate:"max_items=20,dive,uuid"`。`map[string]string` 需要 `validate:"max_bytes=1024"`。可以引用具名结构体或内嵌 `struct { ... }`。
 - 事件和错误仍写作 `event Updated "merchant.updated" { id "string" required }`、`error INVALID_ENTRY 400 "无效条目"`。支持 `//` 和 `/* */` 注释。`-fmt` 会展开类型分组、补全标签并验证往返一致性。
