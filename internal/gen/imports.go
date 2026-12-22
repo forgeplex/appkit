@@ -73,7 +73,7 @@ func linkSources(p *manifest.Project, data map[string][]byte, load PackageLoader
 				if src.library || src.Domain != p.Domain {
 					return fmt.Errorf("%s: expected domain %s", file, p.Domain)
 				}
-			} else if !src.library || src.Domain != path.Base(pkg) {
+			} else if !src.library || !ValidTypePackage(src.Domain) || src.Domain != path.Base(pkg) {
 				return fmt.Errorf("%s: expected package %s (types only)", file, path.Base(pkg))
 			}
 			scope.files[file] = src

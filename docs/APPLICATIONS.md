@@ -34,7 +34,7 @@ AppKit 依赖固定为根模块使用的版本。在该目录执行 `GOWORK=off 
 
 ## 按业务能力拆分契约和 HTTP 入口
 
-`.appkit` 文件使用[专用语法](DSL.md)。旧版 YAML 写法先用 `appkit gen app -migrate-syntax` 预览，核对摘要后显式应用。
+`.appkit` 文件使用[专用语法](DSL.md)。旧版 YAML 与 `syntax = "v1"` 写法先用 `appkit gen app -migrate-syntax` 预览，核对摘要后显式应用。
 
 已使用 `contract/contract.yaml` 的仓库继续沿用原命令。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方。不能在同一个域同时保存两套普通操作，也不能在同一个目标把 `exposure` 与 `http` 并用。
 

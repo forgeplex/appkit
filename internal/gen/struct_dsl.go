@@ -16,6 +16,11 @@ import (
 	"golang.org/x/mod/module"
 )
 
+// Shared declarations must be publishable as an ordinary importable Go package.
+func ValidTypePackage(name string) bool {
+	return token.IsIdentifier(name) && !strings.HasPrefix(name, "_") && !slices.Contains([]string{"api", "catalog", "internal", "vendor", "main", "testdata"}, name)
+}
+
 func (p *syntaxParser) readImports() {
 	for p.take("import") {
 		group := p.take("(")
@@ -31,7 +36,7 @@ func (p *syntaxParser) readImports() {
 			if name == "" {
 				name = path.Base(pkg)
 			}
-			if !token.IsIdentifier(name) || name == "_" || module.CheckImportPath(pkg) != nil || strings.Contains("/"+pkg+"/", "/internal/") {
+			if !token.IsIdentifier(name) || name == "_" || module.CheckImportPath(pkg) != nil || !ValidTypePackage(path.Base(pkg)) || strings.Contains("/"+pkg+"/", "/internal/") || strings.Contains("/"+pkg+"/", "/vendor/") {
 				p.fail("invalid contract import %q", pkg)
 			}
 			if p.file.imports == nil {

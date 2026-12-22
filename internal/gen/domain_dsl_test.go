@@ -106,6 +106,9 @@ type Service interface { @permission(read)
 	if !reflect.DeepEqual(sdk, model.SDK) {
 		t.Fatal("SDK and OpenAPI changed")
 	}
+	if model.Operations[0].Path != "/catalog/v1/getitem/{id}" {
+		t.Fatal(model.Operations[0].Path)
+	}
 	model.Operations[0].Declaration = nil
 	model.Operations[0].Resource, model.Operations[0].Path = old[0].Resource, old[0].Path
 	if !reflect.DeepEqual(old, model.Operations) {

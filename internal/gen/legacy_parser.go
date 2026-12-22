@@ -1,8 +1,9 @@
 package gen
 
 import (
-	"github.com/forgeplex/appkit/contract/wire"
 	"strings"
+
+	"github.com/forgeplex/appkit/contract/wire"
 )
 
 // Only MigrateSyntax enters this grammar.

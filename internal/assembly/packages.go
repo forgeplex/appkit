@@ -2,7 +2,7 @@ package assembly
 
 import (
 	"fmt"
-	"go/token"
+
 	"path"
 	"slices"
 	"strings"
@@ -48,7 +48,7 @@ func publishedPackages(dir string, p *manifest.Project, transform sourceTransfor
 				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit or contract/<package>/*.appkit", e.Path)
 			}
 			if pkg, _, ok := strings.Cut(e.Path, "/"); ok {
-				if pkg == "catalog" || pkg == "api" || pkg == "_" || !token.IsIdentifier(pkg) {
+				if !gen.ValidTypePackage(pkg) {
 					return packageInputs{}, fmt.Errorf("invalid shared type package %s", pkg)
 				}
 				marker := "contract/" + pkg + "/" + typeMarker

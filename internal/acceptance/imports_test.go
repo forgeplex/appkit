@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +39,9 @@ type Service interface { @query @permission(read) GetItem(Key) (shared.Item,erro
 	if err := assembly.Generate(t.Context(), d, false); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"GOPROXY=" + proxy}
+	local := strings.TrimSpace(string(w.goOK(t, d, nil, "env", "GOMODCACHE")))
+	proxy += "," + (&url.URL{Scheme: "file", Path: filepath.Join(local, "cache", "download")}).String()
+	env := []string{"GOPROXY=" + proxy, "GOMODCACHE=" + t.TempDir(), "GOFLAGS=-modcacherw"}
 	w.goOK(t, d, env, "mod", "tidy")
 	w.goOK(t, d, env, "mod", "tidy", "-diff")
 	if err := assembly.Generate(t.Context(), d, true); err != nil {

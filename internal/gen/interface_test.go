@@ -44,6 +44,11 @@ type Service interface {
 	if o.Rules["price"].Fields["amount"].Scale != 2 || o.Rules["at"].Format != "utc" {
 		t.Fatal(o.Rules)
 	}
+	for _, pkg := range []string{"main", "internal", "vendor", "_hidden", "api", "catalog", "testdata"} {
+		if _, err := FormatDSL("contract/shop.appkit", []byte(strings.Replace(src, "/common", "/"+pkg, 1))); err == nil || !strings.Contains(err.Error(), "invalid contract import") {
+			t.Fatal("accepted", pkg)
+		}
+	}
 	for _, bad := range []string{"money.Unknown", "missing.Price", "Request", "*Request"} {
 		if _, err := parse(strings.Replace(src, "money.Price", bad, 1), common); err == nil {
 			t.Error("accepted", bad)
