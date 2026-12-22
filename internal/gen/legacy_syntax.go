@@ -93,21 +93,7 @@ func MigrateSyntax(path string, data []byte) ([]byte, error) {
 	if host && f.http.Version != 1 || !host && f.Version != 1 {
 		return nil, fmt.Errorf("%s: expected version 1", path)
 	}
-	var visit func(*yaml.Node)
-	visit = func(n *yaml.Node) {
-		for _, text := range []string{n.HeadComment, n.LineComment, n.FootComment} {
-			if text == "" {
-				continue
-			}
-			for _, c := range strings.Split(text, "\n") {
-				f.comments = append(f.comments, "//"+strings.TrimPrefix(c, "#"))
-			}
-		}
-		for _, c := range n.Content {
-			visit(c)
-		}
-	}
-	visit(tree)
+	f.collectComments(tree)
 	return migrateFile(path, f)
 }
 func migrateFile(path string, f sourceFile) ([]byte, error) {
@@ -186,4 +172,22 @@ func (f sourceFile) normalized() sourceFile {
 		}
 	}
 	return f
+}
+
+func (f *sourceFile) collectComments(tree *yaml.Node) {
+	var visit func(*yaml.Node)
+	visit = func(n *yaml.Node) {
+		for _, text := range []string{n.HeadComment, n.LineComment, n.FootComment} {
+			if text == "" {
+				continue
+			}
+			for _, c := range strings.Split(text, "\n") {
+				f.comments = append(f.comments, "//"+strings.TrimPrefix(c, "#"))
+			}
+		}
+		for _, c := range n.Content {
+			visit(c)
+		}
+	}
+	visit(tree)
 }

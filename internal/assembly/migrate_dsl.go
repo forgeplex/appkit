@@ -53,8 +53,12 @@ func PlanDomainMigration(ctx context.Context, dir string, candidate []byte) (Mig
 		if len(candidate) == 0 || len(candidate) > maxFile {
 			return fmt.Errorf("empty or oversized candidate")
 		}
-		if _, err := gen.ParseDomain(p, map[string][]byte{"candidate.appkit": candidate}); err != nil {
+		domain, err := gen.ParseDomain(p, map[string][]byte{"candidate.appkit": candidate})
+		if err != nil {
 			return err
+		}
+		if domain.LocalService {
+			return fmt.Errorf("candidate.appkit: -migrate requires a host-bound interface, use -migrate-syntax to preserve local routes")
 		}
 		result.Module, result.Domain = p.Module, p.Domain
 		result.source, err = gen.FormatDSL("candidate.appkit", candidate)

@@ -101,7 +101,7 @@ appkit gen app -check
 
 ## 一个 Agent 接手一个仓库
 
-新建域使用 `contract/<域名>.appkit`，操作示例见[专用语法](DSL.md)。本节 YAML 示例适用于已有 `contract/contract.yaml` 的项目。先读 `.appkit.yml`、现有契约和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
+新建域使用 `contract/<域名>.appkit`，操作示例见[专用语法](DSL.md)。本节 YAML 示例适用于已有 `contract/contract.yaml` 的项目。保留现有挂载和授权时，按[域内服务语法迁移](DSL.md#保留域内服务的现有入口)直接转换根声明。先读 `.appkit.yml`、现有契约和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
 
 ```sh
 make gen

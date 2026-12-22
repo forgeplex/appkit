@@ -28,9 +28,10 @@ const (
 // Mode 为 "full"（默认）时生成含 HTTP client/server/openapi 的全套契约文件；
 // 为 "inprocess" 时仅生成 service.gen.go 与 wrap.gen.go，供纯进程内集成。
 type contractDoc struct {
-	labels     map[string]string
-	Operations []Operation `yaml:"operations,omitempty"`
-	Protocols  []Protocol  `yaml:"protocols,omitempty"`
+	localService bool
+	labels       map[string]string
+	Operations   []Operation `yaml:"operations,omitempty"`
+	Protocols    []Protocol  `yaml:"protocols,omitempty"`
 
 	Version int         `yaml:"version"`
 	Mode    string      `yaml:"mode"`

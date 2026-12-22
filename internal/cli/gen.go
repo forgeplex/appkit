@@ -65,9 +65,9 @@ func runGen(args []string) error {
 		target := fs.String("target", "", "配合 -export 指定独立目标名")
 		domain := fs.String("domain", "", "配合 -export 指定域工作副本，配合宿主迁移或盘点指定旧域工作副本")
 		export := fs.String("export", "", "输出本目标完整 HTTP 绑定的 openapi 或 go 契约")
-		syntax := fs.Bool("migrate-syntax", false, "预览旧 .appkit 语法迁移，配合 -apply DIGEST 写入")
+		syntax := fs.Bool("migrate-syntax", false, "预览域根 contract/contract.yaml 或旧 .appkit 的语法迁移，配合 -apply DIGEST 写入")
 		candidate := fs.String("migrate", "", "预览独立域的候选文件，或配合 -domain 预览宿主候选目录")
-		apply := fs.String("apply", "", "配合 -migrate 指定预览返回的计划摘要")
+		apply := fs.String("apply", "", "配合 -migrate 或 -migrate-syntax 指定预览返回的计划摘要")
 		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
 		var report *string

@@ -207,11 +207,20 @@ func readEventProject(ctx context.Context, dir string) (p eventProject, err erro
 			row.bind(d)
 			p.sites = append(p.sites, row)
 		}
+		// Local services preserve route-bound operations without a separate
+		// interface definition. Use the resolved root from this same snapshot.
+		root := assembly.APIFile
+		for _, f := range p.snapshot {
+			if f.Exists && strings.HasPrefix(f.Path, "contract/") && strings.HasSuffix(f.Path, ".appkit") && strings.Count(f.Path, "/") == 1 {
+				root = f.Path
+				break
+			}
+		}
 		for _, o := range p.ops {
 			if o.Inbox == "" {
 				continue
 			}
-			source := assembly.APIFile + "#operations." + o.Name
+			source := root + "#operations." + o.Name
 			if o.Declaration != nil {
 				source = o.Declaration.Location
 			}

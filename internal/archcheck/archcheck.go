@@ -149,7 +149,7 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		record(Queries, vs, hints...)
 		hints = nil
 		business := newBusinessSources()
-		findings, sourceHints, err := checkDomainSources(dir, cfg, business)
+		findings, sourceHints, err := checkDomainSources(dir, cfg, business, report.LocalServiceRequiresConform)
 		if err != nil {
 			return nil, nil, &CheckError{Sources, err}
 		}

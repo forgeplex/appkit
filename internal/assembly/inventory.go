@@ -107,5 +107,5 @@ func EventInputs(dir string) (*manifest.Project, []gen.EventDeclaration, []gen.O
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	return m.Project, m.packages.events, m.Operations, snapshot, nil
+	return m.Project, m.events, m.Operations, snapshot, nil
 }

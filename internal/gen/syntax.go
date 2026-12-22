@@ -14,6 +14,7 @@ import (
 // One source language, two kinds of files. Keep the semantic checks in
 // domainDocument and ParseHTTP, shared by generation, inspection and export.
 type sourceFile struct {
+	service *domainService
 	domainSource
 	http      HTTPSet
 	locations map[string]string
@@ -149,6 +150,11 @@ func (p *syntaxParser) declaration() {
 		p.fail("shared packages only declare structs")
 	}
 	switch {
+	case !p.legacy && p.take("service"):
+		if f.service != nil || p.ident() != f.Domain {
+			p.fail("expected a single service matching domain %s", f.Domain)
+		}
+		f.service = p.domainService()
 	case p.take("permission"):
 		name := p.name("permissions")
 		f.Permissions[name] = p.str()
@@ -213,6 +219,9 @@ func (p *syntaxParser) method() {
 				}
 				p.want(")")
 			}
+			continue
+		}
+		if !p.legacy && p.policyAnnotation(attr, &def) {
 			continue
 		}
 		p.want("(")

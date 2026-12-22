@@ -13,6 +13,7 @@ import (
 
 // Definition preserves semantic names and diagnostics after lowering to Operation.
 type Definition struct {
+	policy             *methodPolicy
 	Query              string
 	Command            string
 	Resource           string
@@ -40,12 +41,13 @@ type domainSource struct {
 // DomainContract is the normalized domain including definitions that no
 // operation currently references. Catalog membership never implies a grant.
 type DomainContract struct {
-	Events     []EventDeclaration
-	Errors     []ErrorDeclaration
-	Operations []Operation
-	Protocols  []Protocol
-	SDK        map[string][]byte
-	Labels     map[string]string
+	LocalService bool
+	Events       []EventDeclaration
+	Errors       []ErrorDeclaration
+	Operations   []Operation
+	Protocols    []Protocol
+	SDK          map[string][]byte
+	Labels       map[string]string
 }
 
 // ParseDomain uses the same semantic checks, execution model and SDK renderer as
@@ -66,7 +68,7 @@ func renderDomain(p *manifest.Project, doc *contractDoc) (DomainContract, error)
 	if err != nil {
 		return DomainContract{}, err
 	}
-	return DomainContract{Operations: ops, Protocols: protocols, SDK: sdk, Labels: doc.labels, Errors: doc.errorDeclarations(), Events: eventDeclarations(doc.Package, "contract/contract.yaml", doc.Version, doc.Events, doc.Types)}, nil
+	return DomainContract{LocalService: doc.localService, Operations: ops, Protocols: protocols, SDK: sdk, Labels: doc.labels, Errors: doc.errorDeclarations(), Events: eventDeclarations(doc.Package, "contract/contract.yaml", doc.Version, doc.Events, doc.Types)}, nil
 }
 
 func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc, error) {
@@ -86,6 +88,17 @@ func domainDocumentWithImports(p *manifest.Project, files map[string][]byte, loa
 	defs := map[string]Definition{}
 	for _, path := range slices.Sorted(maps.Keys(sources)) {
 		src := sources[path]
+		if src.service != nil {
+			if len(sources) != 1 || len(src.Permissions) > 0 {
+				return nil, fmt.Errorf("%s: a domain service requires one root file and inline access policies", path)
+			}
+			return src.service.document(path, src, types)
+		}
+		for name, def := range src.Operations {
+			if def.policy != nil {
+				return nil, fmt.Errorf("%s: %s needs a domain service", path, name)
+			}
+		}
 		for i := range src.Events {
 			src.Events[i].file = path
 		}

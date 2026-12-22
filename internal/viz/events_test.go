@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/contracttest"
+	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 func eventFile(t *testing.T, dir, name, content string) {
@@ -419,5 +421,33 @@ event ItemCreated "catalog.item.created.v1" {id "string" required}
 	inv := mustInventory(t, host, producer, consumer)
 	if len(inv.Entries) != 3 || inv.Entries[1].ContractEvidence != "verified" || inv.Entries[1].Declaration != "contract/catalog.appkit:9" {
 		t.Fatal(inv.Text())
+	}
+}
+
+func TestLocalServiceEventSources(t *testing.T) {
+	host, producer, consumer := eventFixture(t)
+	for _, dir := range []string{producer, consumer} {
+		if err := assembly.Generate(t.Context(), dir, false); err != nil {
+			t.Fatal(err)
+		}
+		m, err := assembly.PlanSyntaxMigration(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workspace.Apply(t.Context(), dir, m.Plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inv := mustInventory(t, host, producer, consumer)
+	if len(inv.Entries) != 3 {
+		t.Fatal(inv.Text())
+	}
+	for _, row := range inv.Entries {
+		if row.ContractEvidence == "verified" || !strings.HasPrefix(row.Declaration, "contract/"+row.Domain+".appkit") {
+			t.Fatal("stale pin or source", row)
+		}
+		if row.Kind == "inbox" && row.Source != row.Declaration {
+			t.Fatal(row)
+		}
 	}
 }
