@@ -691,6 +691,7 @@ module: example.org/shop
 targets:
   - name: shop
     mode: postgres
+    middleware: [Quota, CheckReceipt]
     exposure: {shop.ReadCurrent: {audience: user}}
   - {name: export, mode: command}
 adapters:
@@ -702,7 +703,8 @@ adapters:
 
 | 用途 | 唯一手写绑定 | 框架负责 |
 | --- | --- | --- |
-| 运行标准服务 `postgres` | `options(entry.Flags) (bootstrap.Options, error)` | 解析通用参数，构造服务，预检并按所选操作运行 |
+| 配置 `middleware` 的 `postgres` | `options(entry.Flags, *targetMiddleware) (bootstrap.Options, error)` | 检查准入步骤并按声明顺序绑定后启动服务 |
+| 未配置 `middleware` 的 `postgres` | `options(entry.Flags) (bootstrap.Options, error)` | 解析通用参数，构造服务，预检并按所选操作运行 |
 | 单次命令 `command` | `execute(context.Context, []string) error` | 传入去掉程序名的参数并统一处理退出错误，不引入驱动 |
 | 嵌入现有进程 `embedded` | `execute(context.Context, []string) error` | 保留宿主的参数协议，允许在装配包构造受管运行时 |
 
@@ -721,15 +723,7 @@ adapters:
 
 在 `postgres` 目标用 `middleware` 列出准入步骤。步骤覆盖该目标的默认监听面和使用 `SurfaceOperations` 的监听面，包括其公开路由。独立监听面使用自己的链。不同目标可以共用函数、选择不同顺序。只对部分请求生效的判断留在宿主回调里。框架不另建一张路径表。
 
-```yaml
-targets:
-  - name: shop
-    mode: postgres
-    middleware: [Quota, CheckReceipt]
-    observeResponse: true
-```
-
-执行 `appkit gen app`，在 `cmd/shop/program.go` 填充生成的 `targetMiddleware`。下面的 `quota` 和 `checkReceipt` 均为宿主提供的 `httpserver.Admission`。需要依赖的函数可以捕获本实例在 `Modules` 装配时初始化的资源。
+以上面的 `shop` 为例，执行 `appkit gen app`，在 `cmd/shop/program.go` 填充生成的 `targetMiddleware`。下面的 `quota` 和 `checkReceipt` 均为宿主提供的 `httpserver.Admission`。需要依赖的函数可以捕获本实例在 `Modules` 装配时初始化的资源。
 
 ```go
 func options(f entry.Flags, checks *targetMiddleware) (bootstrap.Options, error) {
