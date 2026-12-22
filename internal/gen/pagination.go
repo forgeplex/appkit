@@ -85,13 +85,7 @@ func (o Operation) RowType() string { return goShape(*o.Rules["items"].Items) }
 // renderPageDecoder reuses the contract row and the request's page bounds.
 // RPC keeps its flat reply. Only an HTTP caller sees data and pagination.
 func renderPageDecoder(b *bytes.Buffer, o Operation) {
-	metadata := map[string]wire.Rule{"limit": o.Rules["limit"]}
-	if o.Action == "list" {
-		metadata["next_cursor"] = o.Rules["next_cursor"]
-	} else {
-		metadata["page"] = o.Rules["page"]
-		metadata["total"] = o.Rules["total"]
-	}
+	metadata := pageMetadata(o)
 	summary := ""
 	if o.Summary != nil {
 		summary = `,"summary":` + ruleSource(o.Rules["summary"])
@@ -123,4 +117,14 @@ func Decode%[1]sPage(data []byte, req %[1]sRequest)(%[1]sReply,error){
 `)
 	}
 	b.WriteString("return out,nil\n}\n")
+}
+func pageMetadata(o Operation) map[string]wire.Rule {
+	metadata := map[string]wire.Rule{"limit": o.Rules["limit"]}
+	if o.Action == "list" {
+		metadata["next_cursor"] = o.Rules["next_cursor"]
+	} else {
+		metadata["page"] = o.Rules["page"]
+		metadata["total"] = o.Rules["total"]
+	}
+	return metadata
 }

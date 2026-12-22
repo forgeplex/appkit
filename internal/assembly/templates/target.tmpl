@@ -107,7 +107,7 @@ func newHTTPApp(modules []appkit.Module, log *slog.Logger, guard httpserver.Requ
  {{range .Routes}}appkit.ContractRoute{
  Binding:appkit.OperationBinding{Operation:{{printf "%q" .Operation}},Audience:"user",Provider:{{printf "%q" $.Target.Session.Provider}},Policy:{{printf "%q" $.Target.Session.Policy}}},
  {{if .Middleware}}Middleware:httpserver.ActionMiddleware({{if eq $.Target.Mode "postgres"}}d.Log{{else}}log{{end}},{{range .Middleware}}checks.{{.}},{{end}}),
- {{end}}Method:{{printf "%q" .Method}},Path:{{printf "%q" .Path}},Inputs:map[string]string{ {{range $field,$src:=.Bind}}{{printf "%q" $field}}:{{printf "%q" $src}},{{end}} },
+ {{end}}{{if .Infer}}Infer:true,{{end}}Method:{{printf "%q" .Method}},Path:{{printf "%q" .Path}},Inputs:map[string]string{ {{range $field,$src:=.Bind}}{{printf "%q" $field}}:{{printf "%q" $src}},{{end}} },
  },{{end}}){{else}}appkit.ExposeOperations(
            {{range $name,$b:=.Target.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},{{if $b.Provider}}Provider:{{printf "%q" $b.Provider}},{{end}}Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
            {{end}}){{end}}{{end}}

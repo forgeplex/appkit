@@ -107,11 +107,11 @@ func TestActionMiddlewareReview(t *testing.T) {
 `
 		write(t, d, ".appkit.yml", config)
 		write(t, d, "go.mod", mod)
-		write(t, d, "http/ops.appkit", `syntax = "v1"
- @server(auth: "opsSession")
+		write(t, d, "http/ops.appkit", `syntax = "v2"
+ @server(auth: opsSession)
  service user {
-  @middleware(First, Second) @handler alpha.Detail get "/detail" { id = principal.user_id }
-  `+chain+` @handler alpha.Profile get "/me" { id = principal.user_id }
+  @middleware(First, Second) @handler alpha.Detail get /detail { id = principal.user_id }
+  `+chain+` @handler alpha.Profile get /me { id = principal.user_id }
  }
 `)
 		write(t, d, "cmd/alpha/program.go", `package main

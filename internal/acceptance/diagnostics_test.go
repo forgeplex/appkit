@@ -26,14 +26,15 @@ func TestDiagnosticReports(t *testing.T) {
 					t.Fatal(err)
 				}
 				path = filepath.Join(dir, "contract/catalog.appkit")
-				spec = `syntax = "v1"
+				spec = `syntax = "v2"
 domain catalog
 permission read "读取"
-type Key { id string }
-type Item { id string title string }
+type Key struct { ID string }
+type Item struct { ID string Title string }
 
-@permission(read)
-query GetItem(Key) returns (Item) on "items" read
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `
 			}
 			if dsl {

@@ -107,7 +107,7 @@ func RenderScaffold(p *manifest.Project) (map[string][]byte, error) {
 		return Render(p, nil)
 	}
 	path := "contract/" + p.Domain + ".appkit"
-	src := []byte(fmt.Sprintf("syntax = \"v1\"\n\ndomain %s\n", p.Domain))
+	src := []byte(fmt.Sprintf("syntax = \"v2\"\n\ndomain %s\n", p.Domain))
 	m, err := resolveWithPackages(p, nil, packageInputs{domain: map[string][]byte{path: src}})
 	if err != nil {
 		return nil, err
@@ -166,7 +166,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		var domain gen.DomainContract
 		var err error
 		if len(packages.domain) > 0 {
-			domain, err = gen.ParseDomain(m.Project, packages.domain)
+			domain, err = gen.ParseDomainImports(m.Project, packages.domain, packages.loadTypes)
 			if err != nil {
 				return model{}, err
 			}

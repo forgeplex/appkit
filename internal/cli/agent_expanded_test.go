@@ -227,12 +227,13 @@ func TestAgentApplicationPlanAndGenerationAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	decl := filepath.Join(dir, "contract/catalog.appkit")
-	data := []byte(`syntax = "v1"
+	data := []byte(`syntax = "v2"
 domain catalog
 permission read "Read"
-type Key {id string}
-@permission(read)
-query GetItem(Key) returns (Key) on "items" read
+type Key struct { ID string }
+type Service interface { @permission(read)
+    @query GetItem(Key) (Key, error)
+}
 `)
 	if err := os.WriteFile(decl, data, 0644); err != nil {
 		t.Fatal(err)

@@ -1,19 +1,21 @@
-syntax = "v1"
+syntax = "v2"
 
-@server(auth: "opsSession")
+@server (
+    auth: opsSession
+)
 service user {
     @handler merchant.GetMerchantDetail
-    get "/v1/merchants/{id}" {
+    get /v1/merchants/{id} {
         id = path.id
     }
 
     @handler merchant.GetMerchantProfile
-    post "/v1/profile" {
+    post /v1/profile {
         id = body.id
     }
 
     @handler merchant.UpdateMerchantFee
-    patch "/v1/merchants/{id}/fee" {
+    patch /v1/merchants/{id}/fee {
         id = path.id
         merchant_rate = body.merchant_rate
     }

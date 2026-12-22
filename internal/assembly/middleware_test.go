@@ -128,12 +128,12 @@ func TestEmbeddedActionMiddleware(t *testing.T) {
 	dir := systemFixture(t)
 	config := strings.Replace(fleet, "requestGuard: true", `requestGuard: true, http: ops, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`, 1)
 	write(t, dir, declaration, []byte(config))
-	write(t, dir, "http/ops.appkit", []byte(`syntax = "v1"
- @server(auth: "opsSession")
+	write(t, dir, "http/ops.appkit", []byte(`syntax = "v2"
+ @server(auth: opsSession)
  service user {
    @middleware(CheckAccess)
    @handler catalog.Detail
-   get "/detail" { id = principal.user_id }
+   get /detail { id = principal.user_id }
  }`))
 	if err := Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)

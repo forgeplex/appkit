@@ -3,6 +3,7 @@ package gen
 import (
 	"bytes"
 	"fmt"
+	"github.com/forgeplex/appkit/contract/wire"
 	"go/format"
 	"maps"
 	"slices"
@@ -40,12 +41,13 @@ func request(ctx context.Context,method,path,id string,q url.Values,body any)(*h
 	last := ""
 	names := map[string]bool{}
 	for _, r := range routes {
-		if err := r.Check(ops, ceiling); err != nil {
+		r, err := r.Resolve(ops, ceiling)
+		if err != nil {
 			return nil, err
 		}
 		o := ops[r.Operation]
-		if names[o.Name] || o.Paginated() {
-			return nil, fmt.Errorf("%s: duplicate operation name or unsupported paginated envelope for %s", r.Location, r.Operation)
+		if names[o.Name] {
+			return nil, fmt.Errorf("%s: duplicate operation name for %s", r.Location, r.Operation)
 		}
 		names[o.Name] = true
 		if r.Path != last {
@@ -53,6 +55,9 @@ func request(ctx context.Context,method,path,id string,q url.Values,body any)(*h
 			last = r.Path
 		}
 		fmt.Fprintf(&paths, "    %s:\n      operationId: %q\n      x-appkit-permission: %q\n", strings.ToLower(r.Method), o.Name, o.Permission)
+		if r.Doc != "" {
+			fmt.Fprintf(&paths, "      summary: %q\\n", r.Doc)
+		}
 		var params, query bytes.Buffer
 		var body, out []fieldDef
 		id := "\"\""
@@ -120,6 +125,14 @@ func request(ctx context.Context,method,path,id string,q url.Values,body any)(*h
 			renderOpenAPISchema(&schemas, o.Name+"Body", "", body, nil, false)
 		}
 		fmt.Fprintf(&sdk, "func(in %sRequest) HTTPRequest(ctx context.Context%s)(*http.Request,error){q:=url.Values{}\n%s r,err:=request(ctx,%q,%q,%s,q,%s);if err!=nil{return nil,err}\n%s return r,nil}\n", o.Name, args, query.String(), r.Method, r.Path, id, payload, headers.String())
+		if o.Paginated() {
+			meta := wire.Rule{Fields: pageMetadata(o)}
+			fmt.Fprintf(&paths, "      responses:\n        \"200\":\n          description: OK\n          content:\n            application/json:\n              schema:\n")
+			renderRule(&paths, "                ", wire.Rule{Fields: map[string]wire.Rule{"data": o.Rules["items"], "pagination": meta}})
+			paths.WriteString("        default: {description: 'Request rejected', content: {application/problem+json: {schema: {type: object}}}}\n")
+			fmt.Fprintf(&sdk, "type %sReply struct{ Data %s %q; Pagination %s %q }\n", o.Name, o.FieldType("items"), "json:\"data\"", goShape(meta), "json:\"pagination\"")
+			continue
+		}
 		fmt.Fprintf(&paths, "      responses:\n        \"%d\":\n          description: OK\n          content:\n            application/json:\n              schema:\n                type: object\n                required: [data]\n                properties:\n                  data: {$ref: '#/components/schemas/%sData'}\n        default: {description: 'Request rejected', content: {application/problem+json: {schema: {type: object}}}}\n", o.Success, o.Name)
 		for _, field := range o.Output {
 			out = append(out, o.contractField(field))

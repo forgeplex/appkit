@@ -42,14 +42,15 @@ func TestErrorPolicy(t *testing.T) {
 				}
 				contract, spec = assembly.APIFile, "version: 1\noperations: []\n"
 			} else {
-				spec = `syntax = "v1"
+				spec = `syntax = "v2"
 domain catalog
 permission read "读取"
-type Key { id string }
-type Item { id string title string }
+type Key struct { ID string }
+type Item struct { ID string Title string }
 
-@permission(read)
-query GetItem(Key) returns (Item) on "items" read
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `
 			}
 			if format == "dsl" {

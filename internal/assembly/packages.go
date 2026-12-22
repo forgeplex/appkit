@@ -16,6 +16,7 @@ type packageInputs struct {
 	consumers map[string]ConsumerContract
 	errors    []gen.ErrorDeclaration
 	domain    map[string][]byte
+	loadTypes gen.PackageLoader
 	httpSets  map[string]gen.HTTPSet
 
 	invocationLimits map[string]int
@@ -41,8 +42,8 @@ func publishedPackages(dir string, p *manifest.Project, transform sourceTransfor
 			continue
 		}
 		if strings.HasSuffix(e.Path, ".appkit") {
-			if strings.Contains(e.Path, "/") {
-				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit", e.Path)
+			if strings.Count(e.Path, "/") > 1 {
+				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit or contract/<package>/*.appkit", e.Path)
 			}
 			data, state, err := required(dir, "contract/"+e.Path)
 			if err != nil {

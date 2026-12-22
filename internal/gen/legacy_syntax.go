@@ -75,6 +75,12 @@ func MigrateSyntax(path string, data []byte) ([]byte, error) {
 		return data, nil
 	}
 	host := strings.HasPrefix(path, "http/")
+	if old, err := parseDSL(path, data, true); err == nil {
+		if (old.http.Version != 0) != host || old.http.Version != 0 && old.http.Audience != "user" {
+			return nil, fmt.Errorf("%s: unexpected source kind", path)
+		}
+		return migrateFile(path, old)
+	}
 	var f sourceFile
 	var dst any = &f.domainSource
 	if host {
@@ -102,6 +108,18 @@ func MigrateSyntax(path string, data []byte) ([]byte, error) {
 		}
 	}
 	visit(tree)
+	return migrateFile(path, f)
+}
+func migrateFile(path string, f sourceFile) ([]byte, error) {
+	// Domain DSL bindings belong to the host. Drop only the old resource
+	// label; keep HTTP patterns, execution modes and RPC method names.
+	for name, def := range f.Operations {
+		if !resource.MatchString("v1/" + def.Resource) {
+			return nil, fmt.Errorf("%s: invalid resource %s", path, def.Resource)
+		}
+		def.Resource = strings.ToLower(name)
+		f.Operations[name] = def
+	}
 	out := f.render()
 	got, err := parseSource(path, out)
 	if err != nil {
@@ -114,6 +132,7 @@ func MigrateSyntax(path string, data []byte) ([]byte, error) {
 }
 func (f sourceFile) normalized() sourceFile {
 	f.locations = nil
+	f.groups = nil
 	if len(f.Permissions) == 0 {
 		f.Permissions = nil
 	}

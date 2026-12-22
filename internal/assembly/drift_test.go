@@ -172,14 +172,15 @@ func TestDriftDSLSources(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, declaration, []byte(project))
 	const source = "contract/items.appkit"
-	write(t, dir, source, []byte(`syntax = "v1"
+	write(t, dir, source, []byte(`syntax = "v2"
 domain catalog
 permission read "读取"
-type Key { id string }
-type Item { id string title string }
+type Key struct { ID string }
+type Item struct { ID string Title string }
 
-@permission(read)
-query GetItem(Key) returns (Item) on "items" read
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `))
 	checkRegenerated(t, dir)
 	if err := os.Remove(filepath.Join(dir, "internal/http/op_getitem.gen.go")); err != nil {
@@ -190,11 +191,11 @@ query GetItem(Key) returns (Item) on "items" read
 	}
 	host := systemFixture(t)
 	write(t, host, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, http: self, session: {provider: sessions, policy: selfSession, permissions: [\"catalog:read\"]}", 1)))
-	write(t, host, "http/self.appkit", []byte(`syntax = "v1"
-@server(auth: "selfSession")
+	write(t, host, "http/self.appkit", []byte(`syntax = "v2"
+@server(auth: selfSession)
 service user {
     @handler catalog.GetItem
-    get "/v1/me" { id = principal.tenant_id }
+    get /v1/me { id = principal.tenant_id }
 }
 `))
 	if d := driftIssues(t, host)["cmd/shop/main.go"]; d.Source != declaration+", http/self.appkit" || d.Kind != "outdated" {

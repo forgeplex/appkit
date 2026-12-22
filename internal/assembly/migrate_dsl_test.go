@@ -28,14 +28,15 @@ func TestDomainMigration(t *testing.T) {
 	if _, err = workspace.Apply(t.Context(), dir, plan); err != nil {
 		t.Fatal(err)
 	}
-	candidate := `syntax = "v1"
+	candidate := `syntax = "v2"
 domain catalog
 permission read "读取"
-type Key { id string }
-type Item { id string title string }
+type Key struct { ID string }
+type Item struct { ID string Title string }
 
-@permission(read)
-query GetItem(Key) returns (Item) on "items" read
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `
 	preview := func(s string) (Migration, error) { return PlanDomainMigration(t.Context(), dir, []byte(s)) }
 	if _, err := preview(candidate); err == nil || !strings.Contains(err.Error(), "AuthorizeGetItem") {
@@ -48,7 +49,7 @@ query GetItem(Key) returns (Item) on "items" read
 	}
 	src = append(src, []byte("\nfunc(s *Service) AuthorizeGetItem(ctx context.Context, in GetItemInput) error{return errors.New(\"denied\")}\n")...)
 	write(t, dir, impl, src)
-	for _, pair := range [][2]string{{"title string", "private string"}, {"permission(read)", "permission(admin)"}, {"GetItem(", "ListItems("}, {`"读取"`, `"读取"
+	for _, pair := range [][2]string{{"Title string", "Private string"}, {"permission(read)", "permission(admin)"}, {"GetItem(", "ListItems("}, {`"读取"`, `"读取"
 permission write "新增"`}} {
 		if _, err := preview(strings.Replace(candidate, pair[0], pair[1], 1)); err == nil {
 			t.Fatal("accepted non-equivalent candidate", pair)

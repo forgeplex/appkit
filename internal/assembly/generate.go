@@ -116,6 +116,8 @@ func resolveSources(dir string, p *manifest.Project, api []byte, transform sourc
 		return model{}, workspace.File{}, err
 	}
 	m, err := resolveWithPackages(p, api, packages)
+	m.packages.sources = packages.sources
+	m.packages.loadTypes = nil
 	if err != nil || p.Kind != "domain" || !p.Postgres {
 		return m, workspace.File{}, err
 	}

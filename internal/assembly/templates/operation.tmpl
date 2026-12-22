@@ -142,7 +142,8 @@ func(s *Service) Prepare{{.Name}}Delivery(ctx context.Context,eventID string,in 
 }
 
 func(s *Service) check{{.Name}}Command(ctx context.Context,in {{.Name}}Input)error{
-    {{if and .Declaration $.Tenant}}if err:=check{{.Name}}Actor(ctx);err!=nil{return err}{{end}}{{if .Declaration}}if err:=(appkit.PermissionDecl{Code:"{{.Permission}}"}).Authorize(ctx);err!=nil{return err}{{end}}
+    {{if and .Declaration $.Tenant}}if err:=check{{.Name}}Actor(ctx);err!=nil{return err}
+    {{end}}{{if .Declaration}}if err:=(appkit.PermissionDecl{Code:"{{.Permission}}"}).Authorize(ctx);err!=nil{return err}{{end}}
     if err:=Validate{{.Name}}Input(in);err!=nil{return err}
     {{.CopyInput "authInput"}}
     return s.Authorize{{.Name}}(ctx,authInput)

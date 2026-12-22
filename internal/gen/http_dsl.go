@@ -2,7 +2,9 @@ package gen
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/httpbinding"
@@ -16,6 +18,8 @@ type HTTPSet struct {
 	Routes   []HTTPRoute
 }
 type HTTPRoute struct {
+	Doc        string   `yaml:"-"`
+	Infer      bool     `yaml:"-"`
 	Middleware []string `yaml:"-"`
 	Operation  string
 	Method     string
@@ -56,7 +60,15 @@ func ParseHTTP(path string, data []byte) (set HTTPSet, err error) {
 			return HTTPSet{}, fmt.Errorf("%s: repeated operation %s at %s", r.Location, r.Operation, prev)
 		}
 		seen[r.Operation] = r.Location
-		if err := httpbinding.Validate(r.Method, r.Path, r.Bind); err != nil {
+		candidate := r.Bind
+		if r.Infer && strings.Contains(r.Path, "{id}") && !slices.Contains(slices.Collect(maps.Values(candidate)), "path.id") {
+			candidate = maps.Clone(r.Bind)
+			if _, ok := candidate["id"]; ok {
+				return HTTPSet{}, fmt.Errorf("%s: conflicting path.id", r.Location)
+			}
+			candidate["id"] = "path.id"
+		}
+		if err := httpbinding.Validate(r.Method, r.Path, candidate); err != nil {
 			return HTTPSet{}, fmt.Errorf("%s: %s: %w", r.Location, r.Operation, err)
 		}
 		if err := checkPattern(mux, r.Method+" "+r.Path); err != nil {
@@ -76,12 +88,18 @@ func checkPattern(mux *http.ServeMux, pattern string) (err error) {
 }
 
 func (r HTTPRoute) Check(domains map[string]Operation, ceiling []string) error {
+	_, err := r.Resolve(domains, ceiling)
+	return err
+}
+func (r HTTPRoute) Resolve(domains map[string]Operation, ceiling []string) (HTTPRoute, error) {
 	o, ok := domains[r.Operation]
 	if !ok || o.Declaration == nil {
-		return fmt.Errorf("%s: unknown operation %s", r.Location, r.Operation)
+		return r, fmt.Errorf("%s: unknown operation %s", r.Location, r.Operation)
 	}
-	if err := httpbinding.Check(r.Method, r.Path, r.Bind, ceiling, o.Method, o.Permission, o.Input); err != nil {
-		return fmt.Errorf("%s: %s declared at %s: %w", r.Location, r.Operation, o.Declaration.Location, err)
+	bind, err := httpbinding.Resolve(r.Method, r.Path, r.Bind, r.Infer, ceiling, o.Method, o.Permission, o.Input)
+	if err != nil {
+		return r, fmt.Errorf("%s: %s declared at %s: %w", r.Location, r.Operation, o.Declaration.Location, err)
 	}
-	return nil
+	r.Bind = bind
+	return r, nil
 }

@@ -53,13 +53,13 @@ func TestDomainAndTargetDSL(t *testing.T) {
 			}
 		}
 	}
-	for _, pair := range [][2]string{{"query GetMerchantDetail", "command GetMerchantDetail"}, {"permission detail_read", "permission profile_read"}, {"@permission(profile_read)", "@permission(missing)"}, {"query GetMerchantProfile", "@path(me) query GetMerchantProfile"}, {"GetMerchantDetail(", "GetMerchantProfile("}, {"returns (MerchantProfile)", "returns (Unknown)"}, {"type FeeUpdateReceipt", "entity FeeUpdateReceipt"}, {"id uuid", "id invalid"}} {
+	for _, pair := range [][2]string{{"@query\n    GetMerchantDetail", "@command(read)\n    GetMerchantDetail"}, {"permission detail_read", "permission profile_read"}, {"@permission(profile_read)", "@permission(missing)"}, {"@query\n    GetMerchantProfile", "@path(me) @query\n    GetMerchantProfile"}, {"GetMerchantDetail(", "GetMerchantProfile("}, {"(MerchantProfile, error)", "(Unknown, error)"}, {"type FeeUpdateReceipt", "entity FeeUpdateReceipt"}, {"ID string", "ID invalid"}} {
 		if _, err := parse(strings.Replace(source, pair[0], pair[1], 1)); err == nil {
 			t.Errorf("accepted %s", pair[1])
 		}
 	}
 	self := roleFile(t, "http/self")
-	for _, s := range []string{strings.Replace(self, "@handler", "@permission(other) @handler", 1), strings.Replace(self, "principal.tenant_id", "header.id", 1), strings.Replace(self, "\n}", ` @handler merchant.GetMerchantDetail get "/v1/me" {} }`, 1), strings.Replace(self, "/v1/me", "/v1/../me", 1)} {
+	for _, s := range []string{strings.Replace(self, "@handler", "@permission(other) @handler", 1), strings.Replace(self, "principal.tenant_id", "header.id", 1), strings.Replace(self, "\n}", ` @handler merchant.GetMerchantDetail get /v1/me {} }`, 1), strings.Replace(self, "/v1/me", "/v1/../me", 1)} {
 		if _, err := ParseHTTP("self", []byte(s)); err == nil {
 			t.Errorf("accepted %s", s)
 		}
@@ -82,17 +82,18 @@ operations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	types := []byte(`syntax = "v1"
+	types := []byte(`syntax = "v2"
 domain catalog
 permission read "Read"
 permission private_read "Private"
-type Key {id uuid}
-type Item {id uuid title string}
+type Key struct { ID string ` + "`validate:\"uuid\"`" + ` }
+type Item struct { ID string ` + "`validate:\"uuid\"`" + ` Title string }
 `)
-	ops := []byte(`syntax = "v1"
+	ops := []byte(`syntax = "v2"
 domain catalog
-@permission(read)
-query GetItem(Key) returns (Item) on "items" read
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `)
 	files := map[string][]byte{"contract/b.appkit": types, "contract/a.appkit": ops}
 	model, err := ParseDomain(p, files)
@@ -106,6 +107,7 @@ query GetItem(Key) returns (Item) on "items" read
 		t.Fatal("SDK and OpenAPI changed")
 	}
 	model.Operations[0].Declaration = nil
+	model.Operations[0].Resource, model.Operations[0].Path = old[0].Resource, old[0].Path
 	if !reflect.DeepEqual(old, model.Operations) {
 		t.Fatalf("unexpected model delta: %#v vs %#v", old, model.Operations)
 	}

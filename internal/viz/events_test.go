@@ -403,10 +403,10 @@ func TestEventInventoryDSL(t *testing.T) {
 	if err := os.Remove(filepath.Join(producer, "contract/contract.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	source := `syntax = "v1"
+	source := `syntax = "v2"
 domain catalog
 permission create "新建"
-type Key { id string }
+type Key struct { ID string }
 
 @permission(create)
 command CreateItem(Key) returns (Key) on "items" create

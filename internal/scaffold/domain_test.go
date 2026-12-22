@@ -49,7 +49,7 @@ func TestDomainScaffold(t *testing.T) {
 
 	mustContain(t, "AGENTS.md", readFile(t, dir, "AGENTS.md"), "输入和输出类型由框架生成", "w CommandScope")
 	assertFileSet(t, dir, domainWantFiles)
-	mustContain(t, "contract/ledger.appkit", readFile(t, dir, "contract/ledger.appkit"), `syntax = "v1"`, "domain ledger")
+	mustContain(t, "contract/ledger.appkit", readFile(t, dir, "contract/ledger.appkit"), `syntax = "v2"`, "domain ledger")
 	assertRendered(t, dir)
 	assertGoParses(t, dir)
 	assertGofmt(t, dir)
@@ -190,7 +190,7 @@ func TestDomainScaffold(t *testing.T) {
 			"security.oidc", "internal_service/mixed", "fail closed", "SeenMeta",
 			"db/schema/", "make schema", "COMMENT ON TABLE", "::warning", "MIGRATION_DRIFT", "make migrate",
 			"`apptest.Conform`", "`apptest.ConformWithMeta`", "Idempotency-Key", "AuthorizeCreateItem", "每次投递都先解析和授权",
-			"sqlc.New(w.db)", "w.Publish(ctx, event)", "make add OPERATION=GetItem", "query GetItem", "func (s *Service) getItem(", "usecase_getitem.go", "usecase_getitem_test.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包", "make lint")
+			"sqlc.New(w.db)", "w.Publish(ctx, event)", "make add OPERATION=GetItem", "@query GetItem", "func (s *Service) getItem(", "usecase_getitem.go", "usecase_getitem_test.go", "internal/ledger/<功能>/", "不按层拆", "不拆成平级包", "make lint")
 		if agents := readFile(t, dir, "AGENTS.md"); strings.Contains(agents, "`rawmount`") || !strings.Contains(agents, "make verify") {
 			t.Error("AGENTS.md 应指向真实的验证入口，不复述已删除规则")
 		}
