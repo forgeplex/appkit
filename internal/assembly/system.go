@@ -63,6 +63,15 @@ func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(as
 	if isTarget && f.Name.Name != "main" {
 		report(f.Name, "命令必须属于 main 包")
 	}
+	// This cross-file identifier belongs to generated main.go. Reject
+	// references (including aliases) that could install the same chain twice.
+	if len(t.Middleware) > 0 {
+		for _, id := range f.Unresolved {
+			if id.Name == "withTargetBindings" {
+				report(id, "withTargetBindings 只能由生成入口和测试调用")
+			}
+		}
+	}
 	required := map[string]bool{}
 	if program {
 		if t.Mode == "postgres" {

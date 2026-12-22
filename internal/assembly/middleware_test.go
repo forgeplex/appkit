@@ -48,7 +48,7 @@ func check(name string)httpserver.Admission{
  return func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
   events=append(events,name)
   r.OnRelease(func(){events=append(events,"release "+name)})
-  if r.Header.Get("Test-Deny")==name{return httpserver.Permit{},httpserver.RejectJSON(403,[]byte("{}"))}
+  if r.Header("X-Test-Deny")==name{return httpserver.Permit{},httpserver.RejectJSON(403,[]byte("{}"))}
   return httpserver.Permit{},nil
  }
 }
@@ -103,7 +103,7 @@ func TestOrder(t *testing.T){
     {"quota","quota,release quota",403},
  } {
    events=nil
-   r:=httptest.NewRequest("POST","/submit",nil);r.Header.Set("Test-Deny",tc.deny)
+   r:=httptest.NewRequest("POST","/submit",nil);r.Header.Set("X-Test-Deny",tc.deny)
    w:=httptest.NewRecorder();app.Handler().ServeHTTP(w,r)
    if strings.Join(events,",")!=tc.want||w.Code!=tc.status{t.Fatalf("%s: %v %d",tc.deny,events,w.Code)}
  }
@@ -111,6 +111,13 @@ func TestOrder(t *testing.T){
 `))
 	run(t, dir, "mod", "tidy")
 	run(t, dir, "test", "-mod=readonly", "./cmd/shop")
+	for _, expr := range []string{"var again = withTargetBindings", "func again(){withTargetBindings(opts,checks,f)}"} {
+		write(t, dir, "cmd/shop/duplicate.go", []byte("package main\n"+expr))
+		if err := Generate(t.Context(), dir, true); err == nil || !strings.Contains(err.Error(), "withTargetBindings") {
+			t.Fatalf("double binding %s: %v", expr, err)
+		}
+	}
+	write(t, dir, "cmd/shop/duplicate.go", []byte("package main"))
 	write(t, dir, declaration, []byte(strings.Replace(decl, "Quota, Check", "Check, Quota", 1)))
 	if err := Generate(t.Context(), dir, true); err == nil {
 		t.Fatal("middleware reorder missed by drift check")

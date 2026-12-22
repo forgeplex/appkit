@@ -713,13 +713,13 @@ adapters:
 提供这些策略的模块可以不同。预设名必须是单个命令名，保留 `all`，不允许嵌套或重复指向。
 映射变更需要独立审查。主程序仍负责按同一参数装配模块和总线，保留自己的观测回调。
 未匹配预设的参数继续使用主程序声明并按实际模块筛选，最小模式不开放这些入口。
-自行提供测试依赖时，配置预设的主程序使用生成的 `withTargetBindings(opts, run.Target)`。
+自行提供测试依赖时，配置预设且未配置 `middleware` 的主程序使用生成的 `withTargetBindings(opts, run.Target)`。
 
 服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
 ### 在目标上声明请求中间件
 
-在 `postgres` 目标用 `middleware` 列出准入步骤。目标是作用域，步骤覆盖该入口的请求，包括公开路由。不同目标可以共用函数、选择不同顺序。只对部分请求生效的判断留在宿主回调里。框架不另建一张路径表。
+在 `postgres` 目标用 `middleware` 列出准入步骤。步骤覆盖该目标的默认监听面和使用 `SurfaceOperations` 的监听面，包括其公开路由。独立监听面使用自己的链。不同目标可以共用函数、选择不同顺序。只对部分请求生效的判断留在宿主回调里。框架不另建一张路径表。
 
 ```yaml
 targets:
@@ -747,7 +747,7 @@ func options(f entry.Flags, checks *targetMiddleware) (bootstrap.Options, error)
 
 业务操作已知冷却时间时，返回 `apperr.New(code, http.StatusTooManyRequests, message).WithRetryAfter(delay)`。框架将正时长向上取整到秒，写入问题详情 `details.retry_after_seconds` 和 HTTP `Retry-After`。已有响应头优先。这个提示不会发起自动重试，也不会改变命令的幂等回放规则。
 
-`request.Header` 是副本。每一步可同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。请求头和报文均不可信。凭据内容、验证规则和拒绝信息由宿主决定。准入阶段不得写业务数据、占用幂等键或重复下游校验。已通过 `ConfirmCommands` 声明的命令继续在命令边界确认，不能再在准入中核销一次。
+回调期间用 `request.Header("X-Receipt")` 读取单值自定义头。仅支持 `X-` 开头的名称，保留的身份头、重复头和缺失头返回空字符串。登录主体从上下文读取。每一步可同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。请求头和报文均不可信。凭据内容、验证规则和拒绝信息由宿主决定。准入阶段不得写业务数据、占用幂等键或重复下游校验。已通过 `ConfirmCommands` 声明的命令继续在命令边界确认，不能再在准入中核销一次。
 
 ### 集成与观察
 

@@ -133,15 +133,14 @@ func TestAdmissionIsolatesSteps(t *testing.T) {
 	r.Header.Set("X-Receipt", "original")
 	r = r.WithContext(appkit.WithActor(r.Context(), appkit.Actor{Perms: []string{"catalog:read"}}))
 	calls := 0
-	verify := func(ctx context.Context, h http.Header, raw []byte) {
+	verify := func(ctx context.Context, h func(string) string, raw []byte) {
 		t.Helper()
 		a, ok := appkit.ActorFrom(ctx)
-		if !ok || a.Perms[0] != "catalog:read" || h.Get("X-Receipt") != "original" || string(raw) != body {
+		if !ok || a.Perms[0] != "catalog:read" || h("X-Receipt") != "original" || string(raw) != body {
 			t.Fatal("step changed another step's input")
 		}
 		calls++
 		a.Perms[0] = "untrusted"
-		h.Set("X-Receipt", "untrusted")
 		raw[0] = '!'
 	}
 	check := func(ctx context.Context, in AdmissionRequest) (Permit, error) {
@@ -157,7 +156,7 @@ func TestAdmissionIsolatesSteps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verify(r.Context(), r.Header, raw)
+		verify(r.Context(), r.Header.Get, raw)
 	})
 	Admit(nil, check)(Admit(nil, check)(next)).ServeHTTP(httptest.NewRecorder(), r)
 	if calls != 3 {
@@ -193,4 +192,33 @@ func TestAdmissionProtocolRejection(t *testing.T) {
 			t.Fatal(w.Body)
 		}
 	}
+}
+
+func TestAdmissionLimitsHeaderAccess(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	reserved := []string{"Authorization", "Cookie", "Proxy-Authorization", "X-Service-Authorization", "X-Tenant-ID", "X-Merchant-ID", "X-Caller", "X-Step-Up", "X-Actor-ID", "X-Actor-Perms", "X-Actor-Extra"}
+	for _, key := range reserved {
+		r.Header.Set(key, "private")
+	}
+	r.Header.Add("X-Ambiguous", "a")
+	r.Header.Add("X-Ambiguous", "b")
+	r.Header.Set("X-Receipt", "ok")
+	var late func(string) string
+	check := func(_ context.Context, in AdmissionRequest) (Permit, error) {
+		late = in.Header
+		for _, key := range append(reserved, "X-Ambiguous") {
+			if in.Header(key) != "" || in.Header(strings.ToLower(key)) != "" {
+				t.Fatal(key)
+			}
+		}
+		if in.Header("x-receipt") != "ok" {
+			t.Fatal("missing custom header")
+		}
+		return Permit{}, nil
+	}
+	Admit(nil, check)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if late("X-Receipt") != "" || r.Header.Get("Authorization") != "private" {
+			t.Fatal("header lifetime or mutation")
+		}
+	})).ServeHTTP(httptest.NewRecorder(), r)
 }

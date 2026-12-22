@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/forgeplex/appkit"
@@ -32,8 +33,9 @@ type Permit struct {
 // optional, synchronous and single-use. It returns an isolated copy of at
 // most limit bytes. Failure stops dispatch even if the caller ignores it.
 type AdmissionRequest struct {
-	// Header is an isolated copy. Treat all client input as untrusted.
-	Header   http.Header
+	// Header returns one untrusted custom X- header during the check.
+	// Reserved identity headers and ambiguous or absent values return "".
+	Header   func(string) string
 	Method   string
 	URL      url.URL
 	ReadBody func(limit int64) ([]byte, error)
@@ -156,10 +158,29 @@ func evaluateAdmission(w http.ResponseWriter, r *http.Request, check Admission, 
 		}{bytes.NewReader(data), r.Body}
 		return bytes.Clone(data), nil
 	}
+	header := func(name string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			return ""
+		}
+		key := http.CanonicalHeaderKey(name)
+		if !strings.HasPrefix(key, "X-") || strings.HasPrefix(key, "X-Actor-") {
+			return ""
+		}
+		switch key {
+		case "X-Step-Up", "X-Service-Authorization", "X-Tenant-Id", "X-Caller", "X-Merchant-Id":
+			return ""
+		}
+		if values := r.Header.Values(key); len(values) == 1 {
+			return values[0]
+		}
+		return ""
+	}
 	ctx := r.Context()
 	if actor, ok := appkit.ActorFrom(ctx); ok {
 		actor.Perms = slices.Clone(actor.Perms)
 		ctx = appkit.WithActor(ctx, actor)
 	}
-	return check(ctx, AdmissionRequest{Header: r.Header.Clone(), Method: r.Method, URL: *r.URL, ReadBody: read, OnRelease: register})
+	return check(ctx, AdmissionRequest{Header: header, Method: r.Method, URL: *r.URL, ReadBody: read, OnRelease: register})
 }
