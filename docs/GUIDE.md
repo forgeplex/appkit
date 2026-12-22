@@ -102,7 +102,8 @@ appkit new domain clients  -dir clients
 | 位置 | 谁来改 |
 |---|---|
 | `.appkit.yml` | 维护者声明域名、资源能力、契约包与实例。变更后刷新规则并审查边界差异 |
-| `contract/contract.yaml` | 开发者维护所有普通 JSON 操作。接口文档 `api/http.gen.md` 自动生成 |
+| `contract/<域名>.appkit` | [新域的类型、权限和操作](DSL.md)，用户 HTTP 入口由宿主在 `http/*.appkit` 绑定 |
+| `contract/contract.yaml` | 已使用独立 YAML 契约的项目保留此源，与领域 DSL 互斥 |
 | `internal/identity/` | 开发者按功能提供用例、输出类型、对象授权和消费方接口。Service 定义、输入与写入入口由框架生成 |
 | `db/migrations/`、`db/queries/` | 开发者追加业务迁移和查询。基础迁移由 AppKit 生成 |
 | `internal/postgres/` | 开发者实现查询和写入方法。框架提供只读回调与绑定的写执行器，sqlc 生成查询 |
@@ -266,9 +267,9 @@ SaaS schema partition 路由。多个 `-tenant` 域怎么拼成「运营平台 +
 `x-appkit-string-map-bytes` 记录上限，服务端执行最终校验。业务字段和身份仍须独立声明，
 禁止通过标签传入权限、身份或代替结构化请求。
 
-以 `identity` 域为例，先在 `contract/contract.yaml` 声明 `GetUser`，路径为
+新建 `identity` 域后，按[领域与宿主示例](DSL.md)在 `contract/identity.appkit` 声明 `GetUser`，在宿主的 `http/*.appkit` 绑定路径
 `GET /identity/v1/users/{id}`，权限为 `identity:read`。运行 `make add OPERATION=GetUser`，在 `internal/identity/usecase_getuser.go`
-提供 `GetUserOutput` 和 `(*Service).GetUser`。用例从本域 `Store` 查询，按当前身份判断能否查看该用户。
+补齐读取实现和 `AuthorizeGetUser`。用例从本域 `Store` 查询，按当前身份判断能否查看该用户。
 
 新建 CreateUser 时运行 `make add OPERATION=CreateUser`，补齐 usecase_createuser.go 和对应测试。框架生成写入入口，业务实现 `AuthorizeCreateUser` 和
 `createUser(ctx, w, in)`。授权在回放前执行。写入时从受管的 `Writes` 调用持久化方法，
@@ -399,7 +400,7 @@ mkdir sso-contracts && cd sso-contracts && go mod init github.com/forgeplex/sso-
 mkdir identityv1
 ```
 
-**域的每个发布包只维护一份声明。** 普通业务操作与协议在 `contract/contract.yaml` 声明。
+**域的每个发布包只维护一份声明。** 新域的普通业务操作在 `contract/*.appkit` 声明。已有独立 YAML 契约的项目在 `contract/contract.yaml` 声明操作与协议。
 独立 RPC、流和纯类型包使用 `contract/<包名>/contract.yaml`，包名与目录一致。
 `api` 和 `catalog` 由框架保留。域根目录执行 `appkit gen app` 即可生成所有包，
 `appkit gen app -check` 和 `appkit check` 核对受管产物。独立模块仍需单独运行测试。
@@ -1506,7 +1507,7 @@ ctx 里预置的 `Actor` / `ServicePrincipal` 以及 `callctx` 的 tenant/caller
 
 ### 路由权限与对象授权
 
-v2 域在 `contract/contract.yaml` 为操作声明 `permission` 和可选的 `challenge`。
+新域在 `contract/*.appkit` 为操作声明 `@permission`，宿主在对应的 `@handler` 前声明操作级 `@middleware`。已有 `contract/contract.yaml` 的域沿用 `permission` 和可选的 `challenge`。
 框架生成权限目录、路由绑定及访问策略。显式公开的读取需要独立审查。
 对象授权由领域提供。写请求每次回放之前都重新鉴权，读取在返回数据前校验。
 生成的写 Service 对直接调用也会执行 `Authorize<Name>`，在快照读取、租户切换与写执行器调用之前拒绝未授权的请求。

@@ -198,6 +198,7 @@ func TestSystemCapabilityBoundaries(t *testing.T) {
 		{"cmd/inventory-cli/new.go", `package main;import x "github.com/forgeplex/appkit";var start=x.New`},
 		{"cmd/shop/test.sql", ""},
 		{"internal/web/extra.go", `package web;import h "github.com/forgeplex/appkit/httpserver";var bind=h.Admit`},
+		{"internal/web/extra.go", `package web;import h "github.com/forgeplex/appkit/httpserver";var bind=h.ActionMiddleware`},
 		{"cmd/shop/extra.go", `package main;import h "github.com/forgeplex/appkit/httpserver";var bind=h.ObserveResponse`},
 		{"internal/store/child/extra.go", `package child;var run=pool.Exec`},
 		{"internal/store/extra.go", `package store;import t "github.com/forgeplex/appkit/tx";var f=t.With`},

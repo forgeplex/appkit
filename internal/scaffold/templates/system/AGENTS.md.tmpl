@@ -4,7 +4,7 @@
 
 1. 在 `go.mod` 固定模块版本，在 `.appkit.yml` 的 `modules` 列出模块入口 `path` 和 `postgres` 能力。
 2. 如有远程绑定，使用 `packages[].remotes`。唯一的凭据提供适配点是 `internal/remote/provider.go` 中的 `Lookup`，签名见 AppKit 的 `docs/APPLICATIONS.md`。
-3. 运行 `make gen` 更新 `cmd/{{.Name}}/main.go`。禁止手写启动、监听、中间件、路由或数据库访问。
+3. 运行 `make gen` 更新 `cmd/{{.Name}}/main.go`。禁止手写启动、监听、路由或数据库访问。用户会话目标在 `http/*.appkit` 绑定领域操作。单个操作的准入步骤用 `@middleware` 声明，在宿主给生成的 `targetMiddleware` 字段提供 `httpserver.Admission`。禁止手工组装第二条链。
 4. 运行 `make verify`，验证独立构建和组合行为。联调本地源码才使用 `appkit dev`。
 
 ## HTTP 身份边界

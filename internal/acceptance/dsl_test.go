@@ -13,8 +13,8 @@ import (
 
 func TestContractDSL(t *testing.T) {
 	w := newWorkspace(t)
-	domain := w.scaffoldProject(t, "merchant", false, true, true)
-	if err := os.Remove(filepath.Join(domain, assembly.APIFile)); err != nil {
+	domain := w.newProject(t, "merchant", false, true, true)
+	if err := assembly.Generate(t.Context(), domain, true); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(domain, "contract/merchant.appkit")

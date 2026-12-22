@@ -100,6 +100,26 @@ func render(which string, m model) ([]byte, error) {
 	return data, nil
 }
 
+// RenderScaffold supplies the sole initial declaration of a new domain.
+// Resolve it in memory through the same pipeline used by gen app.
+func RenderScaffold(p *manifest.Project) (map[string][]byte, error) {
+	if p.Kind != "domain" {
+		return Render(p, nil)
+	}
+	path := "contract/" + p.Domain + ".appkit"
+	src := []byte(fmt.Sprintf("syntax = \"v1\"\n\ndomain %s\n", p.Domain))
+	m, err := resolveWithPackages(p, nil, packageInputs{domain: map[string][]byte{path: src}})
+	if err != nil {
+		return nil, err
+	}
+	files, err := m.renderFiles()
+	if err != nil {
+		return nil, err
+	}
+	files[path] = src
+	return files, nil
+}
+
 // Render returns all application-owned paths. Nothing in the candidate tree is
 // run or used as a template, including during independent policy checks.
 func Render(p *manifest.Project, api []byte) (map[string][]byte, error) {

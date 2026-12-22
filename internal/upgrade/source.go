@@ -44,6 +44,8 @@ func source(name string) bool {
 		return true
 	}
 	switch path.Ext(name) {
+	case ".appkit":
+		return path.Dir(name) == "contract" || strings.HasPrefix(name, "http/")
 	case ".go", ".sql", ".tmpl", ".golden":
 		return true
 	}

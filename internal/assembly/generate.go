@@ -185,7 +185,11 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 			continue
 		}
 		for _, route := range set.Routes {
-			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)}
+			policy := fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)
+			if len(route.Middleware) > 0 {
+				policy += " middleware=" + strings.Join(route.Middleware, ",")
+			}
+			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: policy}
 		}
 	}
 	for _, o := range m.Operations {

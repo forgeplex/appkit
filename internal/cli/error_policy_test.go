@@ -35,12 +35,14 @@ func TestErrorPolicy(t *testing.T) {
 				return string(b)
 			}
 			base := read(".appkit.yml")
-			contract, spec := assembly.APIFile, read(assembly.APIFile)
-			if format == "dsl" {
+			contract, spec := "contract/catalog.appkit", ""
+			if format != "dsl" {
 				if err := os.Remove(filepath.Join(dir, contract)); err != nil {
 					t.Fatal(err)
 				}
-				contract, spec = "contract/catalog.appkit", `syntax = "v1"
+				contract, spec = assembly.APIFile, "version: 1\noperations: []\n"
+			} else {
+				spec = `syntax = "v1"
 domain catalog
 permission read "读取"
 type Key { id string }

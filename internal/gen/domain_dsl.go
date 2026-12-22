@@ -124,7 +124,10 @@ func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc,
 			}
 		}
 	}
-	if len(defs) == 0 {
+	if len(defs) == 0 && len(files) == 1 && len(types)+len(labels)+len(d.Events)+len(d.Errors) == 0 {
+		// The empty domain created by new domain has no operations yet.
+		d.Operations = []Operation{}
+	} else if len(defs) == 0 {
 		return nil, fmt.Errorf("contract/*.appkit: no operations")
 	}
 	d.labels = map[string]string{}

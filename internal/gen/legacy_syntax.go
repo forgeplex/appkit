@@ -64,13 +64,14 @@ func decodeLegacy(path string, data []byte, out any) (*yaml.Node, error) {
 			}
 		}
 	}
-	return root, nil
+	return &tree, nil
 }
 
 // MigrateSyntax is the only legacy reader. The result must round-trip through
 // the native parser without changing a single typed declaration.
 func MigrateSyntax(path string, data []byte) ([]byte, error) {
-	if _, err := parseSource(path, data); err == nil {
+	_, nativeErr := parseSource(path, data)
+	if nativeErr == nil {
 		return data, nil
 	}
 	host := strings.HasPrefix(path, "http/")
@@ -81,7 +82,7 @@ func MigrateSyntax(path string, data []byte) ([]byte, error) {
 	}
 	tree, err := decodeLegacy(path, data, dst)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w (legacy reader: %v)", nativeErr, err)
 	}
 	if host && f.http.Version != 1 || !host && f.Version != 1 {
 		return nil, fmt.Errorf("%s: expected version 1", path)
@@ -130,6 +131,9 @@ func (f sourceFile) normalized() sourceFile {
 	}
 	for i, e := range f.Events {
 		f.Events[i].line = 0
+		if len(e.Fields) == 0 {
+			f.Events[i].Fields = nil
+		}
 		for j := range e.Fields {
 			e.Fields[j].line = 0
 		}

@@ -21,10 +21,13 @@ events:
   - name: Updated
     topic: catalog.updated
     fields: [{name: id, type: string, required: true}]
+  - {name: Removed, topic: catalog.removed, fields: []}
 errors:
   - {code: INVALID_ENTRY, status: 400, message: "invalid \"entry\""}
 operations:
   Submit: {command: action.submit, input: Input, output: Receipt, resource: items, permission: update, confirmation: submit}
+
+# final note
 `
 	const path = "contract/item.appkit"
 	if _, err := FormatDSL(path, []byte(old)); err == nil || !strings.Contains(err.Error(), "-migrate-syntax") {
@@ -34,7 +37,7 @@ operations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"// retained", "list<object", `enum=["one", "two"]`, "@confirmation(submit)", "action.submit", `event Updated "catalog.updated"`, `400 "invalid \"entry\""`} {
+	for _, fragment := range []string{"// retained", "// final note", "list<object", `enum=["one", "two"]`, "@confirmation(submit)", "action.submit", `event Updated "catalog.updated"`, `400 "invalid \"entry\""`} {
 		if !strings.Contains(string(got), fragment) {
 			t.Fatal(fragment, string(got))
 		}
