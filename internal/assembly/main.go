@@ -380,6 +380,15 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	p := m.Project
 	out := map[string][]byte{}
 	maps.Copy(out, m.packages.files)
+	for _, adapter := range slices.Sorted(maps.Keys(m.packages.adapters)) {
+		set := m.packages.adapters[adapter]
+		data, err := gen.RenderAdapterGo(set)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", adapter, err)
+		}
+		name := adapter + "/" + adapterFile
+		out[name] = mark(name, data)
+	}
 	if len(m.packages.typeImports) > 0 {
 		var b strings.Builder
 		b.WriteString("//go:build appkit_contract_pins\n\npackage module\n\nimport (\n")

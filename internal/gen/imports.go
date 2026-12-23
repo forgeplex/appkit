@@ -104,6 +104,9 @@ func linkSources(p *manifest.Project, data map[string][]byte, load PackageLoader
 	if scopes[root] == nil {
 		return nil, nil, fmt.Errorf("missing domain declarations")
 	}
+	return resolveScopes(scopes, root)
+}
+func resolveScopes(scopes map[string]*structScope, root string) (map[string]sourceFile, map[string]map[string]wire.Rule, error) {
 	budget := 65536
 	resolving := map[string]bool{}
 	var expand func(string, string, map[string]wire.Rule, int) (map[string]wire.Rule, error)

@@ -36,6 +36,7 @@ func (p Protocol) UserBound() bool {
 }
 
 type Binding struct {
+	Authenticated bool   `yaml:"-"`
 	RPCPermission string `yaml:"-"`
 	TenantRPC     bool   `yaml:"-"`
 	Pattern       string `yaml:"pattern"`
@@ -48,6 +49,8 @@ type Binding struct {
 
 func (b Binding) Access() string {
 	switch {
+	case b.Authenticated:
+		return "authenticated"
 	case b.Public:
 		return "public"
 	case b.TenantRPC && b.RPCPermission != "":
@@ -70,8 +73,15 @@ func (b Binding) validate() error {
 	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || strings.HasSuffix(b.Pattern, "/") {
 		return fmt.Errorf("invalid protocol route %q: declare an HTTP method and a single path without a trailing slash", b.Pattern)
 	}
+	return b.validateAccess(false)
+}
+
+func (b Binding) validateAccess(local bool) error {
+	if b.Internal && local || b.Authenticated && !local {
+		return fmt.Errorf("invalid access for %q", b.Pattern)
+	}
 	kinds := 0
-	for _, present := range []bool{b.Public, b.Internal, b.Permission != "", b.Scheme != "" || b.Policy != ""} {
+	for _, present := range []bool{b.Authenticated, b.Public, b.Internal, b.Permission != "", b.Scheme != "" || b.Policy != ""} {
 		if present {
 			kinds++
 		}

@@ -246,7 +246,11 @@ func applyRouteDocAndLint(
 ) {
 	// Collect comments from mount line first, then handler func doc
 	var commentLines []string
-	if r.File != "" && r.Line > 0 {
+	if r.declaredDoc != "" {
+		for _, line := range strings.Split(r.declaredDoc, "\n") {
+			commentLines = append(commentLines, "// @route "+line)
+		}
+	} else if r.File != "" && r.Line > 0 {
 		commentLines = append(commentLines, readLeadingComments(filepath.Join(repoDir, r.File), r.Line, fileCache)...)
 	}
 	if fd != nil && fd.decl != nil && fd.decl.Doc != nil {
@@ -319,6 +323,9 @@ func applyRouteDocAndLint(
 
 	// Build a ready-to-paste @route comment stub for developer convenience
 	r.DocStub = buildRouteDocStub(r)
+	if r.Adapter != "" {
+		r.DocStub = fmt.Sprintf("@doc %q", strings.TrimPrefix(strings.ReplaceAll(r.DocStub, "\n// @route ", "\n"), "// @route "))
+	}
 
 	// Evaluate lint rules
 	routeLabel := fmt.Sprintf("%s %s", r.Method, r.Pattern)
@@ -430,15 +437,23 @@ func buildRouteDocStub(r *RouteInfo) string {
 }
 
 func buildRouteDocLintReport(repos []RepoInfo) RouteDocLintReport {
-	rep := RouteDocLintReport{}
+	rep := RouteDocLintReport{Status: "not_applicable"}
 	for _, repo := range repos {
-		if len(repo.Routes) == 0 {
+		unresolved := 0
+		if repo.Declarations != nil {
+			if repo.Declarations.Error != "" {
+				rep.Status = "unverified"
+			}
+			unresolved = repo.Declarations.UnresolvedSites
+		}
+		rep.UnresolvedSites += unresolved
+		if len(repo.Routes) == 0 && unresolved == 0 {
 			continue
 		}
 		rs := RepoDocLintSummary{
 			Repo:   repo.Name,
 			Domain: repo.Domain,
-			Total:  len(repo.Routes),
+			Total:  len(repo.Routes), UnresolvedSites: unresolved,
 		}
 		for _, rt := range repo.Routes {
 			rep.TotalRoutes++
@@ -467,10 +482,20 @@ func buildRouteDocLintReport(repos []RepoInfo) RouteDocLintReport {
 		}
 		rep.ByRepo = append(rep.ByRepo, rs)
 	}
+	if rep.Status != "unverified" {
+		switch {
+		case rep.UnresolvedSites > 0 && rep.TotalRoutes == 0:
+			rep.Status = "unresolved"
+		case rep.UnresolvedSites > 0:
+			rep.Status = "partial"
+		case rep.TotalRoutes > 0:
+			rep.Status = "resolved"
+		}
+	}
 	checked := rep.TotalRoutes - rep.ExemptRoutes
 	if checked > 0 {
 		rep.CoveragePct = (rep.DocumentedRoutes * 100) / checked
-	} else {
+	} else if rep.TotalRoutes > 0 && rep.UnresolvedSites == 0 {
 		rep.CoveragePct = 100
 	}
 	return rep

@@ -131,6 +131,10 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 		}
 		r.operations[b.Operation] = b
 	}
+	if err := r.configureProtocols(cfg, declared); err != nil {
+		r.operationErr = err
+		return
+	}
 	for _, surface := range cfg.surfaces {
 		for _, module := range surface.operationModules {
 			if cfg.httpEnabled {
@@ -276,25 +280,6 @@ func (r *Registry) mountOperation(name, pattern, permission string, h http.Handl
 			if b.Audience == "api" {
 				r.inspectOps.apiMounts[key] = r.mounts[before]
 			}
-		}
-	}
-}
-
-// selectOperationRoutes runs after Register and again after Setup. A module
-// assigned to a named operation surface contributes only its bound operations.
-// This excludes implicit module probes, RPC and late manual mounts. Listener
-// probes and routes from unrelated transport modules keep their own policy.
-func (r *Registry) selectOperationRoutes() {
-	if len(r.operationSurfaces) == 0 {
-		return
-	}
-	r.mounts = slices.DeleteFunc(r.mounts, func(m mountReg) bool {
-		return r.operationSurfaces[m.module] != "" && !m.operation
-	})
-	for i := range r.mounts {
-		m := &r.mounts[i]
-		if m.operation {
-			m.surface = r.operationSurfaces[m.module]
 		}
 	}
 }

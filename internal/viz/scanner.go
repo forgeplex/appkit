@@ -9,10 +9,12 @@ import (
 	"go/printer"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -315,6 +317,9 @@ func ScanWorkspace(root string) (*WorkspaceSnapshot, error) {
 			if rt.Permission != "" {
 				boundCountByPerm[rt.Permission]++
 			}
+		}
+		for _, p := range r.ModulePermissions {
+			allDeclaredPermSet[p.Code] = true
 		}
 		for _, p := range r.Permissions {
 			localDeclaredPermSet[p.Code] = true
@@ -659,6 +664,7 @@ func analyzeRepo(
 		repo.Declarations.MountCandidates = sites
 	}
 	parseGoMod(filepath.Join(dir, "go.mod"), &repo, localModuleSet, externalMap)
+	repo.ModulePermissions = pinnedPermissions(dir, cfg)
 
 	constMap := map[string]string{}
 	for k, v := range sharedConstLookup {
@@ -1048,6 +1054,31 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 	fset := token.NewFileSet()
 	var parsedFiles []*parsedGoFile
 
+	sites, generated := adapterRoutes(repo)
+	seen := map[string]bool{}
+	readFile := func(path string) {
+		rel, _ := filepath.Rel(repoDir, path)
+		rel = filepath.ToSlash(rel)
+		if seen[rel] {
+			return
+		}
+		seen[rel] = true
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		repo.TotalGoFiles++
+		repo.TotalGoLines += bytes.Count(data, []byte("\n")) + 1
+		if generated[rel] {
+			return
+		}
+		f, err := parser.ParseFile(fset, path, data, 0)
+		if err != nil {
+			return
+		}
+		parsedFiles = append(parsedFiles, &parsedGoFile{rel: rel, pkg: f.Name.Name, file: f, sites: sites[rel]})
+		collectStringConsts(f, f.Name.Name, constMap)
+	}
 	internalDir := filepath.Join(repoDir, "internal")
 	_ = filepath.WalkDir(internalDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -1059,27 +1090,27 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
+		if strings.HasSuffix(d.Name(), ".go") && !strings.HasSuffix(d.Name(), "_test.go") {
+			readFile(path)
 		}
-		data, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return nil
-		}
-		repo.TotalGoFiles++
-		repo.TotalGoLines += bytes.Count(data, []byte("\n")) + 1
-
-		f, err := parser.ParseFile(fset, path, data, 0)
-		if err != nil {
-			return nil
-		}
-		rel, _ := filepath.Rel(repoDir, path)
-		pf := &parsedGoFile{rel: rel, pkg: f.Name.Name, file: f}
-		parsedFiles = append(parsedFiles, pf)
-
-		collectStringConsts(f, f.Name.Name, constMap)
 		return nil
 	})
+	// Use the existing declaration inventory for adapters outside internal/.
+	for _, rel := range slices.Sorted(maps.Keys(sites)) {
+		readFile(filepath.Join(repoDir, rel))
+	}
+	// The same package still owns its scheme and permission declarations
+	// after the last manual registration moves to DSL.
+	for _, file := range slices.Sorted(maps.Keys(generated)) {
+		dir := filepath.Join(repoDir, filepath.Dir(file))
+		files, _ := os.ReadDir(dir)
+		for _, entry := range files {
+			name := entry.Name()
+			if entry.Type().IsRegular() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+				readFile(filepath.Join(dir, name))
+			}
+		}
+	}
 
 	for _, pf := range parsedFiles {
 		resolveConstAliases(pf.file, pf.pkg, constMap)
@@ -1114,6 +1145,12 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 
 		isModuleFile := strings.Contains(pf.rel, "internal/module/") || pf.pkg == "module"
 		extractModuleWiring(fset, pf, repo, constMap, isModuleFile, provideSeen, consumeSeen, routeSeen, surfaceMap, healthSeen, workerSeen, subTopicSet, pubTopicSet)
+	}
+	if repo.Declarations != nil {
+		repo.Declarations.UnresolvedSites = 0
+		for _, pending := range sites {
+			repo.Declarations.UnresolvedSites += len(pending)
+		}
 	}
 	scanCmdSurfaces(repoDir, constMap, surfaceMap)
 
@@ -1154,9 +1191,10 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
 }
 
 type parsedGoFile struct {
-	rel  string
-	pkg  string
-	file *ast.File
+	sites adapterSites
+	rel   string
+	pkg   string
+	file  *ast.File
 }
 
 // scanCmdSurfaces scans cmd/**/*.go for appkit.Surface(name, addr, ...) declarations
@@ -1288,6 +1326,19 @@ func resolveStringExpr(expr ast.Expr, pkg string, constMap map[string]string) (s
 			}
 		}
 	case *ast.Ident:
+		// Prefer a lexical constant (including function-local constants)
+		// over an unrelated package-level declaration with the same name.
+		if e.Obj != nil && e.Obj.Kind == ast.Con {
+			if decl, ok := e.Obj.Decl.(*ast.ValueSpec); ok {
+				for i, name := range decl.Names {
+					if name.Name == e.Name && i < len(decl.Values) {
+						if lit, ok := decl.Values[i].(*ast.BasicLit); ok {
+							return resolveStringExpr(lit, pkg, constMap)
+						}
+					}
+				}
+			}
+		}
 		if v, ok := constMap[pkg+"."+e.Name]; ok {
 			return v, true
 		}
@@ -1860,7 +1911,8 @@ func extractModuleWiring(
 			}
 		}
 
-		if isModuleFile || pkgOrRecv == "reg" || pkgOrRecv == "r" || isSurfaceCall {
+		site := physicalSite(fset.PositionFor(sel.Sel.Pos(), false))
+		if pf.sites[site] || isModuleFile || pkgOrRecv == "reg" || pkgOrRecv == "r" || isSurfaceCall {
 			switch method {
 			case "Migrations":
 				repo.Features.HasMigrations = true
@@ -1902,6 +1954,7 @@ func extractModuleWiring(
 					if !strings.HasPrefix(cleanPat, "/") {
 						break
 					}
+					delete(pf.sites, site)
 					sec := "mount"
 					perm := ""
 					permRaw := ""

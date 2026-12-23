@@ -57,6 +57,9 @@ func (f sourceFile) render() []byte {
 		}
 	}
 	if f.http.Version != 0 {
+		for _, k := range slices.Sorted(maps.Keys(f.Types)) {
+			fmt.Fprintf(&b, "type %s struct %s\n\n", k, renderFields(f.Types[k], ""))
+		}
 		f.renderHTTP(&b)
 		return []byte(b.String())
 	}

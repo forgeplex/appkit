@@ -119,7 +119,9 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 	// Assign stable IDs to all routes
 	for i := range repo.Routes {
 		r := &repo.Routes[i]
-		if r.Surface != "" {
+		if r.Adapter != "" {
+			r.ID = fmt.Sprintf("%s|%s|%s|%s|%s", repo.Name, r.Adapter, r.Service, r.Method, r.Pattern)
+		} else if r.Surface != "" {
 			r.ID = fmt.Sprintf("%s|%s|%s|%s", repo.Name, r.Surface, r.Method, r.Pattern)
 		} else {
 			r.ID = fmt.Sprintf("%s|%s|%s", repo.Name, r.Method, r.Pattern)
@@ -135,12 +137,12 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 	for i := range repo.Routes {
 		r := &repo.Routes[i]
 		fnName := extractHandlerFuncName(r.Handler)
-		routeDir := filepath.ToSlash(filepath.Dir(r.File))
+		routeDir := r.handlerDir()
 		var fd *funcDef
 		if dirFuncs := httpIndex.funcsByDir[routeDir]; dirFuncs != nil {
 			fd = dirFuncs[fnName]
 		}
-		if fd == nil {
+		if fd == nil && r.Adapter == "" {
 			fd = httpIndex.funcs[fnName]
 		}
 		spec := buildRouteSpec(r, httpIndex, enums, contracts)
@@ -559,6 +561,13 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 		}
 	}
 
+	if r.Output != "" {
+		spec.RequestType = r.Input
+		spec.ResponseType = r.Output
+		spec.ResponseStatus = 200
+		return spec
+	}
+
 	// 2. Internal service contract mount (e.g. /internal/v1/checkout/)
 	if r.Security == "internal-service" {
 		for pkg, c := range contracts {
@@ -585,12 +594,12 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 
 	// 4. Locate handler function in AST by Handler name, preferring the same directory as the route file
 	fnName := extractHandlerFuncName(r.Handler)
-	routeDir := filepath.ToSlash(filepath.Dir(r.File))
+	routeDir := r.handlerDir()
 	var fd *funcDef
 	if dirFuncs := idx.funcsByDir[routeDir]; dirFuncs != nil {
 		fd = dirFuncs[fnName]
 	}
-	if fd == nil {
+	if fd == nil && r.Adapter == "" {
 		fd = idx.funcs[fnName]
 	}
 	if fd == nil || fd.decl == nil || fd.decl.Body == nil {

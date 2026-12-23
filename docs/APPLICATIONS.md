@@ -81,6 +81,27 @@ make verify
 
 域迁移不更新依赖版本或使用方。原有宿主仍需固定旧依赖，直至按实际目标逐一核对路由和身份策略、迁移绑定并一起切换依赖。新域无法使用旧 exposure 挂载。组合宿主、协议适配器、签发方映射和多仓依赖切换不由上述命令推断或修改。
 
+### 迁移宿主手写 HTTP 注册
+
+对已声明 `targets` 的 System，先按[接口归属表](DSL.md#system-自有接口和已发布的域协议)确定处理器所在包。保留现有 `adapters.transport` 和目标的权限边界。只在可信的本地工作副本执行迁移，预先准备好本机 Go 工具链和固定依赖的缓存。这个显式命令会调用 Go 的包加载和类型检查，生成、检查、独立审批仍按声明读取。
+
+```sh
+appkit gen app -dir . -migrate-http
+appkit gen app -dir . -migrate-http -apply 'sha256:...'
+appkit gen app -fmt -check
+appkit gen app
+appkit gen app -check
+appkit check
+appkit viz -root . -lint -category declaration -json
+appkit viz -root . -lint-routes -json
+```
+
+1. 在每个实际的模块根先运行第一行。若发布包含额外构建标签，两次迁移命令使用相同的 `-tags feature,other`，并分别验证默认与带标签的编译。迁移只读取当前构建能解析的注册，未启用的位置仍在清单中。首次写入前核对全部构建配置。
+2. 审阅 JSON 的 `HTTP`、`SourceReaders` 和 `Changes`。有 `service` 的位置已保留原接收者、注册顺序、闭包求值位置及条件。工具把可确定的常量和连续的 `// @route` 转到 `http/*.appkit`，只替换注册表达式。手写业务、签名、会话和响应处理保留。检查依赖旧 Go 文件布局的测试，沿用真实接口和权限断言。
+3. 有 `reason` 的位置仍需核对。对按 `RouteMeta.Pattern` 选择的现有协议，`suggestions` 只在锁定的域能覆盖整组路径和访问类别时给出候选。核对实际模块、目标、监听面、签名策略与生命周期后，在对应目录的服务中声明 `@expose`，用生成的选项替换旧转发。工具不会删除宿主初始化或开关。动态前缀、参数化包装、非当前构建和已存在的适配器声明不会被静默覆盖。
+4. 用本次预览的完整 `Digest` 写入。输入改变时重新预览。`AlreadyApplied` 表示本次无可写改动，仍要检查 `reason`。同一目录已有声明时，将新增接口加入原文件，禁止另建平行路由表。生成后用 `git diff` 核对手写文件和受管文件的归属。
+5. 用同一组配置运行原版和候选版。按目标比较 `Routes()` 的监听面、模式、主体、权限、方案和策略，并覆盖匿名、拒绝、成功和流式协议。不再二次装配时，路由所属模块会回到原域。`viz` 的 `unresolvedSites` 统计无法静态展开的直接注册位置。`partial` 的文档比例只描述已识别项，`unresolved` 和 `not_applicable` 分别表示尚未识别出路由、无检查对象。回退时一起恢复源码、声明、生成物和依赖。
+
 ### 核对并迁移显式宿主入口
 
 先固定旧域、旧宿主和待审阅的域候选。旧宿主使用具名 targets，各目标通过 exposure 显式选择同一个域的普通用户操作，已配置 provider 和 policy。为审查保留旧域工作副本，其中要有经核对的原有生成物、用例、授权方法和测试。

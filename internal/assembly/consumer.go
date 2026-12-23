@@ -22,7 +22,7 @@ type ConsumerContract struct {
 func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) error {
 	var mod, sums []byte
 	archives := map[string]*contractpin.Archive{}
-	load := func(pkgPath string) (map[string][]byte, error) {
+	pinned := func(module string) (*contractpin.Archive, error) {
 		if mod == nil {
 			for _, lock := range []struct {
 				name string
@@ -30,15 +30,11 @@ func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) 
 			}{{"go.mod", &mod}, {"go.sum", &sums}} {
 				raw, f, err := workspace.ReadFile(dir, lock.name, maxFile)
 				if err != nil || !f.Exists {
-					return nil, fmt.Errorf("%s 未核验：缺少可读的 %s", pkgPath, lock.name)
+					return nil, fmt.Errorf("%s 未核验：缺少可读的 %s", module, lock.name)
 				}
 				*lock.data = raw
 				in.sources = append(in.sources, f)
 			}
-		}
-		module := p.ContractModule(pkgPath)
-		if module == "" || module == p.Module+"/contract" || !p.AllowsImport(pkgPath) {
-			return nil, fmt.Errorf("unapproved external contract %s", pkgPath)
 		}
 		a := archives[module]
 		if a == nil {
@@ -48,6 +44,20 @@ func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) 
 				return nil, err
 			}
 			archives[module] = a
+		}
+		return a, nil
+	}
+	if err := in.resolveProtocols(p, pinned); err != nil {
+		return err
+	}
+	load := func(pkgPath string) (map[string][]byte, error) {
+		module := p.ContractModule(pkgPath)
+		if module == "" || module == p.Module+"/contract" || !p.AllowsImport(pkgPath) {
+			return nil, fmt.Errorf("unapproved external contract %s", pkgPath)
+		}
+		a, err := pinned(module)
+		if err != nil {
+			return nil, err
 		}
 		folder := strings.TrimPrefix(pkgPath, module+"/")
 		sources := map[string][]byte{}

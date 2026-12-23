@@ -35,6 +35,7 @@ type UseCase struct {
 	Write bool
 }
 type Report struct {
+	Adapters          []AdapterBinding
 	ConsumerContracts map[string]ConsumerContract
 	// LocalServiceRequiresConform excludes a protocol-only root. RPCs from
 	// published packages are checked independently.
@@ -166,6 +167,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
+	_, report.Adapters = m.adapterBindings()
 	report.LocalServiceRequiresConform = m.localService && (len(m.Operations) > 0 || len(m.Protocols) == len(m.packages.rpc))
 	report.ErrorDeclarations = m.errors
 	report.ConsumerContracts = m.packages.consumers
@@ -173,7 +175,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		// Include the generation plan's retired paths in this comparison.
 		// They must not also be scanned as unrelated Go sources.
 		if p.Kind == "system" {
-			if err := retireTargets(dir, out, reads); err != nil {
+			if err := retireTargets(dir, p, out, reads); err != nil {
 				return Report{}, err
 			}
 		}
@@ -199,6 +201,11 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 				policy += " middleware=" + strings.Join(route.Middleware, ",")
 			}
 			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: policy}
+		}
+	}
+	for key, set := range m.packages.adapters {
+		for _, r := range set.Routes {
+			report.Access["HTTP adapter "+key+" "+r.Service+" "+r.Pattern()] = RouteAccess{Policy: fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, r.Access.Access(), r.Middleware, r.Input, r.Bind, r.Output)}
 		}
 	}
 	for _, o := range m.Operations {
@@ -418,7 +425,7 @@ func planOutputs(dir string, m model, out map[string][]byte, before map[string]w
 		return workspace.Plan{}, err
 	}
 	if p.Kind == "system" {
-		if err := retireTargets(dir, out, nil); err != nil {
+		if err := retireTargets(dir, p, out, nil); err != nil {
 			return workspace.Plan{}, err
 		}
 	}

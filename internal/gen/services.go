@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"text/scanner"
+
+	"github.com/forgeplex/appkit/contract/wire"
 )
 
 type routeGroup struct {
@@ -26,9 +28,9 @@ func (p *syntaxParser) routePath() string {
 	for p.tok == "/" && p.s.Position.Offset == start+b.Len() {
 		b.WriteString(p.next())
 		if p.take("{") {
-			p.want("id")
+			id := p.ident()
 			p.want("}")
-			b.WriteString("{id}")
+			b.WriteString("{" + id + "}")
 			continue
 		}
 		b.WriteString(p.ident())
@@ -48,6 +50,17 @@ func (p *syntaxParser) services() {
 	h := &p.file.http
 	h.Version = 1
 	h.Audience = "user"
+	p.readImports()
+	if p.tok == "type" {
+		p.file.Types = map[string]map[string]wire.Rule{}
+		p.file.locations = map[string]string{}
+		for p.tok == "type" {
+			p.declaration()
+			if p.seenInterface {
+				p.fail("HTTP files only declare structs")
+			}
+		}
+	}
 	for p.kind != scanner.EOF {
 		g := routeGroup{start: len(h.Routes)}
 		p.want("@")
@@ -62,6 +75,12 @@ func (p *syntaxParser) services() {
 			seen[k] = true
 			p.want(":")
 			switch k {
+			case "adapter":
+				adapter := p.str()
+				if adapter == "" || (h.Adapter != "" && h.Adapter != adapter) || g.start > 0 && h.Adapter == "" {
+					p.fail("one transport adapter per HTTP file")
+				}
+				h.Adapter = adapter
 			case "auth":
 				var auth string
 				if p.kind == scanner.String {
@@ -89,14 +108,21 @@ func (p *syntaxParser) services() {
 				p.fail("unsupported @server key %s", k)
 			}
 		}
-		if !seen["auth"] {
+		if h.Adapter != "" {
+			if seen["auth"] || !seen["adapter"] {
+				p.fail("adapter services declare access on each handler")
+			}
+			h.Audience = ""
+		} else if p.file.Types != nil || len(p.file.imports) > 0 {
+			p.fail("local HTTP types require a transport adapter")
+		} else if !seen["auth"] {
 			p.fail("missing @server auth")
 		}
 		p.want("service")
 		g.service = p.ident()
 		p.want("{")
 		for !p.take("}") {
-			r := HTTPRoute{Group: g.group, Middleware: slices.Clone(g.middleware), Location: p.s.Position.String()}
+			r := HTTPRoute{Group: g.group, Middleware: slices.Clone(g.middleware), Source: p.s.Position.Filename, Line: p.s.Position.Line, Location: p.s.Position.String()}
 			p.want("@")
 			if p.take("doc") {
 				r.Doc = p.str()
@@ -112,6 +138,12 @@ func (p *syntaxParser) services() {
 					p.want(",")
 				}
 				p.want("@")
+			}
+			if h.Adapter != "" {
+				r.Service = g.service
+				p.adapterRoute(&r, g)
+				h.Routes = append(h.Routes, r)
+				continue
 			}
 			p.want("handler")
 			alias := p.ident()
@@ -146,7 +178,11 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 		if !token.IsIdentifier(auth) {
 			auth = strconv.Quote(auth)
 		}
-		fmt.Fprintf(b, "@server (\n    auth: %s\n", auth)
+		if h.Adapter != "" {
+			fmt.Fprintf(b, "@server (\n    adapter: %q\n", h.Adapter)
+		} else {
+			fmt.Fprintf(b, "@server (\n    auth: %s\n", auth)
+		}
 		if g.group != "" {
 			fmt.Fprintf(b, "    group: %s\n", g.group)
 		}
@@ -166,6 +202,10 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 			}
 			if checks := r.Middleware[len(g.middleware):]; len(checks) > 0 {
 				fmt.Fprintf(b, "    @middleware(%s)\n", strings.Join(checks, ", "))
+			}
+			if h.Adapter != "" {
+				r.renderAdapter(b, g.prefix)
+				continue
 			}
 			fmt.Fprintf(b, "    @handler %s\n    %s %s", r.Operation, strings.ToLower(r.Method), strings.TrimPrefix(r.Path, g.prefix))
 			r.renderBindings(b)

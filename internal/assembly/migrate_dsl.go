@@ -24,6 +24,8 @@ type MigrationOperation struct {
 }
 
 type Migration struct {
+	SourceReaders  []SourceReader      `json:"SourceReaders,omitempty"`
+	HTTP           []HTTPMigrationSite `json:"HTTP,omitempty"`
 	Module, Domain string
 	Routes         []MigrationRoute
 	Digest         string

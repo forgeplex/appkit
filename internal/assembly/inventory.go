@@ -1,6 +1,9 @@
 package assembly
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -23,15 +26,24 @@ type Inventory struct {
 // AdapterBinding identifies a single user-supplied handler binding before
 // target selection. Generated probes and RPCs never require an adapter.
 type AdapterBinding struct {
-	Group      string `json:"group"`
-	Pattern    string `json:"pattern"`
-	Permission string `json:"permission,omitempty"`
-	Internal   bool   `json:"internal,omitempty"`
-	Public     bool   `json:"public,omitempty"`
-	Scheme     string `json:"scheme,omitempty"`
-	Policy     string `json:"policy,omitempty"`
-	When       string `json:"when,omitempty"`
-	Unless     string `json:"unless,omitempty"`
+	Source        string `json:"source,omitempty"`
+	Line          int    `json:"line,omitempty"`
+	Doc           string `json:"doc,omitempty"`
+	Input         string `json:"input,omitempty"`
+	Output        string `json:"output,omitempty"`
+	Adapter       string `json:"adapter,omitempty"`
+	Handler       string `json:"handler,omitempty"`
+	Expose        string `json:"expose,omitempty"`
+	Authenticated bool   `json:"authenticated,omitempty"`
+	Group         string `json:"group"`
+	Pattern       string `json:"pattern"`
+	Permission    string `json:"permission,omitempty"`
+	Internal      bool   `json:"internal,omitempty"`
+	Public        bool   `json:"public,omitempty"`
+	Scheme        string `json:"scheme,omitempty"`
+	Policy        string `json:"policy,omitempty"`
+	When          string `json:"when,omitempty"`
+	Unless        string `json:"unless,omitempty"`
 }
 
 // InspectDeclarations uses the generator's input resolution and compares source files
@@ -88,6 +100,9 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 			})
 		}
 	}
+	groups, local := m.adapterBindings()
+	counts.AdapterGroups += groups
+	adapters = append(adapters, local...)
 	counts.AdapterBindings = len(adapters)
 	generated, err := m.renderFiles()
 	if err != nil {
@@ -108,4 +123,26 @@ func EventInputs(dir string) (*manifest.Project, []gen.EventDeclaration, []gen.O
 		return nil, nil, nil, nil, err
 	}
 	return m.Project, m.events, m.Operations, snapshot, nil
+}
+
+func (b AdapterBinding) GeneratedFile() string { return b.Adapter + "/" + adapterFile }
+
+func (m model) adapterBindings() (groups int, adapters []AdapterBinding) {
+	for _, key := range slices.Sorted(maps.Keys(m.packages.adapters)) {
+		last := ""
+		for _, r := range m.packages.adapters[key].Routes {
+			if last != r.Service {
+				groups++
+				last = r.Service
+			}
+			b := r.Access
+			adapters = append(adapters, AdapterBinding{
+				Source: r.Source, Line: r.Line, Doc: r.Doc, Input: r.Input, Output: r.Output,
+				Group: r.Service, Pattern: r.Pattern(), Permission: b.Permission,
+				Public: b.Public, Authenticated: b.Authenticated, Scheme: b.Scheme,
+				Policy: b.Policy, Adapter: key, Handler: r.Handler, Expose: r.Expose,
+			})
+		}
+	}
+	return groups, adapters
 }

@@ -17,6 +17,7 @@ func targetSources(dir string, p *manifest.Project, transform sourceTransform) (
 		return inputs, err
 	}
 	sets := map[string]gen.HTTPSet{}
+	inputs.adapters = map[string]gen.HTTPSet{}
 	for _, e := range tree.Entries {
 		if e.Kind != workspace.DirectoryFile || !strings.HasSuffix(e.Path, ".appkit") {
 			continue
@@ -36,7 +37,13 @@ func targetSources(dir string, p *manifest.Project, transform sourceTransform) (
 		if err != nil {
 			return inputs, err
 		}
-		sets[strings.TrimSuffix(e.Path, ".appkit")] = set
+		if set.Adapter != "" {
+			if err := inputs.addAdapter(dir, p, path, set); err != nil {
+				return inputs, err
+			}
+		} else {
+			sets[strings.TrimSuffix(e.Path, ".appkit")] = set
+		}
 		inputs.sources = append(inputs.sources, state)
 	}
 	inputs.httpSets = map[string]gen.HTTPSet{}
@@ -67,7 +74,7 @@ func targetSources(dir string, p *manifest.Project, transform sourceTransform) (
 			return inputs, fmt.Errorf("http/%s.appkit is not selected by a target", name)
 		}
 	}
-	if len(sets) > 0 {
+	if len(sets) > 0 || len(inputs.adapters) > 0 {
 		inputs.tree = tree
 	}
 	return inputs, nil

@@ -36,7 +36,7 @@ func (p *syntaxParser) readImports() {
 			if name == "" {
 				name = path.Base(pkg)
 			}
-			if !token.IsIdentifier(name) || name == "_" || module.CheckImportPath(pkg) != nil || !ValidTypePackage(path.Base(pkg)) || strings.Contains("/"+pkg+"/", "/internal/") || strings.Contains("/"+pkg+"/", "/vendor/") {
+			if !token.IsIdentifier(name) || name == "_" || module.CheckImportPath(pkg) != nil || p.file.http.Version == 0 && !ValidTypePackage(path.Base(pkg)) || strings.Contains("/"+pkg+"/", "/internal/") || strings.Contains("/"+pkg+"/", "/vendor/") {
 				p.fail("invalid contract import %q", pkg)
 			}
 			if p.file.imports == nil {

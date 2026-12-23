@@ -55,7 +55,8 @@ type WorkspaceSummary struct {
 }
 
 type RepoInfo struct {
-	Declarations *DeclarationReport `json:"declarations,omitempty"`
+	ModulePermissions []PermissionInfo   `json:"modulePermissions,omitempty"`
+	Declarations      *DeclarationReport `json:"declarations,omitempty"`
 
 	Lifecycles       []LifecycleInfo  `json:"lifecycles,omitempty"`
 	Name             string           `json:"name"`
@@ -158,6 +159,12 @@ type SurfaceInfo struct {
 }
 
 type RouteInfo struct {
+	Expose        string `json:"expose,omitempty"`
+	Input         string `json:"input,omitempty"`
+	Output        string `json:"output,omitempty"`
+	Adapter       string `json:"adapter,omitempty"`
+	Service       string `json:"service,omitempty"`
+	declaredDoc   string
 	ID            string          `json:"id"`
 	Repo          string          `json:"repo"`
 	Domain        string          `json:"domain"`
@@ -197,6 +204,8 @@ type RouteDocIssue struct {
 }
 
 type RouteDocLintReport struct {
+	Status           string               `json:"status"`
+	UnresolvedSites  int                  `json:"unresolvedSites,omitempty"`
 	TotalRoutes      int                  `json:"totalRoutes"`
 	DocumentedRoutes int                  `json:"documentedRoutes"`
 	ExemptRoutes     int                  `json:"exemptRoutes"`
@@ -208,14 +217,15 @@ type RouteDocLintReport struct {
 }
 
 type RepoDocLintSummary struct {
-	Repo       string `json:"repo"`
-	Domain     string `json:"domain"`
-	Total      int    `json:"total"`
-	Documented int    `json:"documented"`
-	Exempt     int    `json:"exempt"`
-	Missing    int    `json:"missing"`
-	Errors     int    `json:"errors"`
-	Advisories int    `json:"advisories"`
+	UnresolvedSites int    `json:"unresolvedSites,omitempty"`
+	Repo            string `json:"repo"`
+	Domain          string `json:"domain"`
+	Total           int    `json:"total"`
+	Documented      int    `json:"documented"`
+	Exempt          int    `json:"exempt"`
+	Missing         int    `json:"missing"`
+	Errors          int    `json:"errors"`
+	Advisories      int    `json:"advisories"`
 }
 
 type RouteSpec struct {
@@ -328,6 +338,7 @@ type UnifiedLintSummary struct {
 }
 
 type DeclarationReport struct {
+	UnresolvedSites int                       `json:"unresolvedSites,omitempty"`
 	MountCandidates []assembly.MountCandidate `json:"mountCandidates,omitempty"`
 	Adapters        []assembly.AdapterBinding `json:"adapters,omitempty"`
 	Repo            string                    `json:"repo"`
