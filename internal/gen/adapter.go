@@ -172,6 +172,17 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 	return h, nil
 }
 
+// CanMigrateRaw reuses the DSL validator. A static Go registration can
+// use a valid ServeMux pattern outside the supported DSL subset.
+func (r HTTPRoute) CanMigrateRaw() bool {
+	return r.Output == "" && r.checkAdapter(nil, http.NewServeMux()) == nil
+}
+
+// URL parameters and wire keys can be Go keywords such as "type".
+func wireKey(name string) bool {
+	return token.IsIdentifier(name) || token.Lookup(name).IsKeyword()
+}
+
 func (r *HTTPRoute) checkAdapter(types map[string]map[string]wire.Rule, mux *http.ServeMux) error {
 	a := r.Access
 	a.Pattern = r.Pattern()
@@ -207,7 +218,7 @@ func (r *HTTPRoute) checkAdapter(types map[string]map[string]wire.Rule, mux *htt
 	for _, part := range strings.Split(r.Path, "/") {
 		if strings.HasPrefix(part, "{") {
 			key := strings.TrimSuffix(part[1:], "}")
-			if !token.IsIdentifier(key) {
+			if !wireKey(key) {
 				return fmt.Errorf("invalid typed path parameter %s", part)
 			}
 			pathKeys[key] = true
@@ -234,7 +245,7 @@ func (r *HTTPRoute) checkAdapter(types map[string]map[string]wire.Rule, mux *htt
 			r.Bind[key] = src
 		}
 		location, name, _ := strings.Cut(src, ".")
-		if used[src] || !token.IsIdentifier(name) {
+		if used[src] || !wireKey(name) {
 			return fmt.Errorf("missing or duplicate source for %s", key)
 		}
 		used[src] = true

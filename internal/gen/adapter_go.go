@@ -100,6 +100,16 @@ func (s HTTPSet) writeMounts(b *strings.Builder, group []HTTPRoute) {
 		}
 		methods[r.Handler] = args
 	}
+	// Keep injection keyed by name, just like targetMiddleware. The DSL
+	// controls execution order, never which callbacks the caller supplies.
+	if len(checks) != 0 {
+		slices.Sort(checks)
+		fmt.Fprintf(b, "type mount%sMiddleware struct {\n", name)
+		for _, c := range checks {
+			fmt.Fprintf(b, "%s httpserver.Admission\n", c)
+		}
+		b.WriteString("}\n")
+	}
 	fmt.Fprintf(b, "func mount%sHTTP(reg interface{\n", name)
 	for _, m := range slices.Sorted(maps.Keys(mounts)) {
 		fmt.Fprintf(b, "%s(%s http.Handler)\n", m, strings.Repeat("string,", mounts[m]))
@@ -109,10 +119,13 @@ func (s HTTPSet) writeMounts(b *strings.Builder, group []HTTPRoute) {
 		fmt.Fprintf(b, "%s%s\n", k, methods[k])
 	}
 	b.WriteString("}")
-	for _, c := range checks {
-		fmt.Fprintf(b, ",check%s httpserver.Admission", c)
+	if len(checks) != 0 {
+		fmt.Fprintf(b, ", checks mount%sMiddleware", name)
 	}
 	b.WriteString("){\n")
+	for _, c := range checks {
+		fmt.Fprintf(b, "check%s:=httpserver.Admit(nil,checks.%s)\n", c, c)
+	}
 	for _, r := range group {
 		m, keys := r.mount()
 		if r.Doc != "" {
@@ -125,7 +138,7 @@ func (s HTTPSet) writeMounts(b *strings.Builder, group []HTTPRoute) {
 			fmt.Fprintf(b, "%q,", key)
 		}
 		for _, check := range r.Middleware {
-			fmt.Fprintf(b, "httpserver.Admit(nil,check%s)(", check)
+			fmt.Fprintf(b, "check%s(", check)
 		}
 		if r.Output != "" {
 			s.writeTyped(b, r)

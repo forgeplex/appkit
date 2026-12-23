@@ -3,6 +3,7 @@ package assembly
 import (
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -38,7 +39,7 @@ func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	set.Package = path.Base(key)
+	set.Package = ""
 	if _, ok := p.TargetIn(key); ok {
 		set.Package = "main"
 		entries = nil
@@ -52,19 +53,43 @@ func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string
 		if err != nil {
 			return err
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), state.Path, raw, parser.PackageClauseOnly)
+		f, err := parser.ParseFile(token.NewFileSet(), state.Path, raw, parser.PackageClauseOnly|parser.ParseComments)
 		if err != nil {
 			return err
 		}
-		set.Package = f.Name.Name
+		if ast.IsGenerated(f) {
+			continue
+		}
 		in.sources = append(in.sources, state)
-		break
+		if ignoredAdapterFile(f) {
+			continue
+		}
+		if set.Package != "" && set.Package != f.Name.Name {
+			return fmt.Errorf("%s: conflicting Go packages for adapter %q", file, key)
+		}
+		set.Package = f.Name.Name
+	}
+	if set.Package == "" {
+		set.Package = path.Base(key)
 	}
 	if !token.IsIdentifier(set.Package) || set.Package == "_" {
 		return fmt.Errorf("%s: add a Go package for the transport adapter", key)
 	}
 	in.adapters[key] = set
 	return nil
+}
+
+// Ignore standalone generator commands, independent of the machine or tag
+// used to regenerate this adapter. Other build variants must agree on a name.
+func ignoredAdapterFile(f *ast.File) bool {
+	for _, g := range f.Comments {
+		for _, comment := range g.List {
+			if expr, err := constraint.Parse(comment.Text); err == nil && expr.String() == "ignore" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A domain's .appkit files can live in a nested module at a different
@@ -86,6 +111,7 @@ func publishedProtocols(module, domain string, archive *contractpin.Archive) (ma
 		return nil, err
 	}
 	out := map[string][]gen.Binding{}
+	excluded := map[string]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -95,17 +121,7 @@ func publishedProtocols(module, domain string, archive *contractpin.Archive) (ma
 		if !ok || !isIdent(sel.X, "reg") {
 			return true
 		}
-		var b gen.Binding
-		switch {
-		case sel.Sel.Name == "MountPublic" && len(call.Args) == 2:
-			b.Public = true
-		case sel.Sel.Name == "MountAuthScheme" && len(call.Args) == 4:
-			b.Scheme = literalString(call.Args[1])
-			b.Policy = literalString(call.Args[2])
-			if b.Scheme == "" || b.Policy == "" {
-				return false
-			}
-		default:
+		if len(call.Args) == 0 {
 			return true
 		}
 		handler, ok := call.Args[len(call.Args)-1].(*ast.CallExpr)
@@ -120,12 +136,27 @@ func publishedProtocols(module, domain string, archive *contractpin.Archive) (ma
 		if !ok || !isIdent(field.X, "handlers") {
 			return false
 		}
-		b.Pattern = literalString(call.Args[0])
-		if b.Pattern != "" {
-			out[field.Sel.Name] = append(out[field.Sel.Name], b)
+		name := field.Sel.Name
+		b := gen.Binding{Pattern: literalString(call.Args[0])}
+		switch {
+		case sel.Sel.Name == "MountPublic" && len(call.Args) == 2:
+			b.Public = true
+		case sel.Sel.Name == "MountAuthScheme" && len(call.Args) == 4:
+			b.Scheme = literalString(call.Args[1])
+			b.Policy = literalString(call.Args[2])
+		}
+		// A protocol is indivisible. Never export a partial projection of
+		// a group which also has internal or user-bound registrations.
+		if b.Pattern == "" || !b.Public && (b.Scheme == "" || b.Policy == "") {
+			excluded[name] = true
+		} else {
+			out[name] = append(out[name], b)
 		}
 		return false
 	})
+	for name := range excluded {
+		delete(out, name)
+	}
 	return out, nil
 }
 func isIdent(x ast.Expr, name string) bool { id, ok := x.(*ast.Ident); return ok && id.Name == name }

@@ -3,6 +3,8 @@ package assembly
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -143,6 +145,14 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	return inspect(dir, p, nil)
 }
 
+// Distinguish permission codes such as "public" from access categories.
+func bindingAccess(b gen.Binding) string {
+	if b.Permission != "" {
+		return "permission " + b.Permission
+	}
+	return b.Access()
+}
+
 func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error) {
 	api, _, err := applicationInput(dir, p)
 	if err != nil {
@@ -205,7 +215,17 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	}
 	for key, set := range m.packages.adapters {
 		for _, r := range set.Routes {
-			report.Access["HTTP adapter "+key+" "+r.Service+" "+r.Pattern()] = RouteAccess{Policy: fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, r.Access.Access(), r.Middleware, r.Input, r.Bind, r.Output)}
+			policy := fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, bindingAccess(r.Access), r.Middleware, r.Input, r.Bind, r.Output)
+			if r.Output != "" {
+				// Compare the resolved schema, including nested types, independently
+				// of map order. Keep enum/default values out of review logs.
+				shape, err := json.Marshal([2]any{set.Types[r.Input], set.Types[r.Output]})
+				if err != nil {
+					return Report{}, err
+				}
+				policy += fmt.Sprintf(" schema=%x", sha256.Sum256(shape))
+			}
+			report.Access["HTTP adapter "+key+" "+r.Service+" "+r.Pattern()] = RouteAccess{Policy: policy}
 		}
 	}
 	for _, o := range m.Operations {
@@ -238,10 +258,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	}
 	for _, group := range m.Protocols {
 		for _, b := range group.Routes {
-			access := b.Access()
-			if b.Permission != "" {
-				access = "permission " + b.Permission
-			}
+			access := bindingAccess(b)
 			if group.When != "" {
 				access += " when=" + group.When
 			}

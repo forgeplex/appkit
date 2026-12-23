@@ -2,7 +2,6 @@ package appkit
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -20,8 +19,8 @@ type ProtocolRoute struct {
 // SurfaceOperations listener. All other implicit mounts of the selected
 // modules are suppressed, including probes, internal RPC and late mounts.
 // Operation bindings are independent and still require their own policy.
-func ExposeProtocols(surface string, routes ...ProtocolRoute) Option {
-	snapshot := slices.Clone(routes)
+func ExposeProtocols(surface string, first ProtocolRoute, others ...ProtocolRoute) Option {
+	snapshot := append([]ProtocolRoute{first}, others...)
 	return func(c *appConfig) {
 		for _, route := range snapshot {
 			c.protocols = append(c.protocols, selectedProtocol{ProtocolRoute: route, surface: surface})

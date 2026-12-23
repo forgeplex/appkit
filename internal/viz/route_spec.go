@@ -544,6 +544,9 @@ func cleanComment(cg *ast.CommentGroup) string {
 }
 
 func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contracts map[string]*ContractSpec) *RouteSpec {
+	if b := r.declaredBinding; b != nil && b.Output != "" {
+		return adapterSpec(b)
+	}
 	spec := &RouteSpec{}
 
 	// 1. Path params from route pattern {id}, {slug}, {token}
@@ -559,13 +562,6 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 				Optional: false,
 			})
 		}
-	}
-
-	if r.Output != "" {
-		spec.RequestType = r.Input
-		spec.ResponseType = r.Output
-		spec.ResponseStatus = 200
-		return spec
 	}
 
 	// 2. Internal service contract mount (e.g. /internal/v1/checkout/)

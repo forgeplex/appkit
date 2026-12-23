@@ -123,8 +123,10 @@ func PlanHTTPMigration(ctx context.Context, dir, tags string) (Migration, error)
 		for name, data := range source {
 			overlays[filepath.Join(dir, name)] = data
 		}
+		// Honor the caller's Go toolchain selection. Resolve only locally
+		// available toolchains and modules and never update the module files.
 		cfg := &packages.Config{Context: ctx, Dir: dir, Mode: packages.LoadSyntax | packages.NeedModule, Overlay: overlays,
-			BuildFlags: []string{"-mod=readonly"}, Env: append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local", "GOPACKAGESDRIVER=off", "GOPROXY=off", "GONOPROXY=none")}
+			BuildFlags: []string{"-mod=readonly"}, Env: append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPACKAGESDRIVER=off", "GOPROXY=off", "GONOPROXY=none", "GOVCS=*:off")}
 		if tags != "" {
 			cfg.BuildFlags = append(cfg.BuildFlags, "-tags="+tags)
 		}
@@ -132,9 +134,14 @@ func PlanHTTPMigration(ctx context.Context, dir, tags string) (Migration, error)
 		for _, pkg := range slices.Sorted(maps.Keys(groups)) {
 			patterns = append(patterns, "./"+pkg)
 		}
+		constants := &httpConstants{cfg: cfg, inputs: inputs, pkgs: map[string]*packages.Package{}}
+		cfg.ParseFile = constants.parse
 		loaded, err := packages.Load(cfg, patterns...)
 		if err != nil {
 			return err
+		}
+		for _, pkg := range loaded {
+			constants.pkgs[pkg.PkgPath] = pkg
 		}
 		edits := map[string][]byte{}
 		for _, pkg := range loaded {
@@ -149,7 +156,7 @@ func PlanHTTPMigration(ctx context.Context, dir, tags string) (Migration, error)
 				return fmt.Errorf("%s: type check before migration: %s", key, e)
 			}
 			lookup := sync.OnceValue(func() protocolIndex { return indexProtocols(m.Project, pkg, locks["go.mod"], locks["go.sum"]) })
-			if err := migratePackage(dir, pkg, key, source, groups[key], edits, lookup); err != nil {
+			if err := m.migratePackage(dir, pkg, key, source, groups[key], edits, lookup, constants); err != nil {
 				return err
 			}
 			if _, ok := edits[key+"/"+adapterFile]; ok {
@@ -163,8 +170,16 @@ func PlanHTTPMigration(ctx context.Context, dir, tags string) (Migration, error)
 		if len(edits) == 0 {
 			return nil
 		}
+		for _, f := range m.packages.sources {
+			if prev, ok := inputs[f.Path]; ok && prev != f {
+				return fmt.Errorf("%s changed during migration", f.Path)
+			}
+			inputs[f.Path] = f
+		}
 		for name, data := range edits {
-			if _, ok := inputs[name]; !ok {
+			// Only existing handwritten source files can be updated. An
+			// unrelated generated file may itself contain mount candidates.
+			if path.Base(name) == adapterFile || strings.HasSuffix(name, ".appkit") {
 				_, f, err := workspace.ReadFile(dir, name, maxFile)
 				if err != nil {
 					return err
@@ -173,12 +188,15 @@ func PlanHTTPMigration(ctx context.Context, dir, tags string) (Migration, error)
 					return fmt.Errorf("%s: migration output already exists", name)
 				}
 				inputs[name] = f
+			} else if _, ok := source[name]; !ok {
+				return fmt.Errorf("unexpected HTTP migration output %s", name)
 			}
 			if strings.HasSuffix(name, ".go") {
 				overlays[filepath.Join(dir, name)] = data
 			}
 		}
 		// Check the exact post-edit sources, including newly generated files.
+		cfg.ParseFile = nil
 		after, err := packages.Load(cfg, patterns...)
 		if err != nil {
 			return err
@@ -224,7 +242,7 @@ func PlanHTTPMigration(ctx context.Context, dir, tags string) (Migration, error)
 	return result, err
 }
 
-func migratePackage(dir string, pkg *packages.Package, key string, source map[string][]byte, sites []*HTTPMigrationSite, edits map[string][]byte, lookup func() protocolIndex) error {
+func (m *model) migratePackage(dir string, pkg *packages.Package, key string, source map[string][]byte, sites []*HTTPMigrationSite, edits map[string][]byte, lookup func() protocolIndex, constants *httpConstants) error {
 	var routes []gen.HTTPRoute
 	byFile := map[string]*ast.File{}
 	for _, f := range pkg.Syntax {
@@ -242,7 +260,7 @@ func migratePackage(dir string, pkg *packages.Package, key string, source map[st
 		if ast.IsGenerated(src) {
 			continue
 		}
-		b, err := rewriteHTTP(pkg, src, source[file], sites, &routes, lookup)
+		b, err := rewriteHTTP(pkg, src, source[file], sites, &routes, lookup, constants)
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
@@ -265,7 +283,13 @@ func migratePackage(dir string, pkg *packages.Package, key string, source map[st
 	if err != nil {
 		return err
 	}
-	set.Package = pkg.Name
+	if err := m.packages.addAdapter(dir, m.Project, name, set); err != nil {
+		return err
+	}
+	set = m.packages.adapters[key]
+	if set.Package != pkg.Name {
+		return fmt.Errorf("%s: inconsistent adapter package across builds", key)
+	}
 	body, err := gen.RenderAdapterGo(set)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
@@ -348,7 +372,7 @@ func directHTTPMethod(pkg *packages.Package, x ast.Expr) (string, string) {
 	}
 	id, ok := sel.X.(*ast.Ident)
 	m := pkg.TypesInfo.Selections[sel]
-	if !ok || m == nil || m.Kind() != types.MethodVal || len(m.Index()) != 1 {
+	if !ok || m == nil || m.Kind() != types.MethodVal || len(m.Index()) != 1 || sel.Sel.Name == "ServeHTTP" || !gen.ValidOperationName("Bind"+sel.Sel.Name) {
 		return "", ""
 	}
 	if _, ok := pkg.TypesInfo.TypeOf(id).(*types.Pointer); !ok {
@@ -387,7 +411,7 @@ func routeDoc(src []byte, start int) (string, int) {
 	return strings.Join(lines, "\n"), start
 }
 
-func rewriteHTTP(pkg *packages.Package, file *ast.File, source []byte, sites []*HTTPMigrationSite, routes *[]gen.HTTPRoute, lookup func() protocolIndex) ([]byte, error) {
+func rewriteHTTP(pkg *packages.Package, file *ast.File, source []byte, sites []*HTTPMigrationSite, routes *[]gen.HTTPRoute, lookup func() protocolIndex, constants *httpConstants) ([]byte, error) {
 	var out bytes.Buffer
 	cursor := 0
 	router, receiver, service := "", "", ""
@@ -433,6 +457,16 @@ func rewriteHTTP(pkg *packages.Package, file *ast.File, source []byte, sites []*
 			}
 			return true
 		}
+		for _, a := range c.Args[:len(c.Args)-1] {
+			if !constants.stable(pkg, file, a, 0) {
+				site.Reason = "build-dependent or unverified constant"
+				return true
+			}
+		}
+		if !r.CanMigrateRaw() {
+			site.Reason = "unsupported static HTTP pattern or access policy"
+			return true
+		}
 		target, ok := sel.X.(*ast.Ident)
 		if !ok {
 			site.Reason = "computed receiver"
@@ -446,7 +480,10 @@ func rewriteHTTP(pkg *packages.Package, file *ast.File, source []byte, sites []*
 		r.Doc = doc
 		handler := c.Args[len(c.Args)-1]
 		impl, method := directHTTPMethod(pkg, handler)
-		same := impl != "" && impl == receiver && target.Name == router && len(bytes.TrimSpace(source[cursor:begin])) == 0
+		// A wrapper can change either variable while registering the previous
+		// method. Group only the native registry's direct append operations.
+		native := types.TypeString(types.Unalias(pkg.TypesInfo.TypeOf(target)), nil) == "*"+manifest.Framework+".Registry"
+		same := native && impl != "" && impl == receiver && target.Name == router && len(bytes.TrimSpace(source[cursor:begin])) == 0
 		if !same {
 			name := method
 			if name == "" {
@@ -455,7 +492,12 @@ func rewriteHTTP(pkg *packages.Package, file *ast.File, source []byte, sites []*
 			initial, n := utf8.DecodeRuneInString(name)
 			name = "Bind" + string(unicode.ToUpper(initial)) + name[n:]
 			service = name
-			for i := 2; used[service] || pkg.Types.Scope().Lookup("mount"+service+"HTTP") != nil; i++ {
+			scope := pkg.Types.Scope().Innermost(c.Pos())
+			taken := func(name string) bool {
+				_, obj := scope.LookupParent("mount"+name+"HTTP", c.Pos())
+				return used[name] || obj != nil
+			}
+			for i := 2; taken(service); i++ {
 				service = name + strconv.Itoa(i)
 			}
 			used[service] = true
@@ -489,7 +531,8 @@ func formatMigration(pkg *packages.Package, file *ast.File, body []byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	// Remove imports used only by moved constants or method conversions.
+	// Moving constants into the DSL must not remove package initialization.
+	// Only net/http is guaranteed to be imported by the new binder itself.
 	for _, s := range file.Imports {
 		alias := ""
 		obj := pkg.TypesInfo.Implicits[s]
@@ -509,7 +552,15 @@ func formatMigration(pkg *packages.Package, file *ast.File, body []byte) ([]byte
 			return !used
 		})
 		if !used {
-			astutil.DeleteNamedImport(fset, f, alias, p)
+			if p == "net/http" {
+				astutil.DeleteNamedImport(fset, f, alias, p)
+				continue
+			}
+			for _, spec := range f.Imports {
+				if spec.Path.Value == s.Path.Value {
+					spec.Name = &ast.Ident{NamePos: spec.Pos(), Name: "_"}
+				}
+			}
 		}
 	}
 	var b bytes.Buffer

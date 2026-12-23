@@ -39,8 +39,9 @@ func TestProtocolSelection(t *testing.T) {
 				return nil
 			})
 			routes := []ProtocolRoute{public, signed}
-			opts := []Option{Security(SecurityMixed), ExposeOperations(OperationBinding{Operation: "files.Read", Audience: "public"}), ExposeProtocols(surface, routes...)}
+			opts := []Option{Security(SecurityMixed), ExposeOperations(OperationBinding{Operation: "files.Read", Audience: "public"}), ExposeProtocols(surface, routes[0], routes[1:]...)}
 			routes[0].Pattern = "GET /changed"
+			routes[1].Pattern = "POST /changed"
 			if surface != "" {
 				opts = append(opts, Headless(), Surface(surface, ":0", SurfaceOperations("files")))
 			}
@@ -94,7 +95,7 @@ func TestProtocolSelectionRequiresExactRoute(t *testing.T) {
 				r.Setup(func(context.Context) error { t.Fatal("invalid selection reached setup"); return nil })
 				return nil
 			})
-			if err := New([]Module{mod}, Security(SecurityMixed), ExposeProtocols(tc.surface, tc.routes...)).BuildHandlers(t.Context()); err == nil {
+			if err := New([]Module{mod}, Security(SecurityMixed), ExposeProtocols(tc.surface, tc.routes[0], tc.routes[1:]...)).BuildHandlers(t.Context()); err == nil {
 				t.Fatal("expected error")
 			}
 		})

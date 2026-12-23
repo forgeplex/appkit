@@ -2,10 +2,9 @@ package assembly
 
 import (
 	"bytes"
-	"strings"
-
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/forgeplex/appkit/internal/contractpin"
@@ -27,6 +26,7 @@ service Overview {
  @handler Show
  get /accounts/{account}/items/{item} (Request) returns (Result)
  @authenticated @handler raw post "/file/{name...}"
+ @middleware(Limit)
  @public @handler Status get /status returns (Result)
  @public @handler Stream get /events
 }
@@ -65,9 +65,15 @@ func(handler)raw(w http.ResponseWriter,r *http.Request){panic("no identity")}
 func(handler)Stream(w http.ResponseWriter,r *http.Request){w.Header().Set("Content-Type","text/event-stream");w.Write([]byte("data: event\n\n")); http.NewResponseController(w).Flush()}
 func TestLive(t *testing.T){
  m:=appkit.ModuleFunc("host",func(r *appkit.Registry)error{
-   mountOverviewHTTP(r,handler{},func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
+   mountOverviewHTTP(r,handler{},mountOverviewMiddleware{
+    Limit:func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
+     if r.Header("X-Deny")=="yes"{return httpserver.Permit{},httpserver.RejectJSON(429,[]byte("{}"))}
+     return httpserver.Permit{},nil
+    },
+    Check:func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
      if r.Header("X-Deny")=="yes"{return httpserver.Permit{},httpserver.RejectJSON(403,[]byte("{}"))}
      return httpserver.Permit{},nil
+    },
    })
    return nil
  })
@@ -78,6 +84,7 @@ func TestLive(t *testing.T){
    {"GET","/api/accounts/a/items/b","yes",403,"{}"},
    {"GET","/api/accounts/a/items/b?other=1","",422,""},
    {"GET","/api/status","",200,"\"title\":\"ok\""},
+   {"GET","/api/status","yes",429,"{}"},
    {"POST","/api/file/a/b","",401,""},
    {"GET","/api/events","",200,"data: event\n\n"},
  }{
@@ -111,6 +118,10 @@ reg.MountPublic("GET /ping",api.NewLivenessHandler())
 reg.MountPublic("GET /files",protocolHandler(&handlers.Files))
 reg.MountAuthScheme("POST /send","partner","notify",protocolHandler(&handlers.Send))
 reg.MountInternalService("GET /rpc",trigger)
+reg.MountPublic("GET /stream",protocolHandler(&handlers.Stream))
+reg.MountInternalService("POST /stream/close",protocolHandler(&handlers.Stream))
+reg.MountInternalService("GET /recv",protocolHandler(&handlers.Mixed))
+reg.MountAuthScheme("POST /recv","partner","notify",protocolHandler(&handlers.Mixed))
 reg.MountUserProtocol("List","GET /list","catalog:read",protocolHandler(&handlers.List))
 }
 `))}}

@@ -2,7 +2,13 @@ package viz
 
 import (
 	"go/token"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/forgeplex/appkit/contract/wire"
+	"github.com/forgeplex/appkit/internal/assembly"
 )
 
 type sitePos struct{ line, column int }
@@ -50,7 +56,7 @@ func adapterRoutes(repo *RepoInfo) (map[string]adapterSites, map[string]bool) {
 			Group: routePrefixGroup(pattern), Method: method, Pattern: pattern,
 			Security: security, AuthScheme: b.Scheme, AuthPolicy: b.Policy, Permission: b.Permission,
 			Adapter: b.Adapter, Service: b.Group, Handler: b.Handler, Expose: b.Expose,
-			declaredDoc: b.Doc, File: b.Source, Line: b.Line, Input: b.Input, Output: b.Output,
+			declaredBinding: &b, declaredDoc: b.Doc, File: b.Source, Line: b.Line, Input: b.Input, Output: b.Output,
 		})
 	}
 	return files, generated
@@ -61,4 +67,42 @@ func (r *RouteInfo) handlerDir() string {
 		return r.Adapter
 	}
 	return filepath.ToSlash(filepath.Dir(r.File))
+}
+
+// Do not ask for req/res annotations to repeat the resolved wire schema.
+func adapterSpec(b *assembly.AdapterBinding) *RouteSpec {
+	s := &RouteSpec{RequestType: b.Input, ResponseType: b.Output, ResponseStatus: 200}
+	for _, key := range slices.Sorted(maps.Keys(b.InputFields)) {
+		location, name, _ := strings.Cut(b.Bind[key], ".")
+		field := adapterField(name, b.InputFields[key])
+		switch location {
+		case "path":
+			s.PathParams = append(s.PathParams, field)
+		case "body":
+			s.RequestBody = append(s.RequestBody, field)
+		case "query":
+			s.QueryParams = append(s.QueryParams, field)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.OutputFields)) {
+		s.ResponseBody = append(s.ResponseBody, adapterField(name, b.OutputFields[name]))
+	}
+	return s
+}
+
+func adapterField(name string, r wire.Rule) RouteField {
+	f := RouteField{Name: name, Type: "string", Optional: r.Optional, Required: !r.Optional, EnumValues: slices.Clone(r.Enum)}
+	switch {
+	case r.StringMapBytes > 0:
+		f.Type = "map[string]string"
+	case r.Items != nil:
+		elem := adapterField(name, *r.Items)
+		f.Type, f.Children, f.EnumValues = "[]"+elem.Type, elem.Children, elem.EnumValues
+	case r.Fields != nil:
+		f.Type = "object"
+		for _, k := range slices.Sorted(maps.Keys(r.Fields)) {
+			f.Children = append(f.Children, adapterField(k, r.Fields[k]))
+		}
+	}
+	return f
 }

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/workspace"
@@ -26,6 +27,10 @@ type Inventory struct {
 // AdapterBinding identifies a single user-supplied handler binding before
 // target selection. Generated probes and RPCs never require an adapter.
 type AdapterBinding struct {
+	Bind         map[string]string    `json:"-"`
+	InputFields  map[string]wire.Rule `json:"-"`
+	OutputFields map[string]wire.Rule `json:"-"`
+
 	Source        string `json:"source,omitempty"`
 	Line          int    `json:"line,omitempty"`
 	Doc           string `json:"doc,omitempty"`
@@ -130,7 +135,8 @@ func (b AdapterBinding) GeneratedFile() string { return b.Adapter + "/" + adapte
 func (m model) adapterBindings() (groups int, adapters []AdapterBinding) {
 	for _, key := range slices.Sorted(maps.Keys(m.packages.adapters)) {
 		last := ""
-		for _, r := range m.packages.adapters[key].Routes {
+		set := m.packages.adapters[key]
+		for _, r := range set.Routes {
 			if last != r.Service {
 				groups++
 				last = r.Service
@@ -138,6 +144,7 @@ func (m model) adapterBindings() (groups int, adapters []AdapterBinding) {
 			b := r.Access
 			adapters = append(adapters, AdapterBinding{
 				Source: r.Source, Line: r.Line, Doc: r.Doc, Input: r.Input, Output: r.Output,
+				Bind: r.Bind, InputFields: set.Types[r.Input], OutputFields: set.Types[r.Output],
 				Group: r.Service, Pattern: r.Pattern(), Permission: b.Permission,
 				Public: b.Public, Authenticated: b.Authenticated, Scheme: b.Scheme,
 				Policy: b.Policy, Adapter: key, Handler: r.Handler, Expose: r.Expose,

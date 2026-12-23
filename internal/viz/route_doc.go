@@ -224,7 +224,7 @@ func readLeadingComments(absFile string, lineNum int, fileCache map[string][]str
 }
 
 func isRouteDocExempt(r *RouteInfo) bool {
-	if r.Security == "internal-service" {
+	if r.Expose != "" || r.Security == "internal-service" {
 		return true
 	}
 	if strings.HasSuffix(r.Pattern, "/ping") || strings.Contains(r.Handler, "ProbeHandler") || strings.Contains(r.Handler, "NewPingHandler") {
@@ -244,6 +244,10 @@ func applyRouteDocAndLint(
 	contracts map[string]*ContractSpec,
 	fileCache map[string][]string,
 ) {
+	if r.Expose != "" {
+		r.DocStatus = "exempt"
+		return
+	}
 	// Collect comments from mount line first, then handler func doc
 	var commentLines []string
 	if r.declaredDoc != "" {
@@ -269,55 +273,57 @@ func applyRouteDocAndLint(
 		if r.Spec == nil {
 			r.Spec = &RouteSpec{}
 		}
-		entityHint := inferEntityHint(extractHandlerFuncName(r.Handler), r.Pattern)
+		if r.Output == "" {
+			entityHint := inferEntityHint(extractHandlerFuncName(r.Handler), r.Pattern)
 
-		// Apply explicit @route req: / res: overrides
-		if parsed.ReqType != "" {
-			if fields, ok := expandAnyTypeFields(parsed.ReqType, idx, enums, contracts, entityHint, true, r.Method == "PATCH", 0); ok {
-				r.Spec.RequestType = parsed.ReqType
-				r.Spec.RequestBody = fields
-			} else {
-				r.Spec.RequestType = parsed.ReqType
-			}
-		}
-		if parsed.ResStatus > 0 {
-			r.Spec.ResponseStatus = parsed.ResStatus
-		}
-		if parsed.ResType != "" {
-			if fields, ok := expandAnyTypeFields(parsed.ResType, idx, enums, contracts, entityHint, false, false, 0); ok {
-				r.Spec.ResponseType = parsed.ResType
-				r.Spec.ResponseBody = fields
-			} else {
-				r.Spec.ResponseType = parsed.ResType
-			}
-		}
-		// Apply explicit @route query: overrides
-		for _, qf := range parsed.QueryOverrides {
-			merged := false
-			for i := range r.Spec.QueryParams {
-				if r.Spec.QueryParams[i].Name == qf.Name {
-					r.Spec.QueryParams[i].Type = qf.Type
-					r.Spec.QueryParams[i].Required = qf.Required
-					r.Spec.QueryParams[i].Optional = qf.Optional
-					if len(qf.EnumValues) > 0 {
-						r.Spec.QueryParams[i].EnumValues = qf.EnumValues
-					}
-					if qf.Doc != "" {
-						r.Spec.QueryParams[i].Doc = qf.Doc
-					}
-					merged = true
-					break
+			// Apply explicit @route req: / res: overrides
+			if parsed.ReqType != "" {
+				if fields, ok := expandAnyTypeFields(parsed.ReqType, idx, enums, contracts, entityHint, true, r.Method == "PATCH", 0); ok {
+					r.Spec.RequestType = parsed.ReqType
+					r.Spec.RequestBody = fields
+				} else {
+					r.Spec.RequestType = parsed.ReqType
 				}
 			}
-			if !merged {
-				r.Spec.QueryParams = append(r.Spec.QueryParams, qf)
+			if parsed.ResStatus > 0 {
+				r.Spec.ResponseStatus = parsed.ResStatus
 			}
-		}
-		// Apply explicit @route enum: overrides across Query, RequestBody, ResponseBody
-		if len(parsed.EnumOverrides) > 0 {
-			applyEnumOverrides(r.Spec.QueryParams, parsed.EnumOverrides)
-			applyEnumOverrides(r.Spec.RequestBody, parsed.EnumOverrides)
-			applyEnumOverrides(r.Spec.ResponseBody, parsed.EnumOverrides)
+			if parsed.ResType != "" {
+				if fields, ok := expandAnyTypeFields(parsed.ResType, idx, enums, contracts, entityHint, false, false, 0); ok {
+					r.Spec.ResponseType = parsed.ResType
+					r.Spec.ResponseBody = fields
+				} else {
+					r.Spec.ResponseType = parsed.ResType
+				}
+			}
+			// Apply explicit @route query: overrides
+			for _, qf := range parsed.QueryOverrides {
+				merged := false
+				for i := range r.Spec.QueryParams {
+					if r.Spec.QueryParams[i].Name == qf.Name {
+						r.Spec.QueryParams[i].Type = qf.Type
+						r.Spec.QueryParams[i].Required = qf.Required
+						r.Spec.QueryParams[i].Optional = qf.Optional
+						if len(qf.EnumValues) > 0 {
+							r.Spec.QueryParams[i].EnumValues = qf.EnumValues
+						}
+						if qf.Doc != "" {
+							r.Spec.QueryParams[i].Doc = qf.Doc
+						}
+						merged = true
+						break
+					}
+				}
+				if !merged {
+					r.Spec.QueryParams = append(r.Spec.QueryParams, qf)
+				}
+			}
+			// Apply explicit @route enum: overrides across Query, RequestBody, ResponseBody
+			if len(parsed.EnumOverrides) > 0 {
+				applyEnumOverrides(r.Spec.QueryParams, parsed.EnumOverrides)
+				applyEnumOverrides(r.Spec.RequestBody, parsed.EnumOverrides)
+				applyEnumOverrides(r.Spec.ResponseBody, parsed.EnumOverrides)
+			}
 		}
 	}
 
@@ -352,6 +358,10 @@ func applyRouteDocAndLint(
 	}
 
 	if !parsed.HasTag {
+		message := fmt.Sprintf("route %s is missing a leading // @route <summary> comment above reg.Mount* or handler", routeLabel)
+		if r.Adapter != "" {
+			message = fmt.Sprintf("route %s is missing @doc in its HTTP declaration", routeLabel)
+		}
 		hasError = true
 		r.DocStatus = "missing"
 		r.DocIssues = append(r.DocIssues, RouteDocIssue{
@@ -361,7 +371,7 @@ func applyRouteDocAndLint(
 			Line:     r.Line,
 			Route:    routeLabel,
 			Repo:     r.Repo,
-			Message:  fmt.Sprintf("route %s is missing a leading // @route <summary> comment above reg.Mount* or handler", routeLabel),
+			Message:  message,
 		})
 	} else if strings.TrimSpace(parsed.Summary) == "" {
 		hasError = true
@@ -382,7 +392,7 @@ func applyRouteDocAndLint(
 	}
 
 	// Advisory: non-DELETE / non-204 route has no detectable response type & no @route res:
-	if r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
+	if r.Output == "" && r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
 		r.DocIssues = append(r.DocIssues, RouteDocIssue{
 			Severity: "advisory",
 			Rule:     "route-doc-untyped-response",

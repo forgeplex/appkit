@@ -159,12 +159,15 @@ type SurfaceInfo struct {
 }
 
 type RouteInfo struct {
-	Expose        string `json:"expose,omitempty"`
-	Input         string `json:"input,omitempty"`
-	Output        string `json:"output,omitempty"`
-	Adapter       string `json:"adapter,omitempty"`
-	Service       string `json:"service,omitempty"`
-	declaredDoc   string
+	Expose      string `json:"expose,omitempty"`
+	Input       string `json:"input,omitempty"`
+	Output      string `json:"output,omitempty"`
+	Adapter     string `json:"adapter,omitempty"`
+	Service     string `json:"service,omitempty"`
+	declaredDoc string
+
+	declaredBinding *assembly.AdapterBinding
+
 	ID            string          `json:"id"`
 	Repo          string          `json:"repo"`
 	Domain        string          `json:"domain"`

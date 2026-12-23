@@ -2,6 +2,7 @@ package gen
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -86,6 +87,66 @@ service Example { `
 	} {
 		if _, err := ParseHTTP("http/invalid.appkit", []byte("syntax = \"v2\"\n"+s)); err == nil {
 			t.Errorf("accepted %s", s)
+		}
+	}
+}
+
+func TestSystemHTTPDocumentation(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/DSL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(doc), "### System 自有接口和已发布的域协议")
+	if !found {
+		t.Fatal("missing System HTTP example")
+	}
+	_, block, _ := strings.Cut(section, "```text\n")
+	src, _, _ := strings.Cut(block, "\n```")
+	set, err := ParseHTTP("http/web.appkit", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Routes) != 3 || set.Routes[0].Expose != "catalog.Notify" || set.Routes[1].Bind["locale"] != "query.locale" || set.Routes[2].Pattern() != "GET /v1/events" {
+		t.Fatal(set.Routes)
+	}
+	set.Package = "web"
+	out, err := RenderAdapterGo(set)
+	if err != nil || !bytes.Contains(out, []byte("checks.CheckWorkspace")) {
+		t.Fatal(err, string(out))
+	}
+}
+
+func TestAdapterWireKeywordsAndNamedChecks(t *testing.T) {
+	const header = `syntax="v2"
+type Params struct { Type string }
+type Result struct { Title string }
+@server(adapter:"internal/web") service Shop {
+`
+	const first = `@middleware(Confirm) @public @handler Submit post /item (Params) returns (Result)
+`
+	const next = `@middleware(Limit) @authenticated @handler Read get /item/{type} (Params) returns (Result)
+`
+	for _, order := range []string{first + next, next + first} {
+		set, err := ParseHTTP("http/web.appkit", []byte(header+order+`@public @handler List get /items (Params) returns (Result) }`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range set.Routes {
+			want := map[string]string{"Submit": "body.type", "Read": "path.type", "List": "query.type"}[r.Handler]
+			if r.Bind["type"] != want {
+				t.Fatal(r)
+			}
+		}
+		set.Package = "web"
+		body, err := RenderAdapterGo(set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(body)
+		for _, fragment := range []string{"checks mountShopMiddleware", "checkConfirm := httpserver.Admit(nil, checks.Confirm)", "checkLimit := httpserver.Admit(nil, checks.Limit)", `"POST /item", checkConfirm(`, `"GET /item/{type}", checkLimit(`} {
+			if !strings.Contains(src, fragment) {
+				t.Fatalf("missing %s in %s", fragment, src)
+			}
 		}
 	}
 }
