@@ -224,7 +224,7 @@ func readLeadingComments(absFile string, lineNum int, fileCache map[string][]str
 }
 
 func isRouteDocExempt(r *RouteInfo) bool {
-	if r.Expose != "" || r.Security == "internal-service" {
+	if r.Security == "internal-service" {
 		return true
 	}
 	if strings.HasSuffix(r.Pattern, "/ping") || strings.Contains(r.Handler, "ProbeHandler") || strings.Contains(r.Handler, "NewPingHandler") {
@@ -273,57 +273,57 @@ func applyRouteDocAndLint(
 		if r.Spec == nil {
 			r.Spec = &RouteSpec{}
 		}
-		if r.Output == "" {
-			entityHint := inferEntityHint(extractHandlerFuncName(r.Handler), r.Pattern)
+	}
+	if parsed.HasTag && r.Output == "" {
+		entityHint := inferEntityHint(extractHandlerFuncName(r.Handler), r.Pattern)
 
-			// Apply explicit @route req: / res: overrides
-			if parsed.ReqType != "" {
-				if fields, ok := expandAnyTypeFields(parsed.ReqType, idx, enums, contracts, entityHint, true, r.Method == "PATCH", 0); ok {
-					r.Spec.RequestType = parsed.ReqType
-					r.Spec.RequestBody = fields
-				} else {
-					r.Spec.RequestType = parsed.ReqType
-				}
+		// Apply explicit @route req: / res: overrides
+		if parsed.ReqType != "" {
+			if fields, ok := expandAnyTypeFields(parsed.ReqType, idx, enums, contracts, entityHint, true, r.Method == "PATCH", 0); ok {
+				r.Spec.RequestType = parsed.ReqType
+				r.Spec.RequestBody = fields
+			} else {
+				r.Spec.RequestType = parsed.ReqType
 			}
-			if parsed.ResStatus > 0 {
-				r.Spec.ResponseStatus = parsed.ResStatus
+		}
+		if parsed.ResStatus > 0 {
+			r.Spec.ResponseStatus = parsed.ResStatus
+		}
+		if parsed.ResType != "" {
+			if fields, ok := expandAnyTypeFields(parsed.ResType, idx, enums, contracts, entityHint, false, false, 0); ok {
+				r.Spec.ResponseType = parsed.ResType
+				r.Spec.ResponseBody = fields
+			} else {
+				r.Spec.ResponseType = parsed.ResType
 			}
-			if parsed.ResType != "" {
-				if fields, ok := expandAnyTypeFields(parsed.ResType, idx, enums, contracts, entityHint, false, false, 0); ok {
-					r.Spec.ResponseType = parsed.ResType
-					r.Spec.ResponseBody = fields
-				} else {
-					r.Spec.ResponseType = parsed.ResType
-				}
-			}
-			// Apply explicit @route query: overrides
-			for _, qf := range parsed.QueryOverrides {
-				merged := false
-				for i := range r.Spec.QueryParams {
-					if r.Spec.QueryParams[i].Name == qf.Name {
-						r.Spec.QueryParams[i].Type = qf.Type
-						r.Spec.QueryParams[i].Required = qf.Required
-						r.Spec.QueryParams[i].Optional = qf.Optional
-						if len(qf.EnumValues) > 0 {
-							r.Spec.QueryParams[i].EnumValues = qf.EnumValues
-						}
-						if qf.Doc != "" {
-							r.Spec.QueryParams[i].Doc = qf.Doc
-						}
-						merged = true
-						break
+		}
+		// Apply explicit @route query: overrides
+		for _, qf := range parsed.QueryOverrides {
+			merged := false
+			for i := range r.Spec.QueryParams {
+				if r.Spec.QueryParams[i].Name == qf.Name {
+					r.Spec.QueryParams[i].Type = qf.Type
+					r.Spec.QueryParams[i].Required = qf.Required
+					r.Spec.QueryParams[i].Optional = qf.Optional
+					if len(qf.EnumValues) > 0 {
+						r.Spec.QueryParams[i].EnumValues = qf.EnumValues
 					}
-				}
-				if !merged {
-					r.Spec.QueryParams = append(r.Spec.QueryParams, qf)
+					if qf.Doc != "" {
+						r.Spec.QueryParams[i].Doc = qf.Doc
+					}
+					merged = true
+					break
 				}
 			}
-			// Apply explicit @route enum: overrides across Query, RequestBody, ResponseBody
-			if len(parsed.EnumOverrides) > 0 {
-				applyEnumOverrides(r.Spec.QueryParams, parsed.EnumOverrides)
-				applyEnumOverrides(r.Spec.RequestBody, parsed.EnumOverrides)
-				applyEnumOverrides(r.Spec.ResponseBody, parsed.EnumOverrides)
+			if !merged {
+				r.Spec.QueryParams = append(r.Spec.QueryParams, qf)
 			}
+		}
+		// Apply explicit @route enum: overrides across Query, RequestBody, ResponseBody
+		if len(parsed.EnumOverrides) > 0 {
+			applyEnumOverrides(r.Spec.QueryParams, parsed.EnumOverrides)
+			applyEnumOverrides(r.Spec.RequestBody, parsed.EnumOverrides)
+			applyEnumOverrides(r.Spec.ResponseBody, parsed.EnumOverrides)
 		}
 	}
 
@@ -393,6 +393,10 @@ func applyRouteDocAndLint(
 
 	// Advisory: non-DELETE / non-204 route has no detectable response type & no @route res:
 	if r.Output == "" && r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
+		message := fmt.Sprintf("response schema not statically inferred for %s; consider adding // @route res: 200 <ResponseType>", routeLabel)
+		if r.Adapter != "" {
+			message = fmt.Sprintf("response schema not inferred for %s, add res to @doc if applicable", routeLabel)
+		}
 		r.DocIssues = append(r.DocIssues, RouteDocIssue{
 			Severity: "advisory",
 			Rule:     "route-doc-untyped-response",
@@ -400,7 +404,7 @@ func applyRouteDocAndLint(
 			Line:     r.Line,
 			Route:    routeLabel,
 			Repo:     r.Repo,
-			Message:  fmt.Sprintf("response schema not statically inferred for %s; consider adding // @route res: 200 <ResponseType>", routeLabel),
+			Message:  message,
 		})
 	}
 }
@@ -429,7 +433,7 @@ func buildRouteDocStub(r *RouteInfo) string {
 		}
 	}
 	lines = append(lines, "// @route "+summary)
-	if r.Spec != nil {
+	if r.Output == "" && r.Spec != nil {
 		if r.Spec.RequestType != "" && r.Spec.RequestType != "JSON Body" {
 			lines = append(lines, "// @route req: "+r.Spec.RequestType)
 		}

@@ -23,6 +23,9 @@ func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 			continue
 		}
 		imports["net/http"] = true
+		if len(r.Middleware) > 0 {
+			imports["errors"] = true
+		}
 		if len(r.Middleware) > 0 || r.Output != "" {
 			imports[manifest.Framework+"/httpserver"] = true
 		}
@@ -120,9 +123,14 @@ func (s HTTPSet) writeMounts(b *strings.Builder, group []HTTPRoute) {
 	}
 	b.WriteString("}")
 	if len(checks) != 0 {
-		fmt.Fprintf(b, ", checks mount%sMiddleware", name)
+		fmt.Fprintf(b, ", checks mount%sMiddleware) error {\n", name)
+		// Validate the entire group before constructing or installing a chain.
+		for _, c := range checks {
+			fmt.Fprintf(b, "if checks.%s==nil{return errors.New(%q)}\n", c, "missing middleware: "+c)
+		}
+	} else {
+		b.WriteString("){\n")
 	}
-	b.WriteString("){\n")
 	for _, c := range checks {
 		fmt.Fprintf(b, "check%s:=httpserver.Admit(nil,checks.%s)\n", c, c)
 	}
@@ -148,6 +156,9 @@ func (s HTTPSet) writeMounts(b *strings.Builder, group []HTTPRoute) {
 			fmt.Fprintf(b, "http.HandlerFunc(h.%s)", r.Handler)
 		}
 		b.WriteString(strings.Repeat(")", len(r.Middleware)) + ")\n")
+	}
+	if len(checks) != 0 {
+		b.WriteString("return nil\n")
 	}
 	b.WriteString("}\n")
 }

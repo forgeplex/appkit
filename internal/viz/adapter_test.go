@@ -217,6 +217,9 @@ type View struct { Title string Info struct { Label string } }
 			}
 			continue
 		}
+		if r.DocStub != `@doc "Update item"` {
+			t.Fatalf("duplicated declaration in hint %q", r.DocStub)
+		}
 		b := r.Spec
 		if b == nil || b.ResponseType != "View" || len(b.ResponseBody) != 2 || len(b.ResponseBody[0].Children) != 1 || b.ResponseBody[0].Children[0].Name != "label" || len(b.RequestBody) != 1 || b.RequestBody[0].Name != "title" || len(b.QueryParams) != 1 || b.QueryParams[0].Name != "lang" || !b.QueryParams[0].Optional || len(b.PathParams) != 1 || b.PathParams[0].Name != "item" {
 			t.Fatal(b)

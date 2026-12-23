@@ -29,6 +29,9 @@ service Overview {
  @middleware(Limit)
  @public @handler Status get /status returns (Result)
  @public @handler Stream get /events
+ @public @handler Socket get /socket
+ @public @handler Change post /accounts/{account} (Request) returns (Result) { Account=path.account Item=body.name Limit=query.limit }
+ @public @handler Invalid get /invalid returns (Result)
 }
 `))
 	if err := FormatSources(t.Context(), dir, false); err != nil {
@@ -48,12 +51,13 @@ service Overview {
 		t.Fatal(err)
 	}
 	inv, bindings, sites, err := InspectDeclarations(dir, p)
-	if err != nil || inv.AdapterBindings != 4 || len(bindings) != 4 || len(sites) != 0 || !bindings[1].Authenticated {
+	if err != nil || inv.AdapterBindings != 7 || len(bindings) != 7 || len(sites) != 0 || !bindings[1].Authenticated {
 		t.Fatal(inv, bindings, sites, err)
 	}
 	write(t, dir, "internal/web/app_test.go", []byte(`package web
 import(
-"context";"testing";"strings";"net/http";"net/http/httptest"
+"context";"testing";"strings";"net/http";"net/http/httptest";"time";"bufio"
+"github.com/coder/websocket"
 "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/httpserver"
 )
 type handler struct{}
@@ -62,10 +66,36 @@ func(handler)Show(ctx context.Context,in Request)(Result,error){
 }
 func(handler)Status(context.Context)(Result,error){return Result{Title:"ok"},nil}
 func(handler)raw(w http.ResponseWriter,r *http.Request){panic("no identity")}
-func(handler)Stream(w http.ResponseWriter,r *http.Request){w.Header().Set("Content-Type","text/event-stream");w.Write([]byte("data: event\n\n")); http.NewResponseController(w).Flush()}
+func(handler)Stream(w http.ResponseWriter,r *http.Request){
+ w.Header().Set("Content-Type","text/event-stream")
+ w.Write([]byte("data: event\n\n"))
+ if http.NewResponseController(w).Flush()==nil && r.Header.Get("X-Wait")!="" {<-r.Context().Done()}
+}
+func(handler)Socket(w http.ResponseWriter,r *http.Request){
+ conn,err:=websocket.Accept(w,r,nil)
+ if err!=nil{return}
+ defer conn.CloseNow()
+ conn.Write(r.Context(),websocket.MessageText,[]byte("ready"))
+}
+func(handler)Change(_ context.Context,in Request)(Result,error){
+ title:=in.Account+in.Item
+ if in.Limit!=nil{title+=*in.Limit}
+ return Result{Title:title},nil
+}
+func(handler)Invalid(context.Context)(Result,error){return Result{},nil}
+func TestMissingMiddleware(t *testing.T){
+ allow:=func(context.Context,httpserver.AdmissionRequest)(httpserver.Permit,error){return httpserver.Permit{},nil}
+ // The nil router would panic on any partial registration.
+ for missing,checks:=range map[string]mountOverviewMiddleware{"Limit":{Check:allow},"Check":{Limit:allow}}{
+   if err:=mountOverviewHTTP(nil,handler{},checks);err==nil||err.Error()!="missing middleware: "+missing{t.Fatal(missing,err)}
+   m:=appkit.ModuleFunc("host",func(r *appkit.Registry)error{return mountOverviewHTTP(r,handler{},checks)})
+   a:=appkit.New([]appkit.Module{m},appkit.Security(appkit.SecurityMixed))
+   if err:=a.BuildHandlers(t.Context());err==nil||!strings.Contains(err.Error(),"missing middleware: "+missing){t.Fatal(missing,err)}
+ }
+}
 func TestLive(t *testing.T){
  m:=appkit.ModuleFunc("host",func(r *appkit.Registry)error{
-   mountOverviewHTTP(r,handler{},mountOverviewMiddleware{
+   return mountOverviewHTTP(r,handler{},mountOverviewMiddleware{
     Limit:func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
      if r.Header("X-Deny")=="yes"{return httpserver.Permit{},httpserver.RejectJSON(429,[]byte("{}"))}
      return httpserver.Permit{},nil
@@ -75,7 +105,6 @@ func TestLive(t *testing.T){
      return httpserver.Permit{},nil
     },
    })
-   return nil
  })
  a:=appkit.New([]appkit.Module{m},appkit.Security(appkit.SecurityMixed))
  if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
@@ -87,6 +116,7 @@ func TestLive(t *testing.T){
    {"GET","/api/status","yes",429,"{}"},
    {"POST","/api/file/a/b","",401,""},
    {"GET","/api/events","",200,"data: event\n\n"},
+   {"GET","/api/invalid","",500,"INVALID_OUTPUT"},
  }{
    w:=httptest.NewRecorder()
    r:=httptest.NewRequest(c.method,c.path,nil)
@@ -94,6 +124,30 @@ func TestLive(t *testing.T){
    a.Handler().ServeHTTP(w,r)
    if w.Code!=c.code||!strings.Contains(w.Body.String(),c.want){t.Errorf("%s got %d %s",c.path,w.Code,w.Body)}
  }
+ for _,tc:=range []struct{body string;code int}{{"{\"name\":\"x\"}",200},{"{\"item\":\"x\"}",422},{"{\"name\":null}",422}}{
+  w:=httptest.NewRecorder()
+  r:=httptest.NewRequest("POST","/api/accounts/a?limit=b",strings.NewReader(tc.body))
+  r.Header.Set("Content-Type","application/json")
+  a.Handler().ServeHTTP(w,r)
+  if w.Code!=tc.code || tc.code==200 && !strings.Contains(w.Body.String(),"\"title\":\"axb\""){t.Errorf("body: %d %s",w.Code,w.Body)}
+ }
+ server:=httptest.NewServer(a.Handler())
+ defer server.Close()
+ ctx,cancel:=context.WithTimeout(t.Context(),10*time.Second)
+ defer cancel()
+ req,err:=http.NewRequestWithContext(ctx,"GET",server.URL+"/api/events",nil)
+ if err!=nil{t.Fatal(err)}
+ req.Header.Set("X-Wait","yes")
+ res,err:=server.Client().Do(req)
+ if err!=nil{t.Fatal(err)}
+ line,err:=bufio.NewReader(res.Body).ReadString('\n')
+ res.Body.Close()
+ if err!=nil||line!="data: event\n"||res.Header.Get("Content-Type")!="text/event-stream"{t.Fatal(line,err)}
+ conn,_,err:=websocket.Dial(ctx,"ws"+strings.TrimPrefix(server.URL,"http")+"/api/socket",nil)
+ if err!=nil {t.Fatal(err)}
+ defer conn.CloseNow()
+ kind,msg,err:=conn.Read(ctx)
+ if err!=nil || kind!=websocket.MessageText || string(msg)!="ready" {t.Fatal(kind,string(msg),err)}
 }
 `))
 	run(t, dir, "mod", "tidy")

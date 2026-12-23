@@ -222,14 +222,22 @@ service Storefront {
 }
 ```
 
-运行 `appkit gen app` 后，`internal/web/appkit_http.gen.go` 提供 `NotificationsHTTP`、`mountStorefrontHTTP` 和本地输入输出类型。宿主在现有的 `Register` 里调用一次 `mountStorefrontHTTP(reg, h, mountStorefrontMiddleware{CheckWorkspace: checkWorkspace})`。传入的 `h` 在本包实现以下方法，`checkWorkspace` 是已有的 `httpserver.Admission`。若原来用 `reg.Surface(name)` 或包内的保护器，继续传它，保留原来的调用顺序。
+运行 `appkit gen app` 后，`internal/web/appkit_http.gen.go` 提供 `NotificationsHTTP`、`mountStorefrontHTTP` 和本地输入输出类型。宿主在现有的 `Register` 里调用一次生成的注册函数。传入的 `h` 在本包实现以下方法，`checkWorkspace` 是已有的 `httpserver.Admission`。若原来用 `reg.Surface(name)` 或包内的保护器，继续传它，保留原来的调用顺序。
 
 ```go
 type storefront interface {
     Show(context.Context, Lookup) (View, error)
     Events(http.ResponseWriter, *http.Request)
 }
+
+func registerStorefront(reg *appkit.Registry, h storefront, checkWorkspace httpserver.Admission) error {
+    return mountStorefrontHTTP(reg, h, mountStorefrontMiddleware{
+        CheckWorkspace: checkWorkspace,
+    })
+}
 ```
+
+有中间件的服务在挂载前核对所有字段，缺少任一项会返回带名称的错误。将错误传给 `Register` 的调用方。未配置中间件时直接调用 `mountStorefrontHTTP(reg, h)`，无需传入检查或处理返回值。
 
 - 本地每个方法必须选择一种访问方式。`@public` 显式公开，`@authenticated` 要求登录，`@permission("catalog:read")` 要求已声明的权限，`@scheme("partner", "notify")` 使用已有认证方案和策略。业务授权、会话、验签和事务属于应用。跨域调用继续使用受保护的契约。
 - 带 `returns` 的方法走现有 JSON 字段绑定、输入校验、错误处理和响应信封。上例的两个路径参数都是必填项，`Locale` 是可选查询参数。写请求默认从 JSON 请求体取值。可用 `{ Shop = path.shop Item = path.item Locale = query.lang }` 显式指定来源。类型使用本文件的结构体，支持已有字符串、嵌套结构及约束。敏感输入限请求体，拒绝直接输出标记为敏感的字段。没有输入时省略参数括号。
