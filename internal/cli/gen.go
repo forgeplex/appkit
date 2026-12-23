@@ -65,9 +65,11 @@ func runGen(args []string) error {
 		target := fs.String("target", "", "配合 -export 指定独立目标名")
 		domain := fs.String("domain", "", "配合 -export 指定域工作副本，配合宿主迁移或盘点指定旧域工作副本")
 		export := fs.String("export", "", "输出本目标完整 HTTP 绑定的 openapi 或 go 契约")
+		migrateHTTP := fs.Bool("migrate-http", false, "预览 System 手写 HTTP 注册迁移，配合 -apply DIGEST 写入")
+		tags := fs.String("tags", "", "-migrate-http 的额外 Go 构建标签，逗号分隔")
 		syntax := fs.Bool("migrate-syntax", false, "预览域根 contract/contract.yaml 或旧 .appkit 的语法迁移，配合 -apply DIGEST 写入")
 		candidate := fs.String("migrate", "", "预览独立域的候选文件，或配合 -domain 预览宿主候选目录")
-		apply := fs.String("apply", "", "配合 -migrate 或 -migrate-syntax 指定预览返回的计划摘要")
+		apply := fs.String("apply", "", "指定迁移预览返回的计划摘要")
 		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
 		var report *string
@@ -81,9 +83,11 @@ func runGen(args []string) error {
 		}
 		// Presence matters. Even -compare="" or -inspect-migration=false
 		// must never fall through to the default (writing) generator.
-		inspection, invalid, syntaxMode := false, false, false
+		inspection, invalid, syntaxMode, httpMode := false, false, false, false
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
+			case "migrate-http", "tags":
+				httpMode = true
 			case "migrate-syntax":
 				syntaxMode = true
 			case "inspect-migration", "compare", "compare-domain":
@@ -96,6 +100,23 @@ func runGen(args []string) error {
 				invalid = true
 			}
 		})
+		if httpMode {
+			valid := *migrateHTTP && fs.NArg() == 0
+			fs.Visit(func(f *flag.Flag) {
+				if (f.Name != "migrate-http" && f.Name != "dir" && f.Name != "tags" && f.Name != "apply") || f.Value.String() == "" {
+					valid = false
+				}
+			})
+			if !valid {
+				return fmt.Errorf("gen app -migrate-http [-dir DIR] [-tags TAGS] [-apply DIGEST]")
+			}
+			ctx := context.Background()
+			plan, err := assembly.PlanHTTPMigration(ctx, *dir, *tags)
+			if err != nil {
+				return err
+			}
+			return applyMigration(ctx, *dir, plan, *apply, os.Stdout)
+		}
 		if syntaxMode {
 			valid := *syntax && fs.NArg() == 0
 			fs.Visit(func(f *flag.Flag) {

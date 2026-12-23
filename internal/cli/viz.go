@@ -194,8 +194,12 @@ func runViz(args []string) error {
 			for _, iss := range rep.Issues {
 				fmt.Printf("%s/%s:%d: [%s] %s\n", iss.Repo, iss.File, iss.Line, iss.Rule, iss.Message)
 			}
-			fmt.Printf("\nroute-doc lint summary: %d/%d documented (%d%%), %d exempt, %d missing, %d invalid\n",
-				rep.DocumentedRoutes, rep.TotalRoutes-rep.ExemptRoutes, rep.CoveragePct, rep.ExemptRoutes, rep.MissingRoutes, rep.InvalidRoutes)
+			coverage := "n/a"
+			if rep.TotalRoutes > rep.ExemptRoutes {
+				coverage = fmt.Sprintf("%d/%d documented (%d%%)", rep.DocumentedRoutes, rep.TotalRoutes-rep.ExemptRoutes, rep.CoveragePct)
+			}
+			fmt.Printf("\nroute-doc lint summary: %s (%s), %d exempt, %d missing, %d invalid, %d unresolved sites\n",
+				coverage, rep.Status, rep.ExemptRoutes, rep.MissingRoutes, rep.InvalidRoutes, rep.UnresolvedSites)
 		}
 		if *strictLint && (rep.MissingRoutes > 0 || rep.InvalidRoutes > 0) {
 			return &agentExit{code: 1}

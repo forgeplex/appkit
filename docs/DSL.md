@@ -4,7 +4,7 @@
 
 ## 迁移现有声明
 
-这是源文件语法的不兼容变更。先在干净分支用新工具分别预览域仓和宿主仓。
+下面的语法迁移适用于早期 YAML 或 v1 源文件。已在使用 v2 的项目可以直接添加 [System 自有接口和已发布的域协议](#system-自有接口和已发布的域协议)，也可以[从手写注册迁移](APPLICATIONS.md#迁移宿主手写-http-注册)。旧语法不兼容，先在干净分支用新工具分别预览域仓和宿主仓。
 
 ```sh
 appkit gen app -dir . -migrate-syntax
@@ -160,3 +160,91 @@ service ops {
 2. 所有操作都需要的检查放在目标级 `middleware`。同名检查可以在不同操作间共用，重复声明在同一操作或同时声明在目标和操作上都会被拒绝。禁止在回调中另建路由表或手写第二条绑定链。
 3. 请求先经过目标检查、路由权限和会话检查，再按顺序执行操作检查。失败后立即停止，清理函数逆序执行。此时请求体尚未经过领域校验，`ReadBody` 只提供有限副本。逐笔确认仍交给 `@confirmation`，对象授权、幂等和事务复核仍由原执行器负责。操作中间件只覆盖该 HTTP 绑定。非 HTTP 入口所需的业务约束应由领域实现。
 4. 用 `appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json` 核对各目标的绑定和操作检查顺序。框架只识别回调名称与类型。身份提供方、宿主和领域各自负责身份凭证、准入判断和业务规则。
+
+### System 自有接口和已发布的域协议
+
+先确定谁定义接口。每个入口只在一个地方声明方法、路径、访问策略和处理器。
+
+| 需求 | 在 `http/*.appkit` 中写什么 | 谁实现 |
+|---|---|---|
+| 将域操作绑定到宿主 URL | 上面的 `@handler catalog.Read` 与目标会话策略 | 域负责契约与用例 |
+| 原样选用域已注册的公开或签名 HTTP 协议 | `@expose catalog.Notify` | 域负责已有路径、策略及原处理器 |
+| 宿主自己的业务方法或协议 | 在 `adapter` 服务中写访问策略和本地 `@handler` | 宿主提供方法，生成器负责注册 |
+
+`adapter` 指向清单 `adapters.transport` 精确允许的 Go 包目录。每个包使用一份 HTTP 文件，可含多个服务。服务名用导出的 Go 标识符。文件和下例中的 `internal/web` 包归同一 System。不要再用目标的 `http` 字段选择该文件。依赖由宿主在原来的分支或监听面上注入，可以继续复用已有注册接口。项目清单只需要声明目标、目录和依赖。
+
+```yaml
+version: 2
+kind: system
+system: shop
+module: example.org/shop
+targets:
+  - {name: shop, mode: postgres}
+adapters:
+  transport: [internal/web]
+modules:
+  - path: example.org/domain-catalog
+```
+
+下面的 `http/web.appkit` 选用一个域协议，并定义一个宿主查询和一个原样写入响应的事件流入口。若只需要本地接口，可以省去 `import` 和 `Notifications` 服务。
+
+```text
+syntax = "v2"
+
+import catalog "example.org/domain-catalog"
+
+type Lookup struct {
+    Shop string
+    Item string
+    Locale *string
+}
+
+type View struct {
+    Title string
+}
+
+@server (adapter: "internal/web")
+service Notifications {
+    @expose catalog.Notify
+}
+
+@server (adapter: "internal/web" prefix: /v1)
+service Storefront {
+    @doc "查看店铺中的商品"
+    @middleware(CheckWorkspace)
+    @permission("catalog:read")
+    @handler Show
+    get /shops/{shop}/items/{item} (Lookup) returns (View)
+
+    @authenticated
+    @handler Events
+    get /events
+}
+```
+
+运行 `appkit gen app` 后，`internal/web/appkit_http.gen.go` 提供 `NotificationsHTTP`、`mountStorefrontHTTP` 和本地输入输出类型。宿主在现有的 `Register` 里调用一次生成的注册函数。传入的 `h` 在本包实现以下方法，`checkWorkspace` 是已有的 `httpserver.Admission`。若原来用 `reg.Surface(name)` 或包内的保护器，继续传它，保留原来的调用顺序。
+
+```go
+type storefront interface {
+    Show(context.Context, Lookup) (View, error)
+    Events(http.ResponseWriter, *http.Request)
+}
+
+func registerStorefront(reg *appkit.Registry, h storefront, checkWorkspace httpserver.Admission) error {
+    return mountStorefrontHTTP(reg, h, mountStorefrontMiddleware{
+        CheckWorkspace: checkWorkspace,
+    })
+}
+```
+
+有中间件的服务在挂载前核对所有字段，缺少任一项会返回带名称的错误。将错误传给 `Register` 的调用方。未配置中间件时直接调用 `mountStorefrontHTTP(reg, h)`，无需传入检查或处理返回值。
+
+- 本地每个方法必须选择一种访问方式。`@public` 显式公开，`@authenticated` 要求登录，`@permission("catalog:read")` 要求已声明的权限，`@scheme("partner", "notify")` 使用已有认证方案和策略。业务授权、会话、验签和事务属于应用。跨域调用继续使用受保护的契约。
+- 带 `returns` 的方法走现有 JSON 字段绑定、输入校验、错误处理和响应信封。上例的两个路径参数都是必填项，`Locale` 是可选查询参数。写请求默认从 JSON 请求体取值。可用 `{ Shop = path.shop Item = path.item Locale = query.lang }` 显式指定来源。类型使用本文件的结构体，支持已有字符串、嵌套结构及约束。敏感输入限请求体，拒绝直接输出标记为敏感的字段。没有输入时省略参数括号。
+- 不写类型和 `returns` 时，原始方法直接接收 Go 的响应写入器和请求。可通过 `@handler ServeHTTP` 传入现成的 `http.Handler`。原始响应、流式刷新和协议升级仍由处理器完成。特殊模式加双引号，如 `get "/{$}"`、`options "/{path...}"`、`any "/assets/"`。沿用 Go ServeMux 语义，包括 GET 匹配 HEAD。
+- 分组和方法的 `@middleware` 顺序沿用普通操作。与目标级中间件一样，按字段名传入各个准入回调。调整接口声明顺序不会改变回调归属。原始处理器能继续使用业务侧的特殊协议，避免在准入回调里二次解析完整请求。
+- `@expose` 独占一个服务，不能覆盖路径、访问策略或中间件。导入别名必须与域声明一致。生成器依据 `go.mod`、`go.sum` 和本机模块缓存中的根模块核对已发布注册，缺少匹配时失败。探针、内部 RPC 和受用户授权的操作不能通过它导出。一个协议名有多条绑定时整组选取。含有内部或用户授权绑定的混合组整组拒绝。
+- 在需要该协议的目标里给原有 `AppOptions` 追加 `web.NotificationsHTTP("")`。默认端口关闭时，使用 `web.NotificationsHTTP("edge")` 并将域分配到原来的 `SurfaceOperations("catalog")` 监听面。宿主仍需正常装配域。选中的域只保留明确选择的协议和原有的显式操作，其他隐式路由会被过滤。原处理器只经过一次认证。未选中的域保持既有行为。
+- 目标契约的 `-export` 只覆盖该目标声明的契约入口。原始协议和运行时分支的文档由应用验证。用 `appkit viz -root . -lint -category declaration -json` 看声明位置，用 `appkit viz -root . -lint-routes -json` 查看文档及未解析位置。监听面与实际启用集合用 `Routes()` 在装配后核对。
+
+[从现有 Go 注册迁移](APPLICATIONS.md#迁移宿主手写-http-注册)包括预览、审查和回放步骤。

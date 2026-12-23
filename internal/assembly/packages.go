@@ -20,6 +20,7 @@ type packageInputs struct {
 	loadTypes   gen.PackageLoader
 	typeImports map[string]bool
 	httpSets    map[string]gen.HTTPSet
+	adapters    map[string]gen.HTTPSet
 
 	invocationLimits map[string]int
 	files            map[string][]byte

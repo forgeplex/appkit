@@ -39,3 +39,22 @@ func TestInspectMigrationReadOnly(t *testing.T) {
 		t.Fatal("inspection wrote files")
 	}
 }
+
+func TestMigrateHTTPFlagsNeverFallThrough(t *testing.T) {
+	dir := writeDomainRepo(t)
+	before := expandedCLIContents(t, dir)
+	args := []string{"app", "-dir", dir}
+	for _, suffix := range [][]string{
+		{"-migrate-http=false"}, {"-tags=special"}, {"-migrate-http", "-check=false"},
+		{"-migrate-http", "-fmt"}, {"-migrate-http", "-migrate-syntax"}, {"-migrate-http", "-migrate=a"},
+		{"-migrate-http", "-domain=foo"}, {"-migrate-http", "-inspect-migration"}, {"-migrate-http", "-apply="},
+		{"-migrate-http", "-tags=-mod=mod"}, {"-migrate-http", "extra"}, {"-migrate-http"},
+	} {
+		if err := runGen(append(args, suffix...)); err == nil {
+			t.Fatalf("accepted %q", suffix)
+		}
+	}
+	if !maps.Equal(before, expandedCLIContents(t, dir)) {
+		t.Fatal("changed files")
+	}
+}

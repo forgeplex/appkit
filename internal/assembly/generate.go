@@ -3,6 +3,8 @@ package assembly
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -35,6 +37,7 @@ type UseCase struct {
 	Write bool
 }
 type Report struct {
+	Adapters          []AdapterBinding
 	ConsumerContracts map[string]ConsumerContract
 	// LocalServiceRequiresConform excludes a protocol-only root. RPCs from
 	// published packages are checked independently.
@@ -142,6 +145,14 @@ func Inspect(dir string, p *manifest.Project) (Report, error) {
 	return inspect(dir, p, nil)
 }
 
+// Distinguish permission codes such as "public" from access categories.
+func bindingAccess(b gen.Binding) string {
+	if b.Permission != "" {
+		return "permission " + b.Permission
+	}
+	return b.Access()
+}
+
 func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error) {
 	api, _, err := applicationInput(dir, p)
 	if err != nil {
@@ -166,6 +177,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
+	_, report.Adapters = m.adapterBindings()
 	report.LocalServiceRequiresConform = m.localService && (len(m.Operations) > 0 || len(m.Protocols) == len(m.packages.rpc))
 	report.ErrorDeclarations = m.errors
 	report.ConsumerContracts = m.packages.consumers
@@ -173,7 +185,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		// Include the generation plan's retired paths in this comparison.
 		// They must not also be scanned as unrelated Go sources.
 		if p.Kind == "system" {
-			if err := retireTargets(dir, out, reads); err != nil {
+			if err := retireTargets(dir, p, out, reads); err != nil {
 				return Report{}, err
 			}
 		}
@@ -199,6 +211,21 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 				policy += " middleware=" + strings.Join(route.Middleware, ",")
 			}
 			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: policy}
+		}
+	}
+	for key, set := range m.packages.adapters {
+		for _, r := range set.Routes {
+			policy := fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, bindingAccess(r.Access), r.Middleware, r.Input, r.Bind, r.Output)
+			if r.Output != "" {
+				// Compare the resolved schema, including nested types, independently
+				// of map order. Keep enum/default values out of review logs.
+				shape, err := json.Marshal([2]any{set.Types[r.Input], set.Types[r.Output]})
+				if err != nil {
+					return Report{}, err
+				}
+				policy += fmt.Sprintf(" schema=%x", sha256.Sum256(shape))
+			}
+			report.Access["HTTP adapter "+key+" "+r.Service+" "+r.Pattern()] = RouteAccess{Policy: policy}
 		}
 	}
 	for _, o := range m.Operations {
@@ -231,10 +258,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	}
 	for _, group := range m.Protocols {
 		for _, b := range group.Routes {
-			access := b.Access()
-			if b.Permission != "" {
-				access = "permission " + b.Permission
-			}
+			access := bindingAccess(b)
 			if group.When != "" {
 				access += " when=" + group.When
 			}
@@ -418,7 +442,7 @@ func planOutputs(dir string, m model, out map[string][]byte, before map[string]w
 		return workspace.Plan{}, err
 	}
 	if p.Kind == "system" {
-		if err := retireTargets(dir, out, nil); err != nil {
+		if err := retireTargets(dir, p, out, nil); err != nil {
 			return workspace.Plan{}, err
 		}
 	}

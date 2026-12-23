@@ -14,6 +14,10 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
+// AdapterMount marks the four direct registration forms shared by the
+// HTTP migration and route inventory. A dynamic site is still a candidate.
+func (c MountCandidate) AdapterMount() bool { return mountArity(c.Call) != 0 }
+
 // MountCandidate is a call site, not a route. Do not copy argument expressions,
 // handler bodies or path values into the report.
 type MountCandidate struct {
@@ -190,4 +194,16 @@ func httpVerb(method string) string {
 		return method
 	}
 	return ""
+}
+
+func mountArity(name string) int {
+	switch name {
+	case "MountPublic", "MountAuthenticated":
+		return 2
+	case "MountPermission":
+		return 3
+	case "MountAuthScheme":
+		return 4
+	}
+	return 0
 }

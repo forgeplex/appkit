@@ -7,26 +7,36 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/httpbinding"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 type HTTPSet struct {
+	Imports  map[string]string               `yaml:"-"`
+	Package  string                          `yaml:"-"`
+	Adapter  string                          `yaml:"-"`
+	Types    map[string]map[string]wire.Rule `yaml:"-"`
 	Version  int
 	Audience string
 	Auth     string
 	Routes   []HTTPRoute
 }
 type HTTPRoute struct {
-	Group      string   `yaml:"-"`
-	Doc        string   `yaml:"-"`
-	Infer      bool     `yaml:"-"`
-	Middleware []string `yaml:"-"`
-	Operation  string
-	Method     string
-	Path       string
-	Bind       map[string]string
-	Location   string `yaml:"-"`
+	Service, Handler, Expose string   `yaml:"-"`
+	Access                   Binding  `yaml:"-"`
+	Input, Output            string   `yaml:"-"`
+	Group                    string   `yaml:"-"`
+	Doc                      string   `yaml:"-"`
+	Infer                    bool     `yaml:"-"`
+	Middleware               []string `yaml:"-"`
+	Operation                string
+	Method                   string
+	Path                     string
+	Bind                     map[string]string
+	Location                 string `yaml:"-"`
+	Source                   string `yaml:"-"`
+	Line                     int    `yaml:"-"`
 }
 
 // ParseHTTP validates one independently deployed target. The same pattern
@@ -37,6 +47,9 @@ func ParseHTTP(path string, data []byte) (set HTTPSet, err error) {
 	if err != nil {
 		return HTTPSet{}, err
 	}
+	if set.Adapter != "" {
+		return src.adapterSet(path)
+	}
 	if set.Version != 1 || set.Audience != "user" || set.Auth == "" || len(set.Routes) == 0 {
 		return HTTPSet{}, fmt.Errorf("%s: expected version 1, user audience, session policy and routes", path)
 	}
@@ -46,12 +59,8 @@ func ParseHTTP(path string, data []byte) (set HTTPSet, err error) {
 	for i := range set.Routes {
 		r := &set.Routes[i]
 
-		names := map[string]bool{}
-		for _, name := range r.Middleware {
-			if !manifest.ValidMiddlewareName(name) || names[name] {
-				return HTTPSet{}, fmt.Errorf("%s: invalid or repeated middleware %q", r.Location, name)
-			}
-			names[name] = true
+		if err := r.checkMiddleware(); err != nil {
+			return HTTPSet{}, fmt.Errorf("%s: %w", r.Location, err)
 		}
 		domain, op, _ := strings.Cut(r.Operation, ".")
 		if !rePackage.MatchString(domain) || !ValidOperationName(op) {
@@ -103,4 +112,15 @@ func (r HTTPRoute) Resolve(domains map[string]Operation, ceiling []string) (HTTP
 	}
 	r.Bind = bind
 	return r, nil
+}
+
+func (r HTTPRoute) checkMiddleware() error {
+	seen := map[string]bool{}
+	for _, name := range r.Middleware {
+		if !manifest.ValidMiddlewareName(name) || seen[name] {
+			return fmt.Errorf("invalid or repeated middleware %q", name)
+		}
+		seen[name] = true
+	}
+	return nil
 }

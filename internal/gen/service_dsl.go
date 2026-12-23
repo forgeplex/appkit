@@ -173,24 +173,7 @@ func (p *syntaxParser) domainService() *domainService {
 		for !p.take("}") {
 			var r Binding
 			p.want("@")
-			switch p.ident() {
-			case "public":
-				r.Public = true
-			case "internal":
-				r.Internal = true
-			case "permission":
-				p.want("(")
-				r.Permission = p.str()
-				p.want(")")
-			case "scheme":
-				p.want("(")
-				r.Scheme = p.str()
-				p.want(",")
-				r.Policy = p.str()
-				p.want(")")
-			default:
-				p.fail("expected protocol access")
-			}
+			p.access(&r, false)
 			r.Pattern = strings.ToUpper(p.ident()) + " " + p.str()
 			if err := r.validate(); err != nil {
 				p.fail("%v", err)
@@ -235,4 +218,33 @@ func (s domainService) render(b *strings.Builder, domain string) {
 		b.WriteString("    }\n")
 	}
 	b.WriteString("}\n")
+}
+
+func (p *syntaxParser) access(r *Binding, local bool) {
+	switch p.ident() {
+	case "authenticated":
+		if !local {
+			p.fail("expected protocol access")
+		}
+		r.Authenticated = true
+	case "public":
+		r.Public = true
+	case "internal":
+		if local {
+			p.fail("internal protocols cannot be published")
+		}
+		r.Internal = true
+	case "permission":
+		p.want("(")
+		r.Permission = p.str()
+		p.want(")")
+	case "scheme":
+		p.want("(")
+		r.Scheme = p.str()
+		p.want(",")
+		r.Policy = p.str()
+		p.want(")")
+	default:
+		p.fail("expected protocol access")
+	}
 }

@@ -184,7 +184,7 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		return nil, nil, &CheckError{ConfigFiles, err}
 	}
 	record(ConfigFiles, vs)
-	vs, err = checkRouteDocs(dir, &hints)
+	vs, err = checkRouteDocs(dir, &hints, report.Adapters...)
 	if err != nil {
 		return nil, nil, &CheckError{RouteDocs, err}
 	}

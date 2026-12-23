@@ -166,7 +166,7 @@ func (f sourceFile) normalized() sourceFile {
 	}
 	for i := range f.http.Routes {
 		r := &f.http.Routes[i]
-		r.Location = ""
+		r.Location, r.Source, r.Line = "", "", 0
 		if len(r.Bind) == 0 {
 			r.Bind = nil
 		}
