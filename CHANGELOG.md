@@ -2,6 +2,18 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.11（2026-12-24）
+
+System 复用已发布的域 HTTP 协议并声明本地接口
+
+宿主在 http/*.appkit 中使用 @expose 选择已装配域的公开或签名协议。沿用域的处理器、路径和访问策略，避免重复转发和认证。按固定的域根模块检查完整协议组，在启动时复核实际监听面与登记信息。普通域操作继续通过原有的 @handler 和目标策略绑定。
+
+System 自有接口在获准的 transport 包内使用本地 @handler。带类型的方法复用字段绑定、校验和响应处理。已有流式、升级连接与特殊报文可以保留原始 HTTP 处理器。宿主仍负责业务和授权判断。使用中间件时，挂载前会检查所有具名回调，宿主应传回挂载错误。公开 Go API 新增 ProtocolRoute 与 ExposeProtocols。
+
+升级时同步固定使用中的 AppKit 模块、CLI 和 lint 工具版本。在可信工作副本中运行 appkit gen app -dir . -migrate-http，核对 HTTP、SourceReaders 和 Changes，再用同一命令追加 -apply 及本次 Digest。两步使用相同的构建标签。动态注册和协议引用建议需要核对业务条件、监听面及生命周期。工具不会代为更新依赖。
+
+运行 appkit gen app -fmt -check、appkit gen app -check、appkit check 和项目测试，逐目标核验实际路由、权限及响应。回退时一并恢复源文件、声明、生成物和依赖。示例与迁移说明见 docs/DSL.md 和 docs/APPLICATIONS.md。
+
 ## v0.25.10（2026-12-22）
 
 域内服务声明可直接迁移到 .appkit
