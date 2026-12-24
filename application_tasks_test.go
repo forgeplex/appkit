@@ -112,6 +112,7 @@ func TestApplicationTasksRejectIncompleteSelectionBeforeStartup(t *testing.T) {
 		want    string
 	}{
 		{"not qualified", []appkit.Option{appkit.ApplicationTasks("Consumer")}, "module.task"},
+		{"dotted module cannot stand in for the selected owner", []appkit.Option{appkit.ApplicationTasks("billing.mail.sync")}, "unregistered application task"},
 		{"missing owner", []appkit.Option{appkit.ApplicationTasks(".Consumer")}, "module.task"},
 		{"missing task", []appkit.Option{appkit.ApplicationTasks("billing.")}, "module.task"},
 		{"duplicate", []appkit.Option{appkit.ApplicationTasks("billing.Consumer", "billing.Consumer")}, "duplicate"},
@@ -140,7 +141,11 @@ func TestApplicationTasksRejectIncompleteSelectionBeforeStartup(t *testing.T) {
 				})
 				return nil
 			})
-			modules := []appkit.Module{module, appkit.ModuleFunc("shipping", func(*appkit.Registry) error { return nil })}
+			sibling := appkit.ModuleFunc("billing.mail", func(reg *appkit.Registry) error {
+				reg.Consumer("sync", func(context.Context, appkit.Event) error { return nil })
+				return nil
+			})
+			modules := []appkit.Module{module, sibling, appkit.ModuleFunc("shipping", func(*appkit.Registry) error { return nil })}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			options := append([]appkit.Option{appkit.Security(appkit.SecurityDisabled), appkit.Headless(), appkit.Bus(bus)}, tc.options...)

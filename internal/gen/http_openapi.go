@@ -175,7 +175,9 @@ func (d HTTPDocument) Render() ([]byte, error) {
 		}
 	}
 	if d.RequestGuard {
-		if d.Surface == "" {
+		// Like wrapSurface, a declared protocol binds the root guard to
+		// this entry even when its domain is disabled at startup.
+		if d.Surface == "" || slices.ContainsFunc(routes, func(r documentedRoute) bool { return r.Expose != "" }) {
 			out.WriteString("x-appkit-request-guard: true\n")
 		} else {
 			out.WriteString("x-appkit-request-guard-if-surface-operations: true\n")

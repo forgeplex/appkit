@@ -138,7 +138,7 @@ V2 调用的请求和响应若共用一个 Go 类型，序列化结果仍可能�
 输出为标准输出上的 OpenAPI 3.1 YAML。上述命令不改写应用。导出范围取决于目标和监听面。
 
 1. 独立 Domain 导出自己的本地操作、协议及探针。内部 RPC 保持各自的契约包文档。域仅声明接口而由宿主绑定 URL 时，在宿主上用 `-domain`。
-2. System 默认筛选目标的默认监听面 Handler，另附整份目标操作授权。`-surface` 只选该具名监听面声明的 Handler 和 `@expose`。`SurfaceOperations` 的实际运行分配可能改变域操作所在监听面，详见 `x-appkit-operation-surface` 和 `x-appkit-operation-scope`。运行时设置了 `SurfaceOperations` 的具名监听面会继承目标准入，即使该进程没有启用所分配的域。声明了 `requestGuard` 的默认入口标记 `x-appkit-request-guard`。具名入口以 `x-appkit-request-guard-if-surface-operations` 标明有条件的继承。`x-appkit-middleware` 只列出 DSL 中的分组和操作检查。
+2. System 默认筛选目标的默认监听面 Handler，另附整份目标操作授权。`-surface` 只选该具名监听面声明的 Handler 和 `@expose`。`SurfaceOperations` 的实际运行分配可能改变域操作所在监听面，详见 `x-appkit-operation-surface` 和 `x-appkit-operation-scope`。运行时设置了 `SurfaceOperations` 的具名监听面会继承目标准入，即使该进程没有启用所分配的域。声明了 `requestGuard` 的默认入口以及声明了 `@expose` 的具名入口标记 `x-appkit-request-guard`。即使本次不启用被引用的域，保护仍然生效。其他具名入口以 `x-appkit-request-guard-if-surface-operations` 标明有条件的继承。`x-appkit-middleware` 只列出 DSL 中的分组和操作检查。
 3. 主目标声明 `exposurePresets` 时，省略 `-role` 或使用 `all` 选择主目标。具体角色只选清单指向的子目标，不会继承主目标入口。其他角色无法离线推断，导出会失败。
 4. 目标设置 `http` 与 `session` 时，用 `-domain` 提供对应域工作副本，逐项校验权限上限。`-export go` 只支持完全由域操作绑定组成的目标，遇到混合接口会拒绝生成不完整 SDK。
 

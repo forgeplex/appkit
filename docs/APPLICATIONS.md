@@ -710,7 +710,7 @@ adapters:
 
 业务检查只写在 [HTTP DSL](DSL.md) 的分组或操作上。`@middleware` 中的名字对应本地 Handler 的方法，或域操作绑定所生成的 `targetMiddleware` 字段。后者的 `options` 增加第二个参数 `checks *targetMiddleware`，在启动前填入回调。框架先验证权限和会话，再依次执行分组及操作的检查。失败立即停止，释放函数逆序调用。不要在清单或代码中另建业务路径表。
 
-只有需要在路由分发前保护整个入口时才使用 `requestGuard`。例如，维护窗口要挡住默认入口上的全部流量，包括公开接口及未匹配的请求。宿主身份校验完成后，守卫可以提前拒绝请求，无法跳过后面的路由授权。使用 `SurfaceOperations` 的入口继承这层保护，即使该次启动关闭了所分配的域。独立入口保留自己的链。上例的 `cmd/shop/program.go` 可以这样提供额外限制。
+只有需要在路由分发前保护整个入口时才使用 `requestGuard`。例如，维护窗口要挡住默认入口上的全部流量，包括公开接口及未匹配的请求。宿主身份校验完成后，守卫可以提前拒绝请求，无法跳过后面的路由授权。使用 `SurfaceOperations` 或声明了 `@expose` 的入口继承这层保护，即使该次启动关闭了所分配的域。独立入口保留自己的链。上例的 `cmd/shop/program.go` 可以这样提供额外限制。
 
 ```go
 func options(f entry.Flags) (bootstrap.Options, []httpserver.Admission, error) {

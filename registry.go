@@ -25,7 +25,7 @@ var ErrNotProvided = errors.New("appkit: 依赖未注册")
 // 的惰性解析返回错误，而不是静默构造。冻结后的读取（Resolve 已实例化的绑定）
 // 安全，可在运行期并发调用。
 type Registry struct {
-	applicationTasks  map[string]bool
+	applicationTasks  map[applicationTask]bool
 	httpServices      map[string]*httpService
 	protocolEntries   map[string]bool
 	protocols         map[string]map[string][]selectedProtocol

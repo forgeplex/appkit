@@ -211,7 +211,7 @@ func TestSystemExposesPinnedProtocols(t *testing.T) {
 	dir := systemFixture(t)
 	const module = "example.org/domain-docs"
 	const file = "internal/module/module.go"
-	config := strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {services: [internal/web]}}", 1) + "modules:\n- path: " + module + "\n"
+	config := strings.Replace(fleet, "commandFlags: true", "commandFlags: true, requestGuard: true, http: {default: {services: [internal/web]}, public: {services: [internal/web]}}", 1) + "modules:\n- path: " + module + "\n"
 	const sig = `syntax = "v2"
 import docs "example.org/domain-docs"
 @server(adapter:"internal/web")
@@ -241,6 +241,10 @@ func install(){
 	}
 	if err := Generate(t.Context(), dir, true); err != nil {
 		t.Fatal(err)
+	}
+	doc, err := ExportTarget(t.Context(), dir, ExportOptions{Target: "shop", Kind: "openapi", Surface: "public"})
+	if err != nil || !bytes.Contains(doc, []byte("x-appkit-request-guard: true")) || bytes.Contains(doc, []byte("x-appkit-request-guard-if-surface-operations")) {
+		t.Fatalf("protocol listener guard: %v\n%s", err, doc)
 	}
 	source, err := os.ReadFile(filepath.Join(dir, "cmd/shop/main.go"))
 	if err != nil || !bytes.Contains(source, []byte("appkit.DeclareHTTP")) || !bytes.Contains(source, []byte("appkit.ProtocolRoute")) || !bytes.Contains(source, []byte(`"POST /inbox"`)) || bytes.Contains(source, []byte("GET /extra")) || bytes.Contains(source, []byte("/internal")) {
