@@ -11,17 +11,17 @@ func TestWrapperPatterns(t *testing.T) {
 	write(t, dir, "routes.go", []byte(`package routes
  func bind(){
    //line spoof.go:101
-   (add)("POST /private",permission,handler)
-   mountZone("PUT /private/"+id+"-state",permission,handler)
+   (add)("POST /private",permission,callbackName)
+   mountZone("PUT /private/"+id+"-state",permission,callbackName)
    mount(reg, "GET", root+"/sensitive", perm, fn)
-   register[Input]( "DELETE", path, handler)
+   register[Input]( "DELETE", path, callbackName)
    guard.MountProtected("/sensitive",mode,fn)
-   reg.MountPublic("GET /private",fn)
+   reg.MountPublic("GET /private",callbackName)
    fmt.Printf("POST /private")
    http.NewRequest("GET","/sensitive",nil)
    client.Do(ctx, "PUT", "/sensitive",data)
-   fn("custom /private",handler)
-   add("GET "+path,handler)
+   fn("custom /private",callbackName)
+   add("GET "+path,callbackName)
  }
  `))
 	got, err := mountCandidates(dir, nil)
@@ -36,11 +36,14 @@ func TestWrapperPatterns(t *testing.T) {
 			t.Fatalf("%d: %+v", i, got[i])
 		}
 	}
+	if next := got[5].Next; !strings.Contains(next, "@handler") || !strings.Contains(next, "@middleware") || !strings.Contains(next, "appkit gen app") {
+		t.Fatal("missing registration guidance", next)
+	}
 	b, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"private", "sensitive", "Protected", "Zone", "spoof", "permission", "handler"} {
+	for _, s := range []string{"private", "sensitive", "Protected", "Zone", "spoof", "permission", "callbackName"} {
 		if strings.Contains(string(b), s) {
 			t.Fatal("report contains argument, identifier or directive", s)
 		}
