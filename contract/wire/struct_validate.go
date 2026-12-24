@@ -30,8 +30,10 @@ func parseTagRule(t reflect.Type, jsonTag, validateTag, sensitiveTag string, dep
 		t = t.Elem()
 	}
 	_, opts, _ := strings.Cut(jsonTag, ",")
-	if slices.Contains(strings.Split(opts, ","), "omitempty") {
-		r.Optional = true
+	for _, opt := range strings.Split(opts, ",") {
+		if opt == "omitempty" || opt == "omitzero" {
+			r.Optional = true
+		}
 	}
 	switch {
 	case t == reflect.TypeFor[json.RawMessage]():

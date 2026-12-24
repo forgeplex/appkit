@@ -128,3 +128,37 @@ func TestRejectInvalidMCPAndStreams(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPGeneratedStructPreservesValidationTags(t *testing.T) {
+	src := []byte(`syntax = "v2"
+type SecretInput struct {
+	ID    string ` + "`json:\"id\" validate:\"uuid\"`" + `
+	Token string ` + "`json:\"token\" validate:\"min_length=4,max_length=32\" sensitive:\"true\"`" + `
+}
+type Out struct {
+	ID string ` + "`json:\"id\" validate:\"uuid\"`" + `
+}
+@server(adapter: "internal/app" protocol: "mcp" prefix: /mcp)
+service Tools {
+	@public
+	@mcp(tool: "create", desc: "create item")
+	@handler Create (SecretInput) returns (Out)
+}
+`)
+	set, err := ParseHTTP("http/tools.appkit", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.Package = "app"
+	set.Constructor = &HandlerConstructor{}
+	code, err := RenderAdapterGo(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(code)
+	for _, want := range []string{`validate:"uuid"`, `validate:"min_length=4,max_length=32"`, `sensitive:"true"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("generated adapter missing tag %s:\n%s", want, text)
+		}
+	}
+}
