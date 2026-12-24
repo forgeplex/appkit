@@ -539,7 +539,7 @@ func (a *App) wrapSurface(s surfaceConfig, h http.Handler) http.Handler {
 	for i := len(s.middleware) - 1; i >= 0; i-- {
 		h = s.middleware[i](h)
 	}
-	if len(s.operationModules) > 0 {
+	if len(s.operationModules) > 0 || a.reg.protocolEntries[s.name] {
 		return a.wrap(h)
 	}
 	// 与默认监听面一致：identityBoundary 始终包在最外层，保证不可信头与预置主体被剥离。

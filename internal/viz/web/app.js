@@ -1763,7 +1763,7 @@ function updateRoutesView() {
       if (docFilter !== 'missing' && r.docStatus !== docFilter) return false;
     }
     if (q) {
-      const hay = `${r.domain} ${r.repo} ${r.surface || ''} ${r.method} ${r.pattern} ${r.permission || ''} ${r.authScheme || ''} ${r.authPolicy || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
+      const hay = `${r.domain} ${r.repo} ${r.surface || ''} ${(r.applications || []).join(' ')} ${r.method} ${r.pattern} ${r.permission || ''} ${r.authScheme || ''} ${r.authPolicy || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1953,7 +1953,10 @@ function renderRouteAuthBox(r) {
 }
 
 function renderRouteSpecPanel(r) {
-  const docBox = renderRouteDocBox(r);
+  const apps = r.applications?.length
+    ? `<div class="muted-note">${esc(t('routes.applications'))} · ${esc(r.applications.join(', '))}</div>`
+    : '';
+  const docBox = apps + renderRouteDocBox(r);
   const authBox = renderRouteAuthBox(r);
   const sp = r.spec;
   if (!sp) {

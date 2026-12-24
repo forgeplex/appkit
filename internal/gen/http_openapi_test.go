@@ -98,7 +98,8 @@ type Result struct {
     }
     ID string // Job reference
 }
-@server(adapter:"internal/site" group:jobs middleware:Trace when:Online)
+@server(adapter:"internal/site" group:jobs when:Online)
+@middleware(Trace)
 service Jobs {
  @doc "Read a job\nUses the active account."
  @middleware(Check)

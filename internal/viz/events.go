@@ -114,9 +114,17 @@ func ScanEvents(ctx context.Context, host string, domains []string) (EventInvent
 		evidence := h.checkContract(d, version)
 		for _, target := range inv.Targets {
 			workers, source := h.workers(target, d)
+			app, _ := h.TargetIn("cmd/" + target)
 			for _, row := range d.sites {
 				row.Target, row.Domain = target, d.Domain
 				row.Workers, row.WorkerSource = workers, source
+				// Generated Inbox handlers use Consumer(topic), so their task
+				// reference is exactly the module-qualified topic. Selection
+				// cannot enable a worker that was never mounted.
+				if row.Kind == "inbox" && workers == "enabled" && app.Tasks != nil && !slices.Contains(app.Tasks, row.InboxID) {
+					row.Workers = "disabled"
+					row.WorkerSource = ".appkit.yml applications." + target + ".tasks"
+				}
 				row.Version, row.VersionSource, row.ContractEvidence = version, origin, evidence
 				inv.add(row)
 			}

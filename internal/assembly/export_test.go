@@ -12,7 +12,7 @@ import (
 
 func TestExportHTTPListener(t *testing.T) {
 	dir := systemFixture(t)
-	cfg := strings.NewReplacer("tasks: true", "tasks: true, handlers: [{adapter: internal/web, module: web}, {adapter: internal/tools, module: tools, surface: tools}]", "[internal/web]", "[internal/web, internal/tools]").Replace(fleet)
+	cfg := strings.NewReplacer("commandFlags: true", "commandFlags: true, requestGuard: true, http: {default: {services: [internal/web]}, tools: {services: [internal/tools]}}", "[internal/web]", "[internal/web, internal/tools]").Replace(fleet)
 	write(t, dir, declaration, []byte(cfg))
 	for _, name := range []string{"web", "tools"} {
 		write(t, dir, "internal/"+name+"/handler.go", []byte("package "+name+`
@@ -30,6 +30,9 @@ service Streaming { @public @handler Feed get /`+name+` returns (sse) }`))
 		doc, err := ExportTarget(t.Context(), dir, opt)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if bytes.Contains(doc, []byte("x-appkit-request-guard: true")) != (surface == "") || bytes.Contains(doc, []byte("x-appkit-request-guard-if-surface-operations: true")) != (surface == "tools") {
+			t.Fatal(string(doc))
 		}
 		if bytes.Contains(doc, []byte(`"/tools"`)) != (surface == "tools") || bytes.Contains(doc, []byte(`"/web"`)) != (surface == "") {
 			t.Fatal(string(doc))
@@ -53,17 +56,17 @@ func TestExportHTTPRoleAndPin(t *testing.T) {
 kind: system
 system: shop
 module: example.org/shop
-targets:
-- name: shop
-  mode: postgres
-  exposurePresets: {reader: books}
-  exposure:
-    docs.Lookup: {audience: user, provider: primary, policy: dashboard}
-    docs.Create: {audience: user, provider: primary, policy: dashboard}
-- name: books
-  mode: postgres
-  exposure:
-    docs.Lookup: {audience: user, provider: secondary, policy: dashboard}
+applications:
+  shop:
+    mode: postgres
+    exposurePresets: {reader: books}
+    exposure:
+      docs.Lookup: {audience: user, provider: primary, policy: dashboard}
+      docs.Create: {audience: user, provider: primary, policy: dashboard}
+  books:
+    mode: postgres
+    exposure:
+      docs.Lookup: {audience: user, provider: secondary, policy: dashboard}
 modules:
 - path: example.org/domain-docs
 `
@@ -123,7 +126,7 @@ type Item struct{ ID string Title string }
 type Service interface { @permission(read) @query GetItem(Key) (Item,error) }
 `))
 	host := systemFixture(t)
-	config := strings.Replace(fleet, "tasks: true", `tasks: true, http: self, session: {provider: sessions, policy: selfSession, permissions: ["catalog:read"]}, handlers: [{adapter: internal/web,module: tools,surface: tools}]`, 1) + "modules: [{path: example.org/catalog, postgres: true}]\n"
+	config := strings.Replace(fleet, "commandFlags: true", `commandFlags: true, http: {default: {contract: self}, tools: {services: [{service: internal/web, module: tools}]}}, session: {provider: sessions, policy: selfSession, permissions: ["catalog:read"]}`, 1) + "modules: [{path: example.org/catalog, postgres: true}]\n"
 	write(t, host, declaration, []byte(config))
 	write(t, host, "http/self.appkit", []byte(`syntax="v2"
 @server(auth:selfSession) service user { @handler catalog.GetItem get /items/{id} }`))

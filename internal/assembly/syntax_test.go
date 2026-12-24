@@ -13,10 +13,10 @@ kind: system
 system: shop
 module: example.test/shop
 modules: [{path: example.test/merchant, postgres: true}]
-targets:
-  - name: shop
+applications:
+  shop:
     mode: postgres
-    http: self
+    http: {default: {contract: self}}
     session: {provider: sessions, policy: selfSession, permissions: ["merchant:profile_read"]}
 `
 	const old = `version: 1
@@ -70,8 +70,8 @@ routes:
 		t.Fatal("changed candidate", err)
 	}
 	write(t, dir, path, bytes.Replace(data, []byte("@handler"), []byte("@middleware(Quota) @handler"), 1))
-	write(t, dir, declaration, []byte(strings.Replace(config, "http: self", "http: self\n    middleware: [Quota]", 1)))
-	if _, err := Plan(t.Context(), dir); err == nil || !strings.Contains(err.Error(), "already runs") {
+	write(t, dir, declaration, []byte(strings.Replace(config, "http: {default: {contract: self}}", "http: {default: {contract: self}}\n    middleware: [Quota]", 1)))
+	if _, err := Plan(t.Context(), dir); err == nil || !strings.Contains(err.Error(), "middleware") {
 		t.Fatal(err)
 	}
 }

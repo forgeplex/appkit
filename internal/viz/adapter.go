@@ -9,6 +9,7 @@ import (
 
 	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 type sitePos struct{ line, column int }
@@ -18,10 +19,35 @@ func physicalSite(pos token.Position) sitePos {
 	return sitePos{pos.Line, pos.Column}
 }
 
-// Read the same declarations as the generator. Generated code is not a
-// second source of routes. A service is a binding group, not a listener:
-// the actual listener is chosen at the point of dependency injection.
-func adapterRoutes(repo *RepoInfo) (map[string]adapterSites, map[string]bool) {
+// Each adapter can be served on several listeners. One route on the same
+// listener is shown once with all selecting applications, including presets.
+func adapterApplications(p *manifest.Project) map[string]map[string][]string {
+	byAdapter := make(map[string]map[string][]string)
+	for _, app := range p.Targets {
+		add := func(handlers []manifest.Handler) {
+			for _, h := range handlers {
+				if byAdapter[h.Adapter] == nil {
+					byAdapter[h.Adapter] = make(map[string][]string)
+				}
+				listeners := byAdapter[h.Adapter]
+				if !slices.Contains(listeners[h.Surface], app.Name) {
+					listeners[h.Surface] = append(listeners[h.Surface], app.Name)
+				}
+			}
+		}
+		add(app.Handlers)
+		for _, preset := range app.ExposurePresets {
+			if target, ok := p.TargetIn("cmd/" + preset); ok {
+				add(target.Handlers)
+			}
+		}
+	}
+	return byAdapter
+}
+
+// Use resolved bindings and the normalized manifest. Generated Go is never a
+// second source of routes.
+func adapterRoutes(repo *RepoInfo, p *manifest.Project) (map[string]adapterSites, map[string]bool) {
 	files := map[string]adapterSites{}
 	generated := map[string]bool{}
 	if repo.Declarations == nil {
@@ -36,6 +62,7 @@ func adapterRoutes(repo *RepoInfo) (map[string]adapterSites, map[string]bool) {
 		}
 		files[site.File][sitePos{site.Line, site.Column}] = true
 	}
+	apps := adapterApplications(p)
 	for _, b := range repo.Declarations.Adapters {
 		if b.Adapter == "" {
 			continue
@@ -51,13 +78,23 @@ func adapterRoutes(repo *RepoInfo) (map[string]adapterSites, map[string]bool) {
 		case b.Authenticated:
 			security = "auth"
 		}
-		repo.Routes = append(repo.Routes, RouteInfo{
+		route := RouteInfo{
 			Repo: repo.Name, Domain: inferRouteDomain(repo, b.Adapter+"/"), Category: repo.Category,
 			Group: routePrefixGroup(pattern), Method: method, Pattern: pattern,
 			Security: security, AuthScheme: b.Scheme, AuthPolicy: b.Policy, Permission: b.Permission,
 			Adapter: b.Adapter, Service: b.Group, Handler: b.Handler, Expose: b.Expose,
 			declaredBinding: &b, declaredDoc: b.Doc, File: b.Source, Line: b.Line, Input: b.Input, Output: b.Output,
-		})
+		}
+		listeners := apps[b.Adapter]
+		if len(listeners) == 0 {
+			// Keep unselected declarations visible for source diagnostics.
+			repo.Routes = append(repo.Routes, route)
+		}
+		for _, listener := range slices.Sorted(maps.Keys(listeners)) {
+			route.Surface = listener
+			route.Applications = listeners[listener]
+			repo.Routes = append(repo.Routes, route)
+		}
 	}
 	return files, generated
 }

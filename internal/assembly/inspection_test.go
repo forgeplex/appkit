@@ -122,10 +122,10 @@ kind: system
 system: shop
 module: example.org/shop
 modules: [{path: example.org/catalog, postgres: true}]
-targets:
-  - name: worker
+applications:
+  worker:
     mode: command
-  - name: shop
+  shop:
     mode: postgres
 `
 	write(t, domain, declaration, []byte(project+inspectionExposure))
@@ -148,7 +148,7 @@ type Service interface { @permission(read)
 	const mod = "module example.org/shop\nrequire example.org/catalog v0.1.0\n"
 	write(t, old, "go.mod", []byte(mod))
 	write(t, next, "go.mod", []byte(mod+"replace example.org/catalog => ../secret\n"))
-	const session = `    http: ops
+	const session = `    http: {default: {contract: ops}}
     session: {provider: sessions, policy: managed, permissions: ["catalog:read"]}
 `
 	write(t, next, declaration, []byte(config+session))
@@ -311,7 +311,7 @@ kind: system
 system: shop
 module: example.org/shop
 modules: [{path: example.org/catalog, postgres: true}]
-targets: [{name: shop, mode: postgres}]
+applications: {shop: {mode: postgres}}
 `))
 	check := func() string {
 		t.Helper()

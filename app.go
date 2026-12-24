@@ -21,6 +21,9 @@ type App struct {
 }
 
 type appConfig struct {
+	taskSets          [][]string
+	httpBindings      []HTTPBinding
+	httpSelections    [][]HTTPSelection
 	protocols         []selectedProtocol
 	contractRoutes    []contractRoute
 	confirmers        []confirmer
@@ -229,6 +232,9 @@ func moduleNames(ms []Module) string {
 
 // register 执行声明阶段：应用 Remote 绑定、逐个调用 Module.Register。
 func (a *App) register(enabled []Module) error {
+	if err := a.reg.selectTasks(a.cfg.taskSets, enabled); err != nil {
+		return err
+	}
 	for _, r := range a.cfg.remotes {
 		if err := r(a.reg); err != nil {
 			return err

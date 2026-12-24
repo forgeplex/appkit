@@ -19,7 +19,7 @@ func TestHTTPProviderReview(t *testing.T) {
 				exposure := "exposure: {alpha.Submit: {audience: api, provider: " + provider + ", scheme: signed, policy: submit}}"
 				config := decl + "postgres: true\n" + exposure + "\n"
 				if target {
-					config = strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + "targets:\n- name: alpha\n  mode: postgres\n  " + exposure + "\n"
+					config = strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + "applications:\n  alpha:\n    " + exposure + "\n"
 					write(t, d, "cmd/alpha/program.go", `package main
 import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
 func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}
@@ -68,11 +68,11 @@ func TestExposurePresetReview(t *testing.T) {
 	fixture := func(selected string) string {
 		t.Helper()
 		d := t.TempDir()
-		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + "targets:\n"
+		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + "applications:\n"
 		for _, name := range []string{"alpha", "north", "south"} {
-			config += "- name: " + name + "\n  mode: postgres\n  exposure: {catalog.Read: {audience: api, provider: " + name + ", scheme: signed, policy: read}}\n"
+			config += "  " + name + ":\n    exposure: {catalog.Read: {audience: api, provider: " + name + ", scheme: signed, policy: read}}\n"
 			if name == "alpha" {
-				config += "  exposurePresets: {region: " + selected + "}\n"
+				config += "    exposurePresets: {region: " + selected + "}\n"
 			}
 			write(t, d, "cmd/"+name+"/program.go", `package main
 import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
@@ -99,11 +99,10 @@ func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},ni
 func TestActionMiddlewareReview(t *testing.T) {
 	fixture := func(chain, rest string) string {
 		d := t.TempDir()
-		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + `targets:
-- name: alpha
-  mode: postgres
-  http: ops
-  session: {provider: sessions, policy: opsSession, permissions: ["alpha:read"]}
+		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + `applications:
+  alpha:
+    http: {default: {contract: ops}}
+    session: {provider: sessions, policy: opsSession, permissions: ["alpha:read"]}
 `
 		write(t, d, ".appkit.yml", config)
 		write(t, d, "go.mod", mod)

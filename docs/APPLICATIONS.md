@@ -36,10 +36,10 @@ AppKit 依赖固定为根模块使用的版本。在该目录执行 `GOWORK=off 
 
 `.appkit` 文件使用[专用语法](DSL.md)。早期 YAML 或 `syntax = "v1"` 格式的 `.appkit` 仅供[旧基线对比](MIGRATION_INSPECTION.md)读取，按当前语法人工维护候选声明。
 
-已使用 `contract/contract.yaml` 的仓库继续沿用原命令。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方。不能在同一个域同时保存两套普通操作，也不能在同一个目标把 `exposure` 与 `http` 并用。
+已使用 `contract/contract.yaml` 的仓库继续沿用原命令。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方。不能在同一个域同时保存两套普通操作，也不能在同一程序把 `exposure` 与 `http.default.contract` 并用。
 
 - 复制[商户契约](../internal/gen/testdata/roles/contract/merchant.appkit)到示例域的 `contract/merchant.appkit`。个人资料与运营详情可见字段和权限不同，分别使用 GetMerchantProfile 和 GetMerchantDetail。只改变 URL 或查询范围时，复用 GetMerchantProfile，并由领域在取数前检查对象归属。写入费率的 UpdateMerchantFee 单独要求 fee_update 和逐笔确认 update_fee，回执仅含 id。需要由事件触发的普通写入单独声明 inbox 主题，不能借事件跳过逐笔确认。
-- 宿主的 [ops](../internal/gen/testdata/roles/http/ops.appkit) 与 [self](../internal/gen/testdata/roles/http/self.appkit) 文件放在 `http/` 下。各目标在清单中声明 `http: self` 或 `http: ops` 和对应 session。自助示例使用 `session: {provider: sessions, policy: selfSession, permissions: ["merchant:profile_read"]}`。仅当可信租户和目标一一对应时才可使用 principal.tenant_id。身份提供方须核验签发方、受众和当前会话。授权上限由独立边界评审，禁止从路由清单自动增补。
+- 宿主的 [ops](../internal/gen/testdata/roles/http/ops.appkit) 与 [self](../internal/gen/testdata/roles/http/self.appkit) 文件放在 `http/` 下。各程序在清单中声明 `http: {default: {contract: self}}` 或 `http: {default: {contract: ops}}` 和对应 session。自助示例使用 `session: {provider: sessions, policy: selfSession, permissions: ["merchant:profile_read"]}`。仅当可信租户和目标一一对应时才可使用 principal.tenant_id。身份提供方须核验签发方、受众和当前会话。授权上限由独立边界评审，禁止从路由清单自动增补。
 - 在领域目录按操作执行 `make add OPERATION=GetMerchantProfile` 和 `make add OPERATION=GetMerchantDetail`。已有文件受保护。补齐生成骨架中的 Authorize 方法、业务实现及测试，执行 `make gen` 和 `make verify`。禁止手改 Handler、SDK 和装配。
 - 在域或宿主根目录运行 `appkit gen app -fmt -check` 只检查声明格式，`appkit gen app -fmt` 一次格式化当前仓库的声明。先解决未定义权限、冲突路由等错误，再执行生成命令。
 
@@ -80,7 +80,7 @@ appkit viz -root . -lint-routes -json
 
 1. 在每个实际的模块根查阅 `AK002` 和 `mountCandidates` 的文件、物理行号及建议。前者报告受管装配违规，后者也包含可能属于其他用途的包装调用和独立服务。一个调用位置可能对应多条路由，也可能与 HTTP 无关。
 2. 按[接口归属表](DSL.md#system-自有接口和已发布的域协议)人工更新唯一的声明。宿主自有接口用 `@handler`，原样引用域已发布的公开或签名协议用 `@expose`。域操作的会话提供方、访问策略、字段来源和授权上限需独立核对，不能借切换开放原本未挂载的操作。
-3. 在目标的 `handlers` 选择所属模块和监听面。每个本地适配包提供 `NewHandler` 和声明对应的方法，依赖由原模块的 Registry 解析。按配置启用的服务在 `@server` 里写 `when`，保留原来的启用条件和顺序。只引用域协议的包不需要构造器。
+3. 在 `applications.<程序>.http.<入口>.services` 引用服务包。每个包含本地接口的包提供 `NewHandler` 和对应方法，生成器通过现有模块的 Registry 解析依赖。分组开关在 `@server` 里写 `when`。只引用域协议的包不需要构造器。
 4. 移除重复注册后运行 `appkit gen app` 更新受管生成物，复跑检查和 `make verify`。生成器不会编写或改写业务处理器。按相同构建标签、开关和监听面回放两版 `Routes()`，比对注册顺序、方法、路径、受众、权限和策略，验证匿名、拒绝、成功及流式场景。
 5. 用 `appkit gen app -target NAME -export openapi` 核对[响应契约](HTTP_RESPONSES.md)，分别测试普通请求、原生处理器及使用具名监听面的角色。确认开启、关闭、缺失依赖和禁止访问的行为。静态文档中的未声明项不能作为已验收记录。
 6. 逐项核对调用方和依赖模块。回退时一并恢复原始源码、声明、生成物及固定依赖。退役整个适配器包时，一并撤销 HTTP 声明、关联引用与清单的目录授权，运行 `appkit gen app` 清理生成物。只回收当前模块内路径和内容摘要都吻合的受管文件，手改文件须自行核对。
@@ -669,19 +669,18 @@ operations:
 设置 `challenge: true` 时同时检查二次确认的时间。用例从可信上下文取得当前身份，
 并负责对象授权。按指定对象 ID 查询仍使用 `read`。
 
-普通组合仓只写 `modules`，由生成器装配。需要发布多个可执行程序、嵌入运行时或提供独立命令时，在同一份 `.appkit.yml` 声明 `targets`。每个目标只有一个生成的 `cmd/<name>/main.go`，手写绑定只放在相邻的 `program.go`。所有进程都经过 `entry.Main`。目标列表必须包含主程序，不能同时使用自动 `remotes`。
+整个 System 只维护根目录的一份 `.appkit.yml`。每个 `applications` 键代表一个可独立启动的程序，包含与 `system` 同名的主程序。只需默认组合时可以省略整张表，生成器按原有 `modules` 生成默认程序。显式声明应用时不能同时使用自动 `remotes`。每个程序的 `cmd/<name>/main.go` 均由生成器创建，由 `entry.Main` 启动。在相邻的 `program.go` 提供宿主的配置和模块。多入口复用、后台任务和升级步骤见[程序与入口](SYSTEM.md)。
 
 ```yaml
 version: 2
 kind: system
 system: shop
 module: example.org/shop
-targets:
-  - name: shop
-    mode: postgres
-    middleware: [Quota, CheckReceipt]
+applications:
+  shop:
+    requestGuard: true
     exposure: {shop.ReadCurrent: {audience: user}}
-  - {name: export, mode: command}
+  export: {mode: command}
 adapters:
   composition: [internal/assembly]
   transport: [internal/web]
@@ -691,8 +690,8 @@ adapters:
 
 | 用途 | 唯一手写绑定 | 框架负责 |
 | --- | --- | --- |
-| 配置 `middleware` 的 `postgres` | `options(entry.Flags, *targetMiddleware) (bootstrap.Options, error)` | 检查准入步骤并按声明顺序绑定后启动服务 |
-| 未配置 `middleware` 的 `postgres` | `options(entry.Flags) (bootstrap.Options, error)` | 解析通用参数，构造服务，预检并按所选操作运行 |
+| 启用 `requestGuard` 的 `postgres` | `options(entry.Flags) (bootstrap.Options, []httpserver.Admission, error)` | 绑定整条入口的附加限制，禁止空链、缺项或同时设置 `Options.Admission` |
+| 普通 `postgres` | `options(entry.Flags) (bootstrap.Options, error)` | 解析参数，构造服务，预检并运行 |
 | 单次命令 `command` | `execute(context.Context, []string) error` | 传入去掉程序名的参数并统一处理退出错误，不引入驱动 |
 | 嵌入现有进程 `embedded` | `execute(context.Context, []string) error` | 保留宿主的参数协议，允许在装配包构造受管运行时 |
 
@@ -703,27 +702,24 @@ adapters:
 提供这些策略的模块可以不同。预设名必须是单个命令名，保留 `all`，不允许嵌套或重复指向。
 映射变更需要独立审查。主程序仍负责按同一参数装配模块和总线，保留自己的观测回调。
 未匹配预设的参数继续使用主程序声明并按实际模块筛选，最小模式不开放这些入口。
-自行提供测试依赖时，配置预设且未配置 `middleware` 的主程序使用生成的 `withTargetBindings(opts, run.Target)`。
+自行提供测试依赖时，只配置预设且没有守卫和操作回调的主程序使用生成的 `withTargetBindings(opts, run.Target)`。
 
-服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
+服务需要附加的一次性操作时，在该程序声明 `commandFlags: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
-### 在目标上声明请求中间件
+### 区分入口保护与业务中间件
 
-在 `postgres` 目标用 `middleware` 列出准入步骤。步骤覆盖该目标的默认监听面和使用 `SurfaceOperations` 的监听面，包括其公开路由。独立监听面使用自己的链。不同目标可以共用函数、选择不同顺序。只在某个操作执行的检查写在对应 `@handler` 前的 [`@middleware`](DSL.md)，和目标检查共享生成字段。下文的配置签名同样适用于只声明了操作检查的目标。框架不另建一张路径表。
+业务检查只写在 [HTTP DSL](DSL.md) 的分组或操作上。`@middleware` 中的名字对应本地 Handler 的方法，或域操作绑定所生成的 `targetMiddleware` 字段。后者的 `options` 增加第二个参数 `checks *targetMiddleware`，在启动前填入回调。框架先验证权限和会话，再依次执行分组及操作的检查。失败立即停止，释放函数逆序调用。不要在清单或代码中另建业务路径表。
 
-以上面的 `shop` 为例，执行 `appkit gen app`，在 `cmd/shop/program.go` 填充生成的 `targetMiddleware`。下面的 `quota` 和 `checkReceipt` 均为宿主提供的 `httpserver.Admission`。需要依赖的函数可以捕获本实例在 `Modules` 装配时初始化的资源。
+只有需要在路由分发前保护整个入口时才使用 `requestGuard`。例如，维护窗口要挡住默认入口上的全部流量，包括公开接口及未匹配的请求。宿主身份校验完成后，守卫可以提前拒绝请求，无法跳过后面的路由授权。使用 `SurfaceOperations` 或声明了 `@expose` 的入口继承这层保护，即使该次启动关闭了所分配的域。独立入口保留自己的链。上例的 `cmd/shop/program.go` 可以这样提供额外限制。
 
 ```go
-func options(f entry.Flags, checks *targetMiddleware) (bootstrap.Options, error) {
-    checks.Quota = quota
-    checks.CheckReceipt = checkReceipt
-    return hostOptions(f)
+func options(f entry.Flags) (bootstrap.Options, []httpserver.Admission, error) {
+    opts, err := hostOptions(f)
+    return opts, []httpserver.Admission{maintenance}, err
 }
 ```
 
-名称须以大写英文字母开头，只含英文字母和数字，不能重复。生成器拒绝空列表与无效名称。Go 编译器检查字段与函数类型。除了纯迁移，启动前检查每个回调非空，包括 `-minimal`。手写 `appkit.Middleware` 和 `httpserver.Admit` 仍会被检查器拒绝。未声明列表的旧目标继续支持 `Options.Admission`，迁移时把原函数移入列表并清空旧字段，混用会导致启动失败。声明了列表的集成测试与生成入口都调用一次 `bound, err := withTargetBindings(opts, checks, flags)`，预设也从 `flags.Target` 读取。
-
-目标级检查在宿主身份校验后按声明顺序调用。操作级 `@middleware` 还会等路由权限和会话检查通过。两者都接收上下文和请求快照，返回 `httpserver.Permit` 及错误。回调拿不到 `next`、可写请求或响应写入器。出错立即停止分发，尚未进入的步骤和业务处理器不会执行。
+`maintenance` 是宿主的 `httpserver.Admission`。除仅执行数据库迁移外，守卫链不能为空，所需回调不能有空值。测试使用与生成入口相同的 `withTargetBindings(opts, guards, flags)`。还有域操作回调时，在 `opts` 后先传 `checks`。不要手写 `appkit.Middleware` 或 `httpserver.Admit`。准入回调只能取得上下文和请求快照，返回 `httpserver.Permit` 及错误，不能改写原请求或直接调用下游。
 
 ### 业务上下文和响应
 
@@ -764,7 +760,7 @@ func (h *Handler) CheckWorkspace(ctx context.Context, req httpserver.AdmissionRe
 
 ### 集成与观察
 
-未配置 `middleware` 或预设的 `postgres` 目标做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
+未配置守卫、域操作回调或预设的 `postgres` 程序做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
 
 需要统计业务响应时，在对应的 `postgres` 目标声明 `observeResponse: true`，并在该命令包实现 `func observeResponse(ctx context.Context, e httpserver.Response)`。生成入口将回调放在宿主选项之后。回调在下游正常返回后执行一次，读取 `e.Method`、`e.Path`、`e.Status`。路径不含查询串，必须先归类再作为指标标签。回调应快速返回。外层拒绝、异常退出和接管连接不触发回调。
 
@@ -1349,7 +1345,7 @@ version: 2
 kind: system
 system: shop
 module: github.com/forgeplex/shop
-targets: [{name: shop, mode: embedded}]
+applications: {shop: {mode: embedded}}
 adapters: {composition: [internal/assembly]}
 modules:
 - path: github.com/forgeplex/domain-users

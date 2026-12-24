@@ -670,7 +670,7 @@ func analyzeRepo(
 	for k, v := range sharedConstLookup {
 		constMap[k] = v
 	}
-	scanRepoGoAST(dir, &repo, constMap)
+	scanRepoGoAST(dir, &repo, cfg, constMap)
 
 	// Group routes by resource prefix
 	repo.RouteGroups = buildRouteGroups(repo.Routes)
@@ -931,7 +931,10 @@ func buildRouteGroups(routes []RouteInfo) []RouteGroup {
 			if list[i].Pattern != list[j].Pattern {
 				return list[i].Pattern < list[j].Pattern
 			}
-			return list[i].Method < list[j].Method
+			if list[i].Method != list[j].Method {
+				return list[i].Method < list[j].Method
+			}
+			return list[i].Surface < list[j].Surface
 		})
 		groups = append(groups, RouteGroup{Prefix: prefix, Count: len(list), Routes: list})
 	}
@@ -1050,11 +1053,11 @@ func externalDomainName(mod string) string {
 	return s
 }
 
-func scanRepoGoAST(repoDir string, repo *RepoInfo, constMap map[string]string) {
+func scanRepoGoAST(repoDir string, repo *RepoInfo, cfg *manifest.Project, constMap map[string]string) {
 	fset := token.NewFileSet()
 	var parsedFiles []*parsedGoFile
 
-	sites, generated := adapterRoutes(repo)
+	sites, generated := adapterRoutes(repo, cfg)
 	seen := map[string]bool{}
 	readFile := func(path string) {
 		rel, _ := filepath.Rel(repoDir, path)

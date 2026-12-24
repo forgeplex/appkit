@@ -131,6 +131,10 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 		}
 		r.operations[b.Operation] = b
 	}
+	if err := r.configureHTTP(cfg); err != nil {
+		r.operationErr = err
+		return
+	}
 	if err := r.configureProtocols(cfg, declared); err != nil {
 		r.operationErr = err
 		return
@@ -160,7 +164,7 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 	// against every declaration without requiring an inactive listener.
 	for _, p := range cfg.protocols {
 		module, _, _ := strings.Cut(p.Protocol, ".")
-		if surface, assigned := r.operationSurfaces[module]; assigned && surface != p.surface {
+		if surface, assigned := r.operationSurfaces[module]; assigned && surface != p.surface && p.service == "" {
 			r.operationErr = fmt.Errorf("appkit: wrong listener for protocol %s: assigned %q, declared %q", p.Protocol, surface, p.surface)
 			return
 		}

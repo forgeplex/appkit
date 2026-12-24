@@ -14,57 +14,12 @@ import (
 
 const embeddedTargetFile = "appkit_target.gen.go"
 
-// SurfaceOperations can select domains declared by HTTP bindings, exposure
-// or an explicit protocol on this surface. That wraps the entire listener,
-// including all local routes, in the process-wide middleware chain.
-func (m model) mayShareTargetChain(t manifest.Target, surface string) bool {
-	if surface == "" || t.HTTP != "" || len(t.Exposure)+len(m.Project.Exposure) > 0 {
-		return true
-	}
-	for _, h := range t.Handlers {
-		if h.Surface == surface && slices.ContainsFunc(m.packages.adapters[h.Adapter].Routes, func(r gen.HTTPRoute) bool { return r.Expose != "" }) {
-			return true
-		}
-	}
-	return false
-}
-
 // A package supplies exactly one Handler. Domain protocols in the same
 // declaration already belong to the original domain module.
 func (m model) handlerProblems() []Problem {
 	var problems []Problem
 	selected := map[string]bool{}
 	for _, target := range m.Targets {
-		// Presets replace the selected handlers, not the process-wide
-		// checks. Also check listeners that can inherit the root chain.
-		checkMiddleware := func(t manifest.Target, where string) {
-			for _, h := range t.Handlers {
-				if !m.mayShareTargetChain(t, h.Surface) {
-					continue
-				}
-				for _, r := range m.packages.adapters[h.Adapter].Routes {
-					for _, mw := range r.Middleware {
-						if slices.Contains(target.Middleware, mw) {
-							reason := fmt.Sprintf("middleware %s already declared on target %s%s", mw, target.Name, where)
-							if h.Surface != "" {
-								reason += fmt.Sprintf(". SurfaceOperations can apply it to all handlers on %q", h.Surface)
-							}
-							problems = append(problems, Problem{r.Source, r.Line, reason})
-						}
-					}
-				}
-			}
-		}
-		if len(target.Middleware) > 0 {
-			checkMiddleware(target, "")
-			view := m
-			view.Target = target
-			presets := view.ExposurePresets()
-			for _, role := range slices.Sorted(maps.Keys(presets)) {
-				child := presets[role].Target
-				checkMiddleware(child, fmt.Sprintf(" (preset %s selects %s)", role, child.Name))
-			}
-		}
 		muxes := map[string]*http.ServeMux{"": http.NewServeMux()}
 		for _, r := range m.packages.httpSets[target.Name].Routes {
 			if err := r.CheckPattern(muxes[""]); err != nil {
@@ -78,8 +33,14 @@ func (m model) handlerProblems() []Problem {
 				continue
 			}
 			selected[h.Adapter] = true
-			if set.LocalHandlers() != (h.Module != "") {
-				problems = append(problems, Problem{declaration, 1, fmt.Sprintf("target %s: set handlers.module only for local handlers of %q", target.Name, h.Adapter)})
+			if h.Adapter == target.Assembly && !set.LocalHandlers() {
+				problems = append(problems, Problem{declaration, 1, fmt.Sprintf("applications.%s.assembly requires a local Handler in %q", target.Name, h.Adapter)})
+			}
+			if set.LocalHandlers() && h.Owner() == "" {
+				problems = append(problems, Problem{declaration, 1, fmt.Sprintf("applications.%s.http: 请为本地服务 %q 明确指定所属模块 {service: %s, module: 模块名}", target.Name, h.Adapter, h.Adapter)})
+			}
+			if !set.LocalHandlers() && h.Module != "" {
+				problems = append(problems, Problem{declaration, 1, fmt.Sprintf("applications.%s.http: only a local service may specify module for %q", target.Name, h.Adapter)})
 			}
 			if muxes[h.Surface] == nil {
 				muxes[h.Surface] = http.NewServeMux()
@@ -95,7 +56,7 @@ func (m model) handlerProblems() []Problem {
 		set := m.packages.adapters[key]
 		r := set.Routes[0]
 		if !selected[key] {
-			problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("请在 .appkit.yml 对应目标的 handlers 中选择 %q，声明所属模块和监听面后执行 appkit gen app", key)})
+			problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("请在 .appkit.yml 的 applications.<程序>.http.<入口>.services 中选择 %q，再执行 appkit gen app", key)})
 		} else if set.LocalHandlers() && set.Constructor == nil {
 			problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("请在 %s 提供 func NewHandler(deps...) *Handler 或 (*Handler, error)，再执行 appkit gen app", key)})
 		}
@@ -107,19 +68,21 @@ func (m model) handlerProblems() []Problem {
 // Owner order follows the enabled appkit modules. Within one owner keep the
 // declared handler order and, within one handler, the original DSL order.
 type handlerPlan struct {
-	Role      string
-	Owners    map[string][]handlerPackage
-	Protocols []handlerPackage
+	Role     string
+	Owners   map[string][]handlerPackage
+	Bindings []handlerPackage
 }
 type handlerPackage struct {
 	manifest.Handler
 	Prefix string
+	Binder string
+	First  bool
 	Routes []gen.HTTPRoute
 }
 type handlerPlans struct {
-	Imports          map[string]string
-	Local, Protocols bool
-	Plans            []handlerPlan
+	Imports     map[string]string
+	Local, HTTP bool
+	Plans       []handlerPlan
 }
 
 func (m model) HandlerPlans() handlerPlans {
@@ -132,6 +95,7 @@ func (m model) HandlerPlans() handlerPlans {
 			t = presets[role].Target
 		}
 		plan := handlerPlan{Role: role, Owners: map[string][]handlerPackage{}}
+		binders := map[string]string{}
 		for _, h := range t.Handlers {
 			set := m.packages.adapters[h.Adapter]
 			pkg := handlerPackage{Handler: h}
@@ -140,21 +104,28 @@ func (m model) HandlerPlans() handlerPlans {
 					pkg.Routes = append(pkg.Routes, r)
 				}
 			}
-			if len(pkg.Routes) > 0 {
-				plan.Protocols = append(plan.Protocols, pkg)
-				all.Protocols = true
+			if set.LocalHandlers() {
+				pkg.Module = h.Owner()
 			}
+			plan.Bindings = append(plan.Bindings, pkg)
+			all.HTTP = true
 			if !set.LocalHandlers() {
 				continue
 			}
-			if h.Adapter != "cmd/"+m.Target.Name && h.Adapter != m.Target.Assembly {
+			pkg.Binder = binders[h.Adapter]
+			if pkg.Binder == "" {
+				pkg.First = true
+				pkg.Binder = "bind" + strconv.Itoa(len(binders))
+				binders[h.Adapter] = pkg.Binder
+			}
+			if pkg.First && h.Adapter != "cmd/"+m.Target.Name && h.Adapter != m.Target.Assembly {
 				imp := m.Module + "/" + h.Adapter
 				if all.Imports[imp] == "" {
 					all.Imports[imp] = "httpAdapter" + strconv.Itoa(len(all.Imports))
 				}
 				pkg.Prefix = all.Imports[imp] + "."
 			}
-			plan.Owners[h.Module] = append(plan.Owners[h.Module], pkg)
+			plan.Owners[pkg.Module] = append(plan.Owners[pkg.Module], pkg)
 			all.Local = true
 		}
 		all.Plans = append(all.Plans, plan)
@@ -167,7 +138,13 @@ func (m model) handlerAccess(report *Report) {
 		if target.Assembly != "" {
 			report.Access["HTTP "+target.Name+" assembly"] = RouteAccess{Policy: target.Assembly}
 		}
+		if target.Tasks != nil {
+			report.Access["Application "+target.Name+" tasks"] = RouteAccess{Policy: strings.Join(target.Tasks, ",")}
+		}
 		for i, h := range target.Handlers {
+			if m.packages.adapters[h.Adapter].LocalHandlers() {
+				h.Module = h.Owner()
+			}
 			report.Access[fmt.Sprintf("HTTP %s handler %d %s", target.Name, i, h.Adapter)] = RouteAccess{Policy: fmt.Sprintf("module=%q surface=%q", h.Module, h.Surface)}
 		}
 	}

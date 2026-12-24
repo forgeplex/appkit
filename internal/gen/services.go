@@ -46,6 +46,16 @@ func (p *syntaxParser) routePath() string {
 	}
 	return b.String()
 }
+func (p *syntaxParser) middlewareNames() []string {
+	p.want("(")
+	names := []string{p.ident()}
+	for p.take(",") {
+		names = append(names, p.ident())
+	}
+	p.want(")")
+	return names
+}
+
 func (p *syntaxParser) services() {
 	h := &p.file.http
 	h.Version = 1
@@ -105,10 +115,7 @@ func (p *syntaxParser) services() {
 			case "group":
 				g.group = p.ident()
 			case "middleware":
-				g.middleware = append(g.middleware, p.ident())
-				for p.take(",") {
-					g.middleware = append(g.middleware, p.ident())
-				}
+				p.fail("write @middleware(...) between @server(...) and service")
 			default:
 				p.fail("unsupported @server key %s", k)
 			}
@@ -125,6 +132,10 @@ func (p *syntaxParser) services() {
 		} else if !seen["auth"] {
 			p.fail("missing @server auth")
 		}
+		if p.take("@") {
+			p.want("middleware")
+			g.middleware = p.middlewareNames()
+		}
 		p.want("service")
 		g.service = p.ident()
 		p.want("{")
@@ -136,14 +147,7 @@ func (p *syntaxParser) services() {
 				p.want("@")
 			}
 			if p.take("middleware") {
-				p.want("(")
-				for {
-					r.Middleware = append(r.Middleware, p.ident())
-					if p.take(")") {
-						break
-					}
-					p.want(",")
-				}
+				r.Middleware = append(r.Middleware, p.middlewareNames()...)
 				p.want("@")
 			}
 			if h.Adapter != "" {
@@ -202,10 +206,11 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 		if g.prefix != "" {
 			fmt.Fprintf(b, "    prefix: %s\n", g.prefix)
 		}
+		b.WriteString(")\n")
 		if len(g.middleware) > 0 {
-			fmt.Fprintf(b, "    middleware: %s\n", strings.Join(g.middleware, ", "))
+			fmt.Fprintf(b, "@middleware(%s)\n", strings.Join(g.middleware, ", "))
 		}
-		fmt.Fprintf(b, ")\nservice %s {\n", g.service)
+		fmt.Fprintf(b, "service %s {\n", g.service)
 		for j, r := range h.Routes[g.start:g.end] {
 			if j != 0 {
 				b.WriteByte('\n')

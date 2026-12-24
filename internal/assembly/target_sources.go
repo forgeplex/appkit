@@ -2,7 +2,6 @@ package assembly
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/forgeplex/appkit/internal/gen"
@@ -52,13 +51,6 @@ func targetSources(dir string, p *manifest.Project, syntax gen.DSLInput) (packag
 		}
 		if target.Session == nil || set.Auth != target.Session.Policy {
 			return inputs, fmt.Errorf("target %s: http/%s.appkit requires approved session policy", target.Name, target.HTTP)
-		}
-		for _, r := range set.Routes {
-			for _, name := range r.Middleware {
-				if slices.Contains(target.Middleware, name) {
-					return inputs, fmt.Errorf("%s: middleware %s already runs on target %s", r.Location, name, target.Name)
-				}
-			}
 		}
 		inputs.httpSets[target.Name] = set
 		used[target.HTTP] = true

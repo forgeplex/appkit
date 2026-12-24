@@ -134,8 +134,8 @@ syntax = "v2"
     auth: opsSession
     group: merchants
     prefix: /v1
-    middleware: CheckSession
 )
+@middleware(CheckSession)
 service ops {
     @doc "修改商户费率"
     @middleware(CheckLimit)
@@ -146,9 +146,9 @@ service ops {
 
 省略绑定块时，`{id}` 取自路径，GET、DELETE 和分页参数使用同名 query，其他输入使用同名请求体字段。显式块必须列全字段，末尾用 `...` 才推导余项。例如 `{ id = principal.tenant_id ... }`。可信身份必须显式绑定，自动推导不会替代领域授权。已有明确来源的声明应保持显式，后续开启自动绑定会进入边界差异。带连字符的策略使用双引号。一个文件可包含多个服务分组，分组中间件在操作中间件前按声明顺序执行。
 
-1. 目标通过 `http: ops` 选中 `http/ops.appkit`，配好 `session`。运行 `appkit gen app`。在 PostgreSQL 宿主的 `options(f entry.Flags, checks *targetMiddleware)` 内给 `checks.CheckSession` 和 `checks.CheckLimit` 赋值，使用[同一套 Admission 回调](APPLICATIONS.md)。嵌入式目标通过生成的 `newHTTPApp` 传入同一类型。缺少回调会阻止服务正常启动。
-2. 所有操作都需要的检查放在目标级 `middleware`。同名检查可以在不同操作间共用，重复声明在同一操作或同时声明在目标和操作上都会被拒绝。禁止在回调中另建路由表或手写第二条绑定链。
-3. 请求先经过目标检查、路由权限和会话检查，再按顺序执行操作检查。失败后立即停止，清理函数逆序执行。此时请求体尚未经过领域校验，`ReadBody` 只提供有限副本。逐笔确认仍交给 `@confirmation`，对象授权、幂等和事务复核仍由原执行器负责。操作中间件只覆盖该 HTTP 绑定。非 HTTP 入口所需的业务约束应由领域实现。
+1. 程序通过 `http.default.contract: ops` 选中 `http/ops.appkit`，配好 `session`。运行 `appkit gen app`。在 PostgreSQL 宿主的 `options(f entry.Flags, checks *targetMiddleware)` 内给 `checks.CheckSession` 和 `checks.CheckLimit` 赋值，使用[同一套 Admission 回调](APPLICATIONS.md)。嵌入式目标通过生成的 `newHTTPApp` 传入同一类型。缺少回调会阻止服务正常启动。
+2. 同组操作的共同检查写在 `service` 前的 `@middleware`。同名检查可在不同操作间共用。同一操作中重复，包括分组与操作重复，生成时会报错。禁止另建路由表或第二条绑定链。
+3. 请求先经过入口保护、路由权限和会话检查，再按顺序执行操作检查。失败后立即停止，清理函数逆序执行。此时请求体尚未经过领域校验，`ReadBody` 只提供有限副本。逐笔确认仍交给 `@confirmation`，对象授权、幂等和事务复核仍由原执行器负责。操作中间件只覆盖该 HTTP 绑定。非 HTTP 入口所需的业务约束应由领域实现。
 4. 同一回调可通过 `AdmissionKey` 传递私有业务值，用 `SetResponseHeader` 设置受限响应头，并用 `AfterResponse` 观察结果。参见[业务上下文和响应](APPLICATIONS.md#业务上下文和响应)。
 5. 用 `appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json` 核对各目标的绑定和操作检查顺序。框架只识别回调名称与类型。身份提供方、宿主和领域各自负责身份凭证、准入判断和业务规则。
 
@@ -162,18 +162,19 @@ service ops {
 | 原样选用域已注册的公开或签名 HTTP 协议 | `@expose catalog.Notify` | 域负责已有路径、策略及原处理器 |
 | 宿主自己的业务方法或协议 | 在 `adapter` 服务中写访问策略和本地 `@handler` | 宿主提供方法，生成器负责注册 |
 
-`adapter` 指向清单 `adapters.transport` 精确允许的 Go 包目录。每个包使用一份 HTTP 文件，可含多个服务。服务名用导出的 Go 标识符。文件和下例中的 `internal/web` 包归同一 System。不要再用目标的 `http` 字段选择该文件。目标的 `handlers` 选择包、所属模块和监听面。包中只要包含本地接口，就需要填写 `module`，值与模块的 `Name()` 一致。只引用域协议时省略 `module`，由已发布的域决定归属。
+`adapter` 指向清单 `adapters.transport` 允许的 Go 包目录。每个包使用一份 HTTP 文件，可含多个服务分组。服务名用导出的 Go 标识符。`applications.<程序>.http.<入口>.services` 直接引用包路径。同一包可被多个程序或入口复用。包含本地接口时，默认所属模块名是目录末段，名称不符时明确指定与 `Name()` 一致的 `module`。只引用域协议时由已发布的域决定归属。
 
 ```yaml
 version: 2
 kind: system
 system: shop
 module: example.org/shop
-targets:
-  - name: shop
-    mode: postgres
-    handlers:
-      - {adapter: internal/web, module: storefront}
+applications:
+  shop:
+    http:
+      default:
+        services:
+          - {service: internal/web, module: storefront}
 adapters:
   transport: [internal/web]
 modules:
@@ -242,8 +243,8 @@ func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
 
 - 每个选中的本地适配包定义一个非泛型的 `NewHandler`，返回 `*Handler` 或 `(*Handler, error)`。允许无参、命名类型及其指针。导入路径末段和包名不同时写显式导入别名。相同类型的多项配置用一个具名结构体表达。生成器只读取签名，编译器核对方法集。
 - 在实际启用的所属模块注册之后，生成代码通过同一个 Registry 的 Setup 构造一次 Handler。所属模块可以在自己的 Setup 提供依赖。跨模块共享的依赖请在 Register 提供。缺失、重复、循环依赖、空值及构造错误均使启动失败。仅执行数据库迁移时不会构造 Handler。
-- 路由顺序先按运行时启用的模块，再按同一模块在 `handlers` 的声明顺序，最后按文件内服务和方法的顺序。未加载的模块不创建 Handler。限制隐式 HTTP 的模块也不会挂载这批接口。请在集成测试中断言实际启用的模块和路由数量，防止遗漏模块或名称拼写错误。
-- 省略 `surface` 使用默认监听面。选择具名监听面时填写 `surface: edge` 并由宿主配置同名的 `appkit.Surface`。不同监听面可使用同一路径。生成器拒绝同一目标同一面下相互冲突的已知模式，包括条件分组之间的冲突。
+- 路由顺序先按运行时启用的模块，再按同一模块在该入口的 `services` 中的声明顺序，最后按文件内服务和方法的顺序。未加载的模块不创建 Handler。限制隐式 HTTP 的模块也不会挂载这批接口。请在集成测试中断言实际启用的模块和路由数量，防止遗漏模块或名称拼写错误。
+- `default` 对应默认入口。其余键为具名入口，由运行配置提供同名的 `appkit.Surface`。不同入口可用同一路径。同一入口中相互冲突的已知模式会在生成时被拒绝，包括两个条件分组的冲突。按运行角色选择子集的例子见[程序与入口](SYSTEM.md)。
 - 只给一组接口加开关时，在 `@server` 中写 `when: Preview`。业务包实现 `func (h *Handler) Preview() bool`，每次装配只求值一次。返回 false 时整组不注册，其他组照常装配。请求级权限仍在接口访问策略和 `@middleware` 中判断。
 - 使用 `postgres` 目标时由生成的入口调用装配。使用 `embedded` 时宿主调用生成的 `newHTTPApp(modules, opts...)`。目标已有 `requestGuard` 时保留对应日志、守卫和准入参数。若该入口位于已有的组合适配包，可将 `assembly` 设为该包的精确目录，包须同时获得 `adapters.composition` 和 `adapters.transport` 授权并被该目标选中。只在该包生成构造入口。
 
@@ -252,9 +253,9 @@ func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
 - 本地每个方法必须选择一种访问方式。`@public` 显式公开，`@authenticated` 要求登录，`@permission("catalog:read")` 要求已声明的权限，`@scheme("partner", "notify")` 使用已有认证方案和策略。业务授权、会话、验签和事务属于应用。跨域调用继续使用受保护的契约。
 - 普通 `returns (View)` 走现有 JSON 字段绑定、输入校验、错误处理和响应信封。上例的两个路径参数都是必填项，`Locale` 是可选查询参数。写请求默认从 JSON 请求体取值。可用 `{ Shop = path.shop Item = path.item Locale = query.lang }` 显式指定来源。类型使用本文件的结构体，支持已有字符串、嵌套结构及约束。敏感输入限请求体，拒绝直接输出标记为敏感的字段。没有输入时省略参数括号。
 - 不写类型和 `returns` 时，原始方法直接接收 Go 的响应写入器和请求。若 Handler 自身实现 `http.Handler`，使用 `@handler ServeHTTP`。已有处理器带附加接口时，可以在 Handler 结构体显式声明 `Feed http.Handler` 或 `Feed http.HandlerFunc` 字段，使用 `@handler Feed` 保留原对象。启用的字段不可为空，包括已赋给接口的空指针。原始响应、流式刷新和协议升级仍由处理器完成。特殊模式加双引号，如 `get "/{$}"`、`options "/{path...}"`、`any "/assets/"`。沿用 Go ServeMux 语义，包括 GET 匹配 HEAD。
-- 分组和方法的 `@middleware` 顺序沿用普通操作。同名准入不能同时在目标和可能继承该目标准入的操作上声明。生成器检查默认监听面、预设角色及可能通过 `SurfaceOperations` 继承根链的具名监听面。认证包装器若要读取原对象的附加接口，必须直接接收它。`@scheme` 与操作级准入合用会将对象包装成普通的 `http.Handler`，生成器会在 `http.Handler` 字段和直接使用对象的 `@handler ServeHTTP` 上拒绝这种组合。认证只依赖标准接口时，可用普通的具名方法。本地接口按名称调用 Handler 上的准入方法。调整接口声明顺序不会改变回调归属。原始处理器能继续使用业务侧的特殊协议，避免在准入回调里二次解析完整请求。
+- 分组和方法的 `@middleware` 顺序沿用普通操作。同一操作不能重复声明同名检查。认证包装器若要读取原对象的附加接口，必须直接接收它。`@scheme` 与操作级准入合用会将对象包装成普通的 `http.Handler`，生成器会在 `http.Handler` 字段和直接使用对象的 `@handler ServeHTTP` 上拒绝这种组合。认证只依赖标准接口时，可用普通的具名方法。本地接口按名称调用 Handler 上的准入方法。调整接口声明顺序不会改变回调归属。原始处理器能继续使用业务侧的特殊协议，避免在准入回调里二次解析完整请求。
 - `@expose` 独占一个服务，不能覆盖路径、访问策略或中间件。导入别名必须与域声明一致。生成器依据 `go.mod`、`go.sum` 和本机模块缓存中的根模块核对已发布注册，缺少匹配时失败。探针、内部 RPC 和受用户授权的操作不能通过它导出。一个协议名有多条绑定时整组选取。含有内部或用户授权绑定的混合组整组拒绝。
-- 选中 `@expose` 的目标须正常装配域。具名面还要将域分配到对应的 `SurfaceOperations`。显式选中的协议和已有操作经过原访问检查，其余隐式挂载被过滤。声明了 `exposurePresets` 的主程序在默认或 `all` 模式使用主协议选择，预设角色使用对应子目标的选择，其他自定义模块组合不附加主协议。
+- 选中 `@expose` 的目标须正常装配域。由应用入口选择协议的监听位置。原来已在具名入口注册的协议不能绕过原入口的保护。域操作仍按 `SurfaceOperations` 分配。显式选中的协议和已有操作经过原访问检查，其余隐式挂载被过滤。声明了 `exposurePresets` 的主程序在默认或 `all` 模式使用主协议选择，预设角色使用对应子目标的选择，其他自定义模块组合不附加主协议。
 - 多状态码、响应头、原生响应和 OpenAPI 3.1 共用[响应契约](HTTP_RESPONSES.md)。例如 `appkit gen app -target shop -export openapi` 导出目标声明。静态声明无法确定所有运行时模块、条件开关及监听分配。用 `Routes()` 与 `SurfaceRoutes(name)` 核对实际装配，再用真实响应检查状态、头和正文。流式及升级协议另测消息、取消、关闭和重连。
 
 [宿主入口检查流程](APPLICATIONS.md#核对宿主-http-入口)说明如何定位手写注册、核对声明和回放实际请求。
