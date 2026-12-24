@@ -25,7 +25,9 @@ type HTTPResponse struct {
 
 func (c HTTPResponse) native() bool {
 	switch c.Kind {
-	case "native", "sse", "websocket", "binary", "redirect", "passthrough":
+	case "sse", "websocket":
+		return c.Type == ""
+	case "native", "binary", "redirect", "passthrough":
 		return true
 	}
 	return false
@@ -96,7 +98,12 @@ func (p *syntaxParser) parseOneResponseBranch(status int) HTTPResponse {
 		if c.Media == "" {
 			p.fail("empty media type")
 		}
-	case p.tok == "sse" || p.tok == "websocket" || p.tok == "empty" || p.tok == "redirect" || p.tok == "passthrough":
+	case p.tok == "sse" || p.tok == "websocket":
+		c.Kind = p.next()
+		if p.tok != ")" && p.tok != "|" && p.tok != "," {
+			c.Type = p.ident()
+		}
+	case p.tok == "empty" || p.tok == "redirect" || p.tok == "passthrough":
 		c.Kind = p.next()
 	default:
 		c.Kind = "data"
@@ -337,6 +344,9 @@ func (b Binding) resolveResponses(types map[string]map[string]wire.Rule) error {
 	for i, c := range b.Responses {
 		if c.Type == "" {
 			continue
+		}
+		if (c.Kind == "sse" || c.Kind == "websocket") && (len(b.Responses) != 1 || len(c.Headers) != 0) {
+			return fmt.Errorf("typed %s requires a single response without custom headers", c.Kind)
 		}
 		fields, ok := types[c.Type]
 		if !ok {

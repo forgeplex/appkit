@@ -421,7 +421,7 @@ operations:
  "net/http"
  "net/http/httptest"
  domain "example.org/shop/internal/shop"
- api "example.org/shop/internal/http"
+ api "example.org/shop/gen/http"
  "github.com/forgeplex/appkit"
  "github.com/forgeplex/appkit/bootstrap"
  "github.com/jackc/pgx/v5/pgxpool"

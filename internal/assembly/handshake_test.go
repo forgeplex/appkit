@@ -90,12 +90,12 @@ func TestHandshakeSession(t *testing.T) {
  import "testing"
  func TestHandshakeFinish(t *testing.T){if ValidateHandshakeFinishInput(HandshakeFinishInput{})==nil{t.Fatal("proof missing")}}`
 			}
-			files["internal/http/handshake_test.go"] = strings.ReplaceAll(`package http_test
+			files["gen/http/handshake_test.go"] = strings.ReplaceAll(`package http_test
  import(
  "fmt";contractapi "example.org/catalog/contract/api"
  "context";"net/http";"net/http/httptest";"strings";"testing";"log/slog"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apperr";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx"
- "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http"
+ "example.org/catalog/internal/catalog";api "example.org/catalog/gen/http"
  )
  func TestReplyLogging(t *testing.T){
  reply:=contractapi.HandshakeStartReply{Challenge:"secret"}
@@ -157,7 +157,7 @@ func TestHandshakeSession(t *testing.T) {
 			if err := Generate(t.Context(), dir, true); err != nil {
 				t.Fatal(err)
 			}
-			run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog", "./internal/http", "./internal/module")
+			run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog", "./gen/http", "./internal/module")
 		})
 	}
 }

@@ -370,6 +370,11 @@ func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
 	if r.Optional && r.Items == nil && r.StringMapBytes == 0 && !r.IsRaw() {
 		name = "*" + name
 	}
+	// A missing pagination cursor is the empty string. Nonempty cursors
+	// still require ValidInput, including its whitespace checks.
+	if r.Cursor {
+		attrs = append(attrs, "omitempty")
+	}
 	if r.Nullable {
 		attrs = append(attrs, "nullable")
 	}

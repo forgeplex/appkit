@@ -146,7 +146,7 @@ index 111..222 100644
 func TestScanWorkspaceFixture(t *testing.T) {
 	ws := t.TempDir()
 	domDir := filepath.Join(ws, "demo")
-	for _, sub := range []string{"contract", "internal/demo", "internal/http", "internal/module", "db/migrations"} {
+	for _, sub := range []string{"contract", "internal/demo", "gen/http", "internal/module", "db/migrations"} {
 		if err := os.MkdirAll(filepath.Join(domDir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +167,7 @@ func PermissionCatalog() []appkit.PermissionDecl {
 	return []appkit.PermissionDecl{{Code: PermWrite, Name: "Write", Category: "demo"}}
 }
 `)
-	mustWrite("internal/http/handler.go", `package http
+	mustWrite("gen/http/handler.gen.go", `package http
 import "net/http"
 type CreateReq struct {
 	Mode string `+"`json:\"mode\" validate:\"required,oneof=fast slow\"`"+`
@@ -187,7 +187,7 @@ func CreateItem() http.Handler {
 import (
 	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/demo/internal/demo"
-	demohttp "github.com/forgeplex/demo/internal/http"
+	demohttp "github.com/forgeplex/demo/gen/http"
 )
 func register(reg *appkit.Registry) {
 	// @route Create a demo item

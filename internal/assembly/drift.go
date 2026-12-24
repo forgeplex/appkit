@@ -184,9 +184,13 @@ func (m model) outputSource(name string) string {
 		aggregate := strings.TrimSuffix(strings.TrimPrefix(base, "lifecycle_"), ".gen.go")
 		return "internal/" + m.Domain + "/aggregate/" + aggregate + "/state.yaml"
 	}
-	if operationFile.MatchString(base) || strings.HasPrefix(name, "contract/") || name == "api/http.gen.md" {
+	if dir == "gen/model/" || dir == "gen/infra/" {
+		return "db/migrations"
+	}
+	merged := base == "ops.gen.go" || base == "dto.gen.go"
+	if merged || operationFile.MatchString(base) || strings.HasPrefix(name, "contract/") || name == "api/http.gen.md" {
 		for _, op := range m.Operations {
-			if op.Declaration != nil && base == "op_"+strings.ToLower(op.Name)+".gen.go" {
+			if op.Declaration != nil && (dir != "gen/inbox/" || op.Inbox != "") && (merged || base == "op_"+strings.ToLower(op.Name)+".gen.go") {
 				return op.Declaration.Location
 			}
 		}

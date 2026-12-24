@@ -37,7 +37,7 @@ var forbiddenLayerDirs = map[string]bool{
 	"daos":         true,
 }
 
-// CheckLayout 检查域仓库的 internal/ 目录拓扑：
+// CheckLayout 检查域仓库的 internal/ 目录拓扑。顶层 gen/{dto,model,infra,http,inbox} 由 assembly 核对归属。
 //  1. 禁止在 internal/ 下新建与业务包平级的未知目录——它们会静默逃出
 //     depguard / go-arch-lint / archcheck 对 internal/<domain>/** 的零 infra 约束；
 //  2. 禁止在 internal/<domain>/ 下按层拆子包（model/service/repo/dto 等），

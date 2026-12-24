@@ -1,6 +1,4 @@
-package http
-
-import (
+{{define "httpImports"}}
     "context"{{if .Op.Confirmation}}
     "bytes"
     "io"{{end}}
@@ -18,7 +16,7 @@ import (
     "github.com/forgeplex/appkit/httpserver"
  "github.com/forgeplex/appkit/contract/wire"
     domain "{{.Module}}/internal/{{.Domain}}"
-)
+{{end}}
 {{with .Op}}{{$op:=.}}
 var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name}}Output,error)=(*domain.Service).{{.Name}}
 

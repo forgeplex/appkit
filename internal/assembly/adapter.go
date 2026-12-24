@@ -24,6 +24,10 @@ const adapterFile = "appkit_http.gen.go"
 // the directory name (including main). Resolve constructor types from syntax only.
 func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string, set gen.HTTPSet) error {
 	key := set.Adapter
+	// Adapterless MCP exposure declarations have no local package to mount.
+	if key == "" && !set.LocalHandlers() {
+		return nil
+	}
 	if !slices.Contains(p.Adapters.Transport, key) || key == "." || strings.HasPrefix(key, "docs/") || strings.HasPrefix(key, "sdk/") {
 		return fmt.Errorf("%s: adapter %q requires an approved transport directory", file, key)
 	}
@@ -209,7 +213,7 @@ func (in *packageInputs) resolveProtocols(p *manifest.Project, pin func(string) 
 		}
 		var resolved []gen.HTTPRoute
 		for _, r := range set.Routes {
-			if r.Expose == "" {
+			if r.Expose == "" || r.Protocol == "mcp" {
 				resolved = append(resolved, r)
 				continue
 			}

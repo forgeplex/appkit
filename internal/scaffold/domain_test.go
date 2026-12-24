@@ -27,7 +27,7 @@ var domainWantFiles = []string{
 	"internal/ledger/errors.go",
 	"internal/ledger/permission.go",
 	"internal/postgres/store.go",
-	"internal/http/handler.go",
+	"gen/http/handler.gen.go",
 	"contract/ledger.appkit",
 	"contract/go.mod",
 	"contract/catalog/catalog.gen.go",
@@ -295,6 +295,9 @@ func TestDomainTenantScaffold(t *testing.T) {
 	})
 
 	t.Run("样例迁移三件套", func(t *testing.T) {
+		for _, name := range []string{"gen/model/model.gen.go", "gen/infra/deps.gen.go", "gen/infra/crud.gen.sql"} {
+			mustContain(t, name, readFile(t, dir, name), "sha256:")
+		}
 		sql := readFile(t, dir, "db/migrations/0002_demo_notes.sql")
 		mustContain(t, "0002_demo_notes.sql", sql,
 			`tenant_id text NOT NULL`,

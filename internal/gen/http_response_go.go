@@ -72,7 +72,7 @@ func (s HTTPSet) writeResponses(b *strings.Builder, imports map[string]bool) err
 	choices := map[string]HTTPRoute{}
 	var cases strings.Builder
 	for _, r := range s.Routes {
-		if len(r.Access.Responses) == 0 {
+		if r.Protocol == "mcp" || len(r.Access.Responses) == 0 {
 			continue
 		}
 		imports[manifest.Framework+"/httpserver"] = true

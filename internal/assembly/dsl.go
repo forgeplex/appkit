@@ -171,7 +171,7 @@ func Explain(ctx context.Context, host, domain, name string) (Explanation, error
 		Input: def.Input, Output: def.Output, Inputs: slices.Sorted(maps.Keys(op.Input)), Outputs: op.Output,
 		Confirmation: op.Confirmation, Inbox: op.Inbox, AwaitJob: op.AwaitJob,
 		CommandTransaction: op.Write(), ReplayWrite: op.ReplayWrite(),
-		Entry: "internal/" + d.Domain + "/op_" + strings.ToLower(op.Name) + ".gen.go", Implementation: base + ".go", Test: base + "_test.go",
+		Entry: "internal/" + d.Domain + "/ops.gen.go", Implementation: base + ".go", Test: base + "_test.go",
 		Runtime: []string{"static bindings only, verify live session and exact permission", "Authorize" + op.Name + " must check object ownership and data scope"},
 	}
 	if op.ReplayWrite() {

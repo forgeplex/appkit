@@ -40,7 +40,7 @@ func testPublishedRPC(t *testing.T, v2 bool) {
  `
 	files["internal/module/ports.go"] = `package module
  import ("io/fs";"log/slog";"context";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool"
- "example.org/catalog/internal/catalog";"example.org/catalog/contract/greet";api "example.org/catalog/internal/http")
+ "example.org/catalog/internal/catalog";"example.org/catalog/contract/greet";api "example.org/catalog/gen/http")
  type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Missing,Embedded,Headless bool;RPCMux *appkit.EmbeddedRPC}
  type mod struct{opts Options;migrations fs.FS}
  type server struct{}

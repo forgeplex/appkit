@@ -40,6 +40,9 @@ func validateNames(r wire.Rule) error {
 }
 
 func (o Operation) FieldName(field string) string { return goFieldName(field, o.Rules[field]) }
+func (o Operation) DTOField(key string) string {
+	return writeMember(key, o.Rules[key], "", fieldDoc{})
+}
 func (o Operation) FieldType(field string) string { return goShape(o.Rules[field]) }
 func (o Operation) Complex(field string) bool {
 	r := o.Rules[field]
@@ -48,6 +51,14 @@ func (o Operation) Complex(field string) bool {
 func (o Operation) DerefOptional(field string) bool {
 	r := o.Rules[field]
 	return r.Optional && r.Items == nil && r.StringMapBytes == 0 && !r.IsRaw()
+}
+func (o Operation) RawInput() bool {
+	for k := range o.Input {
+		if ruleUsesRawJSON(o.Rules[k]) {
+			return true
+		}
+	}
+	return false
 }
 func (o Operation) UsesRawJSON() bool {
 	for _, r := range o.Rules {
@@ -139,12 +150,24 @@ func goShape(r wire.Rule) string {
 	return renderGoShape(r, false)
 }
 
+func shapeStructTag(key string, r wire.Rule) string {
+	tags := fmt.Sprintf("json:%q", jsonField(key, &r))
+	_, attrs := goRule(r, "", fieldDoc{})
+	if len(attrs) > 0 {
+		tags += fmt.Sprintf(" validate:%q", strings.Join(attrs, ","))
+	}
+	if r.Sensitive {
+		tags += ` sensitive:"true"`
+	}
+	return tags
+}
+
 func goShapeNamedStruct(fields map[string]wire.Rule) string {
 	var b strings.Builder
 	b.WriteString("struct{")
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
 		child := fields[key]
-		fmt.Fprintf(&b, "%s %s %q;", goFieldName(key, child), renderGoShape(child, true), "json:\""+jsonField(key, &child)+"\"")
+		fmt.Fprintf(&b, "%s %s `%s`;", goFieldName(key, child), renderGoShape(child, true), shapeStructTag(key, child))
 	}
 	b.WriteString("}")
 	return b.String()
@@ -174,7 +197,11 @@ func renderGoShape(r wire.Rule, named bool) string {
 	b.WriteString("struct{")
 	for _, key := range slices.Sorted(maps.Keys(r.Fields)) {
 		child := r.Fields[key]
-		fmt.Fprintf(&b, "%s %s %q;", goFieldName(key, child), renderGoShape(child, named), "json:\""+jsonField(key, &child)+"\"")
+		tag := fmt.Sprintf("json:%q", jsonField(key, &child))
+		if named {
+			tag = shapeStructTag(key, child)
+		}
+		fmt.Fprintf(&b, "%s %s `%s`;", goFieldName(key, child), renderGoShape(child, named), tag)
 	}
 	b.WriteString("}")
 	return b.String()

@@ -23,7 +23,7 @@ func TestStatelessPublishedRPC(t *testing.T) {
  func(*Service)Local(context.Context)error{panic("unexpected dispatch")}
  `,
 		ports: `package module
- import ("github.com/forgeplex/appkit";"example.org/catalog/internal/catalog";"example.org/catalog/contract/greet"; api "example.org/catalog/internal/http")
+ import ("github.com/forgeplex/appkit";"example.org/catalog/internal/catalog";"example.org/catalog/contract/greet"; api "example.org/catalog/gen/http")
  func (m *mod)compose(r *appkit.Registry,_ *api.Endpoints,b *providers) error{
   b.ProvideGreetServiceV2=func(*appkit.Registry)(greet.ServiceV2,error){return &catalog.Service{},nil}
   return nil

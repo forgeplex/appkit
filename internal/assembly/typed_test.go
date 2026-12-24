@@ -73,7 +73,7 @@ func typedFixture(t *testing.T) map[string]string {
 		"internal/module/ports.go": `package module
  import ("context";"io/fs";"net/http";"log/slog";"time"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/outbox";"github.com/jackc/pgx/v5/pgxpool"
- "example.org/catalog/contract/items";domain "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http")
+ "example.org/catalog/contract/items";domain "example.org/catalog/internal/catalog";api "example.org/catalog/gen/http")
  type Options struct{Log *slog.Logger;Pool *pgxpool.Pool; Bus outbox.Bus;AuditName string;Missing bool;SkipHandler bool;TypedNil bool;Embedded bool;Headless bool;DisableWorkers bool}
  type mod struct{opts Options;migrations fs.FS}
  type adapter struct{}
@@ -230,7 +230,7 @@ func TestTypedNonTenantRoleVerification(t *testing.T) {
 		"internal/module/ports.go": `package module
  import ("context";"io/fs";"net/http";"log/slog"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/outbox";"github.com/jackc/pgx/v5/pgxpool"
- "example.org/catalog/contract/items";api "example.org/catalog/internal/http")
+ "example.org/catalog/contract/items";api "example.org/catalog/gen/http")
  type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;AuditName string}
  type mod struct{opts Options;migrations fs.FS}
  type adapter struct{}
@@ -422,7 +422,7 @@ import (
 	"log/slog"
 	"github.com/forgeplex/appkit"
 	"github.com/jackc/pgx/v5/pgxpool"
-	api "example.org/catalog/internal/http"
+	api "example.org/catalog/gen/http"
 )
 type Options struct {
 	Log  *slog.Logger
@@ -926,7 +926,7 @@ func testProbe(t *testing.T, ready bool) {
  `
 	files["internal/module/ports.go"] = `package module
  import ("io/fs";"log/slog";"github.com/forgeplex/appkit/outbox";"github.com/forgeplex/appkit";"github.com/jackc/pgx/v5/pgxpool"
- "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http")
+ "example.org/catalog/internal/catalog";api "example.org/catalog/gen/http")
  type Options struct{Log *slog.Logger;Pool *pgxpool.Pool;Bus outbox.Bus;Headless bool}
  type mod struct{opts Options;migrations fs.FS}
  func(m *mod)compose(r *appkit.Registry,e *api.Endpoints)error{
@@ -1002,7 +1002,7 @@ func TestDefaultProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 		mod := string(files["internal/module/module.go"])
-		handler := string(files["internal/http/handler.go"])
+		handler := string(files["gen/http/handler.gen.go"])
 		if strings.Contains(mod, "api.ReadinessPattern") != pg || strings.Contains(mod, "api.LivenessPattern") == pg || strings.Contains(handler, "svc.Ping(") != pg || strings.Contains(handler, "type Endpoints") {
 			t.Fatal(mod, handler)
 		}

@@ -40,7 +40,14 @@ func (m model) handlerProblems() []Problem {
 			if muxes[h.Surface] == nil {
 				muxes[h.Surface] = http.NewServeMux()
 			}
+			mounted := map[string]bool{}
 			for _, r := range set.Routes {
+				if r.Protocol == "mcp" {
+					if r.Expose != "" || mounted[r.Service] {
+						continue
+					}
+					mounted[r.Service] = true
+				}
 				if err := r.CheckPattern(muxes[h.Surface]); err != nil {
 					problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("target %s surface %q: %s", target.Name, h.Surface, err)})
 				}
@@ -95,7 +102,7 @@ func (m model) HandlerPlans() handlerPlans {
 			set := m.packages.adapters[h.Adapter]
 			pkg := handlerPackage{Handler: h}
 			for _, r := range set.Routes {
-				if r.Expose != "" {
+				if r.Expose != "" && r.Protocol != "mcp" {
 					pkg.Routes = append(pkg.Routes, r)
 				}
 			}
