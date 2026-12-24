@@ -148,12 +148,12 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 		if fd == nil && r.Adapter == "" {
 			fd = httpIndex.funcs[fnName]
 		}
+		if b := protocols.match(r); b != nil {
+			r.declaredBinding = b
+		}
 		spec := buildRouteSpec(r, httpIndex, enums, contracts)
 		if spec != nil {
 			r.Spec = spec
-		}
-		if b := protocols.match(r); b != nil {
-			r.declaredBinding = b
 		}
 		applyRouteDocAndLint(repoDir, r, fd, httpIndex, enums, contracts, fileCache)
 	}
@@ -572,6 +572,11 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 
 	// 2. Internal service contract mount (e.g. /internal/v1/checkout/)
 	if r.Security == "internal-service" {
+		// A declared internal protocol is not an RPC mount. Keep the path
+		// parameters and let its verified response replace any inference.
+		if b := r.declaredBinding; b != nil && b.VerifiedModule != "" && len(b.Responses) > 0 {
+			return spec
+		}
 		for pkg, c := range contracts {
 			if c.System == r.Domain || strings.Contains(r.Pattern, "/"+c.System+"/") {
 				spec.ContractPkg = pkg

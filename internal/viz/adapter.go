@@ -131,7 +131,7 @@ func indexProtocolResponses(repo *RepoInfo) protocolResponses {
 
 func (p protocolResponses) match(r *RouteInfo) *assembly.AdapterBinding {
 	b := p[r.Method+" "+r.Pattern]
-	if b == nil || len(b.Responses) == 0 || b.Authenticated || r.File != b.VerifiedModule ||
+	if b == nil || b.Authenticated || r.File != b.VerifiedModule ||
 		r.Surface != "" || r.Adapter != "" || r.Permission != b.Permission || r.AuthScheme != b.Scheme || r.AuthPolicy != b.Policy {
 		return nil
 	}
@@ -173,7 +173,7 @@ func setResponses(s *RouteSpec, b *assembly.AdapterBinding) {
 	s.Responses, s.ResponseStatus, s.ResponseBody = nil, 0, nil
 	s.ResponseType = gen.Binding{Responses: b.Responses}.OutputType()
 	for _, c := range b.Responses {
-		item := RouteResponse{Status: c.Status, Kind: c.Kind, Type: c.Type, Open: c.Open, Headers: c.Headers}
+		item := RouteResponse{Status: c.Status, Kind: c.Kind, Type: c.Type, Array: c.Array, Open: c.Open, Headers: c.Headers}
 		for _, name := range slices.Sorted(maps.Keys(c.Fields)) {
 			item.Fields = append(item.Fields, adapterField(name, c.Fields[name]))
 		}

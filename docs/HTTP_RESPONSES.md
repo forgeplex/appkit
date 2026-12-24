@@ -119,7 +119,7 @@ if err := web.CheckHTTPResponse("Jobs", "POST /v1/jobs", res); err != nil {
 - JSON 检查最多读取 4 MiB，空正文检查最多读 1 字节。需要另作断言时，先保存响应，再传入副本。调用方负责关闭正文。
 - SSE 和 WebSocket 仅检查响应状态与握手头，保留流给真实客户端。WebSocket 的握手关联由客户端完成。V2 双向调用的请求和响应还须协商 `Sec-WebSocket-Protocol: appkit.contract.bidi.v1`。通用原生 WebSocket 没有这个要求。消息顺序、内容、取消、关闭和重连都要用对应客户端验证。
 
-`appkit viz -lint-routes` 在域的路由注册和响应检查代码都与当前生成结果一致时，按访问策略、方法和路径关联 `@protocol` 的 `returns`。缺少文件或生成结果过期时，先运行 `appkit gen app -check` 定位差异。静态声明仍需用实际响应验证。
+`appkit viz -lint-routes` 在域的路由注册和响应检查代码都与当前生成结果一致时，按访问策略、方法和路径关联 `@protocol` 的 `returns`。缺少文件或生成结果过期时，先运行 `appkit gen app -check` 定位差异。检查报告按状态码区分数组和单条记录。缺少响应声明时，在对应的 `@protocol` 中按实际协议补充 `returns`。不要编辑生成文件。静态声明仍需用实际响应验证。
 
 ## 只读导出
 

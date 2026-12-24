@@ -2021,6 +2021,11 @@ func extractModuleWiring(
 						}
 					}
 					rkey := surfaceName + "|" + sec + "|" + httpMethod + "|" + cleanPat + "|" + perm + "|" + authScheme + "|" + authPolicy + "|" + authSchemeRaw + "|" + authPolicyRaw
+					// Keep independent domain registrations visible. A generated
+					// mount must never hide a handwritten route in another file.
+					if repo.Kind == "domain" {
+						rkey += "|" + pf.rel
+					}
 					if !routeSeen[rkey] {
 						routeSeen[rkey] = true
 						repo.Routes = append(repo.Routes, RouteInfo{

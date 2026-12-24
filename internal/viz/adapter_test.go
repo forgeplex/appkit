@@ -287,6 +287,60 @@ adapters: {transport: [internal/web]}
 	}
 }
 
+func TestAdapterResponseCardinality(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "http"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for file, text := range map[string]string{
+		".appkit.yml": `version: 2
+kind: system
+system: shop
+module: example.org/shop
+applications:
+  shop: {}
+adapters:
+  transport: [internal/web]
+`,
+		"http/api.appkit": `syntax = "v2"
+type Item struct { ID string }
+@server (adapter: "internal/web")
+service Shop {
+    @doc "List items"
+    @public @handler List get /items returns (native []Item)
+    @doc "Read item"
+    @public @handler Read get /item returns { 200 (native Item) 202 (native []Item, ...) }
+    @doc "Download"
+    @public @handler Download get /download
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := ScanWorkspace(dir)
+	if err != nil || len(s.Repos) != 1 || len(s.Repos[0].Routes) != 3 {
+		t.Fatal(err, s)
+	}
+	for _, r := range s.Repos[0].Routes {
+		switch r.Pattern {
+		case "/items":
+			if r.Spec == nil || r.Spec.ResponseType != "[]Item" || len(r.Spec.Responses) != 1 || !r.Spec.Responses[0].Array {
+				t.Fatal(r.Spec)
+			}
+		case "/item":
+			if r.Spec == nil || len(r.Spec.Responses) != 2 || r.Spec.Responses[0].Array || !r.Spec.Responses[1].Array || !r.Spec.Responses[1].Open {
+				t.Fatal(r.Spec)
+			}
+		}
+	}
+	lint := BuildUnifiedLintReport(s, LintOptions{Categories: []string{"route-doc"}})
+	if len(lint.Issues) != 1 || !strings.Contains(lint.Issues[0].Fix, "returns") {
+		t.Fatal(lint.Issues)
+	}
+}
+
 func TestDomainProtocolResponseInventory(t *testing.T) {
 	dir := t.TempDir()
 	const config = `version: 2
@@ -309,10 +363,11 @@ service jobs {
     }
     @protocol Ready {
         @public get "/jobs/tracker" returns { 200 (native View) 202 (native) }
+        @public get "/jobs/list" returns { 200 (native []View) 202 (native) }
         @public get "/jobs/archive"
     }
     @protocol Events {
-        @internal post "/jobs/events" returns (sse)
+        @internal post "/jobs/events/{id}" returns (sse)
     }
 }
 `
@@ -360,8 +415,25 @@ service jobs {
 		return routes
 	}
 	routes := scan("GET /jobs/archive")
-	if len(routes) != 5 {
+	snap, err := ScanWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lint := BuildUnifiedLintReport(snap, LintOptions{Categories: []string{"route-doc"}})
+	if len(lint.Issues) != 1 || !strings.Contains(lint.Issues[0].Fix, "returns in @protocol Ready") {
+		t.Fatalf("generated source advice: %+v", lint.Issues)
+	}
+	if len(routes) != 6 {
 		t.Fatal(len(routes))
+	}
+	for _, route := range routes {
+		if route.DocStub != "" {
+			t.Fatal("generated file has a comment suggestion", route.DocStub)
+		}
+	}
+	archive := routes["/jobs/archive"]
+	if len(archive.DocIssues) != 1 || !strings.Contains(archive.DocIssues[0].Message, "returns in @protocol Ready") {
+		t.Fatal(archive.DocIssues)
 	}
 	user := routes["/jobs/receipt/{id}"]
 	if user.Security != "permission" || user.Permission != "jobs:read" || user.File != module || user.Summary != "Receipt" || user.Spec == nil || len(user.Spec.PathParams) != 1 || len(user.Spec.Responses) != 1 {
@@ -378,8 +450,18 @@ service jobs {
 	if s := routes["/jobs/tracker"].Spec; s == nil || len(s.Responses) != 2 || s.ResponseStatus != 0 || s.Responses[1].Status != 202 {
 		t.Fatal(s)
 	}
-	if r := routes["/jobs/events"]; r.Security != "internal-service" || r.Spec == nil || len(r.Spec.Responses) != 1 || r.Spec.Responses[0].Kind != "sse" {
+	list := routes["/jobs/list"].Spec
+	if list == nil || len(list.Responses) != 2 || !list.Responses[0].Array || list.Responses[0].Type != "View" || list.Responses[1].Array || routes["/jobs/tracker"].Spec.Responses[0].Array {
+		t.Fatalf("lost response cardinality: %+v", list)
+	}
+	if r := routes["/jobs/events/{id}"]; r.Security != "internal-service" || r.Spec == nil || len(r.Spec.Responses) != 1 || r.Spec.Responses[0].Kind != "sse" {
 		t.Fatal(r)
+	}
+	internal := routes["/jobs/events/{id}"]
+	contracts := map[string]*ContractSpec{"first": {System: "jobs"}, "second": {System: "jobs"}}
+	spec := buildRouteSpec(&internal, nil, nil, contracts)
+	if len(spec.PathParams) != 1 || spec.ContractPkg != "" || len(spec.Notes) != 0 {
+		t.Fatalf("protocol associated with unrelated RPC: %+v", spec)
 	}
 	// A coincident path, permission or auth label cannot establish ownership.
 	index := func(bindings ...assembly.AdapterBinding) protocolResponses {
@@ -401,7 +483,6 @@ service jobs {
 		func(x *assembly.AdapterBinding) { x.Permission = "jobs:write" },
 		func(x *assembly.AdapterBinding) { x.Public = true },
 		func(x *assembly.AdapterBinding) { x.VerifiedModule = "other.go" },
-		func(x *assembly.AdapterBinding) { x.Responses = nil },
 	} {
 		altered := b
 		change(&altered)
@@ -414,7 +495,35 @@ service jobs {
 	if index(badPolicy).match(&signed) != nil {
 		t.Fatal("auth policy mismatch")
 	}
-	stale := []string{"GET /jobs/archive", "GET /jobs/receipt/{id}", "GET /jobs/tracker", "POST /jobs/notify"}
+	for _, file := range []string{"internal/module/a.go", "internal/module/z.go"} {
+		put(file, `package module
+import ("net/http"; "github.com/forgeplex/appkit")
+func Extra(reg *appkit.Registry) {
+ // @route Separate registration
+ reg.MountPublic("GET /jobs/tracker", http.NotFoundHandler())
+}
+`)
+		dup, err := ScanWorkspace(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dup.RouteDocLint.TotalRoutes != 7 {
+			t.Fatalf("lost registration in %s: %+v", file, dup.RouteDocLint)
+		}
+		missing := false
+		for _, issue := range dup.RouteDocLint.Issues {
+			if issue.File == file && issue.Route == "GET /jobs/tracker" && issue.Rule == "route-doc-untyped-response" {
+				missing = true
+			}
+		}
+		if !missing {
+			t.Fatalf("missing diagnostic for %s: %+v", file, dup.RouteDocLint)
+		}
+		if err := os.Remove(filepath.Join(dir, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stale := []string{"GET /jobs/archive", "GET /jobs/list", "GET /jobs/receipt/{id}", "GET /jobs/tracker", "POST /jobs/notify"}
 	for _, file := range []string{module, checker, dsl} {
 		body, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {

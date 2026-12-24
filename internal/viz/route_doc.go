@@ -329,14 +329,21 @@ func applyRouteDocAndLint(
 
 	// Preserve the path, request and documentation inferred from the existing
 	// domain mount. Only the response comes from the verified contract.
-	if b := r.declaredBinding; b != nil && b.VerifiedModule != "" {
+	binding := r.declaredBinding
+	protocol := binding != nil && binding.VerifiedModule != ""
+	if protocol && len(binding.Responses) > 0 {
 		if r.Spec == nil {
 			r.Spec = &RouteSpec{}
 		}
-		setResponses(r.Spec, b)
+		setResponses(r.Spec, binding)
 	}
 	// Build a ready-to-paste @route comment stub for developer convenience
-	r.DocStub = buildRouteDocStub(r)
+	if protocol {
+		// The registry is generated. Never suggest pasting a comment into it.
+		r.DocStub = ""
+	} else {
+		r.DocStub = buildRouteDocStub(r)
+	}
 	if r.Adapter != "" {
 		r.DocStub = fmt.Sprintf("@doc %q", strings.TrimPrefix(strings.ReplaceAll(r.DocStub, "\n// @route ", "\n"), "// @route "))
 	}
@@ -400,9 +407,11 @@ func applyRouteDocAndLint(
 	}
 
 	// Advisory: non-DELETE / non-204 route has no detectable response type & no @route res:
-	if r.Output == "" && (r.declaredBinding == nil || len(r.declaredBinding.Responses) == 0) && r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
+	if r.Output == "" && (binding == nil || len(binding.Responses) == 0) && r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
 		message := fmt.Sprintf("response schema not statically inferred for %s; consider adding // @route res: 200 <ResponseType>", routeLabel)
-		if r.Adapter != "" {
+		if protocol {
+			message = fmt.Sprintf("response schema not inferred for %s, declare returns in @protocol %s if applicable", routeLabel, binding.Group)
+		} else if r.Adapter != "" {
 			message = fmt.Sprintf("response schema not inferred for %s, declare returns in the HTTP DSL if applicable", routeLabel)
 		}
 		r.DocIssues = append(r.DocIssues, RouteDocIssue{
