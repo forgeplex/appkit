@@ -22,7 +22,7 @@ type structScope struct {
 
 // linkSources resolves package names before expanding named structs. The budget
 // applies to the expanded tree too: repeated aliases must not amplify input.
-func linkSources(p *manifest.Project, data map[string][]byte, load PackageLoader) (map[string]sourceFile, map[string]map[string]wire.Rule, error) {
+func (syntax DSLInput) linkSources(p *manifest.Project, data map[string][]byte, load PackageLoader) (map[string]sourceFile, map[string]map[string]wire.Rule, error) {
 	root := p.Module + "/contract"
 	sources := map[string]map[string][]byte{}
 	for file, b := range data {
@@ -65,7 +65,7 @@ func linkSources(p *manifest.Project, data map[string][]byte, load PackageLoader
 			return fmt.Errorf("missing contract package %s", pkg)
 		}
 		for _, file := range slices.Sorted(maps.Keys(files)) {
-			src, err := parseSource(file, files[file])
+			src, err := syntax.read(file, files[file])
 			if err != nil {
 				return err
 			}
@@ -109,32 +109,35 @@ func linkSources(p *manifest.Project, data map[string][]byte, load PackageLoader
 func resolveScopes(scopes map[string]*structScope, root string) (map[string]sourceFile, map[string]map[string]wire.Rule, error) {
 	budget := 65536
 	resolving := map[string]bool{}
-	var expand func(string, string, map[string]wire.Rule, int) (map[string]wire.Rule, error)
-	var resolve func(string, string, string, int) (map[string]wire.Rule, error)
-	resolve = func(pkg, file, name string, depth int) (map[string]wire.Rule, error) {
+	var expand func(string, string, map[string]wire.Rule, fieldDocs, int) (map[string]wire.Rule, fieldDocs, error)
+	var resolve func(string, string, string, int) (map[string]wire.Rule, fieldDocs, error)
+	resolve = func(pkg, file, name string, depth int) (map[string]wire.Rule, fieldDocs, error) {
 		if alias, n, ok := strings.Cut(name, "."); ok {
 			pkg = scopes[pkg].files[file].imports[alias]
 			name = n
 		}
 		if scopes[pkg] == nil || scopes[pkg].owners[name] == "" {
-			return nil, fmt.Errorf("%s: unresolved type %s.%s", file, pkg, name)
+			return nil, nil, fmt.Errorf("%s: unresolved type %s.%s", file, pkg, name)
 		}
 		key := pkg + "." + name
 		if resolving[key] {
-			return nil, fmt.Errorf("%s: recursive type %s", file, key)
+			return nil, nil, fmt.Errorf("%s: recursive type %s", file, key)
 		}
 		resolving[key] = true
 		defer delete(resolving, key)
-		return expand(pkg, scopes[pkg].owners[name], scopes[pkg].types[name], depth)
+		owner := scopes[pkg].owners[name]
+		return expand(pkg, owner, scopes[pkg].types[name], scopes[pkg].files[owner].docs[name], depth)
 	}
-	expand = func(pkg, file string, fields map[string]wire.Rule, depth int) (map[string]wire.Rule, error) {
+	expand = func(pkg, file string, fields map[string]wire.Rule, source fieldDocs, depth int) (map[string]wire.Rule, fieldDocs, error) {
 		if depth > 7 || budget < len(fields) {
-			return nil, fmt.Errorf("%s: contract type expansion limit", file)
+			return nil, nil, fmt.Errorf("%s: contract type expansion limit", file)
 		}
 		budget -= len(fields)
 		out := maps.Clone(fields)
+		docs := maps.Clone(source)
 		for _, key := range slices.Sorted(maps.Keys(out)) {
 			r := out[key]
+			doc := docs[key]
 			dst := &r
 			for dst.Items != nil {
 				item := *dst.Items
@@ -148,30 +151,37 @@ func resolveScopes(scopes map[string]*structScope, root string) (map[string]sour
 					dst.Format = "utc"
 				} else {
 					dst.Format = ""
-					dst.Fields, err = resolve(pkg, file, name, depth+1)
+					dst.Fields, doc.fields, err = resolve(pkg, file, name, depth+1)
 				}
 			} else if dst.Fields != nil {
-				dst.Fields, err = expand(pkg, file, dst.Fields, depth+1)
+				dst.Fields, doc.fields, err = expand(pkg, file, dst.Fields, doc.fields, depth+1)
 			}
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if err = r.Check(); err != nil {
-				return nil, fmt.Errorf("%s: field %s: %w", file, key, err)
+				return nil, nil, fmt.Errorf("%s: field %s: %w", file, key, err)
+			}
+			if len(doc.fields) > 0 {
+				if docs == nil {
+					docs = fieldDocs{}
+				}
+				docs[key] = doc
 			}
 			out[key] = r
 		}
-		return out, nil
+		return out, docs, nil
 	}
 	resolved := map[string]map[string]wire.Rule{}
+	resolvedDocs := map[string]fieldDocs{}
 	for _, pkg := range slices.Sorted(maps.Keys(scopes)) {
 		for _, name := range slices.Sorted(maps.Keys(scopes[pkg].types)) {
-			fields, err := resolve(pkg, scopes[pkg].owners[name], name, 0)
+			fields, docs, err := resolve(pkg, scopes[pkg].owners[name], name, 0)
 			if err != nil {
 				return nil, nil, err
 			}
 			if pkg == root {
-				resolved[name] = fields
+				resolved[name], resolvedDocs[name] = fields, docs
 			}
 		}
 	}
@@ -179,16 +189,20 @@ func resolveScopes(scopes map[string]*structScope, root string) (map[string]sour
 		for op, def := range f.Operations {
 			for _, ref := range []*string{&def.Input, &def.Output} {
 				if alias, name, ok := strings.Cut(*ref, "."); ok {
-					fields, err := resolve(root, file, *ref, 0)
+					fields, docs, err := resolve(root, file, *ref, 0)
 					if err != nil {
 						return nil, nil, err
 					}
 					*ref = f.imports[alias] + "." + name
-					resolved[*ref] = fields
+					resolved[*ref], resolvedDocs[*ref] = fields, docs
 				}
 			}
 			f.Operations[op] = def
 		}
+	}
+	for file, src := range scopes[root].files {
+		src.docs = resolvedDocs
+		scopes[root].files[file] = src
 	}
 	return scopes[root].files, resolved, nil
 }

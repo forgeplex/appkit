@@ -20,8 +20,10 @@ type Session struct {
 // Target names a generated cmd/<name>/main.go. Flags and adapter selection
 // belong to the executable, never to an individual domain or business route.
 type Target struct {
-	HTTP    string   `yaml:"http"`
-	Session *Session `yaml:"session"`
+	Assembly string    `yaml:"assembly"`
+	Handlers []Handler `yaml:"handlers"`
+	HTTP     string    `yaml:"http"`
+	Session  *Session  `yaml:"session"`
 
 	Middleware      []string                `yaml:"middleware"`
 	ObserveResponse bool                    `yaml:"observeResponse"`
@@ -31,6 +33,16 @@ type Target struct {
 	Name            string                  `yaml:"name"`
 	Mode            string                  `yaml:"mode"`
 	Tasks           bool                    `yaml:"tasks"`
+}
+
+// Handler selects the HTTP declaration of one transport package. The
+// executable owns the surface, never the local method or access policy.
+// Module identifies the owner for local handlers. Domain protocols already
+// carry their module identities in the resolved declaration.
+type Handler struct {
+	Adapter string `yaml:"adapter" json:"adapter"`
+	Module  string `yaml:"module" json:"module,omitempty"`
+	Surface string `yaml:"surface" json:"surface,omitempty"`
 }
 
 // Adapters grants narrowly scoped capabilities to exact directories. Neither
@@ -93,11 +105,40 @@ func (p Project) validateTargets() error {
 		return fmt.Errorf("targets 只允许系统装配，不能与自动远程绑定混用")
 	}
 	seen := map[string]bool{}
+	assemblies := map[string]bool{}
 	for _, v := range p.Targets {
 		if !commandName.MatchString(v.Name) || module.CheckImportPath("cmd/"+v.Name) != nil || v.Name == "internal" || v.Name == "vendor" || seen[v.Name] {
 			return fmt.Errorf("targets 中命令名称无效或重复 %q", v.Name)
 		}
 		seen[v.Name] = true
+		if a := v.Assembly; a != "" {
+			if v.Mode != "embedded" || assemblies[a] || strings.HasPrefix(a, "cmd/") || !slices.Contains(p.Adapters.Composition, a) || !slices.ContainsFunc(v.Handlers, func(h Handler) bool { return h.Adapter == a && h.Module != "" }) {
+				return fmt.Errorf("target %s: assembly requires an exclusive embedded composition package selected in handlers", v.Name)
+			}
+			assemblies[a] = true
+		}
+		if v.Handlers != nil && (len(v.Handlers) == 0 || v.Mode == "command") {
+			return fmt.Errorf("target %s: handlers requires a non-empty list on an HTTP target", v.Name)
+		}
+		adapters := map[string]bool{}
+		for _, h := range v.Handlers {
+			if !slices.Contains(p.Adapters.Transport, h.Adapter) || adapters[h.Adapter] {
+				return fmt.Errorf("target %s: expected a unique transport adapter in handlers, got %q", v.Name, h.Adapter)
+			}
+			adapters[h.Adapter] = true
+			if v.Assembly != "" && strings.HasPrefix(h.Adapter, "cmd/") {
+				return fmt.Errorf("target %s: embedded assembly cannot import cmd/ packages", v.Name)
+			}
+			if owner, isCmd := p.TargetIn(h.Adapter); isCmd && owner.Name != v.Name {
+				return fmt.Errorf("target %s: cannot import another command %q", v.Name, h.Adapter)
+			}
+			if h.Module != "" && (!binding.MatchString(h.Module) || h.Module == "all" || h.Module == "remote" || h.Module == "appkit-bus") {
+				return fmt.Errorf("target %s: invalid handler module %q", v.Name, h.Module)
+			}
+			if h.Surface != "" && !binding.MatchString(h.Surface) {
+				return fmt.Errorf("target %s: invalid handler surface %q", v.Name, h.Surface)
+			}
+		}
 		if v.Middleware != nil {
 			if v.Mode != "postgres" || len(v.Middleware) == 0 {
 				return fmt.Errorf("target %s: middleware requires a non-empty list on a postgres target", v.Name)
@@ -140,6 +181,11 @@ func (p Project) validateTargets() error {
 				return fmt.Errorf("exposurePresets.%s 必须指向独立且不重复的 postgres HTTP 子程序 %q", role, name)
 			}
 			used[name] = true
+			for _, h := range sibling.Handlers {
+				if strings.HasPrefix(h.Adapter, "cmd/"+sibling.Name+"/") || h.Adapter == "cmd/"+sibling.Name {
+					return fmt.Errorf("exposurePresets.%s cannot import command %q", role, h.Adapter)
+				}
+			}
 			for op, binding := range sibling.Exposure {
 				base, exists := target.Exposure[op]
 				// The selected modules may supply a different implementation of the same policy.
@@ -185,6 +231,12 @@ func (p Project) validateTargets() error {
 		}
 	}
 	return nil
+}
+
+// IsHTTPAssembly reports whether an embedded target delegates its
+// generated application constructor to this exact composition package.
+func (p Project) IsHTTPAssembly(dir string) bool {
+	return dir != "" && slices.ContainsFunc(p.Targets, func(t Target) bool { return t.Assembly == dir })
 }
 
 // TargetIn finds the exact command package. It grants no capability to its children.

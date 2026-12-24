@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -86,6 +87,19 @@ func TestContractV2RenderAndOpenAPI(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(files["openapi_v2.yaml"], &openapi); err != nil {
 		t.Fatalf("V2 OpenAPI is invalid YAML: %v\n%s", err, files["openapi_v2.yaml"])
+	}
+	var schema specMap
+	if err := yaml.Unmarshal(files["openapi_v2.yaml"], &schema); err != nil {
+		t.Fatal(err)
+	}
+	checkStreamDocs(t, schema, "/v2/watch", "post", "/v2/chat")
+	chat := section(t, schema, "paths", "/v2/chat", "get")
+	params := chat["parameters"].([]any)
+	offer := params[0].(specMap)
+	selected := section(t, chat, "responses", "101", "headers", "Sec-WebSocket-Protocol")
+	const protocol = "appkit.contract.bidi.v1"
+	if len(params) != 1 || offer["name"] != "Sec-WebSocket-Protocol" || offer["in"] != "header" || offer["required"] != true || section(t, offer, "schema", "contains")["const"] != protocol || selected["required"] != true || section(t, selected, "schema")["const"] != protocol {
+		t.Fatal("mismatched WebSocket subprotocol", chat)
 	}
 	watch := openapi.Paths["/v2/watch"].Post
 	if openapi.OpenAPI != "3.1.0" || watch.CallShape != "server_stream" || watch.Stream.CursorField != "event_id" || watch.Stream.TerminalEvent != "feed.completed" {
@@ -252,4 +266,44 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return content
+}
+
+func TestContractV2SharedResponseArrays(t *testing.T) {
+	files, err := RenderContractSource("contract.yaml", []byte(`version: 2
+package: itemv2
+system: item
+types:
+  - {name: Item, fields: [{name: names, type: "[]string"}]}
+methods:
+  - name: Copy
+    kind: unary
+    path: /v2/copy
+    doc: Copy items
+    request: [{name: rows, type: "[]Item"}]
+    response: [{name: rows, type: "[]Item"}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec specMap
+	if err = yaml.Unmarshal(files["openapi_v2.yaml"], &spec); err != nil {
+		t.Fatal(err)
+	}
+	schemas := section(t, spec, "components", "schemas")
+	for _, direction := range []string{"Request", "Response"} {
+		rows := section(t, schemas, "Copy"+direction+"V2", "properties", "rows")
+		item := strings.TrimPrefix(section(t, rows, "items")["$ref"].(string), "#/components/schemas/")
+		names := section(t, schemas, item, "properties", "names")
+		for _, field := range []specMap{rows, names} {
+			if direction == "Request" && field["type"] != "array" {
+				t.Fatal("request accepts null", field)
+			}
+			if direction == "Response" && !reflect.DeepEqual(field["type"], []any{"array", "null"}) {
+				t.Fatal("response misses null", field)
+			}
+		}
+		if section(t, names, "items")["type"] != "string" {
+			t.Fatal("lost item schema", names)
+		}
+	}
 }

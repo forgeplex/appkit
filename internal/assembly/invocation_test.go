@@ -76,9 +76,13 @@ methods:
 	if err := Generate(t.Context(), dir, true); err != nil {
 		t.Fatal(err)
 	}
-	// Migration must resolve the same V2 invoke limit from the published package.
-	if _, err := PlanSyntaxMigration(t.Context(), dir); err != nil {
+	// Inspection must resolve the same V2 invoke limit from the published package.
+	inventory, err := InspectMigration(t.Context(), dir, "", "", "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if r := inventoryEntry(t, inventory.Baseline, "catalogd", "InvokePreview", "unmounted"); r.InvokeMiB != 2 || r.Envelope != "typed" {
+		t.Fatal(r)
 	}
 	run(t, dir, "test", "-mod=mod", "./...")
 	p, err := manifest.ParseV2([]byte(files[declaration]))

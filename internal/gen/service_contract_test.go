@@ -10,37 +10,33 @@ import (
 )
 
 func TestServiceRoundTrip(t *testing.T) {
-	const spec = `version: 1
-# Preserve the request alias and the bounded proof.
-operations:
-- name: HandshakeKey
-  resource: account/v1/keys
-  action: handshake
-  permission: account:authenticate
-  input: {label: body.label}
-  output: [challenge_id, challenge]
-  rules:
-    label: {max_length: 80}
-    challenge_id: &bound {max_length: 128}
-    challenge: *bound
-- name: Lookup
-  resource: account/v1/keys
-  action: read
-  permission: account:read
-  input: {id: path.id, filter: query.code}
-  output: [title]
-  rules: {title: {}}
-protocols:
-- name: Export
-  routes:
-    - {pattern: "GET /account/export/summary", permission: "account:export"}
+	const spec = `syntax="v2"
+domain account
+// Preserve the request alias and the bounded proof.
+type Key struct { Label string ` + "`validate:\"max_length=80\"`" + ` }
+type Proof struct {
+ Challenge string ` + "`validate:\"max_length=128\"`" + `
+ ChallengeID string ` + "`validate:\"max_length=128\"`" + `
+}
+type Filter struct { ID string Filter string }
+type Result struct { Title string }
+type Service interface {
+ @permission(authenticate) @command(handshake) HandshakeKey(Key) (Proof,error)
+ @permission(read) @query Lookup(Filter) (Result,error)
+}
+service account{
+ @handler HandshakeKey post /account/v1/keys/handshake {label = body.label}
+ @handler Lookup get /account/v1/keys/{id} {id = path.id filter = query.code}
+ @protocol Export { @permission("account:export") get "/account/export/summary" }
+}
 `
 	p := &manifest.Project{Kind: "domain", Domain: "account", Module: "example.org/account", Tenant: true, Postgres: true}
-	data, err := MigrateDomainSource(p, []byte(spec))
+	const path = "contract/account.appkit"
+	data, err := FormatDSL(path, []byte(spec))
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "contract/account.appkit"
+
 	parsed, err := ParseDomain(p, map[string][]byte{path: data})
 	if err != nil {
 		t.Fatal(err)

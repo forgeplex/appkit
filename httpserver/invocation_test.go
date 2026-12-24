@@ -2,11 +2,14 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/contract/wire"
 )
 
 func TestInvocationBounds(t *testing.T) {
@@ -75,5 +78,43 @@ func TestInvocationBounds(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("POST", "/invoke", strings.NewReader(limit+" ")))
 	if w.Code != 403 || calls != 2 {
 		t.Fatal(w.Code, calls)
+	}
+}
+
+func TestHTTPAndRPCUseSameInvocationInput(t *testing.T) {
+	type input struct {
+		IDs  []string    `json:"ids"`
+		Rate json.Number `json:"rate"`
+	}
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"ids":["a"],"rate":1.250}`, true},
+		{`{"ids":null}`, false},
+		{`{"ids":[null]}`, false},
+		{`{"ids":[],"rate":"1.25"}`, false},
+		{`{"IDs":["a"]}`, false},
+		{`{"ids":[],"ids":[]}`, false},
+	} {
+		request := func() *http.Request {
+			r := httptest.NewRequest("POST", "/preview", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			return r
+		}
+		calls := 0
+		h := Invocation(nil, 2, func(context.Context) error { return nil }, func(_ context.Context, in input) (struct{}, error) {
+			calls++
+			if in.Rate.String() != "1.250" {
+				t.Errorf("decimal spelling changed to %s", in.Rate)
+			}
+			return struct{}{}, nil
+		})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, request())
+		err := wire.ReadInvocation(request(), new(input), 2)
+		if (err == nil) != tc.valid || tc.valid && (w.Code != 200 || calls != 1) || !tc.valid && (w.Code != 422 || calls != 0) {
+			t.Errorf("body=%s status=%d calls=%d RPC error=%v", tc.body, w.Code, calls, err)
+		}
 	}
 }

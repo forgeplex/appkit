@@ -13,9 +13,9 @@ import (
 )
 
 type routeGroup struct {
-	service, prefix, group string
-	middleware             []string
-	start, end             int
+	service, prefix, group, when string
+	middleware                   []string
+	start, end                   int
 }
 
 func (p *syntaxParser) routePath() string {
@@ -97,6 +97,11 @@ func (p *syntaxParser) services() {
 				h.Auth = auth
 			case "prefix":
 				g.prefix = p.routePath()
+			case "when":
+				g.when = p.ident()
+				if !token.IsIdentifier(g.when) || g.when == "_" {
+					p.fail("when requires a handler method")
+				}
 			case "group":
 				g.group = p.ident()
 			case "middleware":
@@ -113,6 +118,8 @@ func (p *syntaxParser) services() {
 				p.fail("adapter services declare access on each handler")
 			}
 			h.Audience = ""
+		} else if g.when != "" {
+			p.fail("when requires a local handler")
 		} else if p.file.Types != nil || len(p.file.imports) > 0 {
 			p.fail("local HTTP types require a transport adapter")
 		} else if !seen["auth"] {
@@ -140,8 +147,11 @@ func (p *syntaxParser) services() {
 				p.want("@")
 			}
 			if h.Adapter != "" {
-				r.Service = g.service
+				r.Service, r.When = g.service, g.when
 				p.adapterRoute(&r, g)
+				if r.Expose != "" && r.When != "" {
+					p.fail("@expose cannot depend on a local handler")
+				}
 				h.Routes = append(h.Routes, r)
 				continue
 			}
@@ -182,6 +192,9 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 			fmt.Fprintf(b, "@server (\n    adapter: %q\n", h.Adapter)
 		} else {
 			fmt.Fprintf(b, "@server (\n    auth: %s\n", auth)
+		}
+		if g.when != "" {
+			fmt.Fprintf(b, "    when: %s\n", g.when)
 		}
 		if g.group != "" {
 			fmt.Fprintf(b, "    group: %s\n", g.group)

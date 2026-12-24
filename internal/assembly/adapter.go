@@ -21,7 +21,7 @@ import (
 const adapterFile = "appkit_http.gen.go"
 
 // The transport grant is an exact directory. The package may differ from
-// the directory name (including main). Only read the package clause.
+// the directory name (including main). Resolve constructor types from syntax only.
 func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string, set gen.HTTPSet) error {
 	key := set.Adapter
 	if !slices.Contains(p.Adapters.Transport, key) || key == "." || strings.HasPrefix(key, "docs/") || strings.HasPrefix(key, "sdk/") {
@@ -42,10 +42,15 @@ func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string
 	set.Package = ""
 	if _, ok := p.TargetIn(key); ok {
 		set.Package = "main"
-		entries = nil
 	}
+	selected := set.LocalHandlers() && slices.ContainsFunc(p.Targets, func(t manifest.Target) bool {
+		return slices.ContainsFunc(t.Handlers, func(h manifest.Handler) bool { return h.Adapter == key })
+	})
 	for _, entry := range entries {
 		name := entry.Name()
+		if set.Package == "main" && name == "main.go" {
+			continue
+		}
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || strings.HasSuffix(name, ".gen.go") || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 			continue
 		}
@@ -53,7 +58,12 @@ func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string
 		if err != nil {
 			return err
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), state.Path, raw, parser.PackageClauseOnly|parser.ParseComments)
+		mode := parser.ParseComments | parser.SkipObjectResolution
+		if !selected {
+			mode |= parser.PackageClauseOnly
+		}
+		files := token.NewFileSet()
+		f, err := parser.ParseFile(files, state.Path, raw, mode)
 		if err != nil {
 			return err
 		}
@@ -68,12 +78,20 @@ func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string
 			return fmt.Errorf("%s: conflicting Go packages for adapter %q", file, key)
 		}
 		set.Package = f.Name.Name
+		if selected {
+			if err := set.ReadConstructor(f, files); err != nil {
+				return err
+			}
+		}
 	}
 	if set.Package == "" {
 		set.Package = path.Base(key)
 	}
 	if !token.IsIdentifier(set.Package) || set.Package == "_" {
 		return fmt.Errorf("%s: add a Go package for the transport adapter", key)
+	}
+	if err := set.CheckNativeHandlers(); err != nil {
+		return err
 	}
 	in.adapters[key] = set
 	return nil
@@ -96,17 +114,21 @@ func ignoredAdapterFile(f *ast.File) bool {
 // version. The root module's generated Register is the implementation the
 // host actually links. Check its path-bound generation marker and identity,
 // then select literal protocol bindings. Never execute dependency code.
-func publishedProtocols(module, domain string, archive *contractpin.Archive) (map[string][]gen.Binding, error) {
+func publishedRegistry(module, domain string, archive *contractpin.Archive) (string, *ast.File, error) {
 	project, err := manifest.ParseV2(archive.Files[declaration])
-	if err != nil || project.Kind != "domain" || project.Domain != domain || project.Module != module {
-		return nil, fmt.Errorf("%s: expected the published domain %s", module, domain)
+	if err != nil || project.Kind != "domain" || (domain != "" && project.Domain != domain) || project.Module != module {
+		return "", nil, fmt.Errorf("%s: expected the published domain %s", module, domain)
 	}
 	const source = "internal/module/module.go"
 	body := archive.Files[source]
 	if !intact(source, body) {
-		return nil, fmt.Errorf("%s: missing or edited generated module", module)
+		return "", nil, fmt.Errorf("%s: missing or edited generated module", module)
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), source, body, parser.SkipObjectResolution)
+	return project.Domain, f, err
+}
+func publishedProtocols(module, domain string, archive *contractpin.Archive) (map[string][]gen.Binding, error) {
+	_, f, err := publishedRegistry(module, domain, archive)
 	if err != nil {
 		return nil, err
 	}

@@ -101,6 +101,8 @@ func ParseV2(data []byte) (*Project, error) {
 		Version int `yaml:"version"`
 		Targets []struct {
 			Middleware yaml.Node `yaml:"middleware"`
+			Handlers   yaml.Node `yaml:"handlers"`
+			Assembly   yaml.Node `yaml:"assembly"`
 		} `yaml:"targets"`
 	}
 	if err := yaml.Unmarshal(data, &header); err != nil {
@@ -116,6 +118,25 @@ func ParseV2(data []byte) (*Project, error) {
 	// The YAML slice decoder silently drops null entries. Never lose an
 	// explicitly declared admission step or interpret null as opt-out.
 	for _, target := range header.Targets {
+		if a := target.Assembly; a.Kind != 0 && (a.Kind != yaml.ScalarNode || a.ShortTag() != "!!str" || a.Value == "") {
+			return nil, fmt.Errorf(".appkit.yml:%d: assembly requires a package path", a.Line)
+		}
+		if h := target.Handlers; h.Kind != 0 {
+			if h.Kind != yaml.SequenceNode {
+				return nil, fmt.Errorf(".appkit.yml:%d: handlers requires a list", h.Line)
+			}
+			for _, item := range h.Content {
+				if item.Kind != yaml.MappingNode {
+					return nil, fmt.Errorf(".appkit.yml:%d: expected a handler declaration", item.Line)
+				}
+				for i := 1; i < len(item.Content); i += 2 {
+					v := item.Content[i]
+					if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" || v.Value == "" {
+						return nil, fmt.Errorf(".appkit.yml:%d: handler fields require non-empty strings", v.Line)
+					}
+				}
+			}
+		}
 		n := target.Middleware
 		if n.Kind == 0 {
 			continue

@@ -231,17 +231,26 @@ type RepoDocLintSummary struct {
 	Advisories      int    `json:"advisories"`
 }
 
+type RouteResponse struct {
+	Status  int               `json:"status"`
+	Kind    string            `json:"kind"`
+	Type    string            `json:"type,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Open    bool              `json:"open,omitempty"`
+	Fields  []RouteField      `json:"fields,omitempty"`
+}
 type RouteSpec struct {
-	PathParams     []RouteField `json:"pathParams,omitempty"`
-	QueryParams    []RouteField `json:"queryParams,omitempty"`
-	RequestType    string       `json:"requestType,omitempty"`
-	RequestOptBody bool         `json:"requestOptionalBody,omitempty"`
-	RequestBody    []RouteField `json:"requestBody,omitempty"`
-	ResponseStatus int          `json:"responseStatus,omitempty"`
-	ResponseType   string       `json:"responseType,omitempty"`
-	ResponseBody   []RouteField `json:"responseBody,omitempty"`
-	ContractPkg    string       `json:"contractPkg,omitempty"`
-	Notes          []string     `json:"notes,omitempty"`
+	Responses      []RouteResponse `json:"responses,omitempty"`
+	PathParams     []RouteField    `json:"pathParams,omitempty"`
+	QueryParams    []RouteField    `json:"queryParams,omitempty"`
+	RequestType    string          `json:"requestType,omitempty"`
+	RequestOptBody bool            `json:"requestOptionalBody,omitempty"`
+	RequestBody    []RouteField    `json:"requestBody,omitempty"`
+	ResponseStatus int             `json:"responseStatus,omitempty"`
+	ResponseType   string          `json:"responseType,omitempty"`
+	ResponseBody   []RouteField    `json:"responseBody,omitempty"`
+	ContractPkg    string          `json:"contractPkg,omitempty"`
+	Notes          []string        `json:"notes,omitempty"`
 }
 
 type RouteField struct {

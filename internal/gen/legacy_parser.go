@@ -6,7 +6,7 @@ import (
 	"github.com/forgeplex/appkit/contract/wire"
 )
 
-// Only MigrateSyntax enters this grammar.
+// The old grammar is only used to inspect an explicitly supplied baseline.
 func (p *syntaxParser) fields(depth int) map[string]wire.Rule {
 	fields := map[string]wire.Rule{}
 	p.want("{")

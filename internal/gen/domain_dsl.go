@@ -53,10 +53,10 @@ type DomainContract struct {
 // ParseDomain uses the same semantic checks, execution model and SDK renderer as
 // operations in contract.yaml. No intermediate declaration is written to disk.
 func ParseDomain(p *manifest.Project, files map[string][]byte) (DomainContract, error) {
-	return ParseDomainImports(p, files, nil)
+	return CurrentDSL.ParseDomainImports(p, files, nil)
 }
-func ParseDomainImports(p *manifest.Project, files map[string][]byte, load PackageLoader) (DomainContract, error) {
-	doc, err := domainDocumentWithImports(p, files, load)
+func (syntax DSLInput) ParseDomainImports(p *manifest.Project, files map[string][]byte, load PackageLoader) (DomainContract, error) {
+	doc, err := syntax.domainDocumentWithImports(p, files, load)
 	if err != nil {
 		return DomainContract{}, err
 	}
@@ -72,22 +72,24 @@ func renderDomain(p *manifest.Project, doc *contractDoc) (DomainContract, error)
 }
 
 func domainDocument(p *manifest.Project, files map[string][]byte) (*contractDoc, error) {
-	return domainDocumentWithImports(p, files, nil)
+	return CurrentDSL.domainDocumentWithImports(p, files, nil)
 }
-func domainDocumentWithImports(p *manifest.Project, files map[string][]byte, load PackageLoader) (*contractDoc, error) {
+func (syntax DSLInput) domainDocumentWithImports(p *manifest.Project, files map[string][]byte, load PackageLoader) (*contractDoc, error) {
 	if p.Kind != "domain" || len(files) == 0 {
 		return nil, fmt.Errorf("expected contract/*.appkit in a domain")
 	}
 	d := contractDoc{Version: 1, System: p.Domain}
-	sources, types, err := linkSources(p, files, load)
+	sources, types, err := syntax.linkSources(p, files, load)
 	if err != nil {
 		return nil, err
 	}
 	labels := map[string]string{}
 	locations := map[string]string{}
 	defs := map[string]Definition{}
+	var docs map[string]fieldDocs
 	for _, path := range slices.Sorted(maps.Keys(sources)) {
 		src := sources[path]
+		docs = src.docs
 		if src.service != nil {
 			if len(sources) != 1 || len(src.Permissions) > 0 {
 				return nil, fmt.Errorf("%s: a domain service requires one root file and inline access policies", path)
@@ -148,6 +150,7 @@ func domainDocumentWithImports(p *manifest.Project, files map[string][]byte, loa
 		def.Label = labels[def.Permission]
 		def.PermissionLocation = locations["permissions."+def.Permission]
 		op, err := def.operation(p.Domain, name, types)
+		op.inputDocs, op.outputDocs = docs[def.Input], docs[def.Output]
 		if err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", def.Location, name, err)
 		}

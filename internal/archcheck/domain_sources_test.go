@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/forgeplex/appkit/internal/assembly"
-	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -179,13 +178,20 @@ func TestLocalServiceConform(t *testing.T) {
 	const adapter = "protocols:\n  - name: Export\n    routes: [{pattern: 'GET /pay/export', public: true}]\n"
 	const read = "operations:\n  - {name: GetItem, action: read, resource: pay/v1/items, input: {id: path.id}, output: [id], permission: 'pay:read'}\n"
 	project := &manifest.Project{Kind: "domain", Domain: "pay", Postgres: true, Module: "example.org/pay", Packages: []manifest.Package{{Path: "example.org/pay/contract/payv1", Provides: []manifest.Instance{{Type: "Service"}}}}}
+	const root = `syntax = "v2"
+domain pay
+`
+	const export = `@protocol Export { @public get "/pay/export" }`
+	const get = `type Key struct {ID string}
+type Service interface { @permission(read) @query GetItem(Key) (Key,error) }
+`
 	for _, tc := range []struct {
-		root    string
-		require bool
+		root, dsl string
+		require   bool
 	}{
-		{"operations: []\n" + adapter, false},
-		{"operations: []\n", true},
-		{read + adapter, true},
+		{"operations: []\n" + adapter, root + "service pay {" + export + "}", false},
+		{"operations: []\n", root + "service pay {}", true},
+		{read + adapter, root + get + "service pay { @handler GetItem get /pay/v1/items/{id} " + export + "}", true},
 	} {
 		dir := t.TempDir()
 		write := func(name string, data []byte) {
@@ -216,14 +222,10 @@ func register(reg *appkit.Registry) { appkit.ProvideContract[string](reg, nil, n
 			}
 		}
 		check()
-		source, err := gen.MigrateDomainSource(project, api)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if err := os.Remove(filepath.Join(dir, assembly.APIFile)); err != nil {
 			t.Fatal(err)
 		}
-		write("contract/pay.appkit", source)
+		write("contract/pay.appkit", []byte(tc.dsl))
 		check()
 	}
 }

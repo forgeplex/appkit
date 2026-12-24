@@ -57,6 +57,39 @@ func ModuleFunc(name string, register func(reg *Registry) error) Module {
 	return funcModule{name: name, register: register}
 }
 
+// BindModuleHTTP 供 System 目标生成器使用，按原有模块顺序附加 HTTP 装配。
+// 模块筛选仍由 App 完成。未提供、未启用或限制隐式 HTTP 的模块不会构造
+// Handler。attach 回调只登记 Setup，运行时沿用同一 Registry 和生命周期。
+func BindModuleHTTP(modules []Module, attach map[string]func(*Registry)) []Module {
+	out := append([]Module(nil), modules...)
+	for i, owner := range out {
+		if nilValue(owner) { // Leave invalid modules for enabledModules.
+			continue
+		}
+		name := owner.Name()
+		bind, ok := attach[name]
+		if !ok {
+			continue
+		}
+		out[i] = ModuleFunc(name, func(reg *Registry) error {
+			if err := owner.Register(reg); err != nil {
+				return err
+			}
+			if reg.httpRestrictions[name] == "" && !reg.selectsHTTP(name) {
+				// Reserve this module's registration position. The HTTP dependencies
+				// themselves may only be available in its Setup.
+				first, at := len(reg.setups), len(reg.mounts)
+				bind(reg)
+				for j := first; j < len(reg.setups); j++ {
+					reg.setups[j].httpSlot = at + 1
+				}
+			}
+			return nil
+		})
+	}
+	return out
+}
+
 // WithoutHTTP 供组合根嵌入只通过契约或事件访问的模块。保留原模块名、
 // 契约边界、权限目录、迁移、订阅和生命周期，不接入该模块的默认或具名
 // HTTP 路由、Surface 中间件及 HTTP 认证方案。不会改变其他模块或监听配置。

@@ -14,6 +14,7 @@ import (
 // One source language, two kinds of files. Keep the semantic checks in
 // domainDocument and ParseHTTP, shared by generation, inspection and export.
 type sourceFile struct {
+	docs    map[string]fieldDocs
 	service *domainService
 	domainSource
 	http      HTTPSet
@@ -24,6 +25,8 @@ type sourceFile struct {
 	groups    []routeGroup
 }
 type syntaxParser struct {
+	commentLines  []int
+	previousLine  int
 	s             scanner.Scanner
 	kind          rune
 	tok           string
@@ -52,13 +55,13 @@ func parseDSL(path string, data []byte, legacy bool) (file sourceFile, err error
 	p.s.Error = func(s *scanner.Scanner, msg string) { p.fail("%s", msg) }
 	p.next()
 	if p.tok != "syntax" {
-		p.fail("expected syntax = \"v2\"; migrate legacy YAML using appkit gen app -migrate-syntax")
+		p.fail("expected syntax = \"v2\"; see docs/DSL.md")
 	}
 	p.next()
 	p.want("=")
 	version := p.str()
 	if legacy && version != "v1" || !legacy && version != "v2" {
-		p.fail("expected syntax = %q; run appkit gen app -migrate-syntax for legacy declarations", map[bool]string{true: "v1", false: "v2"}[legacy])
+		p.fail("expected syntax = %q; see docs/DSL.md", map[bool]string{true: "v1", false: "v2"}[legacy])
 	}
 	p.file.library = !legacy && p.take("package")
 	if p.file.library || p.take("domain") {
@@ -90,6 +93,8 @@ func (p *syntaxParser) fail(format string, args ...any) {
 }
 func (p *syntaxParser) next() string {
 	prev := p.tok
+	p.previousLine = p.s.Position.Line + strings.Count(prev, "\n")
+	p.commentLines = p.commentLines[:0]
 	for {
 		p.kind = p.s.Scan()
 		p.tok = p.s.TokenText()
@@ -97,6 +102,7 @@ func (p *syntaxParser) next() string {
 			return prev
 		}
 		p.file.comments = append(p.file.comments, p.tok)
+		p.commentLines = append(p.commentLines, p.s.Position.Line)
 	}
 }
 func (p *syntaxParser) take(t string) bool {

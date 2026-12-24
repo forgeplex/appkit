@@ -128,11 +128,15 @@ func WriteReport(w http.ResponseWriter, items any, metadata map[string]string, s
 }
 
 func writeEnvelope(w http.ResponseWriter, status int, values any, metadata map[string]string, summary any) {
-	data, err := json.Marshal(struct {
+	writeJSON(w, status, struct {
 		Data       any               `json:"data"`
 		Pagination map[string]string `json:"pagination,omitempty"`
 		Summary    any               `json:"summary,omitempty"`
 	}{values, metadata, summary})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	data, err := json.Marshal(body)
 	if err != nil {
 		apperr.WriteProblem(w, apperr.From(err))
 		return

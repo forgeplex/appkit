@@ -102,6 +102,7 @@ type binding struct {
 }
 
 type mountReg struct {
+	registration int // position during Register, zero when mounted later
 	operation    bool
 	surface      string
 	pattern      string
@@ -115,8 +116,9 @@ type mountReg struct {
 }
 
 type namedHook struct {
-	fn     HookFunc
-	module string
+	httpSlot int // one-based insertion point in the Register phase, zero for an ordinary Setup
+	fn       HookFunc
+	module   string
 }
 
 type startHook struct {
@@ -186,13 +188,17 @@ func (r *Registry) guardWritable(op string) {
 	}
 }
 
+// IsNilHTTPHandler reports both a nil interface and a typed nil. Generated
+// adapters check native fields before any middleware can hide a missing value.
+func IsNilHTTPHandler(h http.Handler) bool { return nilValue(h) }
+
 func (r *Registry) mount(pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.mountOn("", pattern, h, security, permission)
 }
 
 func (r *Registry) mountOn(surface, pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.guardWritable(fmt.Sprintf("挂载路由 %q", pattern))
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	if r.httpRestrictions[r.current] != "" {
@@ -547,10 +553,29 @@ func (r *Registry) resolveContribution(key bindingKey) error {
 func (r *Registry) runSetups(ctx context.Context) (err error) {
 	r.settingUp = true
 	defer func() { r.settingUp = false; r.current = "" }()
+	// Merge the deferred HTTP groups in one pass. Preserve the relative
+	// order of both earlier and later Register calls and ordinary Setups.
+	var ordered []mountReg
+	next := 0
 	for _, s := range r.setups {
+		before := len(r.mounts)
 		if e := r.runSetup(ctx, s); e != nil {
 			return e
 		}
+		if s.httpSlot > 0 && len(r.mounts) > before {
+			// Use ordinals, not indices. Protocol and surface selection can
+			// remove arbitrary entries from the middle of the original list.
+			start := next
+			for next < before && r.mounts[next].registration > 0 && r.mounts[next].registration < s.httpSlot {
+				next++
+			}
+			ordered = append(ordered, r.mounts[start:next]...)
+			ordered = append(ordered, r.mounts[before:]...)
+			r.mounts = r.mounts[:before]
+		}
+	}
+	if ordered != nil {
+		r.mounts = append(ordered, r.mounts[next:]...)
 	}
 	return nil
 }

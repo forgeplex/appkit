@@ -45,11 +45,10 @@ func (p *syntaxParser) adapterRoute(r *HTTPRoute, g routeGroup) {
 		p.want(")")
 	}
 	if r.Input != "" || p.tok == "returns" {
-		p.want("returns")
-		p.want("(")
-		r.Output = p.ident()
-		p.want(")")
-		p.bindings(r)
+		r.Access.Responses = p.responses(r.Method)
+		if r.Typed() || r.Input != "" {
+			p.bindings(r)
+		}
 	}
 }
 
@@ -84,32 +83,15 @@ func (r HTTPRoute) renderAdapter(b *strings.Builder, prefix string) {
 		path = strconv.Quote(path)
 	}
 	fmt.Fprintf(b, "    @handler %s\n    %s %s", r.Handler, strings.ToLower(r.Method), path)
-	if r.Output == "" {
-		b.WriteByte('\n')
-		return
-	}
 	if r.Input != "" {
 		fmt.Fprintf(b, " (%s)", r.Input)
 	}
-	fmt.Fprintf(b, " returns (%s)", r.Output)
-	r.renderBindings(b)
-}
-
-// RenderAdapter is used by the Go migration. Its output goes through the
-// normal parser and formatter before any edits are proposed.
-func RenderAdapter(adapter string, routes []HTTPRoute) ([]byte, error) {
-	f := sourceFile{http: HTTPSet{Version: 1, Adapter: adapter, Routes: routes}}
-	for i, r := range routes {
-		if i == 0 || routes[i-1].Service != r.Service {
-			f.groups = append(f.groups, routeGroup{service: r.Service, start: i})
-		}
-		f.groups[len(f.groups)-1].end = i + 1
+	renderResponses(b, r.Access.Responses, "    ")
+	if r.Typed() || r.Input != "" {
+		r.renderBindings(b)
+	} else {
+		b.WriteByte('\n')
 	}
-	b := f.render()
-	if _, err := ParseHTTP("http", b); err != nil {
-		return nil, err
-	}
-	return FormatDSL("http", b)
 }
 
 func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
@@ -125,7 +107,7 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 		for name := range f.Types {
 			owners[name] = path
 		}
-		_, types, err := resolveScopes(map[string]*structScope{h.Adapter: {map[string]sourceFile{path: f}, f.Types, owners}}, h.Adapter)
+		files, types, err := resolveScopes(map[string]*structScope{h.Adapter: {map[string]sourceFile{path: f}, f.Types, owners}}, h.Adapter)
 		if err != nil {
 			return HTTPSet{}, err
 		}
@@ -135,8 +117,10 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 			}
 		}
 		h.Types = types
+		h.docs = files[path].docs
 	}
 	services := map[string]bool{}
+	methods := map[string][2]string{}
 	for _, g := range f.groups {
 		if !ValidOperationName(g.service) || services[g.service] {
 			return HTTPSet{}, fmt.Errorf("%s: expected unique exported service name, got %q", path, g.service)
@@ -144,25 +128,29 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 		services[g.service] = true
 		mux := http.NewServeMux()
 		protocols := map[string]bool{}
-		methods := map[string][2]string{}
+		local := false
 		for i := g.start; i < g.end; i++ {
 			r := &h.Routes[i]
+			for j, c := range r.Access.Responses {
+				r.Access.Responses[j].docs = h.docs[c.Type]
+			}
 			if strings.ContainsAny(r.Doc, "\r\x00") {
 				return HTTPSet{}, fmt.Errorf("%s: invalid @doc", r.Location)
 			}
 			if r.Expose != "" {
 				domain, op, _ := strings.Cut(r.Expose, ".")
-				if !rePackage.MatchString(domain) || !ValidOperationName(op) || protocols[r.Expose] || len(methods) > 0 {
+				if !rePackage.MatchString(domain) || !ValidOperationName(op) || protocols[r.Expose] || local {
 					return HTTPSet{}, fmt.Errorf("%s: expected unique @expose domain.Protocol in a separate service", r.Location)
 				}
 				protocols[r.Expose] = true
 				continue
 			}
-			sig := [2]string{r.Input, r.Output}
+			sig := [2]string{r.Input, r.resultType()}
 			prev, ok := methods[r.Handler]
 			if len(protocols) > 0 || !token.IsIdentifier(r.Handler) || r.Handler == "_" || ok && sig != prev {
 				return HTTPSet{}, fmt.Errorf("%s: invalid or conflicting local handler %s", r.Location, r.Handler)
 			}
+			local = true
 			methods[r.Handler] = sig
 			if err := r.checkAdapter(h.Types, mux); err != nil {
 				return HTTPSet{}, fmt.Errorf("%s: %w", r.Location, err)
@@ -170,12 +158,6 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 		}
 	}
 	return h, nil
-}
-
-// CanMigrateRaw reuses the DSL validator. A static Go registration can
-// use a valid ServeMux pattern outside the supported DSL subset.
-func (r HTTPRoute) CanMigrateRaw() bool {
-	return r.Output == "" && r.checkAdapter(nil, http.NewServeMux()) == nil
 }
 
 // URL parameters and wire keys can be Go keywords such as "type".
@@ -198,18 +180,15 @@ func (r *HTTPRoute) checkAdapter(types map[string]map[string]wire.Rule, mux *htt
 	if err := checkPattern(mux, r.Pattern()); err != nil {
 		return err
 	}
-	if r.Output == "" {
+	if err := a.resolveResponses(types); err != nil {
+		return err
+	}
+	if !r.Typed() && r.Input == "" {
 		return nil
 	}
 	in := types[r.Input]
-	if r.Input != "" && in == nil || types[r.Output] == nil {
-		return fmt.Errorf("unknown input or output type for %s", r.Handler)
-	}
-	for _, name := range slices.Sorted(maps.Keys(types[r.Output])) {
-		rule := types[r.Output][name]
-		if rule.Sensitive || rule.DistinctFrom != "" || rule.Cursor || rule.Default != "" {
-			return fmt.Errorf("unsupported output field %s", name)
-		}
+	if r.Input != "" && in == nil {
+		return fmt.Errorf("unknown input type for %s", r.Handler)
 	}
 	if r.Method == "ANY" || r.Method == "HEAD" || r.Method == "OPTIONS" {
 		return fmt.Errorf("%s requires a raw handler", r.Method)

@@ -239,6 +239,31 @@ func TestWebSocketBidiWorksThroughBaseMiddleware(t *testing.T) {
 	}
 }
 
+func TestWebSocketRequiresBidiSubprotocol(t *testing.T) {
+	server, _ := startWebSocketServer(t, websocketTestConfig(startWebSocketHub(t)), func(context.Context) (httpserver.WebSocketIdentity, error) {
+		return httpserver.WebSocketIdentity{Subject: "user"}, nil
+	}, func(context.Context, contract.Stream[string, string]) error { return nil })
+	const protocol = "appkit.contract.bidi.v1"
+	options := &websocket.DialOptions{HTTPClient: server.Client()}
+	conn, res, err := websocket.Dial(t.Context(), server.URL+"/bidi", options)
+	if err == nil {
+		_ = conn.CloseNow()
+		t.Fatal("accepted missing subprotocol")
+	}
+	if res == nil || res.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatal("missing subprotocol", res, err)
+	}
+	options.Subprotocols = []string{"other", protocol}
+	conn, res, err = websocket.Dial(t.Context(), server.URL+"/bidi", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	if res.StatusCode != http.StatusSwitchingProtocols || res.Header.Get("Sec-WebSocket-Protocol") != protocol || conn.Subprotocol() != protocol {
+		t.Fatal("wrong negotiated protocol", res.StatusCode, conn.Subprotocol())
+	}
+}
+
 func TestWebSocketUpgradeFailuresStayProblemJSON(t *testing.T) {
 	hub := startWebSocketHub(t)
 	cfg := websocketTestConfig(hub)

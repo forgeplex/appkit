@@ -107,7 +107,7 @@ func testContractInstances(t *testing.T, w *workspace, domain, host string) {
 	write(t, filepath.Join(host, "go.sum"), w.sum)
 	w.goOK(t, host, nil, "mod", "edit", "-require=example.test/merchant@v0.0.0", "-replace=example.test/merchant="+domain, "-require=github.com/forgeplex/appkit@v0.0.0", "-replace=github.com/forgeplex/appkit="+w.root)
 	for target, policy := range map[string]string{"shop": "opsSession", "self": "selfSession"} {
-		sdk, err := assembly.ExportTarget(t.Context(), host, domain, target, "go")
+		sdk, err := assembly.ExportTarget(t.Context(), host, assembly.ExportOptions{Domain: domain, Target: target, Kind: "go"})
 		if err != nil {
 			t.Fatal(err)
 		}

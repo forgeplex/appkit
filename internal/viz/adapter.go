@@ -71,7 +71,7 @@ func (r *RouteInfo) handlerDir() string {
 
 // Do not ask for req/res annotations to repeat the resolved wire schema.
 func adapterSpec(b *assembly.AdapterBinding) *RouteSpec {
-	s := &RouteSpec{RequestType: b.Input, ResponseType: b.Output, ResponseStatus: 200}
+	s := &RouteSpec{RequestType: b.Input, ResponseType: b.Output}
 	for _, key := range slices.Sorted(maps.Keys(b.InputFields)) {
 		location, name, _ := strings.Cut(b.Bind[key], ".")
 		field := adapterField(name, b.InputFields[key])
@@ -84,8 +84,16 @@ func adapterSpec(b *assembly.AdapterBinding) *RouteSpec {
 			s.QueryParams = append(s.QueryParams, field)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(b.OutputFields)) {
-		s.ResponseBody = append(s.ResponseBody, adapterField(name, b.OutputFields[name]))
+	for _, c := range b.Responses {
+		item := RouteResponse{Status: c.Status, Kind: c.Kind, Type: c.Type, Open: c.Open, Headers: c.Headers}
+		for _, name := range slices.Sorted(maps.Keys(c.Fields)) {
+			item.Fields = append(item.Fields, adapterField(name, c.Fields[name]))
+		}
+		s.Responses = append(s.Responses, item)
+	}
+	if len(s.Responses) == 1 {
+		s.ResponseStatus = s.Responses[0].Status
+		s.ResponseBody = s.Responses[0].Fields
 	}
 	return s
 }

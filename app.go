@@ -243,6 +243,11 @@ func (a *App) registerModules(enabled []Module) error {
 			return err
 		}
 	}
+	// Preflight may remove implicit routes before Setup. Keep the original
+	// registration positions on the surviving routes for the deferred groups.
+	for i := range a.reg.mounts {
+		a.reg.mounts[i].registration = i + 1
+	}
 	a.reg.current = ""
 	// Register 阶段结束：此后 Permissions 声明视为迟到（Setup 期汇总即被
 	// 提供方消费，迟到声明破坏时序）。

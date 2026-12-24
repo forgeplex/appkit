@@ -218,7 +218,7 @@ func (s *SurfaceRegistry) MountPublic(pattern string, h http.Handler) {
 
 // MountAuthenticated 在该 Surface 挂载只要求有效用户身份的路由。
 func (s *SurfaceRegistry) MountAuthenticated(pattern string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	s.reg.mountOn(s.name, pattern, requireUser(h), routeAuthenticated, "")
@@ -226,7 +226,7 @@ func (s *SurfaceRegistry) MountAuthenticated(pattern string, h http.Handler) {
 
 // MountPermission 在该 Surface 挂载要求指定权限码的用户路由；code 必须已由某模块声明。
 func (s *SurfaceRegistry) MountPermission(pattern, code string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	s.reg.mountOn(s.name, pattern, s.reg.Require(code, h), routePermission, code)
@@ -234,7 +234,7 @@ func (s *SurfaceRegistry) MountPermission(pattern, code string, h http.Handler) 
 
 // MountInternalService 在该 Surface 挂载只接受已验证服务身份的内部路由。
 func (s *SurfaceRegistry) MountInternalService(pattern string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	s.reg.mountOn(s.name, pattern, requireService(h), routeInternalService, "")

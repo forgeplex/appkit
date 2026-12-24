@@ -36,7 +36,9 @@ type BatchSelector struct {
 }
 
 type Operation struct {
-	Declaration *Definition `yaml:"-"`
+	inputDocs, outputDocs, summaryDocs fieldDocs
+	doc                                string
+	Declaration                        *Definition `yaml:"-"`
 
 	// AwaitJob binds a synchronous result to an admitted durable job.
 	AwaitJob string `yaml:"awaitJob,omitempty"`
@@ -347,6 +349,12 @@ func (o Operation) HasOptionalOutput() bool {
 
 func (o Operation) SensitiveOutput() bool {
 	return slices.ContainsFunc(o.Output, func(name string) bool { return o.Rules[name].Sensitive })
+}
+
+// NoStore reports whether the generated operation handler disables caching.
+// MountContractOperation additionally disables caching for host-bound routes.
+func (o Operation) NoStore() bool {
+	return o.Handshake() || o.Dispatch() || o.Independent() || o.SensitiveOutput() || o.Action == "current"
 }
 
 func (o Operation) SensitiveInput() bool {

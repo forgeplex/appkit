@@ -274,7 +274,7 @@ func applyRouteDocAndLint(
 			r.Spec = &RouteSpec{}
 		}
 	}
-	if parsed.HasTag && r.Output == "" {
+	if parsed.HasTag && r.Output == "" && len(r.Spec.Responses) == 0 {
 		entityHint := inferEntityHint(extractHandlerFuncName(r.Handler), r.Pattern)
 
 		// Apply explicit @route req: / res: overrides
@@ -392,10 +392,10 @@ func applyRouteDocAndLint(
 	}
 
 	// Advisory: non-DELETE / non-204 route has no detectable response type & no @route res:
-	if r.Output == "" && r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
+	if r.Output == "" && (r.declaredBinding == nil || len(r.declaredBinding.Responses) == 0) && r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
 		message := fmt.Sprintf("response schema not statically inferred for %s; consider adding // @route res: 200 <ResponseType>", routeLabel)
 		if r.Adapter != "" {
-			message = fmt.Sprintf("response schema not inferred for %s, add res to @doc if applicable", routeLabel)
+			message = fmt.Sprintf("response schema not inferred for %s, declare returns in the HTTP DSL if applicable", routeLabel)
 		}
 		r.DocIssues = append(r.DocIssues, RouteDocIssue{
 			Severity: "advisory",
@@ -433,7 +433,7 @@ func buildRouteDocStub(r *RouteInfo) string {
 		}
 	}
 	lines = append(lines, "// @route "+summary)
-	if r.Output == "" && r.Spec != nil {
+	if r.Output == "" && r.Spec != nil && len(r.Spec.Responses) == 0 {
 		if r.Spec.RequestType != "" && r.Spec.RequestType != "JSON Body" {
 			lines = append(lines, "// @route req: "+r.Spec.RequestType)
 		}

@@ -34,11 +34,13 @@ func TestGeneratedMiddleware(t *testing.T) {
 	write(t, dir, "cmd/shop/program.go", []byte(`package main
 import(
  "context"
+ "net/http"
  "github.com/forgeplex/appkit/bootstrap"
  "github.com/forgeplex/appkit/bootstrap/entry"
  "github.com/forgeplex/appkit/httpserver"
 )
 var events []string
+var receipt httpserver.AdmissionKey[string]
 func options(f entry.Flags, checks *targetMiddleware)(bootstrap.Options,error){
  checks.Check=check("check")
  checks.Quota=check("quota")
@@ -48,6 +50,13 @@ func check(name string)httpserver.Admission{
  return func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
   events=append(events,name)
   r.OnRelease(func(){events=append(events,"release "+name)})
+  if name=="quota"{
+   if err:=receipt.Set(r,"accepted");err!=nil{return httpserver.Permit{},err}
+   if err:=r.SetResponseHeader("X-Receipt","verified");err!=nil{return httpserver.Permit{},err}
+  }else if v,ok:=receipt.From(ctx);!ok||v!="accepted"{panic("missing context")}
+  if err:=r.AfterResponse(func(ctx context.Context,res httpserver.Response){
+    events=append(events,"after "+name+" "+http.StatusText(res.Status))
+  });err!=nil{return httpserver.Permit{},err}
   if r.Header("X-Test-Deny")==name{return httpserver.Permit{},httpserver.RejectJSON(403,[]byte("{}"))}
   return httpserver.Permit{},nil
  }
@@ -91,6 +100,7 @@ func TestOrder(t *testing.T){
  checks.Quota=nil
  mod:=appkit.ModuleFunc("shop",func(r *appkit.Registry)error{
    r.MountPublic("POST /submit",http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+    if v,ok:=receipt.From(r.Context());!ok||v!="accepted"{t.Error("missing context")}
     events=append(events,"handler");w.WriteHeader(204)
    }))
    return nil
@@ -98,13 +108,14 @@ func TestOrder(t *testing.T){
  app:=appkit.New([]appkit.Module{mod},bound.AppOptions(bootstrap.Deps{})...)
  if err:=app.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
  for _,tc:=range []struct{deny,want string;status int}{
-    {"","quota,check,handler,observe,release check,release quota",204},
-    {"check","quota,check,release check,release quota",403},
-    {"quota","quota,release quota",403},
+    {"","quota,check,handler,observe,after check No Content,release check,after quota No Content,release quota",204},
+    {"check","quota,check,after check Forbidden,release check,after quota Forbidden,release quota",403},
+    {"quota","quota,after quota Forbidden,release quota",403},
  } {
    events=nil
    r:=httptest.NewRequest("POST","/submit",nil);r.Header.Set("X-Test-Deny",tc.deny)
    w:=httptest.NewRecorder();app.Handler().ServeHTTP(w,r)
+   if w.Header().Get("X-Receipt")!="verified"{t.Fatal("missing header")}
    if strings.Join(events,",")!=tc.want||w.Code!=tc.status{t.Fatalf("%s: %v %d",tc.deny,events,w.Code)}
  }
 }

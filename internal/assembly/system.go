@@ -3,6 +3,8 @@ package assembly
 import (
 	"fmt"
 	"go/ast"
+	"io/fs"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -14,8 +16,8 @@ import (
 
 const deploymentFile = "internal/assembly/deployment.gen.go"
 
-// retireTargets removes only intact, path-bound generated role bindings and
-// cmd/<target>/main.go files. A handwritten file is never a deletion request.
+// retireTargets removes only intact, path-bound generated target and adapter
+// files. A handwritten file is never a deletion request.
 func retireTargets(dir string, p *manifest.Project, out map[string][]byte, reads *driftReads) error {
 	candidate := func(name string) error {
 		if _, ok := out[name]; ok {
@@ -34,10 +36,38 @@ func retireTargets(dir string, p *manifest.Project, out map[string][]byte, reads
 		}
 		return nil
 	}
-	for _, pkg := range p.Adapters.Transport {
-		if err := candidate(pkg + "/" + adapterFile); err != nil {
+	// A removed transport grant no longer names its directory. Look for the
+	// two reserved basenames only in this module, without following links.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return err
 		}
+		if name == "." {
+			return nil
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") || d.Name() == "vendor" || manifest.InNodeModules(d.Name()) || name == "sdk" || name == "docs" {
+				return fs.SkipDir
+			}
+			if _, err := root.Lstat(name + "/go.mod"); err == nil {
+				return fs.SkipDir
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && path.Dir(name) != "." && (d.Name() == embeddedTargetFile || d.Name() == adapterFile) {
+			return candidate(name)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if err := candidate(deploymentFile); err != nil {
 		return err
@@ -70,12 +100,20 @@ func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(as
 	}
 	// This cross-file identifier belongs to generated main.go. Reject
 	// references (including aliases) that could install the same chain twice.
-	if len(t.Middleware) > 0 || t.HTTP != "" {
+	if len(t.Middleware) > 0 || t.HTTP != "" || len(t.Handlers) > 0 || p.IsHTTPAssembly(path.Dir(rel)) {
 		for _, id := range f.Unresolved {
-			if id.Name == "withTargetBindings" {
-				report(id, "withTargetBindings 只能由生成入口和测试调用")
+			if id.Name == "withTargetBindings" || id.Name == "withTargetHandlers" || id.Name == "targetProtocols" {
+				report(id, id.Name+" 只能由生成入口和测试调用")
 			}
 		}
+	}
+	if slices.Contains(p.Adapters.Transport, path.Dir(rel)) {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && generatedRegistration(id.Name) {
+				report(id, "路由由 AppKit 自动装配。移除手动注册，在 http/*.appkit 声明接口，在 targets[].handlers 选择适配器并提供 NewHandler，执行 appkit gen app")
+			}
+			return true
+		})
 	}
 	required := map[string]bool{}
 	if program {
@@ -116,7 +154,8 @@ func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(as
 // import them. In particular the host cannot install a test helper.
 func testSupportDir(p *manifest.Project) string { return "internal/" + p.System + "/testsupport" }
 
-func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast.Node, string)) {
+func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, string)) {
+	p := m.Project
 	systemBindings(p, rel, f, report)
 	dir := path.Dir(rel)
 	target, command := p.TargetIn(dir)
@@ -124,9 +163,35 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 	storage := slices.Contains(p.Adapters.Storage, dir)
 	transport := slices.Contains(p.Adapters.Transport, dir)
 	aliases := map[string]string{}
+	// The old protocol selector was exported as <Service>HTTP. Match the
+	// declared adapter and service, not unrelated functions ending in HTTP.
+	protocolOption := func(pkg, name string) bool {
+		if pkg == "" || !strings.HasSuffix(name, "HTTP") {
+			return false
+		}
+		for _, route := range m.packages.adapters[pkg].Routes {
+			if route.Expose != "" && name == route.Service+"HTTP" {
+				return true
+			}
+		}
+		return false
+	}
+	const moveOption = "删除手写协议选择，在目标的 handlers 中选择 @expose 适配器并指定 surface，执行 appkit gen app"
+	if transport {
+		for _, id := range f.Unresolved {
+			if protocolOption(dir, id.Name) {
+				report(id, moveOption)
+			}
+		}
+	}
 	for _, s := range f.Imports {
 		imp, _ := strconv.Unquote(s.Path.Value)
 		name := path.Base(imp)
+		if rel, local := strings.CutPrefix(imp, p.Module+"/"); local {
+			if pkg := m.packages.adapters[rel].Package; pkg != "" {
+				name = pkg
+			}
+		}
 		if imp == "github.com/jackc/pgx/v5" {
 			name = "pgx"
 		}
@@ -206,18 +271,25 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		switch {
 		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open"):
 			report(x.Sel, "本地存储只能通过 localstore.Open 或 localstore.OpenSQLiteReadOnly 装配")
-		case target.RequestGuard && imp == manifest.Framework && sel == "New":
-			report(x.Sel, "声明 requestGuard 的目标必须使用生成的 newHTTPApp")
+		case (target.RequestGuard || len(target.Handlers) > 0 || p.IsHTTPAssembly(dir)) && imp == manifest.Framework && sel == "New":
+			report(x.Sel, "声明 requestGuard 或 handlers 的目标必须使用生成的 newHTTPApp")
+		case strings.HasPrefix(imp, p.Module+"/") && protocolOption(strings.TrimPrefix(imp, p.Module+"/"), sel):
+			report(x.Sel, moveOption)
+		case sel == "AppKitRegisterHTTP" && !transport:
+			report(x.Sel, "HTTP 注册只能由生成的目标入口调用，请在 targets[].handlers 中声明")
 		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ActionMiddleware" || sel == "ObserveResponse"):
 			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
 		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
 			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
+		case adapterMount(sel):
+			firstHTTP = x.Sel
+			report(x.Sel, "禁止手写 "+sel+"。"+systemMountFix)
 		case sel == "MountInternalService" || p.ContractModule(imp) != "" && (sel == "NewHTTPHandler" || sel == "NewHTTPHandlerV2"):
 			report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
 		case imp == manifest.Framework && sel == "NewEmbeddedRPC" && !compose:
 			report(x.Sel, "嵌入 RPC 目标只能在装配包创建")
-		case sel == "MountHandshake" || sel == "MountContractOperation" || sel == "MountOperation" || sel == "MountUserProtocol" || imp == manifest.Framework && (sel == "ExposeProtocols" || sel == "ProtocolRoute" || sel == "ExposeContractRoutes" || sel == "ContractRoute" || sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
-			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明")
+		case sel == "MountHandshake" || sel == "MountContractOperation" || sel == "MountOperation" || sel == "MountUserProtocol" || imp == manifest.Framework && (sel == "BindModuleHTTP" || sel == "ExposeProtocols" || sel == "ProtocolRoute" || sel == "ExposeContractRoutes" || sel == "ContractRoute" || sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
+			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明，请核对 .appkit.yml 和 http/*.appkit 后运行 appkit gen app")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
 			report(x.Sel, "entry 入口由生成器独占")
 		case imp == manifest.Framework+"/bootstrap" && (sel == "Postgres" || strings.HasPrefix(sel, "Run") || strings.HasPrefix(sel, "Main")):

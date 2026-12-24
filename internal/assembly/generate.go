@@ -76,12 +76,10 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // Resolve the login once from the same optional permission contract used by
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
-	return resolveSources(dir, p, api, nil)
+	return resolveSources(dir, p, api, gen.CurrentDSL)
 }
 
-type sourceTransform func(string, []byte) ([]byte, error)
-
-func resolveSources(dir string, p *manifest.Project, api []byte, transform sourceTransform) (model, workspace.File, error) {
+func resolveSources(dir string, p *manifest.Project, api []byte, syntax gen.DSLInput) (model, workspace.File, error) {
 	if p.Kind == "domain" || api != nil {
 		if _, state, err := workspace.ReadFile(dir, retiredAPIFile, maxFile); err != nil {
 			return model{}, workspace.File{}, err
@@ -101,7 +99,7 @@ func resolveSources(dir string, p *manifest.Project, api []byte, transform sourc
 	var packages packageInputs
 	if p.Kind == "domain" {
 		var err error
-		packages, err = publishedPackages(dir, p, transform)
+		packages, err = publishedPackages(dir, p)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
@@ -113,11 +111,12 @@ func resolveSources(dir string, p *manifest.Project, api []byte, transform sourc
 		}
 	} else {
 		var err error
-		packages, err = targetSources(dir, p, transform)
+		packages, err = targetSources(dir, p, syntax)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
 	}
+	packages.syntax = syntax
 	if err := packages.loadConsumerContracts(dir, p); err != nil {
 		return model{}, workspace.File{}, err
 	}
@@ -153,6 +152,23 @@ func bindingAccess(b gen.Binding) string {
 	return b.Access()
 }
 
+// Include all status branches and resolved types. Keep example values,
+// header literals and validation rules out of boundary review logs.
+func responseDigest(b gen.Binding, input any) (string, error) {
+	if len(b.Responses) == 0 {
+		return "", nil
+	}
+	shape := []any{input}
+	for _, c := range b.Responses {
+		shape = append(shape, c, c.Fields)
+	}
+	data, err := json.Marshal(shape)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(" schema=%x", sha256.Sum256(data)), nil
+}
+
 func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error) {
 	api, _, err := applicationInput(dir, p)
 	if err != nil {
@@ -177,6 +193,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
+	m.handlerAccess(&report)
 	_, report.Adapters = m.adapterBindings()
 	report.LocalServiceRequiresConform = m.localService && (len(m.Operations) > 0 || len(m.Protocols) == len(m.packages.rpc))
 	report.ErrorDeclarations = m.errors
@@ -215,16 +232,15 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	}
 	for key, set := range m.packages.adapters {
 		for _, r := range set.Routes {
-			policy := fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, bindingAccess(r.Access), r.Middleware, r.Input, r.Bind, r.Output)
-			if r.Output != "" {
-				// Compare the resolved schema, including nested types, independently
-				// of map order. Keep enum/default values out of review logs.
-				shape, err := json.Marshal([2]any{set.Types[r.Input], set.Types[r.Output]})
-				if err != nil {
-					return Report{}, err
-				}
-				policy += fmt.Sprintf(" schema=%x", sha256.Sum256(shape))
+			policy := fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, bindingAccess(r.Access), r.Middleware, r.Input, r.Bind, r.Access.OutputType())
+			if r.When != "" {
+				policy += " when=" + r.When
 			}
+			schema, err := responseDigest(r.Access, set.Types[r.Input])
+			if err != nil {
+				return Report{}, err
+			}
+			policy += schema
 			report.Access["HTTP adapter "+key+" "+r.Service+" "+r.Pattern()] = RouteAccess{Policy: policy}
 		}
 	}
@@ -259,6 +275,11 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	for _, group := range m.Protocols {
 		for _, b := range group.Routes {
 			access := bindingAccess(b)
+			schema, err := responseDigest(b, nil)
+			if err != nil {
+				return Report{}, err
+			}
+			access += schema
 			if group.When != "" {
 				access += " when=" + group.When
 			}
@@ -334,6 +355,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		}
 	}
 	extra, err := scan(dir, m, out, drift != nil)
+	extra = append(extra, m.handlerProblems()...)
 	report.Problems = append(report.Problems, extra...)
 	if drift != nil {
 		for _, v := range extra {
@@ -378,7 +400,7 @@ func inspectPlan(ctx context.Context, dir string, check bool, add string) (works
 			return nil
 		}
 		var err error
-		plan, err = prepare(dir, p, f, add, nil)
+		plan, err = prepare(dir, p, f, add)
 		return err
 	})
 	return plan, err
@@ -398,7 +420,7 @@ func withProject(ctx context.Context, dir string, inspect func(*manifest.Project
 	})
 }
 
-func prepare(dir string, p *manifest.Project, config workspace.File, add string, migration *Migration) (workspace.Plan, error) {
+func prepare(dir string, p *manifest.Project, config workspace.File, add string) (workspace.Plan, error) {
 	before := map[string]workspace.File{declaration: config}
 	changes := []workspace.Change{{Path: declaration, Operation: workspace.OperationAssert}}
 	api, state, err := applicationInput(dir, p)
@@ -419,12 +441,6 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 		before[accessFile] = access
 		changes = append(changes, workspace.Change{Path: accessFile, Operation: workspace.OperationAssert})
 	}
-	if migration != nil {
-		m, err = migration.convert(dir, m, before, &changes)
-		if err != nil {
-			return workspace.Plan{}, err
-		}
-	}
 	for _, f := range m.packages.sources {
 		before[f.Path] = f
 		changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
@@ -433,11 +449,10 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 	if err != nil {
 		return workspace.Plan{}, err
 	}
-	return planOutputs(dir, m, out, before, changes, add)
-}
-
-func planOutputs(dir string, m model, out map[string][]byte, before map[string]workspace.File, changes []workspace.Change, add string) (workspace.Plan, error) {
-	p := m.Project
+	if issues := m.handlerProblems(); len(issues) != 0 {
+		v := issues[0]
+		return workspace.Plan{}, fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
+	}
 	if err := retentionMigration(dir, p, out); err != nil {
 		return workspace.Plan{}, err
 	}

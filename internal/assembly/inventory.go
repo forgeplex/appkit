@@ -27,9 +27,10 @@ type Inventory struct {
 // AdapterBinding identifies a single user-supplied handler binding before
 // target selection. Generated probes and RPCs never require an adapter.
 type AdapterBinding struct {
-	Bind         map[string]string    `json:"-"`
-	InputFields  map[string]wire.Rule `json:"-"`
-	OutputFields map[string]wire.Rule `json:"-"`
+	Middleware  []string             `json:"middleware,omitempty"`
+	Bind        map[string]string    `json:"-"`
+	InputFields map[string]wire.Rule `json:"-"`
+	Responses   []gen.HTTPResponse   `json:"responses,omitempty"`
 
 	Source        string `json:"source,omitempty"`
 	Line          int    `json:"line,omitempty"`
@@ -99,7 +100,7 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 		counts.AdapterGroups++
 		for _, b := range g.Routes {
 			adapters = append(adapters, AdapterBinding{
-				Group: g.Name, Pattern: b.Pattern, Permission: b.Permission,
+				Group: g.Name, Pattern: b.Pattern, Permission: b.Permission, Doc: b.Doc, Responses: b.Responses,
 				Internal: b.Internal, Public: b.Public, Scheme: b.Scheme, Policy: b.Policy,
 				When: g.When, Unless: g.Unless,
 			})
@@ -143,8 +144,8 @@ func (m model) adapterBindings() (groups int, adapters []AdapterBinding) {
 			}
 			b := r.Access
 			adapters = append(adapters, AdapterBinding{
-				Source: r.Source, Line: r.Line, Doc: r.Doc, Input: r.Input, Output: r.Output,
-				Bind: r.Bind, InputFields: set.Types[r.Input], OutputFields: set.Types[r.Output],
+				Source: r.Source, Line: r.Line, Doc: r.Doc, Input: r.Input, Output: b.OutputType(),
+				Bind: r.Bind, InputFields: set.Types[r.Input], Responses: b.Responses, When: r.When, Middleware: r.Middleware,
 				Group: r.Service, Pattern: r.Pattern(), Permission: b.Permission,
 				Public: b.Public, Authenticated: b.Authenticated, Scheme: b.Scheme,
 				Policy: b.Policy, Adapter: key, Handler: r.Handler, Expose: r.Expose,
