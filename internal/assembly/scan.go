@@ -183,7 +183,7 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle, portable bool) [
 	roles := sourceRoles(m, rel)
 	remote := p.HasRemotes() && rel == "internal/remote/provider.go"
 	switch {
-	case operationFile.MatchString(path.Base(rel)):
+	case path.Base(rel) == "ops.gen.go" || operationFile.MatchString(path.Base(rel)):
 		report(f.Name, "过期或多余的操作生成物，请执行 appkit gen app")
 	case !domain && !pg && !contract && !remote && !roles.adapter():
 		report(f.Name, "受管目录禁止额外 Go 文件，路由、中间件和装配由 appkit gen app 管理")

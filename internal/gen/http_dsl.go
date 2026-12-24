@@ -20,7 +20,20 @@ type HTTPSet struct {
 	Routes       []HTTPRoute
 }
 
+// MCPRoutes returns MCP declarations in source order, including domain exposures.
+func (s HTTPSet) MCPRoutes() []HTTPRoute {
+	var routes []HTTPRoute
+	for _, r := range s.Routes {
+		if r.Protocol == "mcp" {
+			routes = append(routes, r)
+		}
+	}
+	return routes
+}
+
 type HTTPRoute struct {
+	Protocol, MCPTool, MCPResource string   `yaml:"-"`
+	MCPDesc, MCPMime               string   `yaml:"-"`
 	Service, Handler, Expose, When string   `yaml:"-"`
 	Access                         Binding  `yaml:"-"`
 	Input                          string   `yaml:"-"`
@@ -47,7 +60,7 @@ func (syntax DSLInput) ParseHTTP(path string, data []byte) (HTTPSet, error) {
 	if err != nil {
 		return HTTPSet{}, err
 	}
-	if src.http.Adapter == "" {
+	if src.http.Version == 0 {
 		return HTTPSet{}, fmt.Errorf("%s: expected @server(adapter: ...)", path)
 	}
 	return src.adapterSet(path)

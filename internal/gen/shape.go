@@ -40,6 +40,9 @@ func validateNames(r wire.Rule) error {
 }
 
 func (o Operation) FieldName(field string) string { return goFieldName(field, o.Rules[field]) }
+func (o Operation) DTOField(key string) string {
+	return writeMember(key, o.Rules[key], "", fieldDoc{})
+}
 func (o Operation) FieldType(field string) string { return goShape(o.Rules[field]) }
 func (o Operation) Complex(field string) bool {
 	r := o.Rules[field]
@@ -48,6 +51,14 @@ func (o Operation) Complex(field string) bool {
 func (o Operation) DerefOptional(field string) bool {
 	r := o.Rules[field]
 	return r.Optional && r.Items == nil && r.StringMapBytes == 0 && !r.IsRaw()
+}
+func (o Operation) RawInput() bool {
+	for k := range o.Input {
+		if ruleUsesRawJSON(o.Rules[k]) {
+			return true
+		}
+	}
+	return false
 }
 func (o Operation) UsesRawJSON() bool {
 	for _, r := range o.Rules {

@@ -48,7 +48,7 @@ func TestDriftCombined(t *testing.T) {
 	write(t, dir, APIFile, []byte(ops+readOp+writeOp))
 	checkRegenerated(t, dir)
 	write(t, dir, APIFile, []byte(ops+readOp))
-	const missing = "internal/catalog/op_getitem.gen.go"
+	const missing = "internal/catalog/ops.gen.go"
 	const conflict = "cmd/catalogd/main.go"
 	if err := os.Remove(filepath.Join(dir, missing)); err != nil {
 		t.Fatal(err)
@@ -57,12 +57,11 @@ func TestDriftCombined(t *testing.T) {
 	items := driftIssues(t, dir)
 	for file, kind := range map[string]string{
 		missing: "missing", conflict: "conflict",
-		"internal/module/module.go":             "outdated",
-		"internal/inbox/op_createitem.gen.go":   "retired",
-		"internal/http/op_createitem.gen.go":    "retired",
-		"internal/catalog/op_createitem.gen.go": "retired",
-		"contract/api/service.gen.go":           "outdated",
-		"api/http.gen.md":                       "outdated",
+		"internal/module/module.go":   "outdated",
+		"gen/inbox/ops.gen.go":        "retired",
+		"gen/http/ops.gen.go":         "outdated",
+		"contract/api/service.gen.go": "outdated",
+		"api/http.gen.md":             "outdated",
 	} {
 		if items[file].Kind != kind {
 			t.Errorf("want %s for %s, got %+v", kind, file, items[file])
@@ -85,11 +84,11 @@ func TestDriftEvidence(t *testing.T) {
 	write(t, dir, APIFile, []byte(ops+readOp))
 	checkRegenerated(t, dir)
 	for file, kind := range map[string]string{
-		"contract/api/openapi.yaml":          "modified",
-		"api/http.gen.md":                    "modified",
-		"internal/catalog/op_getitem.gen.go": "modified",
-		"internal/http/op_getitem.gen.go":    "different",
-		"contract/api/service.gen.go":        "different",
+		"contract/api/openapi.yaml":   "modified",
+		"api/http.gen.md":             "modified",
+		"internal/catalog/ops.gen.go": "modified",
+		"gen/http/ops.gen.go":         "different",
+		"contract/api/service.gen.go": "different",
 	} {
 		b, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {
@@ -183,10 +182,10 @@ type Service interface { @permission(read)
 }
 `))
 	checkRegenerated(t, dir)
-	if err := os.Remove(filepath.Join(dir, "internal/http/op_getitem.gen.go")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "gen/http/ops.gen.go")); err != nil {
 		t.Fatal(err)
 	}
-	if issue := driftIssues(t, dir)["internal/http/op_getitem.gen.go"]; !strings.HasPrefix(issue.Source, source+":8:") {
+	if issue := driftIssues(t, dir)["gen/http/ops.gen.go"]; !strings.HasPrefix(issue.Source, source+":8:") {
 		t.Fatalf("wrong operation location: %+v", issue)
 	}
 	host := systemFixture(t)
@@ -237,7 +236,7 @@ func TestDriftUnreadableRetirement(t *testing.T) {
 		{"internal/postgres/isolation.gen.go", false, false},
 		{"internal/postgres/lifecycle_item.gen.go", false, false},
 		{"internal/catalog/aggregate/item/lifecycle.gen.go", false, false},
-		{"internal/http", false, true},
+		{"gen/http", false, true},
 		{deploymentFile, true, false},
 		{"cmd/former/main.go", true, false},
 	} {

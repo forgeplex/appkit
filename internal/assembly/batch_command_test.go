@@ -151,7 +151,7 @@ func testBatchCommand(t *testing.T, platform bool) {
  "context";"errors";"github.com/forgeplex/appkit/apperr";"net/http";"net/http/httptest";"os";"strings";"testing"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest/pgtest";"github.com/forgeplex/appkit/idem"
  "github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx"
- "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/internal/http"
+ "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/gen/http"
  )
  const base="catalog:create"
  const extra="catalog:distribute"
@@ -212,7 +212,7 @@ func testConfirmedBatchCommand(t *testing.T, platform bool) {
   "context";"net/http";"net/http/httptest";"os";"strings";"testing"
   "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apperr"
   "github.com/forgeplex/appkit/apptest/pgtest";"github.com/forgeplex/appkit/callctx"
-  "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/internal/http"
+  "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/gen/http"
  )
  func TestConfirmedBatch(t *testing.T){
  ctx,pool:=pgtest.TenantDatabase(t,Schema,os.DirFS("../../db/migrations"))

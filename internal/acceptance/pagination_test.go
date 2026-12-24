@@ -41,7 +41,7 @@ operations:
 import "context"
 func(s *Service)getItem(_ context.Context,in GetItemInput)(GetItemOutput,error){
  out:=GetItemOutput{ID:in.ID}
- if in.ID!="missing"{out.Detail=&struct{Code string "json:\"code\""}{Code:in.ID}}
+ if in.ID!="missing"{out.Detail=&struct{Code string "json:\"code\" validate:\"oneof=ok\""}{Code:in.ID}}
  return out,nil
 }`))
 	write(t, filepath.Join(dir, "internal/catalog/usecase_getitem_test.go"), []byte(`package catalog
@@ -65,7 +65,7 @@ func TestGetItem(t *testing.T){
 import "context"
 func(s *Service)METHOD(ctx context.Context,in NAMEInput)(NAMEOutput,error){
  row:=NAMERow{ID:in.Limit,Outcome:in.Filter}
- if in.Filter!=nil{row.Detail=&struct{Code string "json:\"code\""}{Code:"ok"}}
+ if in.Filter!=nil{row.Detail=&struct{Code string "json:\"code\" validate:\"oneof=ok\""}{Code:"ok"}}
  out:=NAMEOutput{Items:[]NAMERow{row},EXTRA}
  SUMMARY
  return out,nil
@@ -79,7 +79,7 @@ func TestNAME(t *testing.T){
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(dir, "internal/http/pages_test.go"), render(t, "pages_test.go.tmpl", nil))
+	write(t, filepath.Join(dir, "gen/http/pages_test.go"), render(t, "pages_test.go.tmpl", nil))
 	w.link(t, dir, "catalog/contract", filepath.Join(dir, "contract"))
 	w.validate(t, dir)
 }

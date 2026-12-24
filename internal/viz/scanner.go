@@ -711,8 +711,8 @@ func scanDomainLayers(repoDir, domain string) []LayerInfo {
 		name string
 		dir  string
 	}{
-		{name: "http", dir: filepath.Join("internal", "http")},
-		{name: "inbox", dir: filepath.Join("internal", "inbox")},
+		{name: "http", dir: filepath.Join("gen", "http")},
+		{name: "inbox", dir: filepath.Join("gen", "inbox")},
 		{name: "module", dir: filepath.Join("internal", "module")},
 		{name: "domain", dir: filepath.Join("internal", domain)},
 		{name: "postgres", dir: filepath.Join("internal", "postgres")},
@@ -1136,7 +1136,7 @@ func scanRepoGoAST(repoDir string, repo *RepoInfo, cfg *manifest.Project, constM
 		extractPermissions(pf, repo, constMap, permSeen)
 		extractAuthSchemesAndPolicies(pf, repo, constMap, authSchemeSeen, authPolicySeen)
 
-		if strings.Contains(pf.rel, "internal/inbox/") || pf.pkg == "inbox" {
+		if strings.Contains(pf.rel, "gen/inbox/") || pf.pkg == "inbox" {
 			extractInboxTopics(pf.file, pf.pkg, constMap, subTopicSet)
 		}
 		if strings.Contains(strings.ToLower(filepath.Base(pf.rel)), "event") {

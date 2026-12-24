@@ -12,9 +12,9 @@ import (
 )
 
 type routeGroup struct {
-	service, prefix, group, when string
-	middleware                   []string
-	start, end                   int
+	service, prefix, group, when, protocol, adapter string
+	middleware                                      []string
+	start, end                                      int
 }
 
 func (p *syntaxParser) routePath() string {
@@ -85,10 +85,16 @@ func (p *syntaxParser) services() {
 			switch k {
 			case "adapter":
 				adapter := p.str()
-				if adapter == "" || (h.Adapter != "" && h.Adapter != adapter) || g.start > 0 && h.Adapter == "" {
+				if adapter == "" || (h.Adapter != "" && h.Adapter != adapter) {
 					p.fail("one transport adapter per HTTP file")
 				}
 				h.Adapter = adapter
+				g.adapter = adapter
+			case "protocol":
+				g.protocol = p.str()
+				if g.protocol != "" && g.protocol != "mcp" {
+					p.fail("unsupported @server protocol %q", g.protocol)
+				}
 			case "auth":
 				p.fail("@server auth has been removed; declare access on each handler inside an adapter service")
 			case "prefix":
@@ -106,7 +112,7 @@ func (p *syntaxParser) services() {
 				p.fail("unsupported @server key %s", k)
 			}
 		}
-		if !seen["adapter"] || h.Adapter == "" {
+		if !seen["adapter"] && g.protocol != "mcp" {
 			p.fail("missing @server adapter")
 		}
 		if p.take("@") {
@@ -127,7 +133,7 @@ func (p *syntaxParser) services() {
 				r.Middleware = append(r.Middleware, p.middlewareNames()...)
 				p.want("@")
 			}
-			r.Service, r.When = g.service, g.when
+			r.Service, r.When, r.Protocol = g.service, g.when, g.protocol
 			p.adapterRoute(&r, g)
 			if r.Expose != "" && r.When != "" {
 				p.fail("@expose cannot depend on a local handler")
@@ -150,7 +156,13 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(b, "@server (\n    adapter: %q\n", h.Adapter)
+		b.WriteString("@server (\n")
+		if g.adapter != "" {
+			fmt.Fprintf(b, "    adapter: %q\n", g.adapter)
+		}
+		if g.protocol != "" {
+			fmt.Fprintf(b, "    protocol: %q\n", g.protocol)
+		}
 		if g.when != "" {
 			fmt.Fprintf(b, "    when: %s\n", g.when)
 		}
@@ -175,12 +187,7 @@ func (f sourceFile) renderHTTP(b *strings.Builder) {
 			if checks := r.Middleware[len(g.middleware):]; len(checks) > 0 {
 				fmt.Fprintf(b, "    @middleware(%s)\n", strings.Join(checks, ", "))
 			}
-			if h.Adapter != "" {
-				r.renderAdapter(b, g.prefix)
-				continue
-			}
-			fmt.Fprintf(b, "    @handler %s\n    %s %s", r.Operation, strings.ToLower(r.Method), strings.TrimPrefix(r.Path, g.prefix))
-			r.renderBindings(b)
+			r.renderAdapter(b, g.prefix)
 		}
 		b.WriteString("}\n")
 	}

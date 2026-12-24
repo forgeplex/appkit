@@ -186,7 +186,7 @@ func TestSensitiveRowCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		op := files["internal/catalog/op_createitem.gen.go"]
+		op := files["gen/dto/dto.gen.go"]
 		for _, want := range []string{"func (CreateItemInput) String()", "func (CreateItemInput) GoString()", "func (CreateItemInput) LogValue()", "[REDACTED]"} {
 			if !bytes.Contains(op, []byte(want)) {
 				t.Fatalf("request with sensitive rows alone lacks %q", want)

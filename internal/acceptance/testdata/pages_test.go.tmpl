@@ -6,7 +6,7 @@ import(
  "net/http/httptest"
  "log/slog"
  "example.test/catalog/internal/catalog"
- adapter "example.test/catalog/internal/http"
+ adapter "example.test/catalog/gen/http"
 )
 func TestPages(t *testing.T){
  svc:=new(catalog.Service)

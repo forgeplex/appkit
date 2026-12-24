@@ -55,7 +55,7 @@ func CheckImports(dir string, cfg *Config) ([]Violation, error) {
 type fileLoc struct {
 	inDomain    bool // internal/<domain>/**：业务包
 	pgxExempt   bool // internal/postgres/**、cmd/**、internal/module/**（wiring 放行）
-	inTransport bool // internal/http/**、internal/inbox/**
+	inTransport bool // HTTP 和 Inbox 适配器
 	inContract  bool // contract/**：嵌套契约子模块
 }
 
@@ -72,7 +72,7 @@ func classify(rel string, cfg *Config) fileLoc {
 		d := path.Dir(rel)
 		l.pgxExempt = l.pgxExempt || slices.Contains(cfg.Project.Adapters.Storage, d) || slices.Contains(cfg.Project.Adapters.Composition, d)
 	}
-	l.inTransport = underDir(rel, "internal/http") || underDir(rel, "internal/inbox")
+	l.inTransport = underDir(rel, "gen/http") || underDir(rel, "gen/inbox") || underDir(rel, "internal/http") || underDir(rel, "internal/inbox")
 	l.inContract = underDir(rel, "contract")
 	return l
 }
@@ -142,7 +142,7 @@ func importViolation(imp string, loc fileLoc, cfg *Config) string {
 		name := cfg.Domain
 		if cfg.Kind == KindSystem && cfg.Project != nil {
 			name = cfg.Project.System
-			if underPkg(imp, mod) && !underPkg(imp, mod+"/internal/"+name) && !underPkg(imp, mod+"/contract") {
+			if underPkg(imp, mod) && !underPkg(imp, mod+"/internal/"+name) && !underPkg(imp, mod+"/contract") && imp != mod+"/gen/dto" {
 				return fmt.Sprintf("组合业务禁止反向引用系统实现 %s", imp)
 			}
 		}
@@ -151,7 +151,7 @@ func importViolation(imp string, loc fileLoc, cfg *Config) string {
 			strings.HasPrefix(imp, "github.com/gin-gonic/"),
 			imp == "net/http", strings.HasPrefix(imp, "net/http/"),
 			underPkg(imp, mod+"/internal/postgres"),
-			underPkg(imp, mod+"/internal/http"),
+			underPkg(imp, mod+"/gen/http"), underPkg(imp, mod+"/gen/inbox"), underPkg(imp, mod+"/internal/http"),
 			underPkg(imp, mod+"/internal/inbox"):
 			return fmt.Sprintf("internal/%s 禁止 import %s（业务包零 infra，且不得反向依赖 transport）", name, imp)
 		}
@@ -167,7 +167,7 @@ func importViolation(imp string, loc fileLoc, cfg *Config) string {
 	}
 	// 规则 4：transport 不得绕过业务包直连 postgres。
 	if loc.inTransport && mod != "" && underPkg(imp, mod+"/internal/postgres") {
-		return fmt.Sprintf("import %s：internal/http、internal/inbox 禁止 import internal/postgres（transport 必须走业务包接口）", imp)
+		return fmt.Sprintf("import %s：HTTP、Inbox 禁止 import internal/postgres（transport 必须走业务包接口）", imp)
 	}
 	// 规则 5：全仓禁 import 其他 forgeplex 域 module（require 铁律的 import 层复查）。
 	if cfg.Project == nil && cfg.Kind == KindDomain && strings.HasPrefix(imp, forgeplexPrefix) {

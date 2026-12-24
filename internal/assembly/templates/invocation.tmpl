@@ -1,18 +1,16 @@
-package {{.Domain}}
-
-import (
+{{define "invocationImports"}}
  "context"
  "strings"
  "github.com/forgeplex/appkit"
  "github.com/forgeplex/appkit/apperr"
  "github.com/forgeplex/appkit/callctx"
  "github.com/forgeplex/appkit/tx"
- capability "{{.Module}}/contract/{{.Domain}}v2"
-)
+ "{{.Module}}/gen/dto"
+{{end}}
 
 {{with .Op}}
-type {{.Name}}Input = capability.{{.Capability}}RequestV2
-type {{.Name}}Output = capability.{{.Capability}}ResponseV2
+type {{.Name}}Input = dto.{{.Name}}Input
+type {{.Name}}Output = dto.{{.Name}}Output
 
 func Check{{.Name}}Scope(ctx context.Context) error {
  actor,ok:=appkit.ActorFrom(ctx)

@@ -32,6 +32,26 @@ components:
     in:
       - internal/postgres
       - internal/postgres/**
+  gen-dto:
+    in:
+      - gen/dto
+      - gen/dto/**
+  gen-model:
+    in:
+      - gen/model
+      - gen/model/**
+  gen-infra:
+    in:
+      - gen/infra
+      - gen/infra/**
+  gen-http:
+    in:
+      - gen/http
+      - gen/http/**
+  gen-inbox:
+    in:
+      - gen/inbox
+      - gen/inbox/**
   http:
     in:
       - internal/http
@@ -49,7 +69,7 @@ deps:
   # 不显式放行的话，凡是长出子包的域（上面的 internal/ledger/** 正是为此而设）
   # 每一次内部 import 都会报违规，规则很快就没人看了。
   #
-  # domain 只依赖自身与同仓 contract/：internal/ledger 不得依赖任何**其他**内部组件。
+  # 业务包可引用生成的数据类型和依赖，不能反向依赖 transport。
   root:
     mayDependOn:
       - contract
@@ -63,11 +83,37 @@ deps:
     mayDependOn:
       - contract
       - domain
+      - gen-dto
+      - gen-model
+      - gen-infra
   postgres:
     mayDependOn:
       - contract
       - domain
       - postgres
+  gen-dto:
+    mayDependOn:
+      - contract
+      - gen-dto
+  gen-model:
+    mayDependOn:
+      - gen-model
+  gen-infra:
+    mayDependOn:
+      - gen-model
+      - gen-infra
+  gen-http:
+    mayDependOn:
+      - contract
+      - domain
+      - gen-dto
+      - gen-http
+  gen-inbox:
+    mayDependOn:
+      - contract
+      - domain
+      - gen-dto
+      - gen-inbox
   http:
     mayDependOn:
       - contract
@@ -80,6 +126,11 @@ deps:
       - inbox
   module:
     mayDependOn:
+      - gen-dto
+      - gen-model
+      - gen-infra
+      - gen-http
+      - gen-inbox
       - contract
       - domain
       - postgres

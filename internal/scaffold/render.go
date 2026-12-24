@@ -67,7 +67,7 @@ func addAssembly(files map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	owned, err := assembly.RenderScaffold(p)
+	owned, err := assembly.RenderScaffold(p, files)
 	if err != nil {
 		return err
 	}

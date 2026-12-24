@@ -70,7 +70,7 @@ func TestPlatformOperations(t *testing.T) {
  "context";"net/http";"net/http/httptest";"os";"strings";"testing"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest/pgtest"
  "github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx";"github.com/forgeplex/appkit/idem"
- "example.org/catalog/internal/postgres";"example.org/catalog/internal/catalog";api "example.org/catalog/internal/http"
+ "example.org/catalog/internal/postgres";"example.org/catalog/internal/catalog";api "example.org/catalog/gen/http"
  )
  func admin(ctx context.Context)context.Context{return appkit.WithActor(ctx,appkit.Actor{UserID:"admin",Perms:[]string{"catalog:read","catalog:create"}})}
  func TestPlatformBoundary(t *testing.T){

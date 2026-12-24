@@ -19,9 +19,9 @@ import (
     "{{.Module}}/internal/postgres"
     {{end}}
     {{if .Writes}}"github.com/forgeplex/appkit/idem"{{end}}
-    {{if .Inbox}}"{{.Module}}/internal/inbox"{{end}}
+    {{if .Inbox}}"{{.Module}}/gen/inbox"{{end}}
     domain "{{.Module}}/internal/{{.Domain}}"
-    {{if or (not .Composition) .Operations}}api "{{.Module}}/internal/http"{{end}}
+    {{if or (not .Composition) .Operations}}api "{{.Module}}/gen/http"{{end}}
     {{range $i,$pkg:=.Packages}}{{if or .Consumes .Provides}}c{{$i}} "{{$pkg.Path}}"
     {{end}}{{end}}
 )

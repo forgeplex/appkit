@@ -59,7 +59,7 @@ CI 在临时数据库回放迁移。已提交表结构文档时还会核对文�
 {{if not .NoDatabase}}存储接口放在业务包，实现在 `internal/postgres/`，查询在 `db/queries/`。
 查询使用只读 Store，写入仅使用受管 Writes，业务效果由领域唯一键保护。
 {{end}}运行 `make gen` 更新装配与 `api/http.gen.md`，提交前运行 `make verify`。
-`cmd/`、`internal/module/`、`internal/http/` 和 `internal/inbox/` 由工具独占。
+`cmd/`、`internal/module/`、`gen/http/` 和 `gen/inbox/` 由工具独占。
 
 跨域只经 `.appkit.yml` 中声明的契约。导入许可精确到完整包名。
 不允许域仓库直接依赖其他域的实现或跨域共享事务。

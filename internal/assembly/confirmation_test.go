@@ -36,11 +36,11 @@ func TestConfirmedCommand(t *testing.T) {
 	}
 	const logic = "internal/catalog/logic.go"
 	files[logic] = strings.Replace(files[logic], "AuthorizeCreateItem(context.Context,CreateItemInput)error{return nil}", `AuthorizeCreateItem(_ context.Context,in CreateItemInput)error{if in.ID=="blocked"{return context.Canceled};return nil}`, 1)
-	files["internal/http/confirmation_test.go"] = `package http_test
+	files["gen/http/confirmation_test.go"] = `package http_test
  import(
  "context";"net/http";"net/http/httptest";"strings";"testing";"log/slog"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/apperr"
- api "example.org/catalog/internal/http"
+ api "example.org/catalog/gen/http"
  "example.org/catalog/internal/catalog"
  )
  func TestApproval(t *testing.T){
@@ -94,7 +94,7 @@ func TestConfirmedCommand(t *testing.T) {
 	files[declaration] = sharedProject
 	files[APIFile] = strings.Replace(files[APIFile], policy, policy+"\n    scope: platform", 1)
 	files["db/migrations/0002_currencies.sql"] = "CREATE TABLE catalog.currencies (code text PRIMARY KEY);\n"
-	const testFile = "internal/http/confirmation_test.go"
+	const testFile = "gen/http/confirmation_test.go"
 	files[testFile] = strings.NewReplacer(
 		"tc context.Context,fn", "tc context.Context,shared bool,fn",
 		"writes++;", "if !shared{t.Fatal(\"tenant write selected\")};writes++;",
@@ -121,5 +121,5 @@ func testConfirmedProgram(t *testing.T, files map[string]string, scope string) {
 	if !strings.Contains(string(module), `reg.CommandConfirmation("CreateItem", "approve_item", "`+scope+`")`) {
 		t.Fatalf("missing %s binding", scope)
 	}
-	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/http", "./internal/module")
+	run(t, dir, "test", "-mod=mod", "-count=1", "./gen/http", "./internal/module")
 }

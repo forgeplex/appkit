@@ -53,15 +53,15 @@ import (
 				"internal/ledger/wire.go": `package ledger
 
 import (
-	"github.com/forgeplex/ledger/internal/http"
-	"github.com/forgeplex/ledger/internal/inbox"
+	"github.com/forgeplex/ledger/gen/http"
+	"github.com/forgeplex/ledger/gen/inbox"
 	"github.com/forgeplex/ledger/internal/postgres"
 )
 `,
 			},
 			want: []wantV{
-				{File: "internal/ledger/wire.go", Line: 4, Msg: "internal/http"},
-				{File: "internal/ledger/wire.go", Line: 5, Msg: "internal/inbox"},
+				{File: "internal/ledger/wire.go", Line: 4, Msg: "gen/http"},
+				{File: "internal/ledger/wire.go", Line: 5, Msg: "gen/inbox"},
 				{File: "internal/ledger/wire.go", Line: 6, Msg: "internal/postgres"},
 			},
 		},
@@ -77,6 +77,9 @@ import (
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/tx"
 	"github.com/forgeplex/psp-contracts/go/ledgerv1"
+ "github.com/forgeplex/ledger/gen/dto"
+ "github.com/forgeplex/ledger/gen/model"
+ "github.com/forgeplex/ledger/gen/infra"
 )
 `,
 			},
@@ -132,18 +135,18 @@ import "github.com/forgeplex/ledger/internal/postgres/sqlc"
 			name: "transport 不得 import internal/postgres",
 			cfg:  ledgerCfg,
 			files: map[string]string{
-				"internal/http/handler.go": `package http
+				"gen/http/handler.go": `package http
 
 import "github.com/forgeplex/ledger/internal/postgres"
 `,
-				"internal/inbox/consumer.go": `package inbox
+				"gen/inbox/consumer.go": `package inbox
 
 import "github.com/forgeplex/ledger/internal/postgres"
 `,
 			},
 			want: []wantV{
-				{File: "internal/http/handler.go", Line: 3, Msg: "transport 必须走业务包接口"},
-				{File: "internal/inbox/consumer.go", Line: 3, Msg: "transport 必须走业务包接口"},
+				{File: "gen/http/handler.go", Line: 3, Msg: "transport 必须走业务包接口"},
+				{File: "gen/inbox/consumer.go", Line: 3, Msg: "transport 必须走业务包接口"},
 			},
 		},
 		{

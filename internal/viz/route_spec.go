@@ -132,7 +132,7 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 
 	enums := collectRepoEnums(repoDir)
 
-	// Index all structs and functions in internal/http (and fallback internal/ for system repos like gatewayauth/bff)
+	// Index all structs and functions in gen/http (and fallback internal/ for system repos like gatewayauth/bff)
 	httpIndex := buildHTTPCodeIndex(repoDir, repo.Kind == "system")
 	fileCache := map[string][]string{}
 	protocols := indexProtocolResponses(repo)
@@ -365,7 +365,7 @@ func buildHTTPCodeIndex(repoDir string, scanAllInternal bool) *httpCodeIndex {
 		fset:             token.NewFileSet(),
 	}
 
-	rootDir := filepath.Join(repoDir, "internal", "http")
+	rootDir := filepath.Join(repoDir, "gen", "http")
 	if scanAllInternal {
 		rootDir = filepath.Join(repoDir, "internal")
 	}

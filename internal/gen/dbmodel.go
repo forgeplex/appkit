@@ -1,0 +1,348 @@
+package gen
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// DBColumn records a migrated column and its model field.
+type DBColumn struct {
+	Name, SQLType, GoName, GoType   string
+	NotNull, PrimaryKey, HasDefault bool
+}
+
+// DBTable describes a domain table in migration column order.
+type DBTable struct {
+	Schema, Name, GoName string
+	Columns              []DBColumn
+	HasTenantID          bool
+}
+
+// Keep literals and quoted names opaque to statement and column splitting.
+var dbToken = regexp.MustCompile(`(?s)\s+|--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|"(?:""|[^"])*"|\$[a-zA-Z_0-9]*\$|[a-zA-Z_0-9]+|.`)
+
+var dbTypes = map[string]string{
+	"text": "string", "varchar": "string", "character varying": "string", "char": "string", "uuid": "string", "citext": "string",
+	"bigint": "int64", "int8": "int64", "bigserial": "int64",
+	"integer": "int", "int": "int", "int4": "int", "serial": "int", "smallint": "int", "int2": "int",
+	"boolean": "bool", "bool": "bool",
+	"timestamptz": "time.Time", "timestamp with time zone": "time.Time", "timestamp": "time.Time", "date": "time.Time",
+	"numeric": "string", "decimal": "string", "jsonb": "json.RawMessage", "json": "json.RawMessage", "bytea": "[]byte",
+	"double precision": "float64", "float8": "float64", "real": "float64", "float4": "float64",
+}
+
+// ParseMigrationTables applies the supported table DDL in filename order.
+func ParseMigrationTables(domain string, migrations map[string][]byte) ([]DBTable, error) {
+	tables := map[string]*DBTable{}
+	unquote := func(s string) string { return strings.ReplaceAll(strings.Trim(s, `"`), `""`, `"`) }
+	for _, file := range slices.Sorted(maps.Keys(migrations)) {
+		src := string(migrations[file])
+		var stmt []string
+		for src != "" || len(stmt) > 0 {
+			token := ";"
+			if src != "" {
+				token = dbToken.FindString(src)
+				src = src[len(token):]
+				if strings.TrimSpace(token) == "" || strings.HasPrefix(token, "--") || strings.HasPrefix(token, "/*") {
+					continue
+				}
+				if strings.HasPrefix(token, "$") && len(token) > 1 {
+					_, rest, ok := strings.Cut(src, token)
+					if !ok {
+						return nil, fmt.Errorf("%s: unterminated %s", file, token)
+					}
+					src = rest
+					token = "''"
+				}
+				if token[0] != '"' {
+					token = strings.ToLower(token)
+				}
+			}
+			if token != ";" {
+				stmt = append(stmt, token)
+				continue
+			}
+			words := stmt
+			stmt = nil
+			if len(words) < 3 || words[1] != "table" {
+				continue
+			}
+			op := words[0]
+			if op != "create" && op != "alter" && op != "drop" {
+				continue
+			}
+			words = words[2:]
+			take := func(prefix ...string) bool {
+				if len(words) < len(prefix) || !slices.Equal(words[:len(prefix)], prefix) {
+					return false
+				}
+				words = words[len(prefix):]
+				return true
+			}
+			conditional := take("if", "not", "exists") || take("if", "exists")
+			if len(words) == 0 {
+				return nil, fmt.Errorf("%s: missing table name", file)
+			}
+			schema, name := domain, unquote(words[0])
+			words = words[1:]
+			if len(words) >= 2 && words[0] == "." {
+				schema, name = name, unquote(words[1])
+				words = words[2:]
+			}
+			if schema != domain || strings.HasPrefix(name, "appkit_") {
+				continue
+			}
+			switch name {
+			case "outbox", "inbox", "idempotency_keys", "audit_log", "schema_migrations", "retention_state", "retention_runs":
+				continue
+			}
+			t := tables[name]
+			switch op {
+			case "drop":
+				delete(tables, name)
+				continue
+			case "create":
+				if conditional && t != nil {
+					continue
+				}
+				if !take("(") || len(words) == 0 || words[len(words)-1] != ")" {
+					return nil, fmt.Errorf("%s: invalid CREATE TABLE %s", file, name)
+				}
+				words = words[:len(words)-1]
+				entity := name
+				switch {
+				case strings.HasSuffix(name, "ies"):
+					entity = strings.TrimSuffix(name, "ies") + "y"
+				case strings.HasSuffix(name, "statuses"), strings.HasSuffix(name, "xes"), strings.HasSuffix(name, "sses"), strings.HasSuffix(name, "ches"), strings.HasSuffix(name, "shes"):
+					entity = strings.TrimSuffix(name, "es")
+				case strings.HasSuffix(name, "ss"), strings.HasSuffix(name, "us"), strings.HasSuffix(name, "is"), strings.HasSuffix(name, "news"):
+				default:
+					entity = strings.TrimSuffix(name, "s")
+				}
+				t = &DBTable{Schema: schema, Name: name, GoName: camel(entity)}
+				tables[name] = t
+			case "alter":
+				if t == nil {
+					continue
+				}
+			}
+			var keys []string
+			for len(words) > 0 {
+				// Split only at commas outside type modifiers, expressions and key lists.
+				end, depth := 0, 0
+				for end < len(words) {
+					w := words[end]
+					if w == "," && depth == 0 {
+						break
+					}
+					switch w {
+					case "(", "[":
+						depth++
+					case ")", "]":
+						depth--
+					}
+					end++
+				}
+				if depth != 0 || end == 0 {
+					return nil, fmt.Errorf("%s: malformed definition in %s", file, name)
+				}
+				rest := words[min(end+1, len(words)):]
+				words = words[:end]
+				if op == "alter" {
+					if take("drop", "column") {
+						take("if", "exists")
+						if len(words) > 0 {
+							t.Columns = slices.DeleteFunc(t.Columns, func(c DBColumn) bool { return c.Name == unquote(words[0]) })
+						}
+						words = rest
+						continue
+					}
+					if !take("add", "column") {
+						words = rest
+						continue
+					}
+					take("if", "not", "exists")
+				}
+				if len(words) >= 2 && words[0] == "constraint" {
+					words = words[2:]
+				}
+				if take("primary", "key", "(") {
+					for _, w := range words {
+						if w == ")" {
+							break
+						}
+						if w != "," {
+							keys = append(keys, unquote(w))
+						}
+					}
+				} else if !take("unique") && !take("foreign") && !take("check") && !take("exclude") {
+					if len(words) < 2 {
+						return nil, fmt.Errorf("%s: invalid column in %s", file, name)
+					}
+					col := unquote(words[0])
+					c := DBColumn{Name: col, GoName: camel(col), SQLType: words[1]}
+					words = words[2:]
+					switch {
+					case c.SQLType == "character" && take("varying"):
+						c.SQLType = "character varying"
+					case c.SQLType == "double" && take("precision"):
+						c.SQLType = "double precision"
+					case c.SQLType == "timestamp":
+						if take("(") {
+							words = words[slices.Index(words, ")")+1:]
+						}
+						if take("with", "time", "zone") {
+							c.SQLType = "timestamp with time zone"
+						}
+					}
+					for len(words) > 0 {
+						switch {
+						case take("("):
+							depth++
+						case take(")"):
+							depth--
+						case depth == 0 && take("not", "null"):
+							c.NotNull = true
+						case depth == 0 && take("primary", "key"):
+							c.PrimaryKey = true
+						case depth == 0 && (take("default") || take("generated")):
+							c.HasDefault = true
+						default:
+							words = words[1:]
+						}
+					}
+					if c.SQLType == "serial" || c.SQLType == "bigserial" {
+						c.HasDefault, c.NotNull = true, true
+					}
+					if !slices.ContainsFunc(t.Columns, func(existing DBColumn) bool { return existing.Name == col }) {
+						t.Columns = append(t.Columns, c)
+					}
+				}
+				words = rest
+			}
+			for i, c := range t.Columns {
+				if slices.Contains(keys, c.Name) {
+					t.Columns[i].PrimaryKey = true
+				}
+			}
+		}
+	}
+	var result []DBTable
+	for _, name := range slices.Sorted(maps.Keys(tables)) {
+		t := tables[name]
+		for i := range t.Columns {
+			c := &t.Columns[i]
+			t.HasTenantID = t.HasTenantID || c.Name == "tenant_id"
+			c.NotNull = c.NotNull || c.PrimaryKey
+			c.GoType = dbTypes[c.SQLType]
+			if c.GoType == "" {
+				c.GoType = "string"
+			}
+			if !c.NotNull && c.GoType != "json.RawMessage" && c.GoType != "[]byte" {
+				c.GoType = "*" + c.GoType
+			}
+		}
+		result = append(result, *t)
+	}
+	return result, nil
+}
+
+// RenderDBModelAndInfra renders domain entities, transaction dependencies and sqlc queries.
+func RenderDBModelAndInfra(modulePath, domain string, tenant bool, tables []DBTable) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	if len(tables) == 0 {
+		return files, nil
+	}
+	var model, deps, crud strings.Builder
+	model.WriteString(header + "package model\n")
+	var usesJSON, usesTime bool
+	for _, t := range tables {
+		for _, c := range t.Columns {
+			usesJSON = usesJSON || c.GoType == "json.RawMessage"
+			usesTime = usesTime || strings.TrimPrefix(c.GoType, "*") == "time.Time"
+		}
+	}
+	if usesJSON {
+		model.WriteString("import \"encoding/json\"\n")
+	}
+	if usesTime {
+		model.WriteString("import \"time\"\n")
+	}
+	fmt.Fprintf(&deps, header+`package infra
+
+import (
+	"time"
+
+	%q
+	"github.com/forgeplex/appkit/pgtx"
+	"github.com/forgeplex/appkit/tx"
+)
+
+type Deps struct {
+	Tx tx.Transactor
+	Now func() time.Time
+	NewID func() string
+}
+
+// TxScope is valid only within the current write transaction.
+type TxScope struct {
+	Writer *pgtx.Writer
+`, modulePath+"/gen/model")
+	crud.WriteString("-- Code generated by appkit gen. DO NOT EDIT.\n")
+	quote := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+	for _, t := range tables {
+		fmt.Fprintf(&deps, "%sModel *model.%s\n", t.GoName, t.GoName)
+		fmt.Fprintf(&model, "type %s struct {\n", t.GoName)
+		keys, id := 0, false
+		for _, c := range t.Columns {
+			fmt.Fprintf(&model, "%s %s\n", c.GoName, c.GoType)
+			if c.PrimaryKey {
+				keys++
+				id = c.Name == "id"
+			}
+		}
+		fmt.Fprintf(&model, "}\n\ntype New%s struct {\n", t.GoName)
+		var cols, args []string
+		for _, c := range t.Columns {
+			if c.HasDefault {
+				continue
+			}
+			fmt.Fprintf(&model, "%s %s\n", c.GoName, c.GoType)
+			cols = append(cols, quote(c.Name))
+			args = append(args, fmt.Sprintf("$%d", len(cols)))
+		}
+		model.WriteString("}\n\n")
+		if keys != 1 || !id {
+			continue
+		}
+		schema := t.Schema
+		if schema == "" {
+			schema = domain
+		}
+		table := quote(schema) + "." + quote(t.Name)
+		where := "id = $1"
+		if tenant && t.HasTenantID {
+			where += " AND tenant_id = $2"
+		}
+		values := "DEFAULT VALUES"
+		if len(cols) > 0 {
+			values = "(" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(args, ", ") + ")"
+		}
+		fmt.Fprintf(&crud, "\n-- name: AutoGet%sByID :one\nSELECT * FROM %s WHERE %s;\n", t.GoName, table, where)
+		fmt.Fprintf(&crud, "\n-- name: AutoCreate%s :one\nINSERT INTO %s %s RETURNING *;\n", t.GoName, table, values)
+		fmt.Fprintf(&crud, "\n-- name: AutoDelete%s :exec\nDELETE FROM %s WHERE %s;\n", t.GoName, table, where)
+	}
+	deps.WriteString("}\n")
+	for path, src := range map[string]string{"gen/model/model.gen.go": model.String(), "gen/infra/deps.gen.go": deps.String()} {
+		data, err := formatGo(path, []byte(src))
+		if err != nil {
+			return nil, err
+		}
+		files[path] = data
+	}
+	files["gen/infra/crud.gen.sql"] = []byte(crud.String())
+	return files, nil
+}

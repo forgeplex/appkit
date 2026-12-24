@@ -67,11 +67,11 @@ func TestPlatformControlDispatch(t *testing.T) {
    dispatchPause(context.Context, DispatchPauseInput)(DispatchPauseOutput,error)
  }=(*Service)(nil)
  func TestDispatchPause(t *testing.T){if ValidateDispatchPauseInput(DispatchPauseInput{})==nil{t.Fatal("missing reason")}}`
-	files["internal/http/dispatch_test.go"] = `package http_test
+	files["gen/http/dispatch_test.go"] = `package http_test
  import(
  "context";"net/http/httptest";"strings";"testing";"log/slog"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest";"github.com/forgeplex/appkit/apperr";"github.com/forgeplex/appkit/callctx"
- "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http"
+ "example.org/catalog/internal/catalog";api "example.org/catalog/gen/http"
  )
  func TestPlatformControl(t *testing.T){
  // No writer or database connection is bound.
@@ -108,5 +108,5 @@ func TestPlatformControlDispatch(t *testing.T) {
 	if err := Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
 	}
-	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog", "./internal/http", "./internal/module")
+	run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog", "./gen/http", "./internal/module")
 }

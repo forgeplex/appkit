@@ -73,9 +73,13 @@ linters:
             - pkg: github.com/jackc/pgx
               desc: 业务包禁止 import pgx；数据访问经 store 接口，实现放 internal/postgres
             - pkg: github.com/gin-gonic
-              desc: 业务包禁止依赖 gin；transport 放 internal/http
+              desc: 业务包禁止依赖 gin；transport 放 gen/http
+            - pkg: {{ .Module }}/gen/http
+              desc: 业务包禁止反向依赖 HTTP
+            - pkg: {{ .Module }}/gen/inbox
+              desc: 业务包禁止反向依赖 Inbox
             - pkg: net/http
-              desc: 业务包禁止依赖 net/http；HTTP 细节放 internal/http
+              desc: 业务包禁止依赖 net/http；HTTP 细节放 gen/http
         # pgx 只允许出现在 internal/postgres（repo 层外无 SQL）。
         # 组合根除外：cmd/ 与 internal/module 是连接池的注入与分发点
         # （store/relay/迁移器都在这里装配），它们持有句柄，但不写 SQL。

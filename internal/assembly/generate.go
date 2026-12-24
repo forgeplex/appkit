@@ -126,6 +126,38 @@ func resolveSources(dir string, p *manifest.Project, api []byte, syntax gen.DSLI
 	if err != nil || p.Kind != "domain" || !p.Postgres {
 		return m, workspace.File{}, err
 	}
+	entries, err := os.ReadDir(filepath.Join(dir, "db/migrations"))
+	if err != nil && !os.IsNotExist(err) {
+		return model{}, workspace.File{}, err
+	}
+	if m.packages.files == nil {
+		m.packages.files = map[string][]byte{}
+	}
+	if err := retentionMigration(dir, p, m.packages.files); err != nil {
+		return model{}, workspace.File{}, err
+	}
+	m.migrations = map[string][]byte{}
+	for name, data := range m.packages.files {
+		if strings.HasPrefix(name, "db/migrations/") {
+			m.migrations[name] = data
+		}
+	}
+
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		name := "db/migrations/" + e.Name()
+		if _, owned := m.migrations[name]; owned {
+			continue
+		}
+		data, state, err := workspace.ReadFile(dir, name, maxFile)
+		if err != nil {
+			return model{}, workspace.File{}, err
+		}
+		m.packages.sources = append(m.packages.sources, state)
+		m.migrations[name] = data
+	}
 	raw, f, err := workspace.ReadFile(dir, accessFile, maxFile)
 	if err != nil || !f.Exists {
 		return m, f, err
@@ -180,9 +212,6 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	}
 	out, err := m.renderFiles()
 	if err != nil {
-		return Report{}, err
-	}
-	if err := retentionMigration(dir, p, out); err != nil {
 		return Report{}, err
 	}
 	var reads *driftReads
@@ -437,9 +466,6 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string)
 		v := issues[0]
 		return workspace.Plan{}, fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
 	}
-	if err := retentionMigration(dir, p, out); err != nil {
-		return workspace.Plan{}, err
-	}
 	if p.Kind == "system" {
 		if err := retireTargets(dir, p, out, nil); err != nil {
 			return workspace.Plan{}, err
@@ -543,7 +569,7 @@ func retireOutputs(dir string, m model, out map[string][]byte, reads *driftReads
 	for _, name := range m.packages.retired {
 		out[name] = nil
 	}
-	// Only former per-operation paths can disappear when editing the domain API.
+	// Retire only known managed outputs.
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" || m.Composition {
@@ -568,6 +594,17 @@ func retireOutputs(dir string, m model, out map[string][]byte, reads *driftReads
 				return err
 			} else if f.Exists {
 				out[iso] = nil
+			}
+		}
+		for _, name := range []string{"internal/http/handler.go", "internal/" + p.Name() + "/ops.gen.go", "gen/dto/dto.gen.go", "gen/http/ops.gen.go", "gen/inbox/ops.gen.go", "gen/model/model.gen.go", "gen/infra/deps.gen.go", "gen/infra/crud.gen.sql"} {
+			if _, ok := out[name]; !ok {
+				if reads != nil {
+					out[name] = nil
+				} else if _, f, err := workspace.ReadFile(dir, name, maxFile); err != nil {
+					return err
+				} else if f.Exists {
+					out[name] = nil
+				}
 			}
 		}
 		for _, base := range []string{"internal/http", "internal/inbox", "internal/" + p.Name()} {

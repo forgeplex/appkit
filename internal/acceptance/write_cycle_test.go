@@ -131,12 +131,14 @@ func TestCreateItem(t *testing.T){
 			if strings.Contains(module, "Prepare"+prior) {
 				t.Fatal("old Inbox binding retained", prior)
 			}
-			for _, old := range []string{prior, priorRead} {
-				for _, pkg := range []string{"catalog", "http", "inbox"} {
-					path := filepath.Join(dir, "internal", pkg, "op_"+strings.ToLower(old)+".gen.go")
+			for _, name := range []string{"internal/catalog/ops.gen.go", "gen/dto/dto.gen.go", "gen/http/ops.gen.go", "gen/inbox/ops.gen.go"} {
+				path := filepath.Join(dir, name)
+				if step.name == "" {
 					if _, err := os.Stat(path); !os.IsNotExist(err) {
 						t.Fatal("obsolete operation file", path, err)
 					}
+				} else if data := string(read(t, path)); strings.Contains(data, prior) || strings.Contains(data, priorRead) {
+					t.Fatal("obsolete operation", path)
 				}
 			}
 		}

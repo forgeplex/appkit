@@ -38,6 +38,7 @@ type PublishedOperation struct {
 }
 
 type documentedRoute struct {
+	mcp       []HTTPRoute
 	published *PublishedOperation
 	HTTPRoute
 	id, unless string
@@ -90,7 +91,22 @@ func (d HTTPDocument) routes() ([]documentedRoute, error) {
 		addOp(HTTPRoute{Method: o.Method, Path: o.Path, Bind: o.Input}, o)
 	}
 	for _, a := range d.Adapters {
+		endpoints := map[string]int{}
 		for _, r := range a.Routes {
+			if r.Protocol == "mcp" {
+				index, ok := endpoints[r.Service]
+				if !ok {
+					index = len(routes)
+					endpoints[r.Service] = index
+					routes = append(routes, documentedRoute{HTTPRoute: r, id: r.Service})
+				}
+				endpoint := &routes[index]
+				if endpoint.Expose != "" && r.Expose == "" {
+					endpoint.HTTPRoute = r
+				}
+				endpoint.mcp = append(endpoint.mcp, r)
+				continue
+			}
 			if r.Path == "" {
 				return nil, fmt.Errorf("%s: unresolved HTTP binding", r.Location)
 			}
@@ -274,6 +290,31 @@ func (r documentedRoute) writeOperation(b *bytes.Buffer) {
 	}
 	if len(r.Middleware) > 0 {
 		fmt.Fprintf(b, "      x-appkit-middleware: %s\n", middlewareList(r.Middleware))
+	}
+	if len(r.mcp) > 0 {
+		b.WriteString("      x-appkit-protocol: mcp\n      x-appkit-mcp:\n")
+		for _, item := range r.mcp {
+			if item.MCPTool != "" {
+				fmt.Fprintf(b, "        - tool: %q\n", item.MCPTool)
+			} else {
+				fmt.Fprintf(b, "        - resource: %q\n", item.MCPResource)
+			}
+			if item.MCPDesc != "" {
+				fmt.Fprintf(b, "          description: %q\n", item.MCPDesc)
+			}
+			if item.MCPMime != "" {
+				fmt.Fprintf(b, "          mime: %q\n", item.MCPMime)
+			}
+			if item.Expose != "" {
+				fmt.Fprintf(b, "          expose: %q\n", item.Expose)
+			}
+		}
+		b.WriteString("      requestBody:\n        required: true\n        content: {application/json: {schema: {type: object}}}\n      responses:\n        '200': {description: 'JSON-RPC response', content: {application/json: {schema: {type: object}}}}\n        '202': {description: 'Notification accepted'}\n")
+		return
+	}
+	if r.Typed() && a.Responses[0].Kind == "websocket" && r.Input != "" {
+		fmt.Fprintf(b, "      x-appkit-websocket-input: %q\n      x-appkit-websocket-input-schema:\n", r.Input)
+		renderRule(b, "        ", wire.Rule{Fields: r.input}, fieldDoc{fields: r.docs}, false, false)
 	}
 	if r.Expose != "" {
 		fmt.Fprintf(b, "      x-appkit-expose: %q\n", r.Expose)
@@ -540,6 +581,10 @@ func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 		}
 	}
 	writeOpenAPIHeaders(b, headers, problem)
+	if c.Type != "" && (c.Kind == "sse" || c.Kind == "websocket") {
+		fmt.Fprintf(b, "          x-appkit-message-type: %q\n          x-appkit-message-schema:\n", c.Type)
+		c.writeJSONSchema(b, "            ")
+	}
 	switch c.Kind {
 	case "websocket":
 		b.WriteString("          x-appkit-upgrade: websocket\n          x-appkit-coverage: handshake-only\n")

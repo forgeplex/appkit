@@ -118,7 +118,7 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 	if err != nil {
 		return Inventory{}, nil, nil, err
 	}
-	const module, checker = "internal/module/module.go", "internal/http/handler.go"
+	const module, checker = "internal/module/module.go", "gen/http/handler.gen.go"
 	verify := p.Kind == "domain" && len(generated[module]) > 0 && len(generated[checker]) > 0
 	sites, err := mountCandidates(dir, generated)
 	if err != nil {

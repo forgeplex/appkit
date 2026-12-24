@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/format"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -28,7 +29,15 @@ func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 		if s.nativeFields[r.Handler] != "" {
 			imports["errors"] = true
 		}
-		if len(r.Middleware) > 0 {
+		if r.MCPResource != "" {
+			imports["encoding/json"] = true
+			imports[manifest.Framework+"/contract/wire"] = true
+			if len(s.Types[r.Input]) > 0 {
+				imports["regexp"] = true
+				imports[manifest.Framework+"/apperr"] = true
+			}
+		}
+		if len(r.Middleware) > 0 || r.Protocol == "mcp" {
 			imports[manifest.Framework+"/httpserver"] = true
 		}
 	}
@@ -103,9 +112,16 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 		fmt.Fprintf(b, "check%s:=httpserver.Admit(nil,h.%s)\n", c, c)
 	}
 	current := ""
+	mounted := map[string]bool{}
 	for _, r := range s.Routes {
 		if r.Expose != "" {
 			continue
+		}
+		if r.Protocol == "mcp" {
+			if mounted[r.Service] {
+				continue
+			}
+			mounted[r.Service] = true
 		}
 		if current != r.When {
 			if current != "" {
@@ -132,7 +148,53 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 		for _, check := range r.Middleware {
 			fmt.Fprintf(b, "check%s(", check)
 		}
-		if r.Typed() {
+		if r.Protocol == "mcp" {
+			fmt.Fprintf(b, "httpserver.NewMCPHandler(nil,%q,\"1\",[]httpserver.MCPTool{\n", r.Service)
+			for _, item := range s.Routes {
+				if item.Service != r.Service || item.Expose != "" || item.MCPTool == "" {
+					continue
+				}
+				in := item.Input
+				if in == "" {
+					in = "struct{}"
+				}
+				fmt.Fprintf(b, "httpserver.NewTypedMCPTool[%s,%s](%q,%q,h.%s),\n", in, item.resultType(), item.MCPTool, item.MCPDesc, item.Handler)
+			}
+			b.WriteString("},[]httpserver.MCPResource{\n")
+			for _, item := range s.Routes {
+				if item.Service != r.Service || item.Expose != "" || item.MCPResource == "" {
+					continue
+				}
+				mime := item.MCPMime
+				if mime == "" {
+					mime = "application/json"
+				}
+				fmt.Fprintf(b, "{URITemplate:%q,Name:%q,Description:%q,MimeType:%q,Read:func(ctx context.Context,uri string)(string,error){\n", item.MCPResource, item.Handler, item.MCPDesc, mime)
+				arg := ""
+				if item.Input != "" {
+					arg = ",in"
+					fmt.Fprintf(b, "var in %s\n", item.Input)
+					fields := httpFields(s.Types[item.Input])
+					if len(fields) > 0 {
+						pattern := regexp.QuoteMeta(item.MCPResource)
+						for _, f := range fields {
+							pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{"+f.Name+"}"), "(?P<"+f.Name+">[^/?#]+)")
+						}
+						fmt.Fprintf(b, "re:=regexp.MustCompile(%q)\nmatch:=re.FindStringSubmatch(uri)\nif match==nil{return \"\",apperr.InvalidArgument(\"invalid resource URI\")}\nfields:=map[string]string{}\nfor i,name:=range re.SubexpNames(){if i>0{fields[name]=match[i]}}\n", "^"+pattern+"$")
+						bindFields(b, fields, "in", `return "",err`)
+					}
+					b.WriteString("if err:=wire.ValidateStruct(in);err!=nil{return \"\",err}\n")
+				}
+				fmt.Fprintf(b, `out,err:=h.%s(ctx%s)
+ if err!=nil{return "",err}
+ if err:=wire.ValidateOutput(out);err!=nil{return "",err}
+ data,err:=json.Marshal(out)
+ return string(data),err
+ }},
+`, item.Handler, arg)
+			}
+			b.WriteString("})")
+		} else if r.Typed() {
 			s.writeTyped(b, r)
 		} else if s.nativeFields[r.Handler] != "" {
 			fmt.Fprintf(b, "h.%s", r.Handler)
@@ -149,11 +211,31 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 }
 
 func (s HTTPSet) writeTyped(b *strings.Builder, r HTTPRoute) {
-	const fail = "httpserver.WriteError(nil,w,err);return"
-	const check = "if err!=nil{" + fail + "}\n"
+	response := r.Access.Responses[0]
+	in := r.Input
+	if in == "" {
+		in = "struct{}"
+	}
+	fail := "httpserver.WriteError(nil,w,err);return"
+	switch response.Kind {
+	case "websocket":
+		fmt.Fprintf(b, "httpserver.NewTypedWSHandler[%s,%s](nil,h.%s)", in, response.Type, r.Handler)
+		return
+	case "sse":
+		fmt.Fprintf(b, "httpserver.NewTypedSSEHandler[%s,%s](nil,", in, response.Type)
+		if r.Input == "" {
+			fmt.Fprintf(b, "nil,h.%s)", r.Handler)
+			return
+		}
+		fmt.Fprintf(b, "func(req *http.Request)(%s,error){\n", in)
+		fail = "return " + in + "{},err"
+	default:
+		b.WriteString("http.HandlerFunc(func(w http.ResponseWriter,req *http.Request){\n")
+	}
+	check := "if err!=nil{" + fail + "}\n"
 	input := s.Types[r.Input]
 	fields := httpFields(input)
-	fmt.Fprintf(b, "http.HandlerFunc(func(w http.ResponseWriter,req *http.Request){\nrules:=%s\n", fieldRules(fields))
+	fmt.Fprintf(b, "rules:=%s\n", fieldRules(fields))
 	if len(input) > 0 {
 		b.WriteString("fields,")
 	} else {
@@ -173,6 +255,10 @@ func (s HTTPSet) writeTyped(b *strings.Builder, r HTTPRoute) {
 				fmt.Fprintf(b, "if err:=wire.Distinct(%q,in.%s,in.%s);err!=nil{%s}\n", f.Name, member, otherMember, fail)
 			}
 		}
+	}
+	if response.Kind == "sse" {
+		fmt.Fprintf(b, "return in,nil},h.%s)", r.Handler)
+		return
 	}
 	fmt.Fprintf(b, "var out %s\nout,err=h.%s(req.Context()%s)\n%s", r.resultType(), r.Handler, arg, check)
 	if !r.choice() && len(r.Access.Responses[0].Fields) == 0 {

@@ -1,6 +1,6 @@
-package {{.Domain}}
-import (
-    "context"{{if .Op.UsesRawJSON}}
+{{define "operationImports"}}
+    "{{.Module}}/gen/dto"
+    "context"{{if and .Op.RawInput (or .Op.Declaration .Op.Write)}}
     "encoding/json"{{end}}{{if .Op.AwaitJob}}
     "time"
     "github.com/forgeplex/appkit/job"{{end}}{{if .Op.Guarded}}
@@ -10,14 +10,14 @@ import (
     "reflect"
     "slices"
  {{end}}{{if .Op.Paginated}}"strconv"{{end}}
- {{if or .Op.Handshake .Op.SensitiveInput .Op.SensitiveOutput}}"log/slog"{{end}}
-    "github.com/forgeplex/appkit/apperr"
+ {{if and .Op.LookupTenant .Op.SensitiveInput}}"log/slog"{{end}}
+    {{if or .Op.Write (and .Op.Declaration .Tenant) .Op.Handshake .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.Predicate .Op.Paginated .Op.Redemption .Op.Intake}}"github.com/forgeplex/appkit/apperr"{{end}}
     "github.com/forgeplex/appkit/contract/wire"
     {{if or (and .Op.Declaration .Tenant) .Op.Handshake .Op.AwaitJob .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or .Op.Declaration .Op.Handshake .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
     "github.com/forgeplex/appkit"{{end}}
     {{if or (and .Op.Declaration .Tenant) .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
     {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.Snapshot .Op.Dispatch .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
-)
+{{end}}
 {{with .Op}}{{$op:=.}}
 {{if and .Declaration $.Tenant}}func check{{.Name}}Actor(ctx context.Context)error{
     a,ok:=appkit.ActorFrom(ctx)
@@ -25,9 +25,9 @@ import (
     return nil
 }
 {{end}}
-type {{.Name}}Input struct { {{if .LookupTenant}}
-    resolvedTenant string{{end}}
-    {{range $key,$source:=.Input}}{{$op.FieldName $key}} {{$op.FieldType $key}}
+{{if .LookupTenant}}type {{.Name}}Input struct {
+    resolvedTenant string
+    {{range $key,$source:=.Input}}{{$op.DTOField $key}}
     {{end}}
 }
 {{if .SensitiveInput}}
@@ -35,16 +35,11 @@ func ({{.Name}}Input) String()string{return "[REDACTED]"}
 func ({{.Name}}Input) GoString()string{return "[REDACTED]"}
 func ({{.Name}}Input) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
 {{end}}
-{{if .Paginated}}type {{.Name}}Row = {{.RowType}}{{end}}
-type {{.Name}}Output struct {
-    {{range .Output}}{{$op.FieldName .}} {{$op.FieldType .}}
-    {{end}}
-}
-{{if or .Handshake .BodyAttempt .SensitiveOutput}}
-func ({{.Name}}Output) String()string{return "[REDACTED]"}
-func ({{.Name}}Output) GoString()string{return "[REDACTED]"}
-func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
-{{end}}{{if .Redemption}}var _ func(*Service,context.Context,string)(*{{.Command}}Grant,error)=(*Service).resolve{{.Name}}Grant
+{{else}}type {{.Name}}Input = dto.{{.Name}}Input
+{{end}}
+{{if .Paginated}}type {{.Name}}Row = dto.{{.Name}}Row{{end}}
+type {{.Name}}Output = dto.{{.Name}}Output
+{{if .Redemption}}var _ func(*Service,context.Context,string)(*{{.Command}}Grant,error)=(*Service).resolve{{.Name}}Grant
 {{end}}
 {{if .Intake}}
 var _ func({{.Name}}Input)({{.Name}}Input,error)={{.Command}}
@@ -64,19 +59,12 @@ var _ func(context.Context,{{.CommandScope}},{{.Name}}Input{{if .Snapshot}},{{.C
 
 {{end}}
 func Validate{{.Name}}Input(in {{.Name}}Input)error{
-    {{range $key,$source:=.Input}}
-    if err:=({{$op.RuleLiteral $key}}).Validate("{{$key}}",in.{{field $key}});err!=nil{return err}
-    {{end}}
-    {{range $key,$rule:=.Rules}}{{if $rule.DistinctFrom}}
-    if err:=wire.Distinct("{{$key}}",in.{{field $key}},in.{{field $rule.DistinctFrom}});err!=nil{return err}
-    {{end}}{{end}}
+    if err:=wire.ValidateStruct(in);err!=nil{return err}
     {{if and .Platform .TenantFrom (not .LookupTenant)}}if in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"{return apperr.InvalidArgument("目标租户不能为空 UUID")}
     {{end}}{{if .Predicate}}if !({{.Predicate}}){return apperr.InvalidArgument("输入不符合契约校验")}{{end}}
     return nil
 }
-{{if .SharedWhen}}
-func (in {{.Name}}Input) sharedTarget()bool{return in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}}
-{{end}}
+
 {{if or .Dispatch .Handshake}}
 // Check{{.Name}}Scope rejects inherited authority before object lookup or confirmation.
 func Check{{.Name}}Scope(ctx context.Context)error{
@@ -110,7 +98,7 @@ func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
     tenant:=callctx.From(ctx).TenantID
     if tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!ok||strings.TrimSpace(actor.UserID)==""||strings.TrimSpace(tenant)==""||actor.TenantID!=tenant||
         !appkit.Check(ctx,"{{.Permission}}")||
-        {{if .TenantFrom}}in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"||in.{{field .TenantFrom.Field}}!=tenant&&{{else if .SharedWhen}}in.sharedTarget()&&{{end}}!appkit.Check(ctx,"{{.ScopePermission}}"){
+        {{if .TenantFrom}}in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"||in.{{field .TenantFrom.Field}}!=tenant&&{{else if .SharedWhen}}(in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}})&&{{end}}!appkit.Check(ctx,"{{.ScopePermission}}"){
         return apperr.PermissionDenied("command scope denied")
     }
     return nil
@@ -198,10 +186,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
         {{end}}
         if len(out.Items)>limit{return apperr.New("INVALID_OUTPUT",500,"分页结果超过请求上限")}
         {{end}}
-        {{range .Output}}
-        if ({{$op.RuleLiteral .}}).Validate("",out.{{field .}})!=nil{return apperr.New("INVALID_OUTPUT",500,"操作输出不符合契约")}
-        {{end}}
-        return nil
+        return wire.ValidateOutput(out)
     }
     {{if .Intake}}
     // The normalizer receives no services, ambient identity or writer.
@@ -262,7 +247,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     // and a copy of the input. One synchronous call includes commit or rollback.
     {{.CopyInput "guardInput"}}
     write:=func()error{
-        return s.write(ctx,{{else}}err=s.write(ctx,{{end}}{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}in.sharedTarget(){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
+        return s.write(ctx,{{else}}err=s.write(ctx,{{end}}{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}(in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
         {{end}}{{if .Declaration}}{{.CopyInput "txAuthInput"}}
         if err:=s.Authorize{{.Name}}(tc,txAuthInput);err!=nil{return err}
