@@ -11,7 +11,7 @@ import (
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
-// RenderAdapterGo emits one provider and one setup per selected package.
+// RenderAdapterGo shares one provider across selected entries of a package.
 // Domain-owned routes are selected directly in the target, never proxied.
 func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 	if !s.LocalHandlers() {
@@ -21,7 +21,7 @@ func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 		return nil, fmt.Errorf("%s: provide func NewHandler(deps...) *Handler or (*Handler, error)", s.Adapter)
 	}
 	var b strings.Builder
-	imports := map[string]bool{manifest.Framework: true, "context": true, "net/http": true}
+	imports := map[string]bool{manifest.Framework: true, "context": true, "net/http": true, "slices": true}
 	for _, r := range s.Routes {
 		if r.Expose != "" {
 			continue
@@ -47,9 +47,9 @@ func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 	for _, name := range slices.Sorted(maps.Keys(s.Types)) {
 		fmt.Fprintf(&b, "type %s %s\n", name, goShape(wire.Rule{Fields: s.Types[name]}))
 	}
-	s.Constructor.writeProvider(&b, args)
+	s.Constructor.writeProvider(&b, args, s.Adapter)
 	s.writeMounts(&b)
-	b.WriteString("return nil\n})\n}\n")
+	b.WriteString("return nil\n}\n}\nreturn attach(entry)\n})\n}\n}\n")
 	return format.Source([]byte(b.String()))
 }
 func (r HTTPRoute) mount() (string, []string) {
@@ -79,6 +79,15 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 			checks[c] = true
 		}
 	}
+	// The handler and its service switches belong to the application.
+	// Wrappers and routing belong to one entry, never a shared mux.
+	for _, r := range s.Routes {
+		if r.Expose == "" && r.When != "" && !conditions[r.When] {
+			fmt.Fprintf(b, "enabled%s:=h.%s()\n", r.When, r.When)
+			conditions[r.When] = true
+		}
+	}
+	b.WriteString("attach=func(surface string)error{\n")
 	b.WriteString("var routes interface{\n")
 	for _, m := range slices.Sorted(maps.Keys(mounts)) {
 		fmt.Fprintf(b, "%s(%s http.Handler)\n", m, strings.Repeat("string,", mounts[m]))
@@ -98,10 +107,6 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 			}
 			current = r.When
 			if current != "" {
-				if !conditions[current] {
-					fmt.Fprintf(b, "enabled%s:=h.%s()\n", current, current)
-					conditions[current] = true
-				}
 				fmt.Fprintf(b, "if enabled%s {\n", current)
 			}
 		}

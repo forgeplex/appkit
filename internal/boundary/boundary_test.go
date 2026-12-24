@@ -228,7 +228,7 @@ func TestVerifyGeneratedOperationsBeforeComparingAccess(t *testing.T) {
 func TestSystemAdapterApprovalIsContentBound(t *testing.T) {
 	fixture := func() string {
 		d := t.TempDir()
-		write(t, d, ".appkit.yml", "version: 2\nkind: system\nsystem: alpha\nmodule: github.com/forgeplex/domain-alpha\ntargets: [{name: alpha, mode: command}]\nadapters:\n  storage: [internal/store]\n  transport: [internal/edge]\n  sql: [db/ddl]\n")
+		write(t, d, ".appkit.yml", "version: 2\nkind: system\nsystem: alpha\nmodule: github.com/forgeplex/domain-alpha\napplications: {alpha: {mode: command}}\nadapters:\n  storage: [internal/store]\n  transport: [internal/edge]\n  sql: [db/ddl]\n")
 		write(t, d, "go.mod", mod)
 		write(t, d, "cmd/alpha/program.go", `package main
 import "context"

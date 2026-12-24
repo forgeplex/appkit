@@ -71,8 +71,8 @@ func(*Handler) Start(ctx context.Context,in Input)(JobsStartResponse,error){
  return result,nil
 }
 func TestLive(t *testing.T){
- host:=appkit.ModuleFunc("jobs",func(r *appkit.Registry)error{AppKitRegisterHTTP(r,"");return nil})
- app:=appkit.New([]appkit.Module{host}, appkit.Security(appkit.SecurityMixed))
+ host:=appkit.ModuleFunc("jobs",func(r *appkit.Registry)error{AppKitRegisterHTTP(r)("");return nil})
+ app:=appkit.New([]appkit.Module{host}, appkit.DeclareHTTP(appkit.HTTPBinding{Module:"jobs",Service:"web"}), appkit.Security(appkit.SecurityMixed))
  if err:=app.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
  for _,tc:=range []struct{method,path,pattern string;code int;want string}{
     {"POST","/jobs/done","POST /jobs/{action}",200,"{\"id\":\"abc\",\"status\":\"pending\"}"},

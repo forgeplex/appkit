@@ -190,7 +190,7 @@ type Service interface { @permission(read)
 		t.Fatalf("wrong operation location: %+v", issue)
 	}
 	host := systemFixture(t)
-	write(t, host, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, http: self, session: {provider: sessions, policy: selfSession, permissions: [\"catalog:read\"]}", 1)))
+	write(t, host, declaration, []byte(strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {contract: self}}, session: {provider: sessions, policy: selfSession, permissions: [\"catalog:read\"]}", 1)))
 	write(t, host, "http/self.appkit", []byte(`syntax = "v2"
 @server(auth: selfSession)
 service user {

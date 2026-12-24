@@ -11,7 +11,7 @@ const splitSystem = `version: 2
 kind: system
 system: shop
 module: github.com/forgeplex/shop
-targets: [{name: shop, mode: embedded}]
+applications: {shop: {mode: embedded}}
 adapters: {composition: [internal/assembly]}
 modules:
 - path: github.com/forgeplex/domain-users

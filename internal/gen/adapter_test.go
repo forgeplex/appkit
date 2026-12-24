@@ -15,7 +15,8 @@ import (
 )
 type View struct { ID string }
 type Input struct { ID string At *time.Time }
-@server (adapter:"internal/web" prefix:/v1 middleware:Trace)
+@server (adapter:"internal/web" prefix:/v1)
+@middleware(Trace)
 service Web {
  @doc "Lookup\nres: 200 View"
  @middleware(Check)

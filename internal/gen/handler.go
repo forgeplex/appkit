@@ -176,12 +176,20 @@ func (c *HandlerConstructor) dependencies(imports map[string]bool) (map[string]s
 	return aliases, args
 }
 
-func (c *HandlerConstructor) writeProvider(b *strings.Builder, args []string) {
-	b.WriteString("func AppKitRegisterHTTP(reg *appkit.Registry,surface string){\n")
+func (c *HandlerConstructor) writeProvider(b *strings.Builder, args []string, service string) {
+	// The first selected binding initializes the shared handler. Register
+	// each entry in its own declared order, including reversed service lists.
+	fmt.Fprintf(b, `func AppKitRegisterHTTP(reg *appkit.Registry) func(string) {
+    entries:=reg.HTTPEntries(%q)
+    var attach func(string)error
+    return func(entry string){
+        if !slices.Contains(entries,entry){return}
+        reg.Setup(func(context.Context)error{
+            if attach==nil{
+`, service)
 	// The owner may publish handles in its own Setup, after migrations.
 	// Install and resolve in our immediately following Setup so migration-only
 	// runs never build an HTTP handler and registration order stays stable.
-	b.WriteString("reg.Setup(func(context.Context) error {\n")
 	b.WriteString("appkit.Provide(reg,func(reg *appkit.Registry)(*Handler,error){\n")
 	var names []string
 	for i, typ := range args {

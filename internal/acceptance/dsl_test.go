@@ -62,14 +62,14 @@ kind: system
 system: shop
 module: example.test/shop
 modules: [{path: example.test/merchant, postgres: true}]
-targets:
-  - name: shop
+applications:
+  shop:
     mode: postgres
-    http: ops
+    http: {default: {contract: ops}}
     session: {provider: sessions, policy: opsSession, permissions: ["merchant:detail_read","merchant:profile_read","merchant:fee_update"]}
-  - name: self
+  self:
     mode: postgres
-    http: self
+    http: {default: {contract: self}}
     session: {provider: sessions, policy: selfSession, permissions: ["merchant:profile_read"]}
 `
 	write(t, filepath.Join(host, ".appkit.yml"), []byte(config))
@@ -88,7 +88,7 @@ targets:
 	if !strings.Contains(self, "principal.tenant_id") || strings.Contains(self, "GetMerchantDetail") {
 		t.Fatal(self)
 	}
-	write(t, filepath.Join(host, ".appkit.yml"), []byte(strings.Replace(config, "http: ops", "http: ops\n    exposure: {}", 1)))
+	write(t, filepath.Join(host, ".appkit.yml"), []byte(strings.Replace(config, "http: {default: {contract: ops}}", "http: {default: {contract: ops}}\n    exposure: {}", 1)))
 	if err := assembly.Generate(t.Context(), host, false); err == nil {
 		t.Fatal("accepted dual HTTP sources")
 	}

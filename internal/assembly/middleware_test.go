@@ -15,7 +15,7 @@ func TestMiddlewareDeclaration(t *testing.T) {
 		"postgres, middleware: [Check, Check]", "postgres, middleware: [unexported]",
 		"postgres, middleware: [pkg.Check]", "postgres, middleware: [Check-A]",
 	} {
-		_, err := manifest.ParseV2([]byte(strings.Replace(fleet, "postgres, tasks: true", bad, 1)))
+		_, err := manifest.ParseV2([]byte(strings.Replace(fleet, "postgres, commandFlags: true", bad, 1)))
 		if err == nil || !strings.Contains(err.Error(), "middleware") {
 			t.Errorf("accepted %s or unrelated error: %v", bad, err)
 		}
@@ -29,7 +29,7 @@ func TestMiddlewareDeclaration(t *testing.T) {
 
 func TestGeneratedMiddleware(t *testing.T) {
 	dir := systemFixture(t)
-	decl := strings.Replace(fleet, "tasks: true", "middleware: [Quota, Check], observeResponse: true", 1)
+	decl := strings.Replace(fleet, "commandFlags: true", "requestGuard: true, observeResponse: true", 1)
 	write(t, dir, declaration, []byte(decl))
 	write(t, dir, "cmd/shop/program.go", []byte(`package main
 import(
@@ -41,10 +41,8 @@ import(
 )
 var events []string
 var receipt httpserver.AdmissionKey[string]
-func options(f entry.Flags, checks *targetMiddleware)(bootstrap.Options,error){
- checks.Check=check("check")
- checks.Quota=check("quota")
- return bootstrap.Options{},nil
+func options(f entry.Flags)(bootstrap.Options,[]httpserver.Admission,error){
+ return bootstrap.Options{},[]httpserver.Admission{check("quota"),check("check")},nil
 }
 func check(name string)httpserver.Admission{
  return func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
@@ -81,23 +79,23 @@ import (
  "strings"
  "testing"
  "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/httpserver"
  "github.com/forgeplex/appkit/bootstrap"
  "github.com/forgeplex/appkit/bootstrap/entry"
 )
 func TestOrder(t *testing.T){
- var checks targetMiddleware
  f:=entry.Flags{}
- opts,_:=options(f,&checks)
- for _,bad:=range []targetMiddleware{{Check:checks.Check},{Quota:checks.Quota}}{
-  if _,err:=withTargetBindings(opts,bad,f);err==nil{t.Fatal("missing check")}
+ opts,checks,_:=options(f)
+ for _,bad:=range [][]httpserver.Admission{nil,{}, {checks[1],nil},{nil,checks[0]}}{
+  if _,err:=withTargetBindings(opts,bad,f);err==nil{t.Fatal("missing guard")}
  }
- if _,err:=withTargetBindings(bootstrap.Options{Admission:checks.Check},checks,f);err==nil{t.Fatal("two admission paths")}
- mig,err:=withTargetBindings(opts,targetMiddleware{},entry.Flags{MigrateOnly:true})
+ if _,err:=withTargetBindings(bootstrap.Options{Admission:checks[1]},checks,f);err==nil{t.Fatal("two admission paths")}
+ mig,err:=withTargetBindings(opts,nil,entry.Flags{MigrateOnly:true})
  if err!=nil||len(mig.AppOptions(bootstrap.Deps{}))!=1{t.Fatal("migration should only have observer",err)}
  opts.AppOptions=func(bootstrap.Deps)[]appkit.Option{return []appkit.Option{appkit.Security(appkit.SecurityMixed)}}
  bound,err:=withTargetBindings(opts,checks,f)
  if err!=nil{t.Fatal(err)}
- checks.Quota=nil
+ checks[0]=nil
  mod:=appkit.ModuleFunc("shop",func(r *appkit.Registry)error{
    r.MountPublic("POST /submit",http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
     if v,ok:=receipt.From(r.Context());!ok||v!="accepted"{t.Error("missing context")}
@@ -129,15 +127,15 @@ func TestOrder(t *testing.T){
 		}
 	}
 	write(t, dir, "cmd/shop/duplicate.go", []byte("package main"))
-	write(t, dir, declaration, []byte(strings.Replace(decl, "Quota, Check", "Check, Quota", 1)))
+	write(t, dir, declaration, []byte(strings.Replace(decl, "requestGuard: true", "requestGuard: false", 1)))
 	if err := Generate(t.Context(), dir, true); err == nil {
-		t.Fatal("middleware reorder missed by drift check")
+		t.Fatal("entry guard removal missed by drift check")
 	}
 }
 
 func TestEmbeddedActionMiddleware(t *testing.T) {
 	dir := systemFixture(t)
-	config := strings.Replace(fleet, "requestGuard: true", `requestGuard: true, http: ops, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`, 1)
+	config := strings.Replace(fleet, "requestGuard: true", `requestGuard: true, http: {default: {contract: ops}}, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`, 1)
 	write(t, dir, declaration, []byte(config))
 	write(t, dir, "http/ops.appkit", []byte(`syntax = "v2"
  @server(auth: opsSession)

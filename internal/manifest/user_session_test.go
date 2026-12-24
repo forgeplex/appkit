@@ -45,12 +45,12 @@ func TestExposurePresets(t *testing.T) {
 kind: system
 system: shop
 module: example.org/shop
-targets:
-- {name: shop, mode: postgres, exposurePresets: {region: reader}, exposure: {` + signed + `}}
-- {name: reader, mode: postgres, exposure: {` + child + `}}
-- {name: empty, mode: postgres}
-- {name: worker, mode: command}
-- {name: embedded, mode: embedded, requestGuard: true, exposure: {` + child + `}}
+applications:
+  shop: {mode: postgres, exposurePresets: {region: reader}, exposure: {` + signed + `}}
+  reader: {mode: postgres, exposure: {` + child + `}}
+  empty: {mode: postgres}
+  worker: {mode: command}
+  embedded: {mode: embedded, requestGuard: true, exposure: {` + child + `}}
 `
 	if _, err := ParseV2([]byte(valid)); err != nil {
 		t.Fatal(err)
@@ -61,7 +61,8 @@ targets:
 		{"region: reader", "region: unknown"}, {"region: reader", "region: empty"},
 		{"region: reader", "region: worker"}, {"region: reader", "region: embedded"},
 		{"region: reader", "region: reader, twin: reader"},
-		{"name: reader,", "name: reader, exposurePresets: {nested: shop},"},
+		{"reader: {mode:", "reader: {exposurePresets: {nested: shop}, mode:"},
+		{"reader: {mode:", "reader: {requestGuard: true, mode:"},
 		{child, "catalog.Read: {audience: public}"},
 		{child, strings.Replace(child, "signed", "token", 1)},
 		{child, strings.Replace(child, "policy: read", "policy: list", 1)},

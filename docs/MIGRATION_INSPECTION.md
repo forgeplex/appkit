@@ -16,7 +16,7 @@ appkit gen app -inspect-migration -dir ../shop -domain ../catalog \
 
 宿主一次指定一个已声明的域模块。省略 `-compare-domain` 时，两个宿主使用相同的域快照。省略 `-domain` 时，只能核对本地操作和绑定声明。其他域的绑定保留为 `missing_declaration`，逐域补查。宿主只使用自己的目标绑定。依赖域的独立入口即使选择了该操作，也不会替宿主开放它。
 
-宿主盘点的 `adapters` 按包和声明顺序列出本地接口和引用的域协议，包括访问策略、条件和中间件。结合 `targets[].handlers` 核对目标、所属模块和监听面。旧侧只有声明而没有目标选择时，不能据此断定入口已启用。调整包内声明会产生 `adapter_changed`，调整目标选择会产生 `target_changed`。实际监听和运行顺序请用 `Routes()` 验证。
+宿主盘点的 `adapters` 按包和声明顺序列出本地接口和引用的域协议，包括访问策略、条件和中间件。盘点输出沿用 `targets[].handlers` 表示 `applications` 中程序、服务包、所属模块和监听入口的展开关系。另核对显式任务选择、一次性命令参数及入口保护。旧侧只有声明而没有目标选择时，不能据此断定入口已启用。调整包内声明会产生 `adapter_changed`，调整目标选择会产生 `target_changed`。实际监听和运行顺序请用 `Routes()` 验证。
 
 ## 先看变化，再查明细
 

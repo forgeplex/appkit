@@ -62,7 +62,8 @@ type Service interface {
 }
 func TestServiceGroupsAndExports(t *testing.T) {
 	const src = `syntax = "v2"
-@server (auth: session group: payments prefix: /api-v1 middleware: Traffic)
+@server (auth: session group: payments prefix: /api-v1)
+@middleware(Traffic)
 service portal {
  @doc "Submit a payment"
  @middleware(Verify)
@@ -74,6 +75,17 @@ service portal {
  @handler shop.Browse
  get /items
 }`
+	for _, mut := range []string{
+		strings.Replace(src, "prefix: /api-v1", "prefix: /api-v1 middleware: Quota", 1),
+		strings.Replace(src, "@middleware(Verify)", "@middleware(Traffic)", 1),
+		strings.Replace(src, "@middleware(Traffic)", "@middleware(Traffic, Traffic)", 1),
+		strings.Replace(src, "@middleware(Traffic)", "@middleware()", 1),
+		strings.Replace(src, "@middleware(Traffic)", "@middleware(Traffic) @middleware(Verify)", 1),
+	} {
+		if _, err := ParseHTTP("http/portal.appkit", []byte(mut)); err == nil {
+			t.Fatalf("accepted invalid middleware %s", mut)
+		}
+	}
 	data, err := FormatDSL("http/portal.appkit", []byte(src))
 	if err != nil {
 		t.Fatal(err)

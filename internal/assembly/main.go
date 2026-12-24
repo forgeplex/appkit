@@ -364,7 +364,7 @@ func (m model) Routes() []gen.HTTPRoute {
 
 // A name shared by several routes has one binding in this executable.
 func (m model) Checks() []string {
-	names := slices.Clone(m.Target.Middleware)
+	var names []string
 	seen := map[string]bool{}
 	for _, route := range m.Routes() {
 		for _, name := range route.Middleware {

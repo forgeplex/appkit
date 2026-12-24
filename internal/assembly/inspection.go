@@ -44,6 +44,8 @@ type MigrationInventory struct {
 }
 
 type MigrationTarget struct {
+	Tasks        *[]string          `json:"tasks,omitempty"`
+	CommandFlags bool               `json:"commandFlags,omitempty"`
 	Assembly     string             `json:"assembly,omitempty"`
 	Handlers     []manifest.Handler `json:"handlers,omitempty"`
 	Target       string             `json:"target"`
@@ -348,7 +350,15 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 		}
 	}
 	for _, target := range targets {
-		t := MigrationTarget{Target: target.Name, Mode: target.Mode, Handlers: target.Handlers, Assembly: target.Assembly, Presets: target.ExposurePresets, RequestGuard: target.RequestGuard, Middleware: target.Middleware}
+		t := MigrationTarget{Target: target.Name, Mode: target.Mode, Handlers: slices.Clone(target.Handlers), Assembly: target.Assembly, Presets: target.ExposurePresets, RequestGuard: target.RequestGuard, CommandFlags: target.CommandFlags}
+		for i, h := range t.Handlers {
+			if s.packages.adapters[h.Adapter].LocalHandlers() {
+				t.Handlers[i].Module = h.Owner()
+			}
+		}
+		if target.Tasks != nil {
+			t.Tasks = &target.Tasks
+		}
 		if s.Deployment != nil && s.Deployment.Target == target.Name {
 			t.Roles = map[string]string{}
 			for _, m := range s.Deployment.Modules {

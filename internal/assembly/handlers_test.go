@@ -32,7 +32,7 @@ service Assets {
 
 func TestAutoHandlers(t *testing.T) {
 	dir := webFixture(t)
-	cfg := strings.Replace(fleet, "requestGuard: true", "handlers: [{adapter: internal/web, module: library, surface: site}, {adapter: internal/assets, module: library, surface: site}]", 1)
+	cfg := strings.Replace(fleet, "requestGuard: true", "http: {site: {services: [{service: internal/web, module: library}, {service: internal/assets, module: library}]}, tools: {services: [{service: internal/assets, module: library}, {service: internal/web, module: library}]}}", 1)
 	cfg = strings.Replace(cfg, "[internal/web]", "[internal/web, internal/assets]", 1)
 	write(t, dir, declaration, []byte(cfg))
 	write(t, dir, "http/books.appkit", []byte(viewSources))
@@ -93,7 +93,7 @@ import(
 type native struct{}
 func(*native)ServeHTTP(w http.ResponseWriter,r *http.Request){w.WriteHeader(202)}
 func TestHandlers(t *testing.T) {
- for _,mode:=range []string{"on","off","error","nil","missing","field","typed-nil","restricted","filtered","duplicate","undeclared","migrate","absent","cycle","owner-error"}{
+ for _,mode:=range []string{"subset","on","off","error","nil","missing","field","typed-nil","restricted","filtered","duplicate","undeclared","migrate","absent","cycle","owner-error"}{
  t.Run(mode,func(t *testing.T){
    in:=&web.Input{Mode:mode}
    if mode=="on"{in.Native=&native{}}
@@ -117,7 +117,8 @@ func TestHandlers(t *testing.T) {
    other:=appkit.ModuleFunc("other",func(r *appkit.Registry)error{appkit.ProvideValue(r,strings.NewReader("abc"));return nil})
    modules:=[]appkit.Module{m,other}
    if mode=="absent"{modules=modules[1:]}
-   opts:=[]appkit.Option{appkit.Headless()}
+   opts:=[]appkit.Option{appkit.Headless(), appkit.Surface("tools","127.0.0.1:0",appkit.SurfaceSecurityMode(appkit.SecurityMixed),appkit.SurfaceProbes(false))}
+   if mode=="subset"{opts=append(opts,appkit.SelectHTTP(appkit.HTTPSelection{Entry:"tools",Services:[]string{"internal/assets"}}))}
    if mode!="undeclared"{opts=append(opts,appkit.Surface("site","127.0.0.1:0",appkit.SurfaceSecurityMode(appkit.SecurityMixed),appkit.SurfaceProbes(false)))}
    if mode=="filtered"{opts=append(opts,appkit.Target("other"))}
    a:=newHTTPApp(modules,opts...)
@@ -137,6 +138,11 @@ func TestHandlers(t *testing.T) {
    }
    if err!=nil{t.Fatal(err)}
    routes:=a.SurfaceRoutes("site")
+   tools:=a.SurfaceRoutes("tools")
+   if mode=="subset"{
+     if len(routes)!=0||len(tools)!=1||tools[0].Pattern!="GET /files"||in.Built!=0||in.Checked!=0{t.Fatal(routes,tools,in)}
+     return
+   }
    if mode=="filtered"||mode=="restricted"||mode=="absent"{
      if len(routes)!=0||in.Built!=0||in.Checked!=0{t.Fatal(routes,in)}
      return
@@ -144,7 +150,10 @@ func TestHandlers(t *testing.T) {
    if len(a.SurfaceRoutes(""))!=0||in.Built!=1||in.Checked!=1{t.Fatal(a.Routes(),in)}
    expected:=[]string{"/books","/items","/files"}
    if mode=="on"{expected=[]string{"/books","/preview","/items","/icon","/files"}}
-   if len(routes)!=len(expected){t.Fatal(routes)}
+   if len(routes)!=len(expected)||len(tools)!=len(expected){t.Fatal(routes,tools)}
+   for i,path:=range append([]string{"/files"},expected[:len(expected)-1]...){
+     if tools[i].Pattern!="GET "+path||tools[i].Surface!="tools"{t.Fatal(tools)}
+   }
    for i,path:=range expected{
     if routes[i].Pattern!="GET "+path||routes[i].Surface!="site"||routes[i].Module!="library"{t.Fatal(routes[i])}
     w:=httptest.NewRecorder()
@@ -162,12 +171,13 @@ func TestHandlers(t *testing.T) {
 
 func TestHandlerDeclarationDiagnostics(t *testing.T) {
 	dir := webFixture(t)
-	cfg := strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web, module: lib}]", 1)
+	cfg := strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {services: [{service: internal/web, module: lib}]}}", 1)
 	write(t, dir, "http/books.appkit", []byte(viewSources))
 	const valid = "package web\ntype Handler struct{}\nfunc NewHandler()*Handler{return &Handler{}}\n"
 	for _, tt := range []struct{ name, cfg, handler, dsl, why string }{
-		{"unselected", fleet, valid, viewSources, "handlers"},
-		{"owner", strings.Replace(cfg, ", module: lib", "", 1), valid, viewSources, "module"},
+		{"unselected", fleet, valid, viewSources, "services"},
+		{"missing owner", strings.ReplaceAll(strings.Replace(cfg, "{service: internal/web, module: lib}", "internal/Web", 1), "internal/web", "internal/Web"), valid, strings.ReplaceAll(viewSources, "internal/web", "internal/Web"), "module"},
+		{"owner", strings.Replace(cfg, "module: lib", "module: all", 1), valid, viewSources, "module"},
 		{"hidden native field", cfg, strings.Replace(valid, "type Handler struct{}", "import \"net/http\";type Handler struct{Page http.Handler}", 1), strings.Replace(viewSources, "@public @handler Page", `@middleware(Limit) @scheme("peer","health") @handler Page`, 1), "would hide"},
 		{"hidden native object", cfg, valid, strings.Replace(viewSources, "@public @handler Page", `@middleware(Limit) @scheme("peer","health") @handler ServeHTTP`, 1), "would hide"},
 		{"no ctor", cfg, "package web", viewSources, "NewHandler"},
@@ -204,7 +214,7 @@ func TestInspectHandlerSelection(t *testing.T) {
 		write(t, dir, "http/books.appkit", []byte(viewSources))
 		write(t, dir, "internal/web/routes.go", []byte("package web; type Handler struct{};func NewHandler()*Handler{return &Handler{}}"))
 	}
-	write(t, after, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web, module: library, surface: site}]", 1)))
+	write(t, after, declaration, []byte(strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {site: {services: [{service: internal/web, module: library}]}}", 1)))
 	write(t, after, "http/books.appkit", []byte(strings.Replace(viewSources, "@public @handler Page", "@middleware(Member) @authenticated @handler Page", 1)))
 	inv, err := InspectMigration(t.Context(), before, "", after, "")
 	if err != nil {
@@ -224,7 +234,7 @@ func TestInspectHandlerSelection(t *testing.T) {
 
 func TestDelegatedCommandOwnsNoSessionBindings(t *testing.T) {
 	dir := webFixture(t)
-	config := strings.NewReplacer("adapters:\n", "adapters:\n  composition: [internal/web]\n", "requestGuard: true", `requestGuard: true, assembly: internal/web, handlers: [{adapter: internal/web, module: host}], http: ops, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`).Replace(fleet)
+	config := strings.NewReplacer("adapters:\n", "adapters:\n  composition: [internal/web]\n", "requestGuard: true", `requestGuard: true, assembly: internal/web, http: {default: {contract: ops, services: [{service: internal/web, module: host}]}}, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`).Replace(fleet)
 	write(t, dir, declaration, []byte(config))
 	write(t, dir, "internal/web/site.go", []byte(`package web
 import "net/http"
@@ -308,38 +318,22 @@ func TestAdapterRetirementScope(t *testing.T) {
 
 func TestHandlerPresetMiddleware(t *testing.T) {
 	dir := webFixture(t)
-	config := strings.Replace(fleet, "  - {name: shop, mode: postgres, tasks: true}", `  - {name: shop, mode: postgres, middleware: [Quota], exposurePresets: {read: reader}, exposure: {catalog.ReadItem: {audience: public}}}
-  - {name: reader, mode: postgres, handlers: [{adapter: internal/web, module: host}], exposure: {catalog.ReadItem: {audience: public}}}`, 1)
+	config := strings.Replace(fleet, "  shop: {mode: postgres, commandFlags: true}", `  shop: {mode: postgres, requestGuard: true, exposurePresets: {read: reader}, exposure: {catalog.ReadItem: {audience: public}}}
+  reader: {mode: postgres, http: {aux: {services: [{service: internal/web, module: host}]}}, exposure: {catalog.ReadItem: {audience: public}}}`, 1)
 	write(t, dir, "internal/web/site.go", []byte("package web\ntype Handler struct{}\nfunc NewHandler()*Handler{return &Handler{}}\n"))
 	write(t, dir, "http/local.appkit", []byte(`syntax="v2"
 @server(adapter:"internal/web")
 service Web {
  @middleware(Quota) @public @handler Page get /local
 }`))
-	named := strings.NewReplacer("middleware: [Quota]", "middleware: [Limit]", "module: host", "module: host, surface: aux").Replace(config)
-	write(t, dir, declaration, []byte(named))
+	write(t, dir, declaration, []byte(config))
 	doc, err := ExportTarget(t.Context(), dir, ExportOptions{Target: "shop", Role: "read", Surface: "aux", Kind: "openapi"})
-	if err != nil || !strings.Contains(string(doc), `x-appkit-middleware-if-surface-operations: ["Limit"]`) || !strings.Contains(string(doc), `x-appkit-middleware: ["Quota"]`) {
+	if err != nil || !strings.Contains(string(doc), `x-appkit-middleware: ["Quota"]`) {
 		t.Fatal(err, string(doc))
 	}
-	for _, tc := range []struct{ config, want string }{
-		{config, "preset read selects reader"},
-		{strings.Replace(config, "middleware: [Quota]", "middleware: [Limit]", 1), ""},
-		{strings.Replace(config, "module: host", "module: host, surface: aux", 1), "SurfaceOperations"},
-		{strings.Replace(fleet, "tasks: true", "tasks: true, middleware: [Quota], handlers: [{adapter: internal/web, module: host, surface: aux}]", 1), ""},
-		{strings.Replace(fleet, "tasks: true", "tasks: true, middleware: [Quota], handlers: [{adapter: internal/web, module: host, surface: aux}], exposure: {catalog.ReadItem: {audience: public}}", 1), "SurfaceOperations"},
-		{strings.NewReplacer("middleware: [Quota]", "middleware: [Limit]", "name: reader,", "name: reader, middleware: [Quota],").Replace(config), "target reader"},
-	} {
-		write(t, dir, declaration, []byte(tc.config))
-		err := Generate(t.Context(), dir, false)
-		if tc.want == "" {
-			if err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "http/local.appkit:4: middleware Quota") {
-			t.Fatalf("want %q at middleware location, got %v", tc.want, err)
+	for _, source := range []string{strings.Replace(config, "requestGuard: true", "middleware: [Quota]", 1), strings.Replace(config, "reader: {", "reader: {middleware: [Quota], ", 1)} {
+		if _, err := manifest.ParseV2([]byte(source)); err == nil || !strings.Contains(err.Error(), "middleware") {
+			t.Fatalf("expected DSL guidance, got %v", err)
 		}
 	}
 }

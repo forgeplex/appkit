@@ -287,13 +287,13 @@ func TestEventInventoryTargets(t *testing.T) {
 	cache := contracttest.Cache(os.Getenv("APPKIT_CONTRACT_CACHE"))
 	cache.Pin(t, host, "example.test/shipping/contract", "v0.9.0", map[string]string{"contract.yaml": eventRead(t, shipping, "contract/contract.yaml")})
 	eventFile(t, host, ".appkit.yml", eventRead(t, host, ".appkit.yml")+`  - {path: example.test/shipping, postgres: true}
-targets:
-  - {name: worker, mode: postgres}
-  - {name: shop, mode: postgres}
-  - {name: offline, mode: postgres}
-  - {name: dynamic, mode: postgres}
-  - {name: helper, mode: postgres}
-  - {name: absent, mode: command}
+applications:
+  worker: {}
+  shop: {}
+  offline: {}
+  dynamic: {}
+  helper: {}
+  absent: {mode: command}
 `)
 	const program = `package main
 import (
@@ -380,6 +380,40 @@ func options(entry.Flags)(bootstrap.Options,error){
 	}
 	if dynamic != 1 {
 		t.Fatal(inv.Text())
+	}
+
+	// Tasks filter generated Consumers by topic, independently of the
+	// operation name. Neither selecting an inactive module nor selecting
+	// a task in a dynamic program is proof of an active subscription.
+	const inbox = "billing.catalog.item.created.v1"
+	eventFile(t, host, ".appkit.yml", strings.NewReplacer(
+		"worker: {}", "worker: {tasks: ["+inbox+"]}",
+		"shop: {}", "shop: {tasks: []}",
+		"offline: {}", "offline: {tasks: ["+inbox+"]}",
+		"dynamic: {}", "dynamic: {tasks: ["+inbox+"]}",
+	).Replace(eventRead(t, host, ".appkit.yml")))
+	filtered := mustInventory(t, host, producer, shipping, consumer)
+	if len(filtered.Coverage) != len(inv.Coverage) {
+		t.Fatal(filtered.Text())
+	}
+	for _, c := range filtered.Coverage {
+		var want []string
+		if c.Target == "worker" {
+			want = []string{"billing.CreateInvoice"}
+		}
+		if !slices.Equal(c.EnabledSubscribers, want) {
+			t.Fatal(filtered.Text())
+		}
+	}
+	for _, e := range filtered.Entries {
+		if e.Kind != "inbox" {
+			continue
+		}
+		if e.Target == "shop" && e.Domain == "billing" || e.Target == "worker" && e.Domain == "shipping" {
+			if e.Workers != "disabled" || e.WorkerSource != ".appkit.yml applications."+e.Target+".tasks" {
+				t.Fatal(e)
+			}
+		}
 	}
 }
 

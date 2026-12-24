@@ -17,7 +17,13 @@ import (
 // run 必须在 ctx 取消时尽快返回。返回 nil 或 context.Canceled 视为正常退出；
 // 返回其它错误视为异常，框架据此进入关停（同 HTTP 服务异常退出）。
 func (r *Registry) Worker(name string, run func(ctx context.Context) error) {
-	r.worker(name, run)
+	r.guardWritable("Worker")
+	if r.allowTask(name) {
+		if run == nil {
+			panic("appkit: missing worker function")
+		}
+		r.worker(name, run)
+	}
 }
 
 type workerState struct{ started bool }

@@ -26,7 +26,7 @@ func webFixture(t *testing.T) string {
 
 func TestSystemAdapter(t *testing.T) {
 	dir := webFixture(t)
-	config := strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web, module: host}]", 1)
+	config := strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {services: [{service: internal/web, module: host}]}}", 1)
 	write(t, dir, declaration, []byte(config))
 	const src = "http/overview.appkit"
 	write(t, dir, src, []byte(`syntax = "v2"
@@ -120,7 +120,7 @@ func TestLive(t *testing.T){
  }})
  modules,err:=opts.Modules(bootstrap.Deps{Pool:&pgxpool.Pool{}})
  if err!=nil {t.Fatal(err)}
- a:=appkit.New(modules,appkit.Security(appkit.SecurityMixed))
+ a:=appkit.New(modules,append(opts.AppOptions(bootstrap.Deps{Pool:&pgxpool.Pool{}}),appkit.Security(appkit.SecurityMixed))...)
  if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
  for _,c:=range []struct{method,path,deny string; code int; want string}{
    {"GET","/api/accounts/a/items/b","",200,"\"title\":\"ab\""},
@@ -211,7 +211,7 @@ func TestSystemExposesPinnedProtocols(t *testing.T) {
 	dir := systemFixture(t)
 	const module = "example.org/domain-docs"
 	const file = "internal/module/module.go"
-	config := strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web}]", 1) + "modules:\n- path: " + module + "\n"
+	config := strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {services: [internal/web]}}", 1) + "modules:\n- path: " + module + "\n"
 	const sig = `syntax = "v2"
 import docs "example.org/domain-docs"
 @server(adapter:"internal/web")
@@ -243,7 +243,7 @@ func install(){
 		t.Fatal(err)
 	}
 	source, err := os.ReadFile(filepath.Join(dir, "cmd/shop/main.go"))
-	if err != nil || !bytes.Contains(source, []byte("appkit.ExposeProtocols")) || !bytes.Contains(source, []byte(`"POST /inbox"`)) || bytes.Contains(source, []byte("GET /extra")) || bytes.Contains(source, []byte("/internal")) {
+	if err != nil || !bytes.Contains(source, []byte("appkit.DeclareHTTP")) || !bytes.Contains(source, []byte("appkit.ProtocolRoute")) || !bytes.Contains(source, []byte(`"POST /inbox"`)) || bytes.Contains(source, []byte("GET /extra")) || bytes.Contains(source, []byte("/internal")) {
 		t.Fatalf("%s %v", source, err)
 	}
 	p, err := manifest.ParseV2([]byte(config))
@@ -267,7 +267,7 @@ func install(){
 		}
 		found := false
 		for _, entry := range report.Issues {
-			if entry.Path == "cmd/shop/legacy.go" && entry.Line == 3 && strings.Contains(entry.Message, "handlers") {
+			if entry.Path == "cmd/shop/legacy.go" && entry.Line == 3 && strings.Contains(entry.Message, "services") {
 				found = true
 			}
 		}
@@ -315,7 +315,7 @@ func TestAdapterPathAndOwnership(t *testing.T) {
 			t.Fatalf("unexpected adapter %q", key)
 		}
 	}
-	write(t, dir, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web, module: host}]", 1)))
+	write(t, dir, declaration, []byte(strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {services: [{service: internal/web, module: host}]}}", 1)))
 	write(t, dir, "internal/web/h.go", []byte("package web\ntype Handler struct{}\nfunc NewHandler()*Handler{return &Handler{}}"))
 	write(t, dir, file, []byte(src))
 	write(t, dir, "http/again.appkit", []byte(src))

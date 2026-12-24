@@ -140,3 +140,110 @@ func TestProtocolListenerWithFilteredTarget(t *testing.T) {
 		})
 	}
 }
+
+// A single @expose selects every published binding, each with its own
+// access assertion. Different services may reference the same complete group.
+func TestApplicationProtocolBindingGroup(t *testing.T) {
+	read := ProtocolRoute{Protocol: "files.Item", Pattern: "GET /items/{id}", Public: true}
+	write := ProtocolRoute{Protocol: read.Protocol, Pattern: "POST /items/{id}", Scheme: "partner", Policy: "update"}
+	base := HTTPBinding{Service: "files", Protocols: []ProtocolRoute{read, write}}
+	edge := HTTPBinding{Entry: "edge", Service: "alternate", Protocols: []ProtocolRoute{write, read}}
+	for _, tc := range []struct {
+		name        string
+		opts        []Option
+		main, named bool
+	}{
+		{"both", []Option{DeclareHTTP(base, edge)}, true, true},
+		{"named only", []Option{DeclareHTTP(base, edge), SelectHTTP(HTTPSelection{Entry: "edge", Services: []string{"alternate"}})}, false, true},
+		{"none", []Option{DeclareHTTP(base, edge), SelectHTTP()}, false, false},
+		{"legacy", []Option{ExposeProtocols("", read, write)}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mod := ModuleFunc("files", func(r *Registry) error {
+				r.AuthScheme(AuthSchemeDecl{Name: write.Scheme}, func(policy string, next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+						if policy != write.Policy || q.Header.Get("Session") != "verified" {
+							w.WriteHeader(401)
+							return
+						}
+						next.ServeHTTP(w, q)
+					})
+				})
+				r.AuthPolicies(AuthPolicyDecl{Scheme: write.Scheme, Code: write.Policy})
+				h := http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+					w.Header().Set("ID", q.PathValue("id"))
+					w.WriteHeader(202)
+				})
+				r.MountPublic(read.Pattern, h)
+				r.MountAuthScheme(write.Pattern, write.Scheme, write.Policy, h)
+				r.MountPublic("GET /implicit", h)
+				return nil
+			})
+			a := New([]Module{mod}, append(tc.opts, Security(SecurityMixed), Surface("edge", ":0"))...)
+			if err := a.BuildHandlers(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for _, surface := range []struct {
+				h      http.Handler
+				active bool
+			}{{a.Handler(), tc.main}, {a.SurfaceHandler("edge"), tc.named}} {
+				if surface.h == nil {
+					if surface.active {
+						t.Fatal("missing listener")
+					}
+					continue
+				}
+				applicationRequest(t, surface.h, "GET", "/implicit", "", 404)
+				if !surface.active {
+					applicationRequest(t, surface.h, "GET", "/items/7", "", 404)
+					applicationRequest(t, surface.h, "POST", "/items/7", "verified", 404)
+					continue
+				}
+				if got := applicationRequest(t, surface.h, "GET", "/items/7", "", 202).Get("ID"); got != "7" {
+					t.Fatal(got)
+				}
+				applicationRequest(t, surface.h, "POST", "/items/7", "", 401)
+				applicationRequest(t, surface.h, "POST", "/items/7", "verified", 202)
+			}
+		})
+	}
+}
+
+func TestApplicationRejectsPartialProtocolBindingGroups(t *testing.T) {
+	read := ProtocolRoute{Protocol: "files.Item", Pattern: "GET /items/{id}", Public: true}
+	write := ProtocolRoute{Protocol: read.Protocol, Pattern: "POST /items/{id}", Scheme: "partner", Policy: "update"}
+	changed, renamed, weaker, alias, equivalent := write, write, write, write, read
+	changed.Policy = "read"
+	renamed.Pattern = "POST /other/{id}"
+	weaker.Public, weaker.Scheme, weaker.Policy = true, "", ""
+	alias.Protocol = "files.Other"
+	equivalent.Pattern = "GET /items/{name}"
+	bind := func(surface, service string, routes ...ProtocolRoute) HTTPBinding {
+		return HTTPBinding{Entry: surface, Service: service, Protocols: routes}
+	}
+	base := bind("", "files", read, write)
+	onEdge := func(routes ...ProtocolRoute) HTTPBinding { return bind("edge", "alternate", routes...) }
+	for _, tc := range []struct {
+		name     string
+		bindings []HTTPBinding
+	}{
+		{"missing last", []HTTPBinding{base, onEdge(read)}},
+		{"missing first", []HTTPBinding{onEdge(write), base}},
+		{"same size but moved path", []HTTPBinding{base, onEdge(read, renamed)}},
+		{"different policy", []HTTPBinding{base, onEdge(read, changed)}},
+		{"made public", []HTTPBinding{base, onEdge(read, weaker)}},
+		{"renamed protocol", []HTTPBinding{base, onEdge(read, alias)}},
+		{"duplicate", []HTTPBinding{base, onEdge(read, read)}},
+		{"conflicting wildcard", []HTTPBinding{bind("", "files", read, equivalent)}},
+		{"split on one listener", []HTTPBinding{bind("", "files", read), bind("", "more", write)}},
+		{"split on second listener", []HTTPBinding{base, onEdge(read), bind("edge", "more", write)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mod := ModuleFunc("files", func(*Registry) error { return nil })
+			app := New([]Module{mod}, Security(SecurityMixed), Surface("edge", ":0"), DeclareHTTP(tc.bindings...), SelectHTTP())
+			if err := app.BuildHandlers(t.Context()); err == nil || app.Handler() != nil {
+				t.Fatal("invalid hidden protocol group accepted")
+			}
+		})
+	}
+}

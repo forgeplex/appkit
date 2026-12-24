@@ -41,7 +41,7 @@ type Project struct {
 	Jobs              []Job                   `yaml:"jobs"`
 	Exposure          map[string]HTTPExposure `yaml:"exposure"`
 	ManagedPrefix     string                  `yaml:"managedPrefix"`
-	Targets           []Target                `yaml:"targets"`
+	Targets           []Target                `yaml:"-"`
 	Adapters          Adapters                `yaml:"adapters"`
 	Settings          bool                    `yaml:"settings"`
 	WriteCodec        bool                    `yaml:"writeCodec"`
@@ -97,58 +97,32 @@ var binding = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 // ParseV2 is the only project decoder. Reject older formats before processing
 // optional fields, loading source, running tools or materializing any files.
 func ParseV2(data []byte) (*Project, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf(".appkit.yml: 解析 version: %w", err)
+	}
 	var header struct {
 		Version int `yaml:"version"`
-		Targets []struct {
-			Middleware yaml.Node `yaml:"middleware"`
-			Handlers   yaml.Node `yaml:"handlers"`
-			Assembly   yaml.Node `yaml:"assembly"`
-		} `yaml:"targets"`
 	}
-	if err := yaml.Unmarshal(data, &header); err != nil {
+	if err := document.Decode(&header); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析 version: %w", err)
 	}
 	if header.Version != 2 {
 		return nil, fmt.Errorf(".appkit.yml: 仅支持 version: 2，当前为 %d。请先迁移项目声明、入口和装配，参见 docs/APPLICATIONS.md", header.Version)
 	}
-	var p Project
-	if err := Strict(data, &p); err != nil {
+	if err := checkDeclaration(&document, nil); err != nil {
+		return nil, err
+	}
+	var declaration struct {
+		Project      `yaml:",inline"`
+		Applications map[string]application `yaml:"applications"`
+	}
+	if err := Strict(data, &declaration); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析失败: %w", err)
 	}
-	// The YAML slice decoder silently drops null entries. Never lose an
-	// explicitly declared admission step or interpret null as opt-out.
-	for _, target := range header.Targets {
-		if a := target.Assembly; a.Kind != 0 && (a.Kind != yaml.ScalarNode || a.ShortTag() != "!!str" || a.Value == "") {
-			return nil, fmt.Errorf(".appkit.yml:%d: assembly requires a package path", a.Line)
-		}
-		if h := target.Handlers; h.Kind != 0 {
-			if h.Kind != yaml.SequenceNode {
-				return nil, fmt.Errorf(".appkit.yml:%d: handlers requires a list", h.Line)
-			}
-			for _, item := range h.Content {
-				if item.Kind != yaml.MappingNode {
-					return nil, fmt.Errorf(".appkit.yml:%d: expected a handler declaration", item.Line)
-				}
-				for i := 1; i < len(item.Content); i += 2 {
-					v := item.Content[i]
-					if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" || v.Value == "" {
-						return nil, fmt.Errorf(".appkit.yml:%d: handler fields require non-empty strings", v.Line)
-					}
-				}
-			}
-		}
-		n := target.Middleware
-		if n.Kind == 0 {
-			continue
-		}
-		if n.Kind != yaml.SequenceNode {
-			return nil, fmt.Errorf(".appkit.yml:%d: middleware requires a list", n.Line)
-		}
-		for _, name := range n.Content {
-			if name.Kind != yaml.ScalarNode || name.ShortTag() != "!!str" {
-				return nil, fmt.Errorf(".appkit.yml:%d: middleware requires string names", name.Line)
-			}
-		}
+	p := declaration.Project
+	if err := p.selectApplications(declaration.Applications); err != nil {
+		return nil, err
 	}
 	if err := p.consumerMethods(data); err != nil {
 		return nil, err

@@ -21,7 +21,7 @@ type HTTPDocument struct {
 	RuntimeSurfaces  bool
 	Invocations      PublishedPackage
 	Name, Surface    string
-	Middleware       []string
+	RequestGuard     bool
 	Role             string
 	Exposure         []PublishedOperation
 	Provider, Policy string
@@ -174,8 +174,12 @@ func (d HTTPDocument) Render() ([]byte, error) {
 			out.WriteString("x-appkit-operation-scope: runtime-assigned-operations-not-included\n")
 		}
 	}
-	if d.Surface != "" && len(d.Middleware) > 0 {
-		fmt.Fprintf(&out, "x-appkit-middleware-if-surface-operations: %s\n", middlewareList(d.Middleware))
+	if d.RequestGuard {
+		if d.Surface == "" {
+			out.WriteString("x-appkit-request-guard: true\n")
+		} else {
+			out.WriteString("x-appkit-request-guard-if-surface-operations: true\n")
+		}
 	}
 	if d.Role != "" {
 		fmt.Fprintf(&out, "x-appkit-role: %q\n", d.Role)
@@ -186,9 +190,6 @@ func (d HTTPDocument) Render() ([]byte, error) {
 	for _, r := range routes {
 		if err := r.CheckPattern(mux); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", r.Location, r.Pattern(), err)
-		}
-		if d.Surface == "" {
-			r.Middleware = slices.Concat(d.Middleware, r.Middleware)
 		}
 		id := r.id
 		for n := 2; ids[r.id]; n++ {

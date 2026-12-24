@@ -21,18 +21,20 @@ type Session struct {
 // belong to the executable, never to an individual domain or business route.
 type Target struct {
 	Assembly string    `yaml:"assembly"`
-	Handlers []Handler `yaml:"handlers"`
-	HTTP     string    `yaml:"http"`
+	Handlers []Handler `yaml:"-"`
+	HTTP     string    `yaml:"-"`
 	Session  *Session  `yaml:"session"`
 
-	Middleware      []string                `yaml:"middleware"`
 	ObserveResponse bool                    `yaml:"observeResponse"`
 	RequestGuard    bool                    `yaml:"requestGuard"`
 	ExposurePresets map[string]string       `yaml:"exposurePresets"`
 	Exposure        map[string]HTTPExposure `yaml:"exposure"`
-	Name            string                  `yaml:"name"`
+	Name            string                  `yaml:"-"`
 	Mode            string                  `yaml:"mode"`
-	Tasks           bool                    `yaml:"tasks"`
+	CommandFlags    bool                    `yaml:"commandFlags"`
+	// A nil list retains the existing module lifecycle. An explicit empty
+	// list selects no optional workers or consumers.
+	Tasks []string `yaml:"-"`
 }
 
 // Handler selects the HTTP declaration of one transport package. The
@@ -43,6 +45,18 @@ type Handler struct {
 	Adapter string `yaml:"adapter" json:"adapter"`
 	Module  string `yaml:"module" json:"module,omitempty"`
 	Surface string `yaml:"surface" json:"surface,omitempty"`
+}
+
+// Owner returns the explicit owner or a usable package basename. Only the
+// resolved HTTP DSL knows whether the service needs a local owner at all.
+func (h Handler) Owner() string {
+	if h.Module != "" {
+		return h.Module
+	}
+	if name := path.Base(h.Adapter); validOwner(name) {
+		return name
+	}
+	return ""
 }
 
 // Adapters grants narrowly scoped capabilities to exact directories. Neither
@@ -69,7 +83,7 @@ func (p Project) validateTargets() error {
 			continue
 		}
 		if p.Kind != "system" || !commandName.MatchString(t.HTTP) || t.Session == nil || t.Exposure != nil || t.ExposurePresets != nil || p.Exposure != nil || (t.Mode != "postgres" && !(t.Mode == "embedded" && t.RequestGuard)) {
-			return fmt.Errorf("target %s: http requires a session, HTTP target and no exposure or presets", t.Name)
+			return fmt.Errorf("applications.%s.http.default.contract requires a session, HTTP program and no exposure or presets", t.Name)
 		}
 		session := t.Session
 		if session.Policy == "" || len(session.Permissions) == 0 {
@@ -96,75 +110,69 @@ func (p Project) validateTargets() error {
 	if len(p.Targets) == 0 {
 		for _, g := range groups {
 			if len(g.paths) != 0 {
-				return fmt.Errorf("adapters 仅允许在声明 targets 的 system 中使用")
+				return fmt.Errorf("adapters 仅允许在声明 applications 的 system 中使用")
 			}
 		}
 		return nil
 	}
 	if p.Kind != "system" || p.HasRemotes() {
-		return fmt.Errorf("targets 只允许系统装配，不能与自动远程绑定混用")
+		return fmt.Errorf("applications 只允许系统装配，不能与自动远程绑定混用")
 	}
 	seen := map[string]bool{}
 	assemblies := map[string]bool{}
 	for _, v := range p.Targets {
 		if !commandName.MatchString(v.Name) || module.CheckImportPath("cmd/"+v.Name) != nil || v.Name == "internal" || v.Name == "vendor" || seen[v.Name] {
-			return fmt.Errorf("targets 中命令名称无效或重复 %q", v.Name)
+			return fmt.Errorf("applications 中命令名称无效或重复 %q", v.Name)
 		}
 		seen[v.Name] = true
 		if a := v.Assembly; a != "" {
-			if v.Mode != "embedded" || assemblies[a] || strings.HasPrefix(a, "cmd/") || !slices.Contains(p.Adapters.Composition, a) || !slices.ContainsFunc(v.Handlers, func(h Handler) bool { return h.Adapter == a && h.Module != "" }) {
-				return fmt.Errorf("target %s: assembly requires an exclusive embedded composition package selected in handlers", v.Name)
+			if v.Mode != "embedded" || assemblies[a] || strings.HasPrefix(a, "cmd/") || !slices.Contains(p.Adapters.Composition, a) || !slices.ContainsFunc(v.Handlers, func(h Handler) bool { return h.Adapter == a }) {
+				return fmt.Errorf("target %s: assembly requires an exclusive embedded composition package selected in http services", v.Name)
 			}
 			assemblies[a] = true
 		}
 		if v.Handlers != nil && (len(v.Handlers) == 0 || v.Mode == "command") {
-			return fmt.Errorf("target %s: handlers requires a non-empty list on an HTTP target", v.Name)
+			return fmt.Errorf("target %s: http services require a non-empty list on an HTTP application", v.Name)
 		}
-		adapters := map[string]bool{}
+		adapters := map[[2]string]bool{}
+		owners := map[string]string{}
 		for _, h := range v.Handlers {
-			if !slices.Contains(p.Adapters.Transport, h.Adapter) || adapters[h.Adapter] {
-				return fmt.Errorf("target %s: expected a unique transport adapter in handlers, got %q", v.Name, h.Adapter)
+			key := [2]string{h.Surface, h.Adapter}
+			if !slices.Contains(p.Adapters.Transport, h.Adapter) || adapters[key] {
+				return fmt.Errorf("applications.%s.http.%s.services: expected a unique transport adapter, got %q", v.Name, surfaceKey(h.Surface), h.Adapter)
 			}
-			adapters[h.Adapter] = true
+			adapters[key] = true
+			if owner, ok := owners[h.Adapter]; ok && owner != h.Owner() {
+				return fmt.Errorf("applications.%s.http: service %q must use the same module on every entry", v.Name, h.Adapter)
+			}
+			owners[h.Adapter] = h.Owner()
 			if v.Assembly != "" && strings.HasPrefix(h.Adapter, "cmd/") {
 				return fmt.Errorf("target %s: embedded assembly cannot import cmd/ packages", v.Name)
 			}
 			if owner, isCmd := p.TargetIn(h.Adapter); isCmd && owner.Name != v.Name {
 				return fmt.Errorf("target %s: cannot import another command %q", v.Name, h.Adapter)
 			}
-			if h.Module != "" && (!binding.MatchString(h.Module) || h.Module == "all" || h.Module == "remote" || h.Module == "appkit-bus") {
-				return fmt.Errorf("target %s: invalid handler module %q", v.Name, h.Module)
+			if h.Module != "" && !validOwner(h.Module) {
+				return fmt.Errorf("applications.%s.http.%s.services: invalid service module %q", v.Name, surfaceKey(h.Surface), h.Module)
 			}
 			if h.Surface != "" && !binding.MatchString(h.Surface) {
-				return fmt.Errorf("target %s: invalid handler surface %q", v.Name, h.Surface)
-			}
-		}
-		if v.Middleware != nil {
-			if v.Mode != "postgres" || len(v.Middleware) == 0 {
-				return fmt.Errorf("target %s: middleware requires a non-empty list on a postgres target", v.Name)
-			}
-			names := map[string]bool{}
-			for _, name := range v.Middleware {
-				if !ValidMiddlewareName(name) || names[name] {
-					return fmt.Errorf("target %s: invalid or repeated middleware %q", v.Name, name)
-				}
-				names[name] = true
+				return fmt.Errorf("applications.%s.http: invalid entry %q", v.Name, h.Surface)
 			}
 		}
 		if v.ObserveResponse && v.Mode != "postgres" {
 			return fmt.Errorf("observeResponse 仅允许 postgres HTTP 目标")
 		}
-		if v.RequestGuard && v.Mode != "embedded" {
-			return fmt.Errorf("requestGuard 仅允许 embedded HTTP 目标")
+		if v.RequestGuard && v.Mode != "embedded" && v.Mode != "postgres" {
+			return fmt.Errorf("requestGuard 仅允许 postgres 或 embedded HTTP 目标")
 		}
 		switch v.Mode {
 		case "postgres":
 		case "command", "embedded":
-			if v.Tasks {
-				return fmt.Errorf("仅 postgres 程序可以声明额外任务")
+			if v.Tasks != nil || v.CommandFlags {
+				return fmt.Errorf("仅 postgres 程序可以声明 tasks 或 commandFlags")
 			}
 		default:
-			return fmt.Errorf("targets.%s 需要指定 postgres、command 或 embedded 模式", v.Name)
+			return fmt.Errorf("applications.%s 需要指定 postgres、command 或 embedded 模式", v.Name)
 		}
 	}
 	for _, target := range p.Targets {
@@ -181,6 +189,9 @@ func (p Project) validateTargets() error {
 				return fmt.Errorf("exposurePresets.%s 必须指向独立且不重复的 postgres HTTP 子程序 %q", role, name)
 			}
 			used[name] = true
+			if sibling.RequestGuard && !target.RequestGuard {
+				return fmt.Errorf("exposurePresets.%s 不能忽略 %s 的 requestGuard，请在主程序保留入口保护", role, name)
+			}
 			for _, h := range sibling.Handlers {
 				if strings.HasPrefix(h.Adapter, "cmd/"+sibling.Name+"/") || h.Adapter == "cmd/"+sibling.Name {
 					return fmt.Errorf("exposurePresets.%s cannot import command %q", role, h.Adapter)
@@ -197,7 +208,7 @@ func (p Project) validateTargets() error {
 		}
 	}
 	if !seen[p.System] {
-		return fmt.Errorf("targets 必须包含主程序 %q", p.System)
+		return fmt.Errorf("applications 必须包含主程序 %q", p.System)
 	}
 	for _, g := range groups {
 		visited := map[string]bool{}

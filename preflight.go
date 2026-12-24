@@ -191,6 +191,9 @@ func (a *App) validateRoutes(start bool) ([]surfaceConfig, error) {
 	if err := a.reg.selectOperationRoutes(a.cfg.httpEnabled); err != nil {
 		return nil, err
 	}
+	if err := a.validateHTTPEntries(); err != nil {
+		return nil, err
+	}
 	if err := a.validateOperations(); err != nil {
 		return nil, err
 	}
