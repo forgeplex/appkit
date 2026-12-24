@@ -123,10 +123,10 @@ func runGen(args []string) error {
 			}
 		})
 		if exporting {
-			if !valid || (*export != "openapi" && *export != "go") || (*export == "go" && (*domain == "" || *target == "" || *surface != "" || *role != "")) || ((*surface != "" || *role != "") && *target == "") {
-				return fmt.Errorf("gen app -dir DOMAIN -export openapi | gen app -dir SYSTEM -target NAME [-domain DOMAIN] [-surface NAME] [-role NAME] -export openapi|go")
+			if !valid || *export != "openapi" || *domain != "" || ((*surface != "" || *role != "") && *target == "") {
+				return fmt.Errorf("gen app -dir DOMAIN -export openapi | gen app -dir SYSTEM -target NAME [-surface NAME] [-role NAME] -export openapi")
 			}
-			data, err := assembly.ExportTarget(context.Background(), *dir, assembly.ExportOptions{Domain: *domain, Target: *target, Surface: *surface, Role: *role, Kind: *export})
+			data, err := assembly.ExportTarget(context.Background(), *dir, assembly.ExportOptions{Target: *target, Surface: *surface, Role: *role, Kind: *export})
 			if err != nil {
 				return err
 			}
@@ -141,7 +141,7 @@ func runGen(args []string) error {
 		}
 		return assembly.Generate(context.Background(), *dir, *check)
 	case "contract":
-		in := fs.String("in", "", "输入 contract.yaml 文件")
+		in := fs.String("in", "", "输入 contract.appkit 或 contract.yaml 文件")
 		dir := fs.String("dir", "", "契约包输出目录")
 		check := fs.Bool("check", false, "只检查生成物是否与契约一致，不写文件")
 		if err := fs.Parse(args[1:]); err != nil {

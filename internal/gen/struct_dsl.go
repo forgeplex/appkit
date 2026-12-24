@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,9 @@ import (
 	"github.com/forgeplex/appkit/contract/wire"
 	"golang.org/x/mod/module"
 )
+
+// jsonFieldKey allows camelCase, PascalCase, and snake_case in explicit json tags.
+var jsonFieldKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Shared declarations must be publishable as an ordinary importable Go package.
 func ValidTypePackage(name string) bool {
@@ -60,7 +64,7 @@ func (p *syntaxParser) readImports() {
 
 func (p *syntaxParser) typeName() string {
 	name := p.ident()
-	if !p.legacy && p.take(".") {
+	if p.take(".") {
 		if p.file.imports[name] == "" {
 			p.fail("undeclared package %s", name)
 		}
@@ -122,11 +126,26 @@ func (p *syntaxParser) members(depth int) (map[string]wire.Rule, fieldDocs) {
 		if key == "" {
 			key = snakeField(name)
 		}
-		if !fieldName.MatchString(key) || name != camel(key) || names[name] {
-			p.fail("expected unique exported Go name %s for %q", camel(key), key)
+		if !token.IsExported(name) || !jsonFieldKey.MatchString(key) || names[name] {
+			p.fail("expected unique exported Go name %s and valid json key %q", name, key)
 		}
-		if opt != "" && (opt != "omitempty" || !r.Optional) {
-			p.fail("omitempty requires an optional pointer")
+		if _, dupKey := fields[key]; dupKey {
+			p.fail("duplicate json key %q", key)
+		}
+		if name != camel(key) {
+			r.GoName = name
+		}
+		if opt != "" {
+			if opt != "omitempty" {
+				p.fail("unsupported json option %q (only omitempty is supported)", opt)
+			}
+			if !r.Optional {
+				if r.Items != nil || r.StringMapBytes != 0 || r.IsRaw() {
+					r.Optional = true
+				} else {
+					p.fail("omitempty requires a pointer, slice, map, or json.RawMessage")
+				}
+			}
 		}
 		names[name] = true
 		if v := tags["sensitive"]; v != "" {
@@ -141,6 +160,9 @@ func (p *syntaxParser) members(depth int) (map[string]wire.Rule, fieldDocs) {
 		for n := &r; n != nil; n = n.Items {
 			if n.StringMapBytes < 0 {
 				p.fail("map needs max_bytes")
+			}
+			if n.RawBytes < 0 {
+				p.fail("json.RawMessage needs max_bytes")
 			}
 			if n.Items != nil && n.MaxItems < 1 {
 				p.fail("slice needs max_items")
@@ -193,10 +215,24 @@ func (p *syntaxParser) goShape(depth int, doc *fieldDoc) wire.Rule {
 	case p.take("struct"):
 		r.Fields, doc.fields = p.members(depth + 1)
 	case p.take("string"):
+	case p.take("int"):
+		r.Type = "int"
+	case p.take("int64"):
+		r.Type = "int64"
+	case p.take("float64"):
+		r.Type = "float64"
+	case p.take("bool"):
+		r.Type = "bool"
+	case p.tok == "json":
+		p.next()
+		p.want(".")
+		p.want("RawMessage")
+		r.Type = "raw"
+		r.RawBytes = -1
 	default:
 		name := p.typeName()
 		if !token.IsExported(name[strings.LastIndexByte(name, '.')+1:]) {
-			p.fail("expected string or exported type %s", name)
+			p.fail("expected built-in scalar, json.RawMessage, or exported type %s", name)
 		}
 		r.Format = "@" + name
 	}
@@ -217,7 +253,15 @@ func (p *syntaxParser) constraints(r *wire.Rule, v string) {
 		}
 		seen[k] = true
 		if !has {
-			if r.Format != "" || r.Composite() || !slices.Contains([]string{"uuid", "integer", "decimal", "utc", "tenant_key"}, k) {
+			switch k {
+			case "allow_empty":
+				r.AllowEmpty = true
+				continue
+			case "nullable":
+				r.Nullable = true
+				continue
+			}
+			if r.Format != "" || r.Composite() || r.Type != "" || !slices.Contains([]string{"uuid", "integer", "decimal", "utc", "tenant_key"}, k) {
 				p.fail("invalid constraint %s", k)
 			}
 			r.Format = k
@@ -259,10 +303,17 @@ func (p *syntaxParser) constraints(r *wire.Rule, v string) {
 			case "max_items":
 				r.MaxItems = n
 			case "max_bytes":
-				if r.StringMapBytes != -1 || n == 0 {
-					p.fail("max_bytes requires a string map")
+				if n == 0 {
+					p.fail("max_bytes must be positive")
 				}
-				r.StringMapBytes = n
+				switch {
+				case r.StringMapBytes == -1:
+					r.StringMapBytes = n
+				case r.RawBytes == -1:
+					r.RawBytes = n
+				default:
+					p.fail("max_bytes requires map[string]string or json.RawMessage")
+				}
 			default:
 				p.fail("unknown constraint %s", k)
 			}
@@ -286,10 +337,10 @@ func writeMember(key string, r wire.Rule, indent string, doc fieldDoc) string {
 	if r.Sensitive {
 		tags += " sensitive:\"true\""
 	}
-	return doc.format(indent) + fmt.Sprintf("%s%s %s `%s`\n", indent, camel(key), name, tags)
+	return doc.format(indent) + fmt.Sprintf("%s%s %s `%s`\n", indent, goFieldName(key, r), name, tags)
 }
 func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
-	name := "string"
+	name := r.ScalarType()
 	var attrs []string
 	switch {
 	case r.Items != nil:
@@ -308,13 +359,22 @@ func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
 	case r.StringMapBytes != 0:
 		name = "map[string]string"
 		attrs = append(attrs, fmt.Sprintf("max_bytes=%d", r.StringMapBytes))
+	case r.IsRaw():
+		name = "json.RawMessage"
+		attrs = append(attrs, fmt.Sprintf("max_bytes=%d", r.RawBytes))
 	case strings.HasPrefix(r.Format, "@"):
 		name = r.Format[1:]
 	case r.Format != "":
 		attrs = append(attrs, r.Format)
 	}
-	if r.Optional {
+	if r.Optional && r.Items == nil && r.StringMapBytes == 0 && !r.IsRaw() {
 		name = "*" + name
+	}
+	if r.Nullable {
+		attrs = append(attrs, "nullable")
+	}
+	if r.AllowEmpty {
+		attrs = append(attrs, "allow_empty")
 	}
 	for _, a := range []struct {
 		k string

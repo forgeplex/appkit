@@ -291,7 +291,7 @@ func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, strin
 			report(x.Sel, moveOption)
 		case sel == "HTTPEntries" || (sel == "AppKitRegisterHTTP" && !transport):
 			report(x.Sel, "HTTP 注册只能由生成的目标入口调用，请在 applications.<程序>.http.<入口>.services 中声明")
-		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ActionMiddleware" || sel == "ObserveResponse"):
+		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ObserveResponse"):
 			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
 		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
 			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
@@ -302,7 +302,7 @@ func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, strin
 			report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
 		case imp == manifest.Framework && sel == "NewEmbeddedRPC" && !compose:
 			report(x.Sel, "嵌入 RPC 目标只能在装配包创建")
-		case sel == "MountHandshake" || sel == "MountContractOperation" || sel == "MountOperation" || sel == "MountUserProtocol" || imp == manifest.Framework && (sel == "BindModuleHTTP" || sel == "DeclareHTTP" || sel == "HTTPBinding" || sel == "ApplicationTasks" || sel == "ExposeProtocols" || sel == "ProtocolRoute" || sel == "ExposeContractRoutes" || sel == "ContractRoute" || sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
+		case sel == "MountHandshake" || sel == "MountOperation" || sel == "MountUserProtocol" || imp == manifest.Framework && (sel == "BindModuleHTTP" || sel == "DeclareHTTP" || sel == "HTTPBinding" || sel == "ApplicationTasks" || sel == "ExposeProtocols" || sel == "ProtocolRoute" || sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
 			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明，请核对 .appkit.yml 和 http/*.appkit 后运行 appkit gen app")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
 			report(x.Sel, "entry 入口由生成器独占")

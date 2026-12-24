@@ -31,7 +31,7 @@ adapters:
 - `adapters.transport` 划定允许实现 HTTP 的 Go 目录。`services` 只引用包路径。每个包的路由只在一份 `http/*.appkit` 声明。目录末段通常是模块名，若不同则写出 `module`。同一程序内复用服务时，所属模块相同。仅用 `@expose` 引用域协议的包省略 `module`。
 - `default` 是现有默认监听入口。在运行时以空字符串表示。其余键对应同名的 `appkit.Surface`。例如 `office` 必须有独立的监听配置。入口名称不会自动创建端口，端口号不进入清单。
 - 本地服务在所属模块的 Setup 之后通过现有 Registry 构造。相同服务只调用一次 `NewHandler`，相同的 `when` 条件只求值一次。各入口独立绑定路由与准入链。先按模块顺序，再按该模块在本入口的服务顺序，最后按文件内声明顺序注册本地方法。应用不能再手写挂载函数。
-- 公开或签名的域协议由原模块实现，`@expose` 保留原始路径与访问规则。引用相同协议时，多个入口共享处理器。协议声明与本地方法都不允许覆盖域的访问策略。选择性发布带用户权限的操作沿用 `exposure`。自定义该类操作的 HTTP 输入时用 `http.default.contract` 和 `session`。
+- 公开或签名的域协议由原模块实现，`@expose` 保留原始路径与访问规则。引用相同协议时，多个入口共享处理器。协议声明与本地方法都不允许覆盖域的访问策略。选择性发布带用户权限的操作沿用 `exposure`。
 - 必须在实际启用的模块中提供权限、身份验证、依赖及回调。沿用模块过滤和 `WithoutHTTP` 的限制。声明替代不了运行时的凭证和授权。
 
 ## 按配置启用子集
@@ -79,7 +79,7 @@ func selected(public, office bool) appkit.Option {
 | --- | --- |
 | `targets` 中的 `name` | 作为 `applications` 的键，保留原程序名与模式。省略模式默认为 `postgres` |
 | `handlers` 的 `adapter`、`surface`、`module` | 在程序的 `http.<入口>.services` 引用服务。原先空的入口写成 `default`。模块名不同则显式填写 |
-| `http: ops` | `http: {default: {contract: ops}}`，保留原有 `session` 与授权上限 |
+| `http: ops` / `http.default.contract` | 已移除。统一使用 `applications.<程序>.http.<入口>.services` 引用 adapter 服务，域操作使用 `exposure` |
 | `tasks: true` | `commandFlags: true`，保留一次性命令的参数注册。后台任务使用上面的列表 |
 | `@server` 中的 `middleware` 字段 | 在 `@server(...)` 与 `service` 之间声明 `@middleware(...)`，操作级声明仍在方法前 |
 | 程序 YAML 中的 `middleware` 名单 | 把业务检查移到对应的分组或操作，保留顺序。路由匹配前就必须执行的入口保护使用 [requestGuard](APPLICATIONS.md#区分入口保护与业务中间件)，包括原来受保护的未匹配路径 |

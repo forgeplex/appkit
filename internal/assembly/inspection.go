@@ -180,11 +180,7 @@ func readInspection(ctx context.Context, dir, role string, historical bool) (ins
 			return err
 		}
 		stage = "project declarations"
-		syntax := gen.CurrentDSL
-		if historical {
-			syntax = gen.HistoricalBaseline
-		}
-		src.model, _, err = readDeclarations(dir, syntax)
+		src.model, _, err = readDeclarations(dir, gen.CurrentDSL)
 		if err != nil || src.Kind != "system" {
 			return err
 		}
@@ -365,15 +361,11 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 				t.Roles[m.Path] = m.Role
 			}
 		}
-		if target.Session != nil {
-			t.Ceiling = slices.Clone(target.Session.Permissions)
-			slices.Sort(t.Ceiling)
-		}
 		if target.Exposure != nil {
 			inv.Review = append(inv.Review, "explicit_exposure")
 		}
 		inv.Targets = append(inv.Targets, t)
-		bindings := targetBindings(target, s.packages.httpSets[target.Name])
+		bindings := targetBindings(target)
 		for _, src := range sources {
 			src.appendEntries(&inv, t, bindings)
 		}
@@ -414,13 +406,10 @@ type inspectionBinding struct {
 	route *gen.HTTPRoute
 }
 
-func targetBindings(t manifest.Target, set gen.HTTPSet) map[string]inspectionBinding {
-	bindings := make(map[string]inspectionBinding, len(t.Exposure)+len(set.Routes))
+func targetBindings(t manifest.Target) map[string]inspectionBinding {
+	bindings := make(map[string]inspectionBinding, len(t.Exposure))
 	for name, b := range t.Exposure {
 		bindings[name] = inspectionBinding{b, nil}
-	}
-	for i, r := range set.Routes {
-		bindings[r.Operation] = inspectionBinding{manifest.HTTPExposure{Audience: set.Audience, Policy: set.Auth, Provider: t.Session.Provider}, &set.Routes[i]}
 	}
 	return bindings
 }
@@ -487,18 +476,9 @@ func (s inspectionSource) appendEntries(inv *MigrationInventory, t MigrationTarg
 		}
 		if b, ok := bindings[name]; ok {
 			delete(bindings, name)
-			if b.route != nil {
-				if resolved, err := b.route.Resolve(map[string]operation{name: o}, t.Ceiling); err == nil {
-					b.route = &resolved
-				}
-			}
 			b.apply(&row)
 			row.Status = "mounted"
 			switch {
-			case b.route != nil && b.route.Check(map[string]operation{name: o}, t.Ceiling) != nil:
-				row.Status, row.Reason = "unverified", "contract_binding_mismatch"
-			case b.route == nil && o.Declaration != nil:
-				row.Status, row.Reason = "unverified", "http_contract_required"
 			// CommandConfirmation accepts API credentials only for tenant scope.
 			// The template binds platform and tenant-user (dispatch) to users.
 			case o.Confirmation != "" && b.Audience != "user" && (b.Audience != "api" || o.Platform() || o.Dispatch()):

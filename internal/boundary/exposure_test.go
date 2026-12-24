@@ -97,39 +97,51 @@ func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},ni
 }
 
 func TestActionMiddlewareReview(t *testing.T) {
-	fixture := func(chain, rest string) string {
+	fixture := func(chain string) string {
 		d := t.TempDir()
 		config := strings.ReplaceAll(decl, "kind: domain\ndomain:", "kind: system\nsystem:") + `applications:
   alpha:
-    http: {default: {contract: ops}}
-    session: {provider: sessions, policy: opsSession, permissions: ["alpha:read"]}
+    http: {default: {services: [internal/web]}}
+adapters: {transport: [internal/web]}
 `
 		write(t, d, ".appkit.yml", config)
 		write(t, d, "go.mod", mod)
-		write(t, d, "http/ops.appkit", `syntax = "v2"
- @server(auth: opsSession)
- service user {
-  @middleware(First, Second) @handler alpha.Detail get /detail { id = principal.user_id }
-  `+chain+` @handler alpha.Profile get /me { id = principal.user_id `+rest+` }
- }
+		write(t, d, "internal/web/handler.go", `package web
+import ("context"; "net/http"; "github.com/forgeplex/appkit/httpserver")
+type Handler struct{}
+func NewHandler() *Handler { return &Handler{} }
+func (*Handler) First(context.Context, httpserver.AdmissionRequest) (httpserver.Permit, error) { return httpserver.Permit{}, nil }
+func (*Handler) Second(context.Context, httpserver.AdmissionRequest) (httpserver.Permit, error) { return httpserver.Permit{}, nil }
+func (*Handler) Detail(http.ResponseWriter, *http.Request) {}
+func (*Handler) Profile(http.ResponseWriter, *http.Request) {}
+`)
+		write(t, d, "http/web.appkit", `syntax = "v2"
+@server (adapter: "internal/web")
+service Web {
+    @middleware(First, Second)
+    @permission("alpha:read")
+    @handler Detail
+    get /detail
+
+    `+chain+`
+    @permission("alpha:read")
+    @handler Profile
+    get /me
+}
 `)
 		write(t, d, "cmd/alpha/program.go", `package main
 import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
-func options(entry.Flags,*targetMiddleware)(bootstrap.Options,error){return bootstrap.Options{},nil}
+func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}
 `)
 		if err := assembly.Generate(t.Context(), d, false); err != nil {
 			t.Fatal(err)
 		}
 		return d
 	}
-	base := fixture("@middleware(First, Second)", "")
-	report, err := Compare(ctx, base, fixture("@middleware(First, Second)", "..."))
-	if err != nil || report.Require("") == nil || !strings.Contains(strings.Join(report.Changes, "\n"), "infer=true") {
-		t.Fatal(report, err)
-	}
+	base := fixture("@middleware(First, Second)")
 	for _, chain := range []string{"", "@middleware(Second, First)"} {
-		report, err := Compare(ctx, base, fixture(chain, ""))
-		if err != nil || report.Require("") == nil || !strings.Contains(strings.Join(report.Changes, "\n"), "middleware=First,Second") {
+		report, err := Compare(ctx, base, fixture(chain))
+		if err != nil || report.Require("") == nil || !strings.Contains(strings.Join(report.Changes, "\n"), "middleware=[First Second]") {
 			t.Fatal(report, err)
 		}
 	}

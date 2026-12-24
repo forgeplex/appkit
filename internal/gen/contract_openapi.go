@@ -180,6 +180,14 @@ func (v schemaView) writeType(b *bytes.Buffer, indent, typeStr string) {
 	}
 }
 
+func writeSchemaType(b *bytes.Buffer, indent, typ string, nullable bool) {
+	if nullable {
+		fmt.Fprintf(b, "%stype: [%s, \"null\"]\n", indent, typ)
+		return
+	}
+	fmt.Fprintf(b, "%stype: %s\n", indent, typ)
+}
+
 func renderRule(b *bytes.Buffer, indent string, r wire.Rule, doc fieldDoc, open, response bool) {
 	if response && r.Sensitive {
 		b.WriteString(indent + "readOnly: true\n" + indent + "x-appkit-sensitive: true\n")
@@ -192,16 +200,26 @@ func renderRule(b *bytes.Buffer, indent string, r wire.Rule, doc fieldDoc, open,
 		b.WriteString(indent + "writeOnly: true\n")
 	}
 	if r.StringMapBytes != 0 {
-		fmt.Fprintf(b, "%[1]stype: object\n%[1]sadditionalProperties:\n%[1]s  type: string\n%[1]sx-appkit-string-map-bytes: %[2]d\n", indent, r.StringMapBytes)
+		writeSchemaType(b, indent, "object", r.Nullable)
+		fmt.Fprintf(b, "%[1]sadditionalProperties:\n%[1]s  type: string\n%[1]sx-appkit-string-map-bytes: %[2]d\n", indent, r.StringMapBytes)
+		return
+	}
+	if r.IsRaw() {
+		fmt.Fprintf(b, "%sx-appkit-raw-json: true\n%sx-appkit-max-bytes: %d\n", indent, indent, r.RawBytes)
+		if r.Nullable {
+			fmt.Fprintf(b, "%sx-appkit-nullable: true\n", indent)
+		}
 		return
 	}
 	if r.Items != nil {
-		fmt.Fprintf(b, "%stype: array\n%sminItems: %d\n%smaxItems: %d\n%sitems:\n", indent, indent, r.MinItems, indent, r.MaxItems, indent)
+		writeSchemaType(b, indent, "array", r.Nullable)
+		fmt.Fprintf(b, "%sminItems: %d\n%smaxItems: %d\n%sitems:\n", indent, r.MinItems, indent, r.MaxItems, indent)
 		renderRule(b, indent+"  ", *r.Items, fieldDoc{fields: doc.fields}, false, response)
 		return
 	}
 	if r.Fields != nil {
-		fmt.Fprintf(b, "%stype: object\n%sadditionalProperties: %t\n", indent, indent, open)
+		writeSchemaType(b, indent, "object", r.Nullable)
+		fmt.Fprintf(b, "%sadditionalProperties: %t\n", indent, open)
 		if len(r.Fields) == 0 {
 			return
 		}
@@ -221,8 +239,34 @@ func renderRule(b *bytes.Buffer, indent string, r wire.Rule, doc fieldDoc, open,
 		}
 		return
 	}
-	b.WriteString(indent + "type: string\n")
-	if !r.Cursor {
+	switch r.ScalarType() {
+	case "bool":
+		writeSchemaType(b, indent, "boolean", r.Nullable)
+		return
+	case "int", "int64":
+		writeSchemaType(b, indent, "integer", r.Nullable)
+		if r.Type == "int64" {
+			b.WriteString(indent + "format: int64\n")
+		}
+		if r.Min != "" {
+			fmt.Fprintf(b, "%sminimum: %s\n", indent, r.Min)
+		}
+		if r.Max != "" {
+			fmt.Fprintf(b, "%smaximum: %s\n", indent, r.Max)
+		}
+		return
+	case "float64":
+		writeSchemaType(b, indent, "number", r.Nullable)
+		if r.Min != "" {
+			fmt.Fprintf(b, "%sminimum: %s\n", indent, r.Min)
+		}
+		if r.Max != "" {
+			fmt.Fprintf(b, "%smaximum: %s\n", indent, r.Max)
+		}
+		return
+	}
+	writeSchemaType(b, indent, "string", r.Nullable)
+	if !r.Cursor && !r.AllowEmpty {
 		fmt.Fprintf(b, indent+"minLength: %d\n", max(1, r.MinLength))
 	}
 	if r.Sensitive {

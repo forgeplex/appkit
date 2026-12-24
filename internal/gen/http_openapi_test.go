@@ -122,7 +122,7 @@ service Jobs {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := RenderTarget("web", set, nil, nil, "openapi")
+	data, err := (HTTPDocument{Name: "web", Adapters: []HTTPSet{set}}).Render()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,61 +154,6 @@ service Jobs {
 	if len(unspecified) != 1 || section(t, unspecified, "default")["x-appkit-schema"] != "unspecified" {
 		t.Fatal("invented protocol", unspecified)
 	}
-	if _, err := RenderTarget("web", set, nil, nil, "go"); err == nil {
-		t.Fatal("partial SDK")
-	}
-}
-
-func TestHTTPDocumentCrossPackage(t *testing.T) {
-	p := &manifest.Project{Domain: "shop", Kind: "domain", Module: "example.org/shop", Postgres: true, Tenant: true}
-	d, err := ParseDomain(p, map[string][]byte{
-		"contract/shop.appkit": []byte(`syntax="v2" domain shop
-import common "example.org/shop/contract/common"
-permission submit "Submit"
-type Order struct {
-    // Requested price
-    Price common.Price
-}
-type Receipt struct {
-    // Payment receipt
-    Ref string
-}
-type Service interface{
-    @command @permission(submit) Submit(Order) (Receipt,error)
-}`),
-		"contract/common/price.appkit": []byte(`syntax="v2" package common
-type Price struct {
-    // Amount in minor units
-    Amount string
-}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	set, err := ParseHTTP("http/orders.appkit", []byte(`syntax="v2"
-@server(auth:session)
-service checkout { @handler shop.Submit post /submit }`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := specification(t, HTTPDocument{Name: "checkout", Bindings: set, Ceiling: []string{"shop:submit"}, Operations: map[string]Operation{"shop.Submit": d.Operations[0]}})
-	op := section(t, doc, "paths", "/submit", "post")
-	price := section(t, op, "requestBody", "content", "application/json", "schema", "properties", "price")
-	if price["description"] != "Requested price" || section(t, price, "properties", "amount")["description"] != "Amount in minor units" {
-		t.Fatal(price)
-	}
-	if op["x-appkit-permission"] != "shop:submit" || op["security"] == nil || !strings.Contains(string(mustEncodeSpec(t, op)), "Payment receipt") {
-		t.Fatal(op)
-	}
-}
-
-func mustEncodeSpec(t *testing.T, s specMap) []byte {
-	t.Helper()
-	b, err := yaml.Marshal(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
 
 func TestHTTPDocumentRejectsAmbiguousOrUnresolved(t *testing.T) {
@@ -374,7 +319,6 @@ type Failure struct { Reason string }
 func TestHTTPDocumentPagedRowFields(t *testing.T) {
 	p := &manifest.Project{Domain: "store", Kind: "domain", Module: "example.org/store", Postgres: true, Tenant: true}
 	d, err := ParseDomain(p, map[string][]byte{"contract/store.appkit": []byte(`syntax="v2" domain store
-permission view "Read"
 type Filter struct { Term string }
 type Item struct {
     // Inventory number
@@ -385,32 +329,21 @@ type Item struct {
 type Service interface {
  @query(list) @permission(view) Browse(Filter) (Item,error)
  @query(report) @permission(view) Report(Filter) (Item,error)
+}
+service store {
+ @handler Browse get /store/v1/items { term = query.term }
+ @handler Report get /store/v1/items/reports/summary { term = query.term }
 }`)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := ParseHTTP("http/store.appkit", []byte(`syntax="v2"
-@server(auth:session) service Store {
- @handler store.Browse get /items
- @handler store.Report get /report
-}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ops := map[string]Operation{}
-	for _, o := range d.Operations {
-		ops["store."+o.Name] = o
-	}
-	doc := specification(t, HTTPDocument{Name: "store", Bindings: set, Ceiling: []string{"store:view"}, Operations: ops})
-	for _, path := range []string{"/items", "/report"} {
+	doc := specification(t, HTTPDocument{Name: "store", Domain: true, Local: d.Operations})
+	for _, path := range []string{"/store/v1/items", "/store/v1/items/reports/summary"} {
 		reply := section(t, doc, "paths", path, "get", "responses", "200")
 		props := section(t, reply, "content", "application/json", "schema", "properties")
 		row := section(t, props, "data", "items", "properties")
 		if section(t, row, "id")["description"] != "Inventory number" || section(t, row, "limit")["description"] != "Quantity per customer" || section(t, props, "pagination", "properties", "limit")["description"] != nil {
 			t.Fatal("misplaced row documentation", props)
-		}
-		if section(t, reply, "headers", "Cache-Control", "schema")["const"] != "no-store" {
-			t.Fatal("missing cache policy", reply)
 		}
 	}
 	if len(operationResponse(Operation{Action: "read", Success: 200}).Headers) != 0 {

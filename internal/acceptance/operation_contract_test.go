@@ -154,7 +154,6 @@ events:
 	for _, bad := range []string{
 		strings.Replace(source, "output: [id, title, batch]", "output: [id, title, batch, details]", 1),
 		strings.Replace(source, "fields: {code: {enum: [ok]}}", "string_map_bytes: 50", 1),
-		strings.Replace(source, "fields: {code: {enum: [ok]}}", "fields: {child: {optional: true, fields: {code: {}}}}", 1),
 		strings.Replace(source, "tags: body.tags", "tags: query.tags", 1),
 		strings.Replace(source, "tags: {optional: true, sensitive: true, max_items: 2, items: {}}", "tags: {optional: true, sensitive: true, max_items: 2, items: {fields: {id: {sensitive: true, optional: true}}}}", 1),
 		strings.Replace(source, "rows: body.rows", "rows: query.rows", 1),

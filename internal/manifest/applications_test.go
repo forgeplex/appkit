@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -74,8 +73,7 @@ func TestApplicationsPreserveSelectionAndSessionScope(t *testing.T) {
     mode: embedded
     assembly: internal/view
     requestGuard: true
-    session: {provider: sessions, policy: self, permissions: ["catalog:read"]}
-    http: {default: {contract: self, services: [internal/view]}}
+    http: {default: {services: [internal/view]}}
 adapters: {composition: [internal/view], transport: [internal/view]}
 `
 	p, err := ParseV2([]byte(shopSystem + declaration))
@@ -83,13 +81,24 @@ adapters: {composition: [internal/view], transport: [internal/view]}
 		t.Fatal(err)
 	}
 	got, ok := p.TargetIn("cmd/shop")
-	if !ok || !got.RequestGuard || got.HTTP != "self" || !p.IsHTTPAssembly("internal/view") ||
-		got.Session == nil || got.Session.Policy != "self" || !slices.Equal(got.Session.Permissions, []string{"catalog:read"}) {
-		t.Fatalf("lost admission settings: %#v", got)
+	if !ok || !got.RequestGuard || !p.IsHTTPAssembly("internal/view") || len(got.Handlers) != 1 {
+		t.Fatalf("lost embedded settings: %#v", got)
 	}
-	for _, key := range []string{"requestGuard: true", "    session: {provider: sessions, policy: self, permissions: [\"catalog:read\"]}", "contract: self,", "services: [internal/view]"} {
-		if _, err := ParseV2([]byte(shopSystem + strings.Replace(declaration, key, "", 1))); err == nil {
-			t.Fatalf("accepted missing %q", key)
+	// Removed http.default.contract and session must be rejected with clear errors.
+	for _, removed := range []string{
+		`applications:
+  shop:
+    session: {provider: sessions, policy: self, permissions: ["catalog:read"]}
+    http: {default: {services: [internal/view]}}
+adapters: {transport: [internal/view]}
+`,
+		`applications:
+  shop:
+    http: {default: {contract: self}}
+`,
+	} {
+		if _, err := ParseV2([]byte(shopSystem + removed)); err == nil {
+			t.Fatalf("accepted removed declaration:\n%s", removed)
 		}
 	}
 }
@@ -176,7 +185,9 @@ func TestApplicationsReadonlyCorrections(t *testing.T) {
 		{"middleware: [Auth]", "@middleware"}, {"applications: {shop: {middleware: null}}", "@middleware"},
 		{"applications: {shop: {http: {default: {handlers: []}}}}", ".services"},
 		{"applications: {shop: {tasks: true}}", "commandFlags"},
-		{"applications: {shop: {http: ops}}", "http.default.contract"},
+		{"applications: {shop: {http: ops}}", "http.<入口>.services"},
+		{"applications: {shop: {http: {default: {contract: ops}}}}", "http.default.contract 已移除"},
+		{"applications: {shop: {session: {provider: p}}}", "session 已移除"},
 		{"applications: {shop: {tasks: [not-a-reference]}}", "applications.shop.tasks"},
 	} {
 		_, err := ParseV2([]byte(shopSystem + tc.field))

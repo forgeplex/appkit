@@ -151,6 +151,9 @@ func resolveScopes(scopes map[string]*structScope, root string) (map[string]sour
 					dst.Format = "utc"
 				} else {
 					dst.Format = ""
+					if !strings.Contains(name, ".") {
+						dst.TypeName = name
+					}
 					dst.Fields, doc.fields, err = resolve(pkg, file, name, depth+1)
 				}
 			} else if dst.Fields != nil {

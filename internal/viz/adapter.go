@@ -178,7 +178,7 @@ func setResponses(s *RouteSpec, b *assembly.AdapterBinding) {
 	s.Responses, s.ResponseStatus, s.ResponseBody = nil, 0, nil
 	s.ResponseType = gen.Binding{Responses: b.Responses}.OutputType()
 	for _, c := range b.Responses {
-		item := RouteResponse{Status: c.Status, Kind: c.Kind, Type: c.Type, Array: c.Array, Open: c.Open, Headers: c.Headers}
+		item := RouteResponse{Status: c.Status, Kind: c.Kind, Media: c.Media, Type: c.Type, Array: c.Array, Open: c.Open, Headers: c.Headers}
 		for _, name := range slices.Sorted(maps.Keys(c.Fields)) {
 			item.Fields = append(item.Fields, adapterField(name, c.Fields[name]))
 		}
@@ -191,10 +191,12 @@ func setResponses(s *RouteSpec, b *assembly.AdapterBinding) {
 }
 
 func adapterField(name string, r wire.Rule) RouteField {
-	f := RouteField{Name: name, Type: "string", Optional: r.Optional, Required: !r.Optional, EnumValues: slices.Clone(r.Enum)}
+	f := RouteField{Name: name, Type: r.ScalarType(), Optional: r.Optional, Required: !r.Optional, EnumValues: slices.Clone(r.Enum)}
 	switch {
 	case r.StringMapBytes > 0:
 		f.Type = "map[string]string"
+	case r.IsRaw():
+		f.Type = "json.RawMessage"
 	case r.Items != nil:
 		elem := adapterField(name, *r.Items)
 		f.Type, f.Children, f.EnumValues = "[]"+elem.Type, elem.Children, elem.EnumValues

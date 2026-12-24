@@ -5,44 +5,17 @@ import (
 	"testing"
 )
 
-func TestHistoricalInputDiagnostics(t *testing.T) {
-	const old = `# retained
-version: 1
+func TestLegacySyntaxRejected(t *testing.T) {
+	const oldYAML = `version: 1
 domain: catalog
 types:
   Input:
-    rows:
-      items:
-        fields:
-          label: {optional: true, enum: [one, two], sensitive: true}
-      max_items: 5
-events:
-  - name: Updated
-    topic: catalog.updated
-    fields: [{name: id, type: string, required: true}]
-  - {name: Removed, topic: catalog.removed, fields: []}
-errors:
-  - {code: INVALID_ENTRY, status: 400, message: "invalid \"entry\""}
+    id: string
 operations:
-  Submit: {command: action.submit, input: Input, output: Receipt, resource: items, permission: update, confirmation: submit}
-
-# final note
+  Submit: {command: create, input: Input, output: Input, resource: items, permission: update}
 `
-	const path = "contract/item.appkit"
-	if _, err := FormatDSL(path, []byte(old)); err == nil || !strings.Contains(err.Error(), "docs/DSL.md") {
-		t.Fatal(err)
-	}
-	got, err := HistoricalBaseline.read(path, []byte(old))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Types["Input"]["rows"].MaxItems != 5 || !got.Types["Input"]["rows"].Items.Fields["label"].Sensitive || got.Operations["Submit"].Confirmation != "submit" || len(got.Events) != 2 || len(got.Errors) != 1 {
-		t.Fatal("incomplete baseline")
-	}
-	for _, s := range []string{old + "---\nversion: 1\n", old + "extra: true\n", strings.Replace(old, "catalog\n", "null\n", 1), strings.Replace(old, "Input:", "Input: &anchor", 1), strings.Replace(old, "required:", "typo:", 1), strings.Replace(old, "status:", "typo:", 1)} {
-		if _, err := HistoricalBaseline.read(path, []byte(s)); err == nil {
-			t.Fatal("accepted invalid input", s)
-		}
+	if _, err := FormatDSL("contract/item.appkit", []byte(oldYAML)); err == nil || !strings.Contains(err.Error(), "docs/DSL.md") {
+		t.Fatalf("expected legacy YAML .appkit rejection, got %v", err)
 	}
 }
 
@@ -52,9 +25,17 @@ func TestNativeDiagnostics(t *testing.T) {
 			t.Fatal(s, err)
 		}
 	}
+	const adapterSrc = `syntax = "v2"
+@server (adapter: "internal/web")
+service Web {
+    @public
+    @handler Ping
+    get /ping
+}
+`
 	for _, name := range []string{"", "typo", "First, First", "First,", "First) @middleware(Second"} {
-		s := strings.Replace(roleFile(t, "http/self"), "@handler", "@middleware("+name+") @handler", 1)
-		if _, err := ParseHTTP("http/self.appkit", []byte(s)); err == nil {
+		s := strings.Replace(adapterSrc, "@public", "@middleware("+name+")\n    @public", 1)
+		if _, err := ParseHTTP("http/web.appkit", []byte(s)); err == nil {
 			t.Fatal(name)
 		}
 	}

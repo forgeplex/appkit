@@ -554,3 +554,85 @@ func Extra(reg *appkit.Registry) {
 	}
 	scan(stale...)
 }
+
+func TestExplicitBoundariesSuppressUntypedAdvisory(t *testing.T) {
+	dir := t.TempDir()
+	put := func(file, text string) {
+		t.Helper()
+		p := filepath.Join(dir, file)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("go.mod", "module example.org/boundary\n\ngo 1.27.4\n")
+	put(".appkit.yml", `version: 2
+kind: system
+system: shop
+module: example.org/boundary
+applications:
+  shop:
+    mode: embedded
+    http:
+      default:
+        services: [internal/web]
+adapters:
+  transport: [internal/web]
+`)
+	put("internal/web/handler.go", `package web
+import "net/http"
+type Handler struct{}
+func NewHandler() *Handler { return &Handler{} }
+func (*Handler) Download(http.ResponseWriter, *http.Request) {}
+func (*Handler) Callback(http.ResponseWriter, *http.Request) {}
+func (*Handler) Webhook(http.ResponseWriter, *http.Request) {}
+`)
+	put("http/web.appkit", `syntax = "v2"
+@server (adapter: "internal/web")
+service Web {
+    @doc "导出 CSV 文件"
+    @public
+    @handler Download
+    get /export returns (binary "text/csv")
+
+    @doc "登录回调跳转"
+    @public
+    @handler Callback
+    get /auth/callback returns {
+        303 (redirect)
+    }
+
+    @doc "合作伙伴回调透传"
+    @public
+    @handler Webhook
+    post /partner/webhook returns (passthrough)
+}
+`)
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ScanWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iss := range snap.RouteDocLint.Issues {
+		if iss.Rule == "route-doc-untyped-response" {
+			t.Fatalf("explicit native boundary emitted untyped-response advisory: %+v", iss)
+		}
+	}
+	if len(snap.Repos) != 1 || len(snap.Repos[0].Routes) != 3 {
+		t.Fatalf("unexpected routes: %+v", snap.Repos)
+	}
+	kinds := map[string]string{}
+	for _, r := range snap.Repos[0].Routes {
+		if r.Spec == nil || len(r.Spec.Responses) != 1 {
+			t.Fatalf("missing response spec on %s: %+v", r.Pattern, r.Spec)
+		}
+		kinds[r.Pattern] = r.Spec.Responses[0].Kind
+	}
+	if kinds["/export"] != "binary" || kinds["/auth/callback"] != "redirect" || kinds["/partner/webhook"] != "passthrough" {
+		t.Fatalf("unexpected boundary kinds: %+v", kinds)
+	}
+}

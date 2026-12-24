@@ -355,27 +355,8 @@ func (m model) ExposurePresets() map[string]model {
 	return presets
 }
 
-func (m model) Routes() []gen.HTTPRoute {
-	if m.Target.HTTP == "" {
-		return nil
-	} // A delegated command only owns main.
-	return m.packages.httpSets[m.Target.Name].Routes
-}
-
-// A name shared by several routes has one binding in this executable.
-func (m model) Checks() []string {
-	var names []string
-	seen := map[string]bool{}
-	for _, route := range m.Routes() {
-		for _, name := range route.Middleware {
-			if !seen[name] {
-				names = append(names, name)
-				seen[name] = true
-			}
-		}
-	}
-	return names
-}
+func (m model) Routes() []gen.HTTPRoute { return nil }
+func (m model) Checks() []string        { return nil }
 
 // TargetComposition keeps the System's dependencies out of binaries that
 // serve only domain operations, as well as command-only programs.
@@ -428,9 +409,6 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	if len(p.Targets) > 0 {
 		for _, v := range p.Targets {
 			m.Target = v
-			if v.HTTP != "" && len(m.Routes()) == 0 {
-				return nil, fmt.Errorf("http/%s.appkit: resolve HTTP sources from the workspace", v.HTTP)
-			}
 			if v.Assembly != "" {
 				set := m.packages.adapters[v.Assembly]
 				if set.Package == "" || set.Package == "main" {

@@ -59,6 +59,16 @@ func (m *methodDefV2) UnmarshalYAML(n *yaml.Node) error {
 }
 
 func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, error) {
+	if isContractDSL(sourceName, data) {
+		version, _, doc, err := parseContractDSL(sourceName, data)
+		if err != nil {
+			return nil, err
+		}
+		if version != 2 {
+			return nil, fmt.Errorf("%s: V2 generator requires version 2, got %d", sourceName, version)
+		}
+		return doc, nil
+	}
 	if err := validateContractV2Keys(sourceName, data); err != nil {
 		return nil, err
 	}
@@ -66,6 +76,10 @@ func parseContractV2Source(sourceName string, data []byte) (*contractDocV2, erro
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: 解析 yaml: %w", sourceName, err)
 	}
+	return validateContractV2Doc(sourceName, doc)
+}
+
+func validateContractV2Doc(sourceName string, doc contractDocV2) (*contractDocV2, error) {
 	if doc.Version != 2 {
 		return nil, fmt.Errorf("%s: V2 generator requires version 2, got %d", sourceName, doc.Version)
 	}

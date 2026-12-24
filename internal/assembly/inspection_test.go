@@ -133,12 +133,16 @@ applications:
 	write(t, candidate, declaration, []byte(project))
 	write(t, candidate, "contract/items.appkit", []byte(`syntax = "v2"
 domain catalog
-permission read "读取"
 type Key struct { ID string }
 type Item struct { ID string Title string }
 
-type Service interface { @permission(read)
+type Service interface {
+    @permission(read)
     @query GetItem(Key) (Item, error)
+}
+service catalog {
+    @handler GetItem
+    get /catalog/v1/items/{id} { id = path.id }
 }
 `))
 	write(t, old, declaration, []byte(config+`    exposure:
@@ -148,16 +152,8 @@ type Service interface { @permission(read)
 	const mod = "module example.org/shop\nrequire example.org/catalog v0.1.0\n"
 	write(t, old, "go.mod", []byte(mod))
 	write(t, next, "go.mod", []byte(mod+"replace example.org/catalog => ../secret\n"))
-	const session = `    http: {default: {contract: ops}}
-    session: {provider: sessions, policy: managed, permissions: ["catalog:read"]}
-`
-	write(t, next, declaration, []byte(config+session))
-	write(t, next, "http/ops.appkit", []byte(`syntax = "v2"
-@server(auth: managed)
-service user {
-    @handler catalog.GetItem
-    get /catalog/v1/items/{id} { id = path.id }
-}
+	write(t, next, declaration, []byte(config+`    exposure:
+      catalog.GetItem: {audience: user, provider: sessions, policy: managed}
 `))
 	report, err := InspectMigration(t.Context(), old, domain, next, candidate)
 	if err != nil {
@@ -177,14 +173,16 @@ service user {
 		t.Fatal(e)
 	}
 	row := inventoryEntry(t, *report.Candidate, "shop", "GetItem", "mounted")
-	if !strings.HasPrefix(row.Source, "contract/items.appkit:") || !strings.HasPrefix(row.BindingSource, "http/ops.appkit:") || row.Selection != "http" {
+	if row.Selection != "exposure" {
 		t.Fatal(row)
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil || strings.Contains(string(encoded), "secret") || strings.Contains(string(encoded), old) {
 		t.Fatal("unredacted report", err)
 	}
-	write(t, next, declaration, []byte(config+strings.Replace(session, "catalog:read", "catalog:admin", 1)))
+	write(t, next, declaration, []byte(config+`    exposure:
+      catalog.GetItem: {audience: public}
+`))
 	blocked, err := InspectMigration(t.Context(), old, domain, next, candidate)
 	if err != nil {
 		t.Fatal(err)

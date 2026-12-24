@@ -34,12 +34,12 @@ AppKit 依赖固定为根模块使用的版本。在该目录执行 `GOWORK=off 
 
 ## 按业务能力拆分契约和 HTTP 入口
 
-`.appkit` 文件使用[专用语法](DSL.md)。早期 YAML 或 `syntax = "v1"` 格式的 `.appkit` 仅供[旧基线对比](MIGRATION_INSPECTION.md)读取，按当前语法人工维护候选声明。
+`.appkit` 文件使用[专用语法](DSL.md)。常规生成、格式化与检查只接受 `syntax = "v2"` 的 `.appkit` 声明。
 
-已使用 `contract/contract.yaml` 的仓库继续沿用原命令。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方。不能在同一个域同时保存两套普通操作，也不能在同一程序把 `exposure` 与 `http.default.contract` 并用。
+已使用 `contract/contract.yaml` 的仓库继续沿用原命令，也可按需迁移到 `contract/<pkg>/contract.appkit`。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方：域操作在域仓库的 `contract/*.appkit` 声明，宿主入口统一通过 `applications.<程序>.http.<入口>.services` 与 `exposure` 装配。
 
 - 复制[商户契约](../internal/gen/testdata/roles/contract/merchant.appkit)到示例域的 `contract/merchant.appkit`。个人资料与运营详情可见字段和权限不同，分别使用 GetMerchantProfile 和 GetMerchantDetail。只改变 URL 或查询范围时，复用 GetMerchantProfile，并由领域在取数前检查对象归属。写入费率的 UpdateMerchantFee 单独要求 fee_update 和逐笔确认 update_fee，回执仅含 id。需要由事件触发的普通写入单独声明 inbox 主题，不能借事件跳过逐笔确认。
-- 宿主的 [ops](../internal/gen/testdata/roles/http/ops.appkit) 与 [self](../internal/gen/testdata/roles/http/self.appkit) 文件放在 `http/` 下。各程序在清单中声明 `http: {default: {contract: self}}` 或 `http: {default: {contract: ops}}` 和对应 session。自助示例使用 `session: {provider: sessions, policy: selfSession, permissions: ["merchant:profile_read"]}`。仅当可信租户和目标一一对应时才可使用 principal.tenant_id。身份提供方须核验签发方、受众和当前会话。授权上限由独立边界评审，禁止从路由清单自动增补。
+- 宿主的 HTTP 适配服务放在 `http/*.appkit`，并在 `.appkit.yml` 的 `applications.<程序>.http.<入口>.services` 中引用对应包；域操作授权上限由 `exposure` 与独立边界评审控制，禁止从路由清单自动增补。
 - 在领域目录按操作执行 `make add OPERATION=GetMerchantProfile` 和 `make add OPERATION=GetMerchantDetail`。已有文件受保护。补齐生成骨架中的 Authorize 方法、业务实现及测试，执行 `make gen` 和 `make verify`。禁止手改 Handler、SDK 和装配。
 - 在域或宿主根目录运行 `appkit gen app -fmt -check` 只检查声明格式，`appkit gen app -fmt` 一次格式化当前仓库的声明。先解决未定义权限、冲突路由等错误，再执行生成命令。
 
@@ -51,20 +51,15 @@ appkit viz -root . -domain ../merchant -explain merchant.GetMerchantDetail -json
 appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json
 ```
 
-Mounted 表示该系统目标显式选择了这条绑定。false 表示未挂载。检查的范围仅为指定域和当前系统声明。此命令不连接线上实例，也不校验工作副本和已发布版本相同。Runtime 列出的会话有效性、精确权限、对象授权、回放及事务内复核仍须在运行时满足。若自助目标误选管理详情，按报错中的入口和操作位置修正绑定，保持已批准的自助权限上限。
+Mounted 表示该系统目标显式选择了这条绑定。false 表示未挂载。检查的范围仅为指定域和当前系统声明。此命令不连接线上实例，也不校验工作副本和已发布版本相同。Runtime 列出的会话有效性、精确权限、对象授权、回放及事务内复核仍须在运行时满足。
 
-### 只交付一个目标的 HTTP 契约
+### 导出目标的 OpenAPI 契约
 
-对单个域提供的普通非分页 HTTP 目标，使用同一份域工作副本和系统声明导出。命令将完整结果写到标准输出。先在临时目录检查成功产物，再交付给对应调用方。
+对 System 目标导出 OpenAPI 3.1 文档（写到标准输出，不改写应用）：
 
 ```sh
-appkit gen app -dir . -domain ../merchant -target self -export openapi
-appkit gen app -dir . -domain ../merchant -target self -export go
+appkit gen app -dir . -target self -export openapi
 ```
-
-Go 产物包含请求类型、构造相对路径请求的 HTTPRequest 方法和带 data 的响应类型。调用方负责可信地址、会话和发送。自助示例使用 `sdk.GetMerchantProfileRequest{}.HTTPRequest(ctx)`，无须传入身份字段。运营写入的方法需要额外传入幂等键和逐笔确认凭据。只读请求不会自动变为写入。完整域服务的 SDK 与 OpenAPI 包含域内 RPC，不能作为面向用户的 HTTP 契约分发。
-
-目标引用其他域、超出权限上限、使用分页信封或缺少明确绑定时，导出命令会报告错误并停止，避免交付不完整清单。导出文件不用于挂载，也不写回领域或系统声明。
 
 ### 核对宿主 HTTP 入口
 

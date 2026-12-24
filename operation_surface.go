@@ -75,14 +75,6 @@ func operationTarget(target, module string) bool {
 }
 func (r *Registry) configureOperations(cfg *appConfig) {
 	target := cfg.target
-	r.contractRoutes = make(map[string]contractRoute)
-	for _, route := range cfg.contractRoutes {
-		if route.Binding.Audience != "user" || route.Binding.Policy == "" {
-			r.operationErr = fmt.Errorf("appkit: contract route %q requires a user session policy", route.Binding.Operation)
-			return
-		}
-		r.contractRoutes[route.Binding.Operation] = route
-	}
 	declared := map[string]bool{}
 	r.operations = map[string]OperationBinding{}
 	r.boundOperations = map[string]bool{}
@@ -211,10 +203,6 @@ func (r *Registry) MountUserProtocol(name, pattern, permission string, h http.Ha
 // MountOperation registers only explicitly exposed operations. The host
 // selects the identity source, never the business permission.
 func (r *Registry) MountOperation(name, pattern, permission string, h http.Handler) {
-	if _, bound := r.contractRoutes[r.current+"."+name]; bound {
-		r.RequireRuntime(fmt.Errorf("appkit: %s requires a domain contract declaration", name))
-		return
-	}
 	r.mountOperation(name, pattern, permission, h)
 }
 

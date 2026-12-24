@@ -13,7 +13,7 @@ type Service interface { @permission(read)
 }
 ```
 
-   字段来源和操作级 `@middleware` 由宿主的 `http/*.appkit` 声明。领域独立实现 `AuthorizeGetItem`，不可依赖宿主检查代替对象授权。
+   域内路由与字段来源在 `service {{.Name}}` 块中声明，跨模块或宿主的 HTTP 暴露在宿主的 `http/*.appkit` 声明。领域独立实现 `AuthorizeGetItem`，不可依赖宿主检查代替对象授权。
 2. 新增时运行 `make add OPERATION=GetItem`，将 GetItem 换成声明的操作名。框架生成入口、装配、权限目录、路由、请求类型、响应映射和 `api/http.gen.md`。
    修改、改名或删除时同步处理实现和测试，再运行 `make gen`。不要手写或改 `main`、`init`、中间件、路由、生成的 Service 或模块装配。
 3. 在 `internal/{{.Name}}/` 补齐业务方法和对应测试。输入和输出类型由框架生成。读取用例的签名见下例。对象权限在返回数据前按当前身份校验。

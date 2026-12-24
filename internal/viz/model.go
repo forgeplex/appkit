@@ -236,6 +236,7 @@ type RouteResponse struct {
 	Array   bool              `json:"array,omitempty"`
 	Status  int               `json:"status"`
 	Kind    string            `json:"kind"`
+	Media   string            `json:"media,omitempty"`
 	Type    string            `json:"type,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 	Open    bool              `json:"open,omitempty"`

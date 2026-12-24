@@ -214,22 +214,6 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
 		}
 	}
-	for _, target := range p.Targets {
-		set, ok := m.packages.httpSets[target.Name]
-		if !ok {
-			continue
-		}
-		for _, route := range set.Routes {
-			policy := fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)
-			if route.Infer {
-				policy += " infer=true"
-			}
-			if len(route.Middleware) > 0 {
-				policy += " middleware=" + strings.Join(route.Middleware, ",")
-			}
-			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: policy}
-		}
-	}
 	for key, set := range m.packages.adapters {
 		for _, r := range set.Routes {
 			policy := fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, bindingAccess(r.Access), r.Middleware, r.Input, r.Bind, r.Access.OutputType())

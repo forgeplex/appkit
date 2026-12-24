@@ -34,7 +34,6 @@ type Registry struct {
 	userSessions    map[string]sessionPolicy
 	confirmers      []confirmer
 	operations      map[string]OperationBinding
-	contractRoutes  map[string]contractRoute
 	publicPeers     publicProxyConfig
 	boundOperations map[string]bool
 	operationErr    error

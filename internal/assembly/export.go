@@ -21,26 +21,25 @@ type ExportOptions struct {
 // module pins have been loaded from the same manifest and go.{mod,sum}.
 func ExportTarget(ctx context.Context, host string, options ExportOptions) ([]byte, error) {
 	if options.Domain != "" {
-		_, h, ops, err := resolveTarget(ctx, host, options.Domain)
-		if err != nil {
-			return nil, err
-		}
-		return h.exportHTTP(host, options, ops)
+		return nil, fmt.Errorf("-domain export has been removed along with http.default.contract; export domains directly with gen app -dir DOMAIN -export openapi")
 	}
 	var output []byte
 	err := workspace.WithReadLock(ctx, host, func() error {
 		h, _, err := readSources(host)
 		if err == nil {
-			output, err = h.exportHTTP(host, options, nil)
+			output, err = h.exportHTTP(host, options)
 		}
 		return err
 	})
 	return output, err
 }
 
-func (h model) exportHTTP(dir string, opt ExportOptions, ops map[string]operation) ([]byte, error) {
+func (h model) exportHTTP(dir string, opt ExportOptions) ([]byte, error) {
+	if opt.Kind != "openapi" {
+		return nil, fmt.Errorf("expected -export openapi")
+	}
 	if h.Kind == "domain" {
-		if opt.Kind != "openapi" || opt.Target != "" || opt.Surface != "" || opt.Role != "" {
+		if opt.Target != "" || opt.Surface != "" || opt.Role != "" {
 			return nil, fmt.Errorf("export a domain with gen app -dir DOMAIN -export openapi")
 		}
 		doc := gen.HTTPDocument{Name: h.Domain, Domain: true, Local: h.Operations, Protocols: h.Protocols, Invocations: h.packages.invocations}
@@ -60,7 +59,7 @@ func (h model) exportHTTP(dir string, opt ExportOptions, ops map[string]operatio
 	if issues := h.handlerProblems(); len(issues) > 0 {
 		return nil, fmt.Errorf("%s:%d: %s", issues[0].File, issues[0].Line, issues[0].Message)
 	}
-	doc := gen.HTTPDocument{Name: t.Name, Surface: opt.Surface, Operations: ops, RequestGuard: t.RequestGuard}
+	doc := gen.HTTPDocument{Name: t.Name, Surface: opt.Surface, RequestGuard: t.RequestGuard}
 	if opt.Role != "" && len(t.ExposurePresets) == 0 {
 		return nil, fmt.Errorf("-role requires a target with exposurePresets")
 	}
@@ -75,42 +74,26 @@ func (h model) exportHTTP(dir string, opt ExportOptions, ops map[string]operatio
 			t, _ = h.TargetIn("cmd/" + child)
 		}
 	}
-	doc.RuntimeSurfaces = t.HTTP != "" || len(t.Exposure)+len(h.Project.Exposure) > 0
-	if opt.Surface == "" && t.HTTP != "" {
-		if opt.Domain == "" {
-			return nil, fmt.Errorf("target %s requires -domain DOMAIN to resolve operation bindings", t.Name)
-		}
-		doc.Bindings = h.packages.httpSets[t.Name]
-		doc.Ceiling = t.Session.Permissions
-		doc.Provider, doc.Policy = t.Session.Provider, t.Session.Policy
-	} else if opt.Domain != "" {
-		return nil, fmt.Errorf("target %s on surface %q has no host-bound operation declarations", t.Name, opt.Surface)
-	}
+	doc.RuntimeSurfaces = len(t.Exposure)+len(h.Project.Exposure) > 0
 	for _, handler := range t.Handlers {
 		if handler.Surface == opt.Surface {
 			doc.Adapters = append(doc.Adapters, h.packages.adapters[handler.Adapter])
 		}
 	}
-	if opt.Kind == "openapi" {
-		if opt.Surface == "" {
-			selected := t.Exposure
-			if selected == nil {
-				selected = h.Project.Exposure
-			}
-			if len(selected) > 0 {
-				var err error
-				doc.Exposure, err = h.publishedOperations(dir, selected)
-				if err != nil {
-					return nil, err
-				}
+	if opt.Surface == "" {
+		selected := t.Exposure
+		if selected == nil {
+			selected = h.Project.Exposure
+		}
+		if len(selected) > 0 {
+			var err error
+			doc.Exposure, err = h.publishedOperations(dir, selected)
+			if err != nil {
+				return nil, err
 			}
 		}
-		return doc.Render()
 	}
-	if opt.Kind != "go" || opt.Surface != "" || opt.Role != "" || len(t.Handlers) > 0 || opt.Domain == "" {
-		return nil, fmt.Errorf("Go export requires a target with domain operation bindings only")
-	}
-	return gen.RenderTarget(opt.Target, doc.Bindings, doc.Ceiling, ops, opt.Kind)
+	return doc.Render()
 }
 
 // Older domain roots need not contain the DSL, which may be a separately

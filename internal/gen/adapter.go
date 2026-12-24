@@ -160,9 +160,9 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 	return h, nil
 }
 
-// URL parameters and wire keys can be Go keywords such as "type".
+// URL parameters and wire keys can be Go keywords such as "type" or explicit JSON keys.
 func wireKey(name string) bool {
-	return token.IsIdentifier(name) || token.Lookup(name).IsKeyword()
+	return token.IsIdentifier(name) || token.Lookup(name).IsKeyword() || jsonFieldKey.MatchString(name)
 }
 
 func (r *HTTPRoute) checkAdapter(types map[string]map[string]wire.Rule, mux *http.ServeMux) error {
@@ -233,7 +233,7 @@ func (r *HTTPRoute) checkAdapter(types map[string]map[string]wire.Rule, mux *htt
 		}
 		switch location {
 		case "path":
-			if !pathKeys[name] || rule.Optional || rule.Composite() {
+			if !pathKeys[name] || rule.Optional || rule.Composite() || rule.IsRaw() {
 				return fmt.Errorf("invalid path source %s", src)
 			}
 		case "body":
@@ -241,7 +241,7 @@ func (r *HTTPRoute) checkAdapter(types map[string]map[string]wire.Rule, mux *htt
 				return fmt.Errorf("unexpected body source %s", src)
 			}
 		case "query":
-			if rule.Composite() {
+			if rule.Composite() || rule.IsRaw() {
 				return fmt.Errorf("composite query source %s", src)
 			}
 		default:
