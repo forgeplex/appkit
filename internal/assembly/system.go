@@ -257,7 +257,6 @@ func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, strin
 		}
 		return true
 	})
-	forwards := forwardedMounts(f)
 	var firstSQL, firstHTTP ast.Node
 	ast.Inspect(f, func(n ast.Node) bool {
 		x, ok := n.(*ast.SelectorExpr)
@@ -282,11 +281,9 @@ func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, strin
 			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
 		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
 			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
-		case mountArity(sel) != 0:
+		case adapterMount(sel):
 			firstHTTP = x.Sel
-			if !transport || !forwards[x] {
-				report(x.Sel, "禁止手写 "+sel+"。"+systemMountFix)
-			}
+			report(x.Sel, "禁止手写 "+sel+"。"+systemMountFix)
 		case sel == "MountInternalService" || p.ContractModule(imp) != "" && (sel == "NewHTTPHandler" || sel == "NewHTTPHandlerV2"):
 			report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
 		case imp == manifest.Framework && sel == "NewEmbeddedRPC" && !compose:
@@ -335,55 +332,6 @@ func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, strin
 	if firstSQL != nil && firstHTTP != nil {
 		report(firstSQL, "HTTP 适配器不能直接执行 SQL，请通过服务调用存储包")
 	}
-}
-
-// A pass-through method may decorate the generated handler. It cannot
-// choose a new pattern, permission, scheme or policy. Check the parameter
-// objects, not their spelling. Keep the call in the static review inventory.
-func forwardedMounts(f *ast.File) map[*ast.SelectorExpr]bool {
-	result := map[*ast.SelectorExpr]bool{}
-declaration:
-	for _, d := range f.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv == nil || fn.Body == nil || len(fn.Body.List) != 1 {
-			continue
-		}
-		arity := mountArity(fn.Name.Name)
-		stmt, ok := fn.Body.List[0].(*ast.ExprStmt)
-		if !ok || arity == 0 || fn.Type.Params.NumFields() != arity {
-			continue
-		}
-		call, ok := stmt.X.(*ast.CallExpr)
-		if !ok || len(call.Args) != arity {
-			continue
-		}
-		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != fn.Name.Name {
-			continue
-		}
-		var params []*ast.Ident
-		for _, field := range fn.Type.Params.List {
-			params = append(params, field.Names...)
-		}
-		if len(params) != arity {
-			continue
-		}
-		for i, expr := range call.Args[:arity-1] {
-			arg, ok := ast.Unparen(expr).(*ast.Ident)
-			if !ok || arg.Obj == nil || arg.Obj != params[i].Obj {
-				continue declaration
-			}
-		}
-		// The last argument may wrap the given handler, but a standalone
-		// replacement that ignores it is an independent registration.
-		ast.Inspect(call.Args[arity-1], func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && id.Obj != nil && id.Obj == params[arity-1].Obj {
-				result[sel] = true
-			}
-			return !result[sel]
-		})
-	}
-	return result
 }
 
 func systemSQL(name string) bool {

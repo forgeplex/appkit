@@ -440,7 +440,12 @@ func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 		rule = wire.Rule{Fields: map[string]wire.Rule{"data": rule}}
 		doc = fieldDoc{fields: fieldDocs{"data": doc}}
 	}
-	renderRule(b, "                ", rule, doc, c.Open, true)
+	indent := "                "
+	if c.Array {
+		fmt.Fprintf(b, "%[1]stype: array\n%[1]sitems:\n", indent)
+		indent += "  "
+	}
+	renderRule(b, indent, rule, doc, c.Open, true)
 }
 
 func middlewareList(names []string) string {

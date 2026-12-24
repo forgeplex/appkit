@@ -111,3 +111,35 @@ func TestNativeMapKeysMatchWire(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeArrayResponse(t *testing.T) {
+	fields := map[string]wire.Rule{"id": {}}
+	for _, tc := range []struct {
+		raw          string
+		strict, open bool
+	}{
+		{`[]`, true, true},
+		{`[{"id":"a"},{"id":"b"}]`, true, true},
+		{`[{"id":"a","more":42}]`, false, true},
+		{`[{"id":"a"},{"other":"b"}]`, false, false},
+		{`[{"id":"a","ID":"b"}]`, false, false},
+		{`[{"id":"a","\u0069d":"b"}]`, false, false},
+		{`[{"id":"a","other":{"x":0,"x":1}}]`, false, false},
+		{`null`, false, false}, {`[null]`, false, false},
+		{`{"id":"a"}`, false, false}, {`[[{"id":"a"}]]`, false, false},
+		{`[{"id":42}]`, false, false}, {`[{"id":"a"}`, false, false},
+		{`[{"id":"a"},]`, false, false}, {`[]{}`, false, false},
+	} {
+		for _, open := range []bool{false, true} {
+			want := tc.strict
+			if open {
+				want = tc.open
+			}
+			c := httpserver.ResponseContract{Status: 201, Kind: "native", Fields: fields, Array: true, Open: open}
+			r := &http.Response{StatusCode: 201, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.raw))}
+			if err := httpserver.CheckResponse(r, c); (err == nil) != want {
+				t.Errorf("open=%t body=%q err=%v", open, tc.raw, err)
+			}
+		}
+	}
+}

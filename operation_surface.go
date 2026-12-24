@@ -296,9 +296,6 @@ func (r *Registry) mountOperation(name, pattern, permission string, h http.Handl
 
 func (a *App) validateOperations() error {
 	r := a.reg
-	if r.operationErr != nil {
-		return r.operationErr
-	}
 	// Headless startup without operation surfaces checks only actual
 	// mounts. Inspection also reports selected but unreachable operations.
 	if !a.cfg.httpEnabled && len(r.operationSurfaces) == 0 {

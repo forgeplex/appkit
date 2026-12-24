@@ -76,6 +76,9 @@ func (s HTTPSet) writeResponses(b *strings.Builder, imports map[string]bool) err
 		fmt.Fprintf(&cases, "case %q:return []httpserver.ResponseContract{\n", r.Service+" "+r.Pattern())
 		for _, c := range r.Access.Responses {
 			fmt.Fprintf(&cases, "{Status:%d,Kind:%q,Headers:%#v,Open:%t,", c.Status, c.Kind, c.Headers, c.Open)
+			if c.Array {
+				cases.WriteString("Array:true,")
+			}
 			if c.Fields != nil {
 				imports[manifest.Framework+"/contract/wire"] = true
 				fmt.Fprintf(&cases, "Fields:%s,", fieldRules(httpFields(c.Fields)))

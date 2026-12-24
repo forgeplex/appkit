@@ -68,6 +68,10 @@ func (r *Registry) selectsHTTP(module string) bool {
 // Run after Register and again after Setup. Never forward through a second
 // mux: another, more specific route on that mux could intercept a selection.
 func (r *Registry) selectOperationRoutes(httpEnabled bool) error {
+	// Reject an invalid declaration before filtering or mutating the mounts.
+	if r.operationErr != nil {
+		return r.operationErr
+	}
 	if len(r.operationSurfaces) == 0 && len(r.protocols) == 0 {
 		return nil
 	}

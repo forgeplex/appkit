@@ -43,7 +43,7 @@ service Jobs {
 
     @authenticated
     @handler History
-    get /history returns (native Receipt, ...)
+    get /history returns (native []Receipt, ...)
 
     @authenticated
     @handler Events
@@ -62,6 +62,8 @@ service Jobs {
 | `returns (empty)` | 204 | 无正文 |
 | `returns (native Receipt)` | 200 | 原生处理器自行写入顶层 JSON 对象，检查时只允许声明字段 |
 | `returns (native Receipt, ...)` | 200 | 检查已声明字段，允许其他顶层属性 |
+| `returns (native []Receipt)` | 200 | 原生处理器写入顶层 JSON 数组，逐项核对对象字段，允许空数组 |
+| `returns (native []Receipt, ...)` | 200 | 数组每项都要满足已声明字段，允许各项带额外属性 |
 | `returns (native)` | 204 | 原生处理器写入空响应 |
 | `returns (sse)` | 200 | GET 或 POST，检查 `text/event-stream` |
 | `returns (websocket)` | 101 | GET，检查 HTTP 升级响应头 |
@@ -91,6 +93,8 @@ func (h *Handler) Start(ctx context.Context) (JobsStartResponse, error) {
 ## 现有处理器如何验收
 
 原生入口保留 `func(http.ResponseWriter, *http.Request)`，框架不截获写入器，也不缓冲流。原生分支可组合使用，同一方法不能混用生成写入与原生写入。如果给原生处理器声明了输入类型，文档会列出参数，实际读取和验证由处理器负责。
+
+顶层数组适用于已有原生接口。`returns { 201 (native []Receipt) }` 要求成功时返回 `201` 和 JSON 数组。`null`、单个对象、缺少必填字段的元素均会导致回放失败。
 
 Domain 的 `@protocol` 在访问策略和方法路径后也可用原生响应形式。把下面的路由放在域服务内部。探针由框架管理，保留 204 语义。
 

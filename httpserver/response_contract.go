@@ -26,6 +26,7 @@ type ResponseContract struct {
 	Kind    string               `json:"kind"`
 	Headers map[string]string    `json:"headers,omitempty"`
 	Open    bool                 `json:"open,omitempty"`
+	Array   bool                 `json:"array,omitempty"` // native JSON array of objects described by Fields
 	Fields  map[string]wire.Rule `json:"-"`
 }
 
@@ -64,7 +65,7 @@ func (c ResponseContract) headers(h http.Header, writing bool) (http.Header, err
 func (c ResponseContract) Write(w http.ResponseWriter, dynamic http.Header, fields map[string]any) {
 	invalid := func() { WriteError(nil, w, apperr.New("INVALID_OUTPUT", 500, "操作输出不符合契约")) }
 	headers, err := c.headers(dynamic, true)
-	if err != nil || c.Status < 200 || c.Status > 599 {
+	if err != nil || c.Status < 200 || c.Status > 599 || c.Array {
 		invalid()
 		return
 	}
@@ -124,6 +125,9 @@ func CheckResponse(res *http.Response, cases ...ResponseContract) error {
 		if c.Status != res.StatusCode {
 			continue
 		}
+		if c.Array && (c.Kind != "native" || c.Fields == nil) {
+			return errors.New("native array requires an item type")
+		}
 		if _, err := c.headers(res.Header, false); err != nil {
 			return err
 		}
@@ -160,27 +164,56 @@ func CheckResponse(res *http.Response, cases ...ResponseContract) error {
 		if err != nil || len(raw) > limit {
 			return errors.New("invalid or oversized response body")
 		}
-		fields := c.Fields
-		switch c.Kind {
-		case "data":
-			fields = map[string]wire.Rule{"data": {Fields: fields}}
-		case "native":
-			if c.Open {
-				raw, err = projectResponse(raw, fields)
-				if err != nil {
-					return err
-				}
-			}
-		case "json":
-		default:
-			return errors.New("unknown HTTP response kind")
+		if !c.Array {
+			return c.checkObject(raw)
 		}
-		if _, err = wire.DecodeReply(raw, fields); err != nil {
-			return errors.New("response body does not match declaration")
+		// Keep the same body budget and object validation for every item.
+		// Decode one raw object at a time so repeated keys remain visible.
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+			return errors.New("expected native JSON array")
+		}
+		var item json.RawMessage
+		for dec.More() {
+			if err := dec.Decode(&item); err != nil {
+				return errors.New("invalid native JSON array")
+			}
+			if err := c.checkObject(item); err != nil {
+				return err
+			}
+		}
+		if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+			return errors.New("invalid native JSON array")
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			return errors.New("unexpected data after native JSON array")
 		}
 		return nil
 	}
 	return fmt.Errorf("undeclared HTTP status %d", res.StatusCode)
+}
+
+func (c ResponseContract) checkObject(raw []byte) error {
+	fields := c.Fields
+	switch c.Kind {
+	case "data":
+		fields = map[string]wire.Rule{"data": {Fields: fields}}
+	case "native":
+		if c.Open {
+			var err error
+			raw, err = projectResponse(raw, fields)
+			if err != nil {
+				return err
+			}
+		}
+	case "json":
+	default:
+		return errors.New("unknown HTTP response kind")
+	}
+	if _, err := wire.DecodeReply(raw, fields); err != nil {
+		return errors.New("response body does not match declaration")
+	}
+	return nil
 }
 
 func hasToken(values []string, token string) bool {

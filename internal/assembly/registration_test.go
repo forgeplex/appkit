@@ -50,9 +50,10 @@ func TestSystemMountOwnership(t *testing.T) {
 		{`func (m Wrapper) MountPermission(path, code string, h Handler){m.Routes.MountPermission(code,path,h)}`, false},
 		{`func (m Wrapper) MountAuthenticated(path string, h Handler){path="/redacted";m.Routes.MountAuthenticated(path,h)}`, false},
 		{`func (m Wrapper) MountPublic(path string, h Handler){m.Routes.MountPublic(path,m.Other)}`, false},
-		{`func (m Wrapper) MountPublic(path string, h Handler){m.Routes.MountPublic(path,h)}`, true},
-		{`func (m Wrapper) MountPermission(path, code string, h Handler){m.Routes.MountPermission(path,code,m.Wrap(path,h))}`, true},
-		{`func (m Wrapper) MountAuthenticated(path string, h Handler){m.Routes.MountAuthenticated(path,m.Wrap(path,h))}`, true},
+		{`func (m Wrapper) MountPublic(path string, h Handler){m.Routes.MountPublic(path,h)}`, false},
+		{`func (m Wrapper) MountPermission(path, code string, h Handler){m.Routes.MountPermission(path,code,m.Wrap(path,h))}`, false},
+		{`func (m Wrapper) MountAuthenticated(path string, h Handler){m.Routes.MountAuthenticated(path,m.Wrap(path,h))}`, false},
+		{`func (m Wrapper) MountAuthScheme(path, scheme, policy string, h Handler){m.Routes.MountAuthScheme(path,scheme,policy,h)}`, false},
 		{`func standalone(){mux.HandleFunc("/health",h)}`, true},
 	} {
 		code := "//go:build special\n\npackage web\n//line spoof.go:824\n" + test.code + "\n"

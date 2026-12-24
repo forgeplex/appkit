@@ -76,6 +76,10 @@ func (p *syntaxParser) responses(method string) []HTTPResponse {
 		case p.take("native"):
 			c.Kind = "native"
 			if p.tok != ")" {
+				c.Array = p.take("[")
+				if c.Array {
+					p.want("]")
+				}
 				c.Type = p.ident()
 				if p.take(",") {
 					p.want(".")
@@ -195,7 +199,7 @@ func renderResponses(b *strings.Builder, a []HTTPResponse, indent string) {
 				b.WriteByte(' ')
 			}
 		}
-		b.WriteString(c.Type)
+		b.WriteString(c.outputType())
 		if c.Open {
 			b.WriteString(", ...")
 		}
@@ -243,11 +247,18 @@ func (b Binding) resolveResponses(types map[string]map[string]wire.Rule) error {
 	return nil
 }
 
+func (c HTTPResponse) outputType() string {
+	if c.Array {
+		return "[]" + c.Type
+	}
+	return c.Type
+}
+
 // OutputType keeps a single DTO discoverable for existing inventory clients.
 // Multiple branches are represented by Responses, never by an arbitrary first type.
 func (b Binding) OutputType() string {
 	if len(b.Responses) == 1 {
-		return b.Responses[0].Type
+		return b.Responses[0].outputType()
 	}
 	return ""
 }

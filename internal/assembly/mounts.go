@@ -16,7 +16,7 @@ import (
 
 // AdapterMount marks the four direct registration forms recognized by the
 // source policy and route inventory. A dynamic site is still a candidate.
-func (c MountCandidate) AdapterMount() bool { return mountArity(c.Call) != 0 }
+func (c MountCandidate) AdapterMount() bool { return adapterMount(c.Call) }
 
 // MountCandidate is a call site, not a route. Do not copy argument expressions,
 // handler bodies or path values into the report.
@@ -29,13 +29,13 @@ type MountCandidate struct {
 	Next   string `json:"next"`
 }
 
-const systemMountFix = "在 http/*.appkit 声明 @handler 或 @expose，移除手写注册并运行 appkit gen app"
+const systemMountFix = "在 http/*.appkit 声明 @handler 或 @expose，按需配置 @middleware，移除手写注册并运行 appkit gen app"
 const domainMountFix = "在 contract/*.appkit 声明域服务或协议，移除手写注册并运行 appkit gen app"
 
 func (c MountCandidate) advice() string {
 	switch {
 	case c.AdapterMount():
-		return "核对是否原样转交生成的路径与访问策略。宿主自有注册请改用 http/*.appkit"
+		return "受管宿主请" + systemMountFix
 	case c.Call == "Handle" || c.Call == "HandleFunc" || c.Call == "wrapper" || c.Call == "Mount":
 		return "核对调用方和监听面。独立服务需单独验证，受管入口请在 DSL 声明"
 	default:
@@ -212,14 +212,10 @@ func httpVerb(method string) string {
 	return ""
 }
 
-func mountArity(name string) int {
+func adapterMount(name string) bool {
 	switch name {
-	case "MountPublic", "MountAuthenticated":
-		return 2
-	case "MountPermission":
-		return 3
-	case "MountAuthScheme":
-		return 4
+	case "MountPublic", "MountAuthenticated", "MountPermission", "MountAuthScheme":
+		return true
 	}
-	return 0
+	return false
 }

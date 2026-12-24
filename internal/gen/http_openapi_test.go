@@ -63,6 +63,10 @@ func TestHTTPDocumentResponses(t *testing.T) {
 	if raw["x-appkit-native"] != true || raw["x-appkit-access"] != "authenticated" || section(t, raw, "responses", "200", "content", "application/json", "schema")["additionalProperties"] != true {
 		t.Fatal(raw)
 	}
+	history := section(t, doc, "paths", "/history", "get", "responses", "200", "content", "application/json", "schema")
+	if history["type"] != "array" || section(t, history, "items")["additionalProperties"] != true || section(t, history, "items", "properties", "id")["type"] != "string" {
+		t.Fatal(history)
+	}
 	checkStreamDocs(t, doc, "/events", "get", "/socket")
 	socket := section(t, doc, "paths", "/socket", "get")
 	if socket["parameters"] != nil || section(t, socket, "responses", "101")["headers"] != nil {
@@ -236,6 +240,7 @@ service chat {
     }
     @protocol Receipt {
         @public get "/v2/receipt" returns (native Receipt)
+        @internal post "/v2/receipts" returns { 201 (native []Receipt) }
     }
 }`
 	normalized, err := FormatDSL("contract/chat.appkit", []byte(src))
@@ -251,6 +256,10 @@ service chat {
 	watch := section(t, doc, "paths", "/v2/watch", "post")
 	if watch["summary"] != "Stream messages" || watch["x-appkit-unless"] != "Headless" || watch["x-appkit-access"] != "internal" {
 		t.Fatal(watch)
+	}
+	batch := section(t, doc, "paths", "/v2/receipts", "post", "responses", "201", "content", "application/json", "schema")
+	if batch["type"] != "array" || section(t, batch, "items")["additionalProperties"] != false || section(t, batch, "items", "properties", "id")["description"] != "Server reference" {
+		t.Fatal(batch)
 	}
 	ref := section(t, doc, "paths", "/v2/receipt", "get", "responses", "200", "content", "application/json", "schema", "properties", "id")
 	if ref["description"] != "Server reference" {

@@ -131,7 +131,7 @@ func TestProtocolListenerWithFilteredTarget(t *testing.T) {
 			}
 			err := New(modules, opts...).BuildHandlers(t.Context())
 			if tc.conflict {
-				if err == nil || !strings.Contains(err.Error(), "wrong listener for protocol docs.Lookup") {
+				if err == nil || !strings.Contains(err.Error(), `wrong listener for protocol docs.Lookup: assigned "aux", declared "events"`) {
 					t.Fatalf("expected listener conflict, got %v", err)
 				}
 			} else if err != nil {
