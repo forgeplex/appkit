@@ -15,14 +15,16 @@ System 的根目录只保留一份 .appkit.yml。每个独立启动的程序在 
 
 从 v0.25.12 升级
 
-1. 先用旧版保存检查结果、各角色的启动结果、路由、权限与实际请求。同步升级根模块、使用到的 lint 和 cache/redis、CLI 与 CI 引用。检查工具会提示旧声明的位置和修改方法，不会重写源码或 DSL。
-2. 把 targets 中的程序名改成 applications 下的键。将 handlers 的服务包移到 http.<入口>.services，默认入口写 default。本地服务的模块名与目录末段不同时显式填写 module。仅用 @expose 引用域协议的服务省略 module。原 http: ops 改为 http.default.contract: ops，保留 session 和已有的授权范围。监听地址和端口沿用运行配置。
-3. 只有 postgres 模式支持 tasks 与 commandFlags。把原 tasks: true 改成 commandFlags: true 以保留命令参数。后台任务按“模块名.任务名”引用。省略 tasks 保留已选模块的 Worker 和消费者，空列表只关闭这两类任务，生命周期回调和框架投递仍会运行。纯后台程序须核对探针和 pprof，省去业务 HTTP 服务不会自动关闭默认监听。
-4. 将 @server 内的 middleware 字段改成分组前的 @middleware。原清单中的业务中间件按原顺序放到 HTTP DSL 的分组或操作上。需要在匹配路由前保护整个入口的限制单独使用 requestGuard 并绑定守卫，验证公开路径和未匹配路径。守卫只能追加限制。默认入口、使用 SurfaceOperations 或声明了 @expose 的入口继承这层保护，独立入口保留自己的检查链。
-5. 按项目需要运行 appkit sync 和 appkit gen app。同步更新生成绑定的调用点，测试优先通过生成的程序入口启动。自行注入依赖时同时保留 Modules 与 AppOptions。运行 appkit gen app -check 和 appkit check，核对边界和 OpenAPI 输出。
-6. 省略 SelectHTTP 时按清单启用，SelectHTTP() 选择零个服务。HTTPSelection.Entry 用空字符串表示 default。省略 Services 会选择该入口已启用模块的服务，显式传入非 nil 的空列表会报错。只能选择已声明且可用的组合。已筛去的域协议不会恢复为隐式路由。选择服务不会关闭其他域的隐式路由、已授权操作和默认监听。空的具名入口沿用原有的监听启动条件。逐项验证单入口、多入口、部分服务、冲突与无权限请求。回退时一起恢复依赖、清单、DSL、调用点及生成物。
+1. 先用旧版保存 `appkit gen app -inspect-migration` 结果、各角色的启动结果、路由、权限和实际请求。新旧清单须分别用对应版本盘点后对照。新版 `-compare` 不能直接读取带 `targets` 的旧基线。所有 `.appkit.yml`，包括 Domain 清单，都须把 YAML 别名和合并键展开为显式字段。
+2. 同步升级根模块、使用到的 lint 和 cache/redis、CLI 与 CI 引用。把 `targets` 中的程序名改成 `applications` 下的键，保留原 `mode`，省略时默认为 `postgres`。将 `handlers` 的服务包移到 `http.<入口>.services`。本地服务的模块名与目录末段不同时显式填写 `module`。仅用 `@expose` 引用域协议的服务省略 `module`。原 `http: ops` 改为 `http.default.contract: ops`，保留 `session` 和原授权范围。
+3. **先区分默认监听和同名具名监听。** 只有原先入口名为空时才写 `http.default`。旧清单若曾用 `surface: default` 表示独立监听，必须先改成一个未使用的名字，例如 `office`，在清单中写成 `http.office`，同步调整 `appkit.Surface`、运行配置、入口选择与测试。保持原地址、端口和访问限制，验证主监听没有新增这些路由。直接写成 `http.default` 会将接口移到主监听。
+4. 只有 `postgres` 模式支持 `tasks` 和 `commandFlags`。原 `tasks: true` 改为 `commandFlags: true` 以保留命令参数。原 `tasks: false` 直接删去该字段。两种情况均省略新 `tasks` 即可保留已选模块的 Worker 和消费者。若要明确筛选后台任务，使用“模块名.任务名”列表。`tasks: []` 会关闭这两类任务，生命周期回调和框架投递仍会运行。纯后台程序须核对探针和 pprof，省去业务 HTTP 服务不会自动关闭默认监听。
+5. 将 `@server` 内的 `middleware` 字段改为写在 `@server(...)` 与 `service` 之间的 `@middleware(...)`。操作级检查仍写在方法前。原清单中的业务检查按原顺序移到 HTTP DSL 的分组或操作上。在匹配路由前保护整个入口的限制使用 `requestGuard`，绑定守卫后验证公开路径及未匹配路径。守卫只能追加限制。默认入口、使用 `SurfaceOperations` 或声明了 `@expose` 的入口继承这层保护。`exposurePresets` 引用的程序若有守卫，主程序也须提供守卫。
+6. 按项目需要运行 `appkit sync` 和 `appkit gen app`。同步更新生成绑定的调用点，测试优先通过生成的程序入口启动。自行注入依赖时同时保留 `Modules` 与 `AppOptions`。运行 `appkit gen app -check` 和 `appkit check`。检查工具只给出诊断和修改提示，不会重写业务源码或 DSL。
+7. 同步核对边界与 OpenAPI。原先读取 `x-appkit-middleware-if-surface-operations` 的工具改读 `x-appkit-request-guard` 和 `x-appkit-request-guard-if-surface-operations`，分别检查固定和有条件的入口保护。`x-appkit-middleware` 只列出 DSL 的分组和操作检查。可视化清单中带适配器的具名入口路由 ID 新增入口名，依赖旧 ID 的索引须重新生成。
+8. 省略 `SelectHTTP` 时按清单启用，`SelectHTTP()` 选择零个服务。`HTTPSelection.Entry` 用空字符串表示默认入口。省略 `Services` 会选择该入口已启用模块的服务，显式传入非 nil 的空列表会报错。只能选择已声明且可用的组合。已筛去的域协议不会恢复为隐式路由。选择服务不会关闭其他域的隐式路由、已授权操作和默认监听。空的具名入口沿用原有的监听启动条件。逐项验证单入口、多入口、部分服务、冲突与无权限请求。回退时一起恢复依赖、清单、DSL、调用点及生成物。
 
-示例及检查步骤见 docs/SYSTEM.md、docs/APPLICATIONS.md、docs/DSL.md 和 docs/MIGRATION_INSPECTION.md。
+示例及检查步骤见 docs/SYSTEM.md、docs/APPLICATIONS.md、docs/DSL.md、docs/HTTP_RESPONSES.md 和 docs/MIGRATION_INSPECTION.md。
 
 ## v0.25.12（2026-12-24）
 
