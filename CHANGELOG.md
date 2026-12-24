@@ -2,6 +2,23 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.25.12（2026-12-24）
+
+统一 System HTTP 装配、响应契约和 OpenAPI，移除源码与 DSL 自动迁移工具
+
+System 在目标的 handlers 中选择适配包、模块和监听面。生成器通过现有 Module 与 Registry 解析 NewHandler 的依赖，在启用模块中按声明顺序注册。@server 的 when 控制整组接口。@expose 复用域提供的协议。业务方通过既有 @middleware 传递请求级业务值、设置受限响应头、提前拒绝或观察完成状态。身份、租户、权限和分发仍由框架控制。
+
+HTTP DSL 的 returns 支持多状态、响应头、顶层 JSON、原生对象与数组、空响应、SSE 和 WebSocket。普通 returns (T) 仍默认返回 200 和 data 包装。用生成的 CheckHTTPResponse 在测试中检查实际响应。流式响应只检查状态与头，升级连接只检查握手，消息内容仍需用真实客户端验证。运行 appkit gen app -target NAME -export openapi 导出 OpenAPI 3.1。独立域省略 -target，具名监听面用 -surface。未声明的原生响应不会推断为完整模型。
+
+升级注意事项
+
+- 已删除 gen app 的 -migrate、-migrate-http、-migrate-syntax 和 -apply 及相关预览和改写功能。先用 appkit check -json、appkit gen app -check -report json 和只读的 -inspect-migration 盘点，再在独立分支修改声明。数据库迁移照常使用。
+- 将手写挂载和仅转交注册的包装函数改为目标声明与 NewHandler，按需用 @middleware 实现业务检查。嵌入目标在创建应用时使用生成的 newHTTPApp。认证方案需要读取原始处理器具体类型时，不要先通过操作级中间件包装该对象。即使配置未启用某个域，显式指定的监听面也须和域协议一致。
+- V2 HTTP 与 RPC 统一使用严格的请求解码。客户端须按字段名大小写传值，省略无值的可选项，数字传 JSON 数值。未知字段、显式 null 和数字字符串会被拒绝。重新生成 V2 文档并核对双向调用使用的 WebSocket 方法和子协议。
+- 同步更新使用中的根模块、lint、cache/redis、CLI 和 CI 引用。适用的项目先运行 appkit sync，再运行 appkit gen app、appkit gen app -check 和 appkit check。分别验证权限、启用条件、注册顺序和实际响应。回退时同步恢复依赖、声明、业务代码和生成物。
+
+详见 docs/APPLICATIONS.md、docs/DSL.md、docs/HTTP_RESPONSES.md 和 docs/MIGRATION_INSPECTION.md。
+
 ## v0.25.11（2026-12-24）
 
 System 复用已发布的域 HTTP 协议并声明本地接口
