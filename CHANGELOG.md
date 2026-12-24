@@ -2,6 +2,28 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.0（2026-12-24）
+
+用一份 applications 声明装配程序、HTTP 入口和后台任务
+
+实质变更：
+System 的根目录只保留一份 .appkit.yml。每个独立启动的程序在 applications 下声明一次。入口引用已有的本地服务或域协议，同一服务可被多个程序、多个入口复用。在同一个程序中同时启用多个入口时，处理器只构造一次。先按模块顺序，再按入口内同一模块的服务顺序注册。每个入口独立执行访问检查。后台任务复用模块已有的 Worker 和消费者。
+
+本版改变了 System 清单、HTTP DSL 中的分组中间件写法和生成绑定。旧声明须在升级时一起修改。三个 Go 模块的公开 API 比对没有删除项。根包新增 ApplicationTasks、HTTPBinding、DeclareHTTP、HTTPSelection、SelectHTTP 和 Registry.HTTPEntries。业务程序通过生成绑定使用声明，只在需要按运行配置缩小范围时传入 SelectHTTP。
+
+路由检查会在域的路由注册和响应检查代码都与当前生成结果一致时，读取协议中声明的响应状态码、字段和响应头。生成代码过期时，先运行 appkit gen app -check 核对差异。多状态响应中分别展示数组和单条记录。已核对响应声明的内部协议不再沿用按路径猜测的 RPC 包。静态声明仍需要实际请求验证。
+
+从 v0.25.12 升级
+
+1. 先用旧版保存检查结果、各角色的启动结果、路由、权限与实际请求。同步升级根模块、使用到的 lint 和 cache/redis、CLI 与 CI 引用。检查工具会提示旧声明的位置和修改方法，不会重写源码或 DSL。
+2. 把 targets 中的程序名改成 applications 下的键。将 handlers 的服务包移到 http.<入口>.services，默认入口写 default。本地服务的模块名与目录末段不同时显式填写 module。仅用 @expose 引用域协议的服务省略 module。原 http: ops 改为 http.default.contract: ops，保留 session 和已有的授权范围。监听地址和端口沿用运行配置。
+3. 只有 postgres 模式支持 tasks 与 commandFlags。把原 tasks: true 改成 commandFlags: true 以保留命令参数。后台任务按“模块名.任务名”引用。省略 tasks 保留已选模块的 Worker 和消费者，空列表只关闭这两类任务，生命周期回调和框架投递仍会运行。纯后台程序须核对探针和 pprof，省去业务 HTTP 服务不会自动关闭默认监听。
+4. 将 @server 内的 middleware 字段改成分组前的 @middleware。原清单中的业务中间件按原顺序放到 HTTP DSL 的分组或操作上。需要在匹配路由前保护整个入口的限制单独使用 requestGuard 并绑定守卫，验证公开路径和未匹配路径。守卫只能追加限制。默认入口、使用 SurfaceOperations 或声明了 @expose 的入口继承这层保护，独立入口保留自己的检查链。
+5. 按项目需要运行 appkit sync 和 appkit gen app。同步更新生成绑定的调用点，测试优先通过生成的程序入口启动。自行注入依赖时同时保留 Modules 与 AppOptions。运行 appkit gen app -check 和 appkit check，核对边界和 OpenAPI 输出。
+6. 省略 SelectHTTP 时按清单启用，SelectHTTP() 选择零个服务。HTTPSelection.Entry 用空字符串表示 default。省略 Services 会选择该入口已启用模块的服务，显式传入非 nil 的空列表会报错。只能选择已声明且可用的组合。已筛去的域协议不会恢复为隐式路由。选择服务不会关闭其他域的隐式路由、已授权操作和默认监听。空的具名入口沿用原有的监听启动条件。逐项验证单入口、多入口、部分服务、冲突与无权限请求。回退时一起恢复依赖、清单、DSL、调用点及生成物。
+
+示例及检查步骤见 docs/SYSTEM.md、docs/APPLICATIONS.md、docs/DSL.md 和 docs/MIGRATION_INSPECTION.md。
+
 ## v0.25.12（2026-12-24）
 
 统一 System HTTP 装配、响应契约和 OpenAPI，移除源码与 DSL 自动迁移工具
