@@ -127,6 +127,7 @@ components:
     PingRequestV2:
       type: object
       description: "Ping V2 request DTO."
+      additionalProperties: false
       properties:
         "name":
           type: string

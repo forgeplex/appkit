@@ -187,6 +187,11 @@ func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, strin
 	for _, s := range f.Imports {
 		imp, _ := strconv.Unquote(s.Path.Value)
 		name := path.Base(imp)
+		if rel, local := strings.CutPrefix(imp, p.Module+"/"); local {
+			if pkg := m.packages.adapters[rel].Package; pkg != "" {
+				name = pkg
+			}
+		}
 		if imp == "github.com/jackc/pgx/v5" {
 			name = "pgx"
 		}

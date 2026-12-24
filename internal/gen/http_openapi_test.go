@@ -486,3 +486,42 @@ methods:
 		t.Fatal(w.Code, w.Body)
 	}
 }
+
+func TestSharedInvocationRequestKeepsClosedLeaf(t *testing.T) {
+	src := []byte(`version: 2
+package: chatv2
+system: chat
+types:
+  - {name: PreviewRequest, fields: [{name: item, type: Item}]}
+  - {name: PreviewResponse, fields: [{name: result, type: string}]}
+  - {name: Item, fields: [{name: name, type: string}]}
+methods:
+  - {name: Copy, kind: unary, path: /v2/copy, doc: Copy, request: [{name: item, type: Item}]}
+  - {name: Preview, kind: unary, path: /v2/preview, internalRPC: service, invokeMiB: 2, doc: Preview}
+`)
+	pkg, err := RenderPublishedPackage("contract/chatv2/contract.yaml", src, "chatv2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := specification(t, HTTPDocument{Name: "chat", Domain: true, Invocations: *pkg, Local: []Operation{{Name: "InvokePreview", Action: "invoke", InvokeMiB: 2, Permission: "chat:invoke", Method: "POST", Path: "/preview", Success: 200}}})
+	files, err := RenderContractSource("contract/chatv2/contract.yaml", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rpc specMap
+	if err := yaml.Unmarshal(files["openapi_v2.yaml"], &rpc); err != nil {
+		t.Fatal(err)
+	}
+	if section(t, rpc, "components", "schemas", "CopyRequestV2")["additionalProperties"] != false {
+		t.Fatal("ordinary unary accepts unknown fields")
+	}
+	for _, doc := range []specMap{rpc, domain} {
+		schemas := section(t, doc, "components", "schemas")
+		request := section(t, schemas, "PreviewRequestV2")
+		ref := section(t, request, "properties", "item")["$ref"].(string)
+		leaf := section(t, schemas, strings.TrimPrefix(ref, "#/components/schemas/"))
+		if request["additionalProperties"] != false || leaf["additionalProperties"] != false {
+			t.Fatalf("open request: %v / %v", request, leaf)
+		}
+	}
+}

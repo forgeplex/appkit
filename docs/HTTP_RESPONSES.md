@@ -127,12 +127,14 @@ appkit gen app -dir ./system -target shop -role reader -export openapi
 appkit gen app -dir ./system -target shop -domain ./domain -export openapi
 ```
 
+V2 能力调用的 HTTP 与 RPC 入口共用 `wire.ReadInvocation`。升级前请核对旧 HTTP 客户端，必须准确匹配字段名，省略不发送的可选字段，按 JSON 数字发送数值。显式 `null`、带引号的数字、未知或重复字段会返回 422。鉴权仍在读取请求体之前，超出大小限制返回 413。
+
 V2 调用的请求和响应若共用一个 Go 类型，序列化结果仍可能不同。例如，未省略的`nil` 切片或映射在响应中写成 `null`，严格请求解码仍拒绝 `null`。文档只在两侧语义不同时拆分对应的类型引用。
 
 输出为标准输出上的 OpenAPI 3.1 YAML。上述命令不改写应用。导出范围取决于目标和监听面。
 
 1. 独立 Domain 导出自己的本地操作、协议及探针。内部 RPC 保持各自的契约包文档。域仅声明接口而由宿主绑定 URL 时，在宿主上用 `-domain`。
-2. System 默认筛选目标的默认监听面 Handler，另附整份目标操作授权。`-surface` 只选该具名监听面声明的 Handler 和 `@expose`。`SurfaceOperations` 的实际运行分配可能改变域操作所在监听面，详见 `x-appkit-operation-surface` 和 `x-appkit-operation-scope`。
+2. System 默认筛选目标的默认监听面 Handler，另附整份目标操作授权。`-surface` 只选该具名监听面声明的 Handler 和 `@expose`。`SurfaceOperations` 的实际运行分配可能改变域操作所在监听面，详见 `x-appkit-operation-surface` 和 `x-appkit-operation-scope`。具名监听面只有在运行时承载域操作时才会继承目标准入。`x-appkit-middleware-if-surface-operations` 单列这条有条件的链，接口自身的 `x-appkit-middleware` 保持不变。
 3. 主目标声明 `exposurePresets` 时，省略 `-role` 或使用 `all` 选择主目标。具体角色只选清单指向的子目标，不会继承主目标入口。其他角色无法离线推断，导出会失败。
 4. 目标设置 `http` 与 `session` 时，用 `-domain` 提供对应域工作副本，逐项校验权限上限。`-export go` 只支持完全由域操作绑定组成的目标，遇到混合接口会拒绝生成不完整 SDK。
 

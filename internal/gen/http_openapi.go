@@ -174,6 +174,9 @@ func (d HTTPDocument) Render() ([]byte, error) {
 			out.WriteString("x-appkit-operation-scope: runtime-assigned-operations-not-included\n")
 		}
 	}
+	if d.Surface != "" && len(d.Middleware) > 0 {
+		fmt.Fprintf(&out, "x-appkit-middleware-if-surface-operations: %s\n", middlewareList(d.Middleware))
+	}
 	if d.Role != "" {
 		fmt.Fprintf(&out, "x-appkit-role: %q\n", d.Role)
 	}
@@ -184,7 +187,9 @@ func (d HTTPDocument) Render() ([]byte, error) {
 		if err := r.CheckPattern(mux); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", r.Location, r.Pattern(), err)
 		}
-		r.Middleware = slices.Concat(d.Middleware, r.Middleware)
+		if d.Surface == "" {
+			r.Middleware = slices.Concat(d.Middleware, r.Middleware)
+		}
 		id := r.id
 		for n := 2; ids[r.id]; n++ {
 			r.id = fmt.Sprintf("%s.%d", id, n)
@@ -284,11 +289,7 @@ func (r documentedRoute) writeOperation(b *bytes.Buffer) {
 		fmt.Fprintf(b, "      x-appkit-unless: %q\n", r.unless)
 	}
 	if len(r.Middleware) > 0 {
-		values := make([]string, len(r.Middleware))
-		for i, name := range r.Middleware {
-			values[i] = strconv.Quote(name)
-		}
-		fmt.Fprintf(b, "      x-appkit-middleware: [%s]\n", strings.Join(values, ", "))
+		fmt.Fprintf(b, "      x-appkit-middleware: %s\n", middlewareList(r.Middleware))
 	}
 	if r.Expose != "" {
 		fmt.Fprintf(b, "      x-appkit-expose: %q\n", r.Expose)
@@ -440,4 +441,12 @@ func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 		doc = fieldDoc{fields: fieldDocs{"data": doc}}
 	}
 	renderRule(b, "                ", rule, doc, c.Open, true)
+}
+
+func middlewareList(names []string) string {
+	values := make([]string, len(names))
+	for i, name := range names {
+		values[i] = strconv.Quote(name)
+	}
+	return "[" + strings.Join(values, ", ") + "]"
 }

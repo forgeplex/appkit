@@ -61,9 +61,7 @@ func (h model) exportHTTP(dir string, opt ExportOptions, ops map[string]operatio
 		return nil, fmt.Errorf("%s:%d: %s", issues[0].File, issues[0].Line, issues[0].Message)
 	}
 	doc := gen.HTTPDocument{Name: t.Name, Surface: opt.Surface, Operations: ops}
-	if opt.Surface == "" {
-		doc.Middleware = t.Middleware
-	}
+	processChecks := t.Middleware
 	if opt.Role != "" && len(t.ExposurePresets) == 0 {
 		return nil, fmt.Errorf("-role requires a target with exposurePresets")
 	}
@@ -77,6 +75,9 @@ func (h model) exportHTTP(dir string, opt ExportOptions, ops map[string]operatio
 			doc.Role = opt.Role
 			t, _ = h.TargetIn("cmd/" + child)
 		}
+	}
+	if h.mayShareTargetChain(t, opt.Surface) {
+		doc.Middleware = processChecks
 	}
 	doc.RuntimeSurfaces = t.HTTP != "" || len(t.Exposure)+len(h.Project.Exposure) > 0
 	if opt.Surface == "" && t.HTTP != "" {

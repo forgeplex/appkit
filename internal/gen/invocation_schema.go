@@ -158,7 +158,8 @@ func (d *contractDocV2) renderPayloads(b *bytes.Buffer) {
 
 // schemaViews uses the same V2 graph for the whole contract and for the
 // subset reachable from user-facing invocations. A nil selection means all.
-func (d *contractDocV2) schemaViews(selected map[string]bool) (in, out schemaView) {
+func (d *contractDocV2) schemaViews(selected map[string]bool) (in, out schemaView, strict map[string]bool) {
+	strict = map[string]bool{}
 	types := map[string]typeDef{}
 	for _, list := range [][]typeDef{d.Types, d.payloads} {
 		for _, t := range list {
@@ -173,7 +174,16 @@ func (d *contractDocV2) schemaViews(selected map[string]bool) (in, out schemaVie
 	var include func(schemaView, string) bool
 	include = func(v schemaView, name string) bool {
 		t, ok := types[name]
-		if !ok || v.names[name] != "" {
+		if !ok {
+			return false
+		}
+		// A type may have been visited through a stream first. Walk its
+		// children again when strict unary decoding becomes applicable.
+		newStrict := v.closed && !strict[name]
+		if newStrict {
+			strict[name] = true
+		}
+		if v.names[name] != "" && !newStrict {
 			return differs[name]
 		}
 		v.names[name] = name + "V2"
@@ -192,6 +202,7 @@ func (d *contractDocV2) schemaViews(selected map[string]bool) (in, out schemaVie
 		if selected != nil && !selected[m.Name] {
 			continue
 		}
+		in.closed = m.Kind == "unary"
 		if m.InvokeMiB != 0 {
 			include(in, m.Name+"Request")
 			include(out, m.Name+"Response")
@@ -221,11 +232,12 @@ func (d *contractDocV2) schemaViews(selected map[string]bool) (in, out schemaVie
 			in.names[t.Name] = t.Name + "V2"
 		}
 	}
-	return in, out
+	in.closed = false
+	return in, out, strict
 }
 
 func (d *contractDocV2) renderSchemas(b *bytes.Buffer, selected map[string]bool) {
-	in, out := d.schemaViews(selected)
+	in, out, strict := d.schemaViews(selected)
 	render := func(t typeDef, closed bool) {
 		for _, v := range []schemaView{in, out} {
 			name := v.names[t.Name]
@@ -236,7 +248,7 @@ func (d *contractDocV2) renderSchemas(b *bytes.Buffer, selected map[string]bool)
 				fmt.Fprintf(b, "    %s:\n      $ref: \"#/components/schemas/%s\"\n", name, v.names[t.Alias])
 				continue
 			}
-			v.closed = closed
+			v.closed = closed || !v.response && strict[t.Name]
 			renderOpenAPISchema(b, name, t.Doc, t.Fields, v)
 		}
 	}
@@ -251,6 +263,7 @@ func (d *contractDocV2) renderSchemas(b *bytes.Buffer, selected map[string]bool)
 	}
 	for _, m := range d.Methods {
 		if len(m.Request) > 0 {
+			in.closed = m.Kind == "unary"
 			renderOpenAPISchema(b, m.Name+"RequestV2", m.Name+" V2 request DTO.", m.Request, in)
 		}
 		if len(m.Response) > 0 {

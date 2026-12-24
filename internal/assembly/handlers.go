@@ -14,6 +14,21 @@ import (
 
 const embeddedTargetFile = "appkit_target.gen.go"
 
+// SurfaceOperations can select domains declared by HTTP bindings, exposure
+// or an explicit protocol on this surface. That wraps the entire listener,
+// including all local routes, in the process-wide middleware chain.
+func (m model) mayShareTargetChain(t manifest.Target, surface string) bool {
+	if surface == "" || t.HTTP != "" || len(t.Exposure)+len(m.Project.Exposure) > 0 {
+		return true
+	}
+	for _, h := range t.Handlers {
+		if h.Surface == surface && slices.ContainsFunc(m.packages.adapters[h.Adapter].Routes, func(r gen.HTTPRoute) bool { return r.Expose != "" }) {
+			return true
+		}
+	}
+	return false
+}
+
 // A package supplies exactly one Handler. Domain protocols in the same
 // declaration already belong to the original domain module.
 func (m model) handlerProblems() []Problem {
@@ -21,16 +36,20 @@ func (m model) handlerProblems() []Problem {
 	selected := map[string]bool{}
 	for _, target := range m.Targets {
 		// Presets replace the selected handlers, not the process-wide
-		// checks. Named surfaces have their own middleware chain.
+		// checks. Also check listeners that can inherit the root chain.
 		checkMiddleware := func(t manifest.Target, where string) {
 			for _, h := range t.Handlers {
-				if h.Surface != "" {
+				if !m.mayShareTargetChain(t, h.Surface) {
 					continue
 				}
 				for _, r := range m.packages.adapters[h.Adapter].Routes {
 					for _, mw := range r.Middleware {
 						if slices.Contains(target.Middleware, mw) {
-							problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("middleware %s already runs on target %s%s", mw, target.Name, where)})
+							reason := fmt.Sprintf("middleware %s already declared on target %s%s", mw, target.Name, where)
+							if h.Surface != "" {
+								reason += fmt.Sprintf(". SurfaceOperations can apply it to all handlers on %q", h.Surface)
+							}
+							problems = append(problems, Problem{r.Source, r.Line, reason})
 						}
 					}
 				}

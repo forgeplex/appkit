@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/forgeplex/appkit/apperr"
@@ -193,11 +195,11 @@ func hasToken(values []string, token string) bool {
 }
 
 // An explicit ellipsis allows additional top-level native JSON properties.
-// Reuse the same whole-document duplicate and depth guard as invocation
-// binding before discarding extra fields. Keep field values in raw JSON.
+// Check the whole document before removing extensions. Preserve wire values
+// verbatim for DecodeReply, including the spelling of decimal numbers.
 func projectResponse(data []byte, fields map[string]wire.Rule) ([]byte, error) {
 	var values map[string]json.RawMessage
-	if !utf8.Valid(data) || !uniqueDocument(data, wire.Rule{Fields: fields}) || json.Unmarshal(data, &values) != nil || values == nil {
+	if !utf8.Valid(data) || !validResponseKeys(data, wire.Rule{Fields: fields}) || json.Unmarshal(data, &values) != nil || values == nil {
 		return nil, errors.New("invalid native JSON response")
 	}
 	for name := range values {
@@ -206,4 +208,67 @@ func projectResponse(data []byte, fields map[string]wire.Rule) ([]byte, error) {
 		}
 	}
 	return json.Marshal(values)
+}
+
+// Reject duplicate keys, including alternate casing of field names. Only
+// explicitly declared string maps use exact keys, as in wire.DecodeReply.
+func validResponseKeys(raw []byte, root wire.Rule) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var value func(int, wire.Rule) bool
+	value = func(depth int, rule wire.Rule) bool {
+		if depth > 64 {
+			return false
+		}
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return true
+		}
+		keys := map[string]bool{}
+		for d.More() {
+			var child wire.Rule
+			if delim == '{' {
+				k, err := d.Token()
+				key, ok := k.(string)
+				if err != nil || !ok {
+					return false
+				}
+				child = rule.Fields[key]
+				if rule.StringMapBytes == 0 {
+					key = strings.Map(foldKeyRune, key)
+				}
+				if keys[key] {
+					return false
+				}
+				keys[key] = true
+			} else if rule.Items != nil {
+				child = *rule.Items
+			}
+			if !value(depth+1, child) {
+				return false
+			}
+		}
+		_, err = d.Token()
+		return err == nil
+	}
+	if !value(0, root) {
+		return false
+	}
+	_, err := d.Token()
+	return err == io.EOF
+}
+
+// Use the smallest rune in each EqualFold class, including K/k/K.
+func foldKeyRune(r rune) rune {
+	for {
+		next := unicode.SimpleFold(r)
+		if next <= r {
+			return next
+		}
+		r = next
+	}
 }

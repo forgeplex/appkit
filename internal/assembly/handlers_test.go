@@ -316,10 +316,18 @@ func TestHandlerPresetMiddleware(t *testing.T) {
 service Web {
  @middleware(Quota) @public @handler Page get /local
 }`))
+	named := strings.NewReplacer("middleware: [Quota]", "middleware: [Limit]", "module: host", "module: host, surface: aux").Replace(config)
+	write(t, dir, declaration, []byte(named))
+	doc, err := ExportTarget(t.Context(), dir, ExportOptions{Target: "shop", Role: "read", Surface: "aux", Kind: "openapi"})
+	if err != nil || !strings.Contains(string(doc), `x-appkit-middleware-if-surface-operations: ["Limit"]`) || !strings.Contains(string(doc), `x-appkit-middleware: ["Quota"]`) {
+		t.Fatal(err, string(doc))
+	}
 	for _, tc := range []struct{ config, want string }{
 		{config, "preset read selects reader"},
 		{strings.Replace(config, "middleware: [Quota]", "middleware: [Limit]", 1), ""},
-		{strings.Replace(config, "module: host", "module: host, surface: aux", 1), ""},
+		{strings.Replace(config, "module: host", "module: host, surface: aux", 1), "SurfaceOperations"},
+		{strings.Replace(fleet, "tasks: true", "tasks: true, middleware: [Quota], handlers: [{adapter: internal/web, module: host, surface: aux}]", 1), ""},
+		{strings.Replace(fleet, "tasks: true", "tasks: true, middleware: [Quota], handlers: [{adapter: internal/web, module: host, surface: aux}], exposure: {catalog.ReadItem: {audience: public}}", 1), "SurfaceOperations"},
 		{strings.NewReplacer("middleware: [Quota]", "middleware: [Limit]", "name: reader,", "name: reader, middleware: [Quota],").Replace(config), "target reader"},
 	} {
 		write(t, dir, declaration, []byte(tc.config))
