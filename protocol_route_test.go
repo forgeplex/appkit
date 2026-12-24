@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -97,6 +98,44 @@ func TestProtocolSelectionRequiresExactRoute(t *testing.T) {
 			})
 			if err := New([]Module{mod}, Security(SecurityMixed), ExposeProtocols(tc.surface, tc.routes[0], tc.routes[1:]...)).BuildHandlers(t.Context()); err == nil {
 				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
+func TestProtocolListenerWithFilteredTarget(t *testing.T) {
+	p := ProtocolRoute{Protocol: "docs.Lookup", Pattern: "GET /item", Public: true}
+	modules := []Module{
+		ModuleFunc("host", func(*Registry) error { return nil }),
+		ModuleFunc("docs", func(r *Registry) error {
+			r.MountPublic(p.Pattern, http.NotFoundHandler())
+			return nil
+		}),
+	}
+	for _, tc := range []struct {
+		target, assigned string
+		conflict         bool
+	}{
+		{"all", "events", false},
+		{"all", "aux", true},
+		{"host", "events", false},
+		{"host", "aux", true},
+		{"host", "", false}, // inactive protocols need no listener
+	} {
+		t.Run(tc.target+"_"+tc.assigned, func(t *testing.T) {
+			opts := []Option{Security(SecurityMixed), Headless(), Target(tc.target), ExposeProtocols("events", p)}
+			if tc.assigned == "" {
+				opts = append(opts, Surface("aux", ":0"))
+			} else {
+				opts = append(opts, Surface(tc.assigned, ":0", SurfaceOperations("docs")))
+			}
+			err := New(modules, opts...).BuildHandlers(t.Context())
+			if tc.conflict {
+				if err == nil || !strings.Contains(err.Error(), "wrong listener for protocol docs.Lookup") {
+					t.Fatalf("expected listener conflict, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

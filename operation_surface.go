@@ -155,6 +155,16 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 			r.operationSurfaces[module] = surface.name
 		}
 	}
+	// SurfaceOperations wraps the entire listener, including local handlers,
+	// even when -target filters out the domain. Check explicit assignments
+	// against every declaration without requiring an inactive listener.
+	for _, p := range cfg.protocols {
+		module, _, _ := strings.Cut(p.Protocol, ".")
+		if surface, assigned := r.operationSurfaces[module]; assigned && surface != p.surface {
+			r.operationErr = fmt.Errorf("appkit: wrong listener for protocol %s: assigned %q, declared %q", p.Protocol, surface, p.surface)
+			return
+		}
+	}
 }
 
 // Record an attempted registration even when the host did not expose it.
