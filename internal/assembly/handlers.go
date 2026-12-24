@@ -20,6 +20,32 @@ func (m model) handlerProblems() []Problem {
 	var problems []Problem
 	selected := map[string]bool{}
 	for _, target := range m.Targets {
+		// Presets replace the selected handlers, not the process-wide
+		// checks. Named surfaces have their own middleware chain.
+		checkMiddleware := func(t manifest.Target, where string) {
+			for _, h := range t.Handlers {
+				if h.Surface != "" {
+					continue
+				}
+				for _, r := range m.packages.adapters[h.Adapter].Routes {
+					for _, mw := range r.Middleware {
+						if slices.Contains(target.Middleware, mw) {
+							problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("middleware %s already runs on target %s%s", mw, target.Name, where)})
+						}
+					}
+				}
+			}
+		}
+		if len(target.Middleware) > 0 {
+			checkMiddleware(target, "")
+			view := m
+			view.Target = target
+			presets := view.ExposurePresets()
+			for _, role := range slices.Sorted(maps.Keys(presets)) {
+				child := presets[role].Target
+				checkMiddleware(child, fmt.Sprintf(" (preset %s selects %s)", role, child.Name))
+			}
+		}
 		muxes := map[string]*http.ServeMux{"": http.NewServeMux()}
 		for _, r := range m.packages.httpSets[target.Name].Routes {
 			if err := r.CheckPattern(muxes[""]); err != nil {
@@ -42,11 +68,6 @@ func (m model) handlerProblems() []Problem {
 			for _, r := range set.Routes {
 				if err := r.CheckPattern(muxes[h.Surface]); err != nil {
 					problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("target %s surface %q: %s", target.Name, h.Surface, err)})
-				}
-				for _, mw := range r.Middleware {
-					if slices.Contains(target.Middleware, mw) {
-						problems = append(problems, Problem{r.Source, r.Line, fmt.Sprintf("middleware %s already runs on target %s", mw, target.Name)})
-					}
 				}
 			}
 		}

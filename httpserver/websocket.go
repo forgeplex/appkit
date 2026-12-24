@@ -21,12 +21,13 @@ import (
 
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/contract"
+	"github.com/forgeplex/appkit/internal/httpbinding"
 	"github.com/forgeplex/appkit/internal/metrics"
 	"github.com/forgeplex/appkit/tx"
 )
 
 const (
-	webSocketSubprotocol = "appkit.contract.bidi.v1"
+	webSocketSubprotocol = httpbinding.BidiSubprotocol
 	maxFrameOverhead     = 128
 )
 

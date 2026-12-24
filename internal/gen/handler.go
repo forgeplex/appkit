@@ -85,12 +85,31 @@ func (s *HTTPSet) readNativeFields(f *ast.File, declaration *ast.GenDecl) {
 			}
 			for _, name := range field.Names {
 				if s.nativeFields == nil {
-					s.nativeFields = map[string]bool{}
+					s.nativeFields = map[string]string{}
 				}
-				s.nativeFields[name.Name] = true
+				s.nativeFields[name.Name] = arg.name
 			}
 		}
 	}
+}
+
+// CheckNativeHandlers runs after all declarations have been read. An
+// authentication wrapper may require the concrete native value. Decorating
+// it first would silently discard its additional methods or marker type.
+func (s HTTPSet) CheckNativeHandlers() error {
+	for _, r := range s.Routes {
+		if r.Expose != "" {
+			continue
+		}
+		field := s.nativeFields[r.Handler]
+		if field != "" && r.Typed() {
+			return fmt.Errorf("%s: an http.Handler field requires a native route", r.Location)
+		}
+		if r.Access.Scheme != "" && len(r.Middleware) != 0 && (field == "Handler" || r.Handler == "ServeHTTP" && field == "" && !r.Typed()) {
+			return fmt.Errorf("%s: @middleware would hide the concrete @handler %s from @scheme. Use a named method when the scheme only needs http.Handler, or keep the original handler without action middleware", r.Location, r.Handler)
+		}
+	}
+	return nil
 }
 
 func handlerIdent(x ast.Expr, name string) bool {

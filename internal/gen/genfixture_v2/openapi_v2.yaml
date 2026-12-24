@@ -91,9 +91,20 @@ paths:
       operationId: "Chat"
       description: "Exchanges bidirectional messages."
       x-appkit-call-shape: "bidi_stream"
+      parameters:
+        - in: header
+          name: Sec-WebSocket-Protocol
+          required: true
+          schema: {type: array, items: {type: string}, contains: {const: "appkit.contract.bidi.v1"}}
       responses:
         "101":
           description: "Switching Protocols"
+          headers:
+            "Sec-WebSocket-Protocol":
+              required: true
+              schema:
+                type: string
+                const: "appkit.contract.bidi.v1"
           x-appkit-upgrade: websocket
           x-appkit-coverage: handshake-only
         default:

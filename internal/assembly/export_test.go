@@ -75,6 +75,8 @@ modules:
 func install(){
     reg.MountUserProtocol("Lookup","GET /files/{id}","docs:read",protocolHandler(&handlers.Lookup))
     reg.MountOperation("Create","POST /files","docs:write",h)
+    reg.MountHandshake("Challenge","POST /docs/v1/starts/handshake","docs:manage",h)
+    reg.MountHandshake("WrongMethod","GET /docs/v1/starts/handshake","docs:manage",h)
     reg.MountOperation("Hidden","GET /hidden","docs:read",h)
 }`))),
 	})
@@ -91,8 +93,54 @@ func install(){
 	if _, err := ExportTarget(t.Context(), dir, ExportOptions{Target: "shop", Kind: "openapi", Role: "unknown"}); err == nil {
 		t.Fatal("unverified role")
 	}
+	for _, tc := range []struct {
+		selection string
+		valid     bool
+	}{
+		{"docs.Challenge: {audience: user}", false},
+		{"docs.Challenge: {audience: user, provider: sessions, policy: owner}", true},
+		{"docs.WrongMethod: {audience: user, provider: sessions, policy: owner}", false},
+	} {
+		write(t, dir, declaration, []byte(strings.Replace(cfg, "docs.Create: {audience: user, provider: primary, policy: dashboard}", tc.selection, 1)))
+		if _, err := ExportTarget(t.Context(), dir, ExportOptions{Target: "shop", Kind: "openapi"}); (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "handshake") {
+			t.Fatal(tc.selection, err)
+		}
+	}
 	write(t, dir, declaration, []byte(strings.Replace(cfg, "docs.Create", "docs.Missing", 1)))
 	if _, err := ExportTarget(t.Context(), dir, ExportOptions{Target: "shop", Kind: "openapi"}); err == nil || !strings.Contains(err.Error(), "docs.Missing") {
 		t.Fatal("silently lost entry", err)
+	}
+}
+
+func TestNoPartialSDKFromOtherListener(t *testing.T) {
+	domain := t.TempDir()
+	write(t, domain, declaration, []byte(project))
+	write(t, domain, "contract/item.appkit", []byte(`syntax="v2"
+domain catalog
+permission read "Read"
+type Key struct{ ID string }
+type Item struct{ ID string Title string }
+type Service interface { @permission(read) @query GetItem(Key) (Item,error) }
+`))
+	host := systemFixture(t)
+	config := strings.Replace(fleet, "tasks: true", `tasks: true, http: self, session: {provider: sessions, policy: selfSession, permissions: ["catalog:read"]}, handlers: [{adapter: internal/web,module: tools,surface: tools}]`, 1) + "modules: [{path: example.org/catalog, postgres: true}]\n"
+	write(t, host, declaration, []byte(config))
+	write(t, host, "http/self.appkit", []byte(`syntax="v2"
+@server(auth:selfSession) service user { @handler catalog.GetItem get /items/{id} }`))
+	write(t, host, "http/web.appkit", []byte(`syntax="v2"
+@server(adapter:"internal/web") service Web { @public @handler Events get /logs returns (sse) }`))
+	write(t, host, "internal/web/routes.go", []byte(`package web
+import "net/http"
+type Handler struct{}
+func NewHandler()*Handler{return &Handler{}}
+func (*Handler) Events(http.ResponseWriter,*http.Request){}`))
+	opt := ExportOptions{Domain: domain, Kind: "go", Target: "shop"}
+	if _, err := ExportTarget(t.Context(), host, opt); err == nil || !strings.Contains(err.Error(), "domain operation bindings only") {
+		t.Fatal("partial SDK", err)
+	}
+	opt.Kind = "openapi"
+	data, err := ExportTarget(t.Context(), host, opt)
+	if err != nil || !strings.Contains(string(data), "/items/{id}") || !strings.Contains(string(data), "no-store") || strings.Contains(string(data), "/logs") {
+		t.Fatal("default listener", err)
 	}
 }

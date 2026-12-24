@@ -355,7 +355,12 @@ func (m model) ExposurePresets() map[string]model {
 	return presets
 }
 
-func (m model) Routes() []gen.HTTPRoute { return m.packages.httpSets[m.Target.Name].Routes }
+func (m model) Routes() []gen.HTTPRoute {
+	if m.Target.HTTP == "" {
+		return nil
+	} // A delegated command only owns main.
+	return m.packages.httpSets[m.Target.Name].Routes
+}
 
 // A name shared by several routes has one binding in this executable.
 func (m model) Checks() []string {

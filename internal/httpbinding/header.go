@@ -8,6 +8,10 @@ import (
 	"unicode/utf8"
 )
 
+// BidiSubprotocol is offered and selected by the V2 WebSocket transport.
+// Native HTTP upgrades are free to negotiate their own protocol.
+const BidiSubprotocol = "appkit.contract.bidi.v1"
+
 // ResponseHeader is shared by DSL validation and the writer. Dynamic is
 // true only for a declared string placeholder, never for a value to send.
 // Do not include header values in errors or accept transport, identity,

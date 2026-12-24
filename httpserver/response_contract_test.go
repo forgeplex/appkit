@@ -88,3 +88,26 @@ func TestResponseContractHeaderValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeMapKeysMatchWire(t *testing.T) {
+	labels := wire.Rule{StringMapBytes: 512}
+	for _, open := range []bool{false, true} {
+		c := httpserver.ResponseContract{Status: 200, Kind: "native", Open: open, Fields: map[string]wire.Rule{
+			"labels":  labels,
+			"batches": {Items: &wire.Rule{Fields: map[string]wire.Rule{"tags": labels}}, MaxItems: 2},
+		}}
+		for _, tt := range []struct {
+			keys  string
+			valid bool
+		}{
+			{`"A":"one","a":"two"`, true},
+			{`"a":"one","\u0061":"two"`, false},
+		} {
+			raw := `{"labels":{` + tt.keys + `},"batches":[{"tags":{` + tt.keys + `}}]}`
+			r := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(raw))}
+			if err := httpserver.CheckResponse(r, c); (err == nil) != tt.valid {
+				t.Errorf("open=%t valid=%t err=%v", open, tt.valid, err)
+			}
+		}
+	}
+}

@@ -68,7 +68,13 @@ func Admit(log *slog.Logger, check Admission) func(http.Handler) http.Handler {
 			s := &admissionStep{request: r}
 			defer s.release()
 			permit, err := s.evaluate(w, check)
+			original := r
 			r = s.apply(w, r, err == nil)
+			if original != r {
+				// WithContext isolates application state. Pass only the matched
+				// route back through nested checks for upstream instrumentation.
+				defer func() { original.Pattern = r.Pattern }()
+			}
 			dispatch := next
 			if err != nil {
 				dispatch = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

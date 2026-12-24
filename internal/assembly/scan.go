@@ -160,7 +160,7 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle, portable bool) [
 	// File-backed test evidence is isolated from production imports.
 	testEvidence := len(p.Targets) != 0 && manifest.Under(path.Dir(rel), testSupportDir(p))
 	if len(p.Targets) != 0 {
-		inspectSystem(p, rel, f, report)
+		inspectSystem(m, rel, f, report)
 		if !domain || len(problems) != 0 {
 			return problems
 		}

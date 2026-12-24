@@ -90,6 +90,9 @@ func (in *packageInputs) addAdapter(dir string, p *manifest.Project, file string
 	if !token.IsIdentifier(set.Package) || set.Package == "_" {
 		return fmt.Errorf("%s: add a Go package for the transport adapter", key)
 	}
+	if err := set.CheckNativeHandlers(); err != nil {
+		return err
+	}
 	in.adapters[key] = set
 	return nil
 }

@@ -75,7 +75,7 @@ func BindModuleHTTP(modules []Module, attach map[string]func(*Registry)) []Modul
 			if err := owner.Register(reg); err != nil {
 				return err
 			}
-			if reg.httpRestrictions[name] == "" {
+			if reg.httpRestrictions[name] == "" && !reg.selectsHTTP(name) {
 				// Reserve this module's registration position. The HTTP dependencies
 				// themselves may only be available in its Setup.
 				first, at := len(reg.setups), len(reg.mounts)

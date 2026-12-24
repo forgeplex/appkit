@@ -16,6 +16,7 @@ func TestBindModuleHTTPOrder(t *testing.T) {
 	}{
 		{"all", []string{"before", "first", "second", "middle", "third", "after", "setup"}},
 		{"last,middle,front", []string{"third", "middle", "first", "second"}},
+		{"before,front", []string{"before", "first", "second"}},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			register := func(name string) Module {
@@ -24,6 +25,9 @@ func TestBindModuleHTTPOrder(t *testing.T) {
 						r.MountPublic("GET /"+name, http.NotFoundHandler())
 					}
 					if name == "before" {
+						r.MountPublic("GET /implicit", http.NotFoundHandler())
+					}
+					if name == "after" {
 						r.Setup(func(context.Context) error { r.MountPublic("GET /setup", http.NotFoundHandler()); return nil })
 					}
 					return nil
@@ -43,7 +47,8 @@ func TestBindModuleHTTPOrder(t *testing.T) {
 			handlers := map[string]func(*Registry){"front": bind("first", "second"), "last": bind("third")}
 			selected := BindModuleHTTP(modules, handlers)
 			clear(handlers)
-			app := New(selected, Target(tc.target), Security(SecurityMixed))
+			app := New(selected, Target(tc.target), Security(SecurityMixed),
+				ExposeProtocols("", ProtocolRoute{Protocol: "before.Read", Pattern: "GET /before", Public: true}))
 			if err := app.BuildHandlers(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -60,5 +65,34 @@ func TestBindModuleHTTPOrder(t *testing.T) {
 				t.Fatal(err, app.Routes())
 			}
 		})
+	}
+}
+
+func TestSelectedDomainSkipsImplicitHandlerDependencies(t *testing.T) {
+	for _, protocol := range []bool{true, false} {
+		m := ModuleFunc("docs", func(r *Registry) error {
+			if protocol {
+				r.MountPublic("GET /public", http.NotFoundHandler())
+			} else {
+				r.MountOperation("Lookup", "GET /public", "", http.NotFoundHandler())
+			}
+			return nil
+		})
+		modules := BindModuleHTTP([]Module{m}, map[string]func(*Registry){"docs": func(*Registry) {
+			t.Fatal("inactive handler attempted dependency registration")
+		}})
+		opts := []Option{Security(SecurityMixed)}
+		if protocol {
+			opts = append(opts, ExposeProtocols("", ProtocolRoute{Protocol: "docs.Lookup", Pattern: "GET /public", Public: true}))
+		} else {
+			opts = append(opts, Headless(), Surface("api", ":0", SurfaceOperations("docs")), ExposeOperations(OperationBinding{Operation: "docs.Lookup", Audience: "public"}))
+		}
+		a := New(modules, opts...)
+		if err := a.BuildHandlers(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if routes := a.Routes(); len(routes) != 1 || routes[0].Pattern != "GET /public" {
+			t.Fatal(routes)
+		}
 	}
 }

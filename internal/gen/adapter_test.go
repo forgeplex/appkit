@@ -70,6 +70,7 @@ service Example { `
 		"@public @handler Get any /a (Query) returns (View)",
 		"@public @handler Get get /a (Query) returns (View) {id=path.id}",
 		"@middleware(Check,Check) @authenticated @handler X get /a",
+		"@public @handler Get get /a } @server(adapter:\"internal/web\") service More{ @public @handler Get get /item returns (View)",
 		"@public @handler Get get /a } @server(adapter:\"internal/web\") service Example{ @public @handler Item get /item",
 	} {
 		if _, err := ParseHTTP("http/invalid.appkit", []byte(base+r+"}")); err == nil {

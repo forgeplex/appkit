@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/contract/wire"
 )
 
 // Invocation is the bounded JSON transport used by generated V2 capability
@@ -46,7 +47,7 @@ func Invocation[I, O any](log *slog.Logger, limitMiB int, check func(context.Con
 			return
 		}
 		raw = bytes.Trim(raw, " \t\r\n")
-		if err != nil || len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) || !uniqueDocument(raw) {
+		if err != nil || len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) || !uniqueDocument(raw, wire.Rule{}) {
 			WriteError(log, w, apperr.InvalidArgument("invalid JSON object"))
 			return
 		}
@@ -69,11 +70,13 @@ func Invocation[I, O any](log *slog.Logger, limitMiB int, check func(context.Con
 
 // Reject duplicate keys (including alternate casing accepted by encoding/json)
 // before binding any fields. Limit nesting independently of the byte limit.
-func uniqueDocument(raw []byte) bool {
+// Only explicitly declared string maps use exact keys. Invocation and
+// undeclared native extensions continue to reject case-insensitive duplicates.
+func uniqueDocument(raw []byte, root wire.Rule) bool {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
-	var value func(int) bool
-	value = func(depth int) bool {
+	var value func(int, wire.Rule) bool
+	value = func(depth int, rule wire.Rule) bool {
 		if depth > 64 {
 			return false
 		}
@@ -87,26 +90,32 @@ func uniqueDocument(raw []byte) bool {
 		}
 		keys := map[string]bool{}
 		for d.More() {
+			var child wire.Rule
 			if delim == '{' {
 				k, err := d.Token()
 				key, ok := k.(string)
 				if err != nil || !ok {
 					return false
 				}
-				key = strings.Map(foldKeyRune, key)
+				child = rule.Fields[key]
+				if rule.StringMapBytes == 0 {
+					key = strings.Map(foldKeyRune, key)
+				}
 				if keys[key] {
 					return false
 				}
 				keys[key] = true
+			} else if rule.Items != nil {
+				child = *rule.Items
 			}
-			if !value(depth + 1) {
+			if !value(depth+1, child) {
 				return false
 			}
 		}
 		_, err = d.Token()
 		return err == nil
 	}
-	if !value(0) {
+	if !value(0, root) {
 		return false
 	}
 	_, err := d.Token()

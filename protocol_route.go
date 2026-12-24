@@ -59,6 +59,12 @@ func (r *Registry) configureProtocols(cfg *appConfig, declared map[string]bool) 
 	return nil
 }
 
+// A selected domain owns only its declared operations and explicit protocols.
+// Its implicit routes, including local System handlers, are not active.
+func (r *Registry) selectsHTTP(module string) bool {
+	return r.operationSurfaces[module] != "" || r.protocols[module] != nil
+}
+
 // Run after Register and again after Setup. Never forward through a second
 // mux: another, more specific route on that mux could intercept a selection.
 func (r *Registry) selectOperationRoutes(httpEnabled bool) error {
@@ -72,7 +78,7 @@ func (r *Registry) selectOperationRoutes(httpEnabled bool) error {
 		selected := r.protocols[m.module]
 		if m.operation {
 			m.surface = surface
-		} else if surface != "" || selected != nil {
+		} else if r.selectsHTTP(m.module) {
 			p, ok := selected[m.pattern]
 			if !ok {
 				continue

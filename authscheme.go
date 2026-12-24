@@ -236,7 +236,7 @@ func (r *Registry) mountAuthSchemeOn(surface, pattern, scheme, policy string, h 
 	if policy == "" {
 		panic(fmt.Sprintf("appkit: 路由 %q 的 AuthPolicy 不能为空", pattern))
 	}
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	if r.httpRestrictions[r.current] != "" {

@@ -197,7 +197,7 @@ func hasToken(values []string, token string) bool {
 // binding before discarding extra fields. Keep field values in raw JSON.
 func projectResponse(data []byte, fields map[string]wire.Rule) ([]byte, error) {
 	var values map[string]json.RawMessage
-	if !utf8.Valid(data) || !uniqueDocument(data) || json.Unmarshal(data, &values) != nil || values == nil {
+	if !utf8.Valid(data) || !uniqueDocument(data, wire.Rule{Fields: fields}) || json.Unmarshal(data, &values) != nil || values == nil {
 		return nil, errors.New("invalid native JSON response")
 	}
 	for name := range values {

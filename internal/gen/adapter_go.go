@@ -26,10 +26,7 @@ func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 		if r.Expose != "" {
 			continue
 		}
-		if s.nativeFields[r.Handler] {
-			if r.Typed() {
-				return nil, fmt.Errorf("%s: an http.Handler field requires a native route", r.Location)
-			}
+		if s.nativeFields[r.Handler] != "" {
 			imports["errors"] = true
 		}
 		if len(r.Middleware) > 0 {
@@ -108,8 +105,8 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 				fmt.Fprintf(b, "if enabled%s {\n", current)
 			}
 		}
-		if s.nativeFields[r.Handler] {
-			fmt.Fprintf(b, "if h.%s==nil{return errors.New(%q)}\n", r.Handler, s.Adapter+": nil Handler."+r.Handler)
+		if s.nativeFields[r.Handler] != "" {
+			fmt.Fprintf(b, "if appkit.IsNilHTTPHandler(h.%s){return errors.New(%q)}\n", r.Handler, s.Adapter+": nil Handler."+r.Handler)
 		}
 		m, keys := r.mount()
 		if r.Doc != "" {
@@ -126,7 +123,7 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 		}
 		if r.Typed() {
 			s.writeTyped(b, r)
-		} else if s.nativeFields[r.Handler] {
+		} else if s.nativeFields[r.Handler] != "" {
 			fmt.Fprintf(b, "h.%s", r.Handler)
 		} else if r.Handler == "ServeHTTP" {
 			b.WriteString("h")

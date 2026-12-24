@@ -254,6 +254,26 @@ func install(){
 	if err != nil || len(routes) != 2 || inv.AdapterBindings != 2 || len(remaining) != 0 || routes[1].Expose != "docs.Receive" || routes[1].Policy != "notify" || routes[1].Source != src {
 		t.Fatal(inv, routes, remaining, err)
 	}
+	write(t, dir, "cmd/shop/legacy.go", []byte(`package main
+import hooks "example.org/shop/internal/web"
+var selectHooks=hooks.NotificationsHTTP
+`))
+	report, err := CheckDrift(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range report.Issues {
+		if entry.Path == "cmd/shop/legacy.go" && entry.Line == 3 && strings.Contains(entry.Message, "handlers") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing location and fix for old protocol selector", report)
+	}
+	if err := os.Remove(filepath.Join(dir, "cmd/shop/legacy.go")); err != nil {
+		t.Fatal(err)
+	}
 	for _, mut := range []string{"docs.Lookup", "docs.Liveness", "docs.Unknown"} {
 		write(t, dir, src, []byte(strings.ReplaceAll(sig, "docs.Observe", mut)))
 		if err := Generate(t.Context(), dir, false); err == nil {

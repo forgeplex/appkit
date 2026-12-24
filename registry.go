@@ -102,6 +102,7 @@ type binding struct {
 }
 
 type mountReg struct {
+	registration int // position during Register, zero when mounted later
 	operation    bool
 	surface      string
 	pattern      string
@@ -187,13 +188,17 @@ func (r *Registry) guardWritable(op string) {
 	}
 }
 
+// IsNilHTTPHandler reports both a nil interface and a typed nil. Generated
+// adapters check native fields before any middleware can hide a missing value.
+func IsNilHTTPHandler(h http.Handler) bool { return nilValue(h) }
+
 func (r *Registry) mount(pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.mountOn("", pattern, h, security, permission)
 }
 
 func (r *Registry) mountOn(surface, pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.guardWritable(fmt.Sprintf("挂载路由 %q", pattern))
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	if r.httpRestrictions[r.current] != "" {
@@ -558,10 +563,15 @@ func (r *Registry) runSetups(ctx context.Context) (err error) {
 			return e
 		}
 		if s.httpSlot > 0 && len(r.mounts) > before {
-			ordered = append(ordered, r.mounts[next:s.httpSlot-1]...)
+			// Use ordinals, not indices. Protocol and surface selection can
+			// remove arbitrary entries from the middle of the original list.
+			start := next
+			for next < before && r.mounts[next].registration > 0 && r.mounts[next].registration < s.httpSlot {
+				next++
+			}
+			ordered = append(ordered, r.mounts[start:next]...)
 			ordered = append(ordered, r.mounts[before:]...)
 			r.mounts = r.mounts[:before]
-			next = s.httpSlot - 1
 		}
 	}
 	if ordered != nil {

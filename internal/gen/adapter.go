@@ -120,6 +120,7 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 		h.docs = files[path].docs
 	}
 	services := map[string]bool{}
+	methods := map[string][2]string{}
 	for _, g := range f.groups {
 		if !ValidOperationName(g.service) || services[g.service] {
 			return HTTPSet{}, fmt.Errorf("%s: expected unique exported service name, got %q", path, g.service)
@@ -127,7 +128,7 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 		services[g.service] = true
 		mux := http.NewServeMux()
 		protocols := map[string]bool{}
-		methods := map[string][2]string{}
+		local := false
 		for i := g.start; i < g.end; i++ {
 			r := &h.Routes[i]
 			for j, c := range r.Access.Responses {
@@ -138,7 +139,7 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 			}
 			if r.Expose != "" {
 				domain, op, _ := strings.Cut(r.Expose, ".")
-				if !rePackage.MatchString(domain) || !ValidOperationName(op) || protocols[r.Expose] || len(methods) > 0 {
+				if !rePackage.MatchString(domain) || !ValidOperationName(op) || protocols[r.Expose] || local {
 					return HTTPSet{}, fmt.Errorf("%s: expected unique @expose domain.Protocol in a separate service", r.Location)
 				}
 				protocols[r.Expose] = true
@@ -149,6 +150,7 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 			if len(protocols) > 0 || !token.IsIdentifier(r.Handler) || r.Handler == "_" || ok && sig != prev {
 				return HTTPSet{}, fmt.Errorf("%s: invalid or conflicting local handler %s", r.Location, r.Handler)
 			}
+			local = true
 			methods[r.Handler] = sig
 			if err := r.checkAdapter(h.Types, mux); err != nil {
 				return HTTPSet{}, fmt.Errorf("%s: %w", r.Location, err)

@@ -2,9 +2,15 @@ package gen
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/contract/wire"
+	"github.com/forgeplex/appkit/httpserver"
 	"github.com/forgeplex/appkit/internal/manifest"
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -58,6 +64,10 @@ func TestHTTPDocumentResponses(t *testing.T) {
 		t.Fatal(raw)
 	}
 	checkStreamDocs(t, doc, "/events", "get", "/socket")
+	socket := section(t, doc, "paths", "/socket", "get")
+	if socket["parameters"] != nil || section(t, socket, "responses", "101")["headers"] != nil {
+		t.Fatal("native WebSocket acquired a V2 subprotocol", socket)
+	}
 }
 
 func checkStreamDocs(t *testing.T, doc specMap, feed, verb, chat string) {
@@ -300,5 +310,179 @@ func TestHTTPResponseDocumentation(t *testing.T) {
 	p := &manifest.Project{Domain: "docs", Kind: "domain", Module: "example.org/domain-docs", Postgres: true, Embedded: true}
 	if _, err := ParseDomain(p, map[string][]byte{"contract/docs.appkit": []byte(domain)}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHTTPDocumentExplicitRejectionStatus(t *testing.T) {
+	set, err := ParseHTTP("http/site.appkit", []byte(`syntax="v2"
+type Request struct { ID string }
+type Failure struct { Reason string }
+@server(adapter:"internal/web") service Tasks {
+ @public @handler Submit post /tasks (Request) returns {
+   204 (empty)
+   422 (json Failure) headers ("X-Reason": "declared")
+   500 (empty)
+ }
+ @public @handler Raw get /raw returns { 422 (native Failure) headers ("X-Reason": "declared") }
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := specification(t, HTTPDocument{Name: "site", Adapters: []HTTPSet{set}})
+	cases := section(t, doc, "paths", "/tasks", "post", "responses")
+	invalid := section(t, cases, "422")
+	section(t, invalid, "content", "application/json", "schema", "properties", "reason")
+	header := section(t, invalid, "headers", "X-Reason")
+	if header["required"] != false || section(t, header, "x-appkit-declared-response", "schema")["const"] != "declared" {
+		t.Fatal("declaration leaked into framework rejection", header)
+	}
+	section(t, cases, "500", "content", "application/problem+json")
+	if section(t, cases, "500")["x-appkit-declared-empty"] != true || section(t, cases, "500", "content")["application/json"] != nil {
+		t.Fatal("lost empty response", cases)
+	}
+	route := set.Routes[0]
+	req := httptest.NewRequest(http.MethodPost, "/tasks", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	_, err = httpserver.JSONFields(req, route.Bind, set.Types[route.Input])
+	if err == nil {
+		t.Fatal("missing required input accepted")
+	}
+	w := httptest.NewRecorder()
+	httpserver.WriteError(nil, w, err)
+	if w.Code != 422 || section(t, invalid, "content")[w.Header().Get("Content-Type")] == nil {
+		t.Fatal("undocumented binding error", w.Code, w.Header())
+	}
+	if httpserver.CheckResponse(w.Result(), route.Access.Responses[1].ResponseContract) == nil {
+		t.Fatal("replay accepted rejection in place of a declared business response")
+	}
+	native := section(t, doc, "paths", "/raw", "get", "responses", "422")
+	if section(t, native, "headers", "X-Reason")["required"] != true || section(t, native, "content")["application/problem+json"] != nil {
+		t.Fatal("native response changed", native)
+	}
+}
+
+func TestHTTPDocumentPagedRowFields(t *testing.T) {
+	p := &manifest.Project{Domain: "store", Kind: "domain", Module: "example.org/store", Postgres: true, Tenant: true}
+	d, err := ParseDomain(p, map[string][]byte{"contract/store.appkit": []byte(`syntax="v2" domain store
+permission view "Read"
+type Filter struct { Term string }
+type Item struct {
+    // Inventory number
+    ID string
+    // Quantity per customer
+    Limit string
+}
+type Service interface {
+ @query(list) @permission(view) Browse(Filter) (Item,error)
+ @query(report) @permission(view) Report(Filter) (Item,error)
+}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := ParseHTTP("http/store.appkit", []byte(`syntax="v2"
+@server(auth:session) service Store {
+ @handler store.Browse get /items
+ @handler store.Report get /report
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := map[string]Operation{}
+	for _, o := range d.Operations {
+		ops["store."+o.Name] = o
+	}
+	doc := specification(t, HTTPDocument{Name: "store", Bindings: set, Ceiling: []string{"store:view"}, Operations: ops})
+	for _, path := range []string{"/items", "/report"} {
+		reply := section(t, doc, "paths", path, "get", "responses", "200")
+		props := section(t, reply, "content", "application/json", "schema", "properties")
+		row := section(t, props, "data", "items", "properties")
+		if section(t, row, "id")["description"] != "Inventory number" || section(t, row, "limit")["description"] != "Quantity per customer" || section(t, props, "pagination", "properties", "limit")["description"] != nil {
+			t.Fatal("misplaced row documentation", props)
+		}
+		if section(t, reply, "headers", "Cache-Control", "schema")["const"] != "no-store" {
+			t.Fatal("missing cache policy", reply)
+		}
+	}
+	if len(operationResponse(Operation{Action: "read", Success: 200}).Headers) != 0 {
+		t.Fatal("ordinary local read changed caching")
+	}
+}
+
+func TestV2CollectionSchemaDirections(t *testing.T) {
+	const source = `version: 2
+package: chatv2
+system: chat
+types:
+  - {name: PreviewRequest, fields: [{name: job, type: Job}]}
+  - {name: PreviewResponse, alias: Job}
+  - {name: Job, fields: [{name: details, type: Details}]}
+  - name: Details
+    fields:
+      - {name: ids, type: "[]string"}
+      - {name: meta, type: "map[string]string"}
+      - {name: tags, type: "[]string", omit: empty}
+      - {name: extra, type: "map[string]number", omit: zero}
+methods:
+  - {name: Preview, kind: unary, path: /v2/preview, internalRPC: service, invokeMiB: 2, doc: Preview}
+  - {name: Clear, kind: unary, path: /v2/clear, doc: Clear}
+`
+	files, err := RenderContractSource("contract.yaml", []byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rpc specMap
+	if err = yaml.Unmarshal(files["openapi_v2.yaml"], &rpc); err != nil {
+		t.Fatal(err)
+	}
+	clear := section(t, rpc, "paths", "/v2/clear", "post", "responses", "200", "content", "application/json", "schema")
+	if clear["type"] != "object" || clear["additionalProperties"] != false || !bytes.Contains(files["server_v2.gen.go"], []byte("writeJSONV2(w, struct{}{})")) {
+		t.Fatal("missing empty JSON reply", clear)
+	}
+	pkg, err := RenderPublishedPackage("contract/chatv2/contract.yaml", []byte(source), "chatv2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := specification(t, HTTPDocument{Name: "site", Invocations: *pkg, Domain: true, Local: []Operation{{Name: "InvokePreview", Action: "invoke", InvokeMiB: 2, Permission: "chat:invoke", Method: "POST", Path: "/preview", Success: 200}}})
+	for _, doc := range []specMap{rpc, domain} {
+		schemas := section(t, doc, "components", "schemas")
+		deref := func(s specMap) specMap {
+			return section(t, schemas, strings.TrimPrefix(s["$ref"].(string), "#/components/schemas/"))
+		}
+		input := deref(section(t, schemas, "PreviewRequestV2", "properties", "job"))
+		output := deref(section(t, schemas, "PreviewResponseV2"))
+		req := section(t, deref(section(t, input, "properties", "details")), "properties")
+		res := section(t, deref(section(t, output, "properties", "details")), "properties")
+		for field, kind := range map[string]string{"ids": "array", "meta": "object"} {
+			if section(t, req, field)["type"] != kind || !reflect.DeepEqual(section(t, res, field)["type"], []any{kind, "null"}) {
+				t.Fatal("wrong collection type", req, res)
+			}
+		}
+		if section(t, res, "ids", "items")["type"] != "string" || section(t, res, "meta", "additionalProperties")["type"] != "string" || section(t, res, "tags")["type"] != "array" || section(t, res, "extra")["type"] != "object" || section(t, res, "extra", "additionalProperties")["type"] != "number" {
+			t.Fatal("lost collection constraints", res)
+		}
+	}
+	type details struct {
+		IDs  []string          `json:"ids"`
+		Meta map[string]string `json:"meta"`
+	}
+	type job struct {
+		Details details `json:"details"`
+	}
+	type input struct {
+		Job job `json:"job"`
+	}
+	request := func(raw string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/preview", strings.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	if wire.ReadInvocation(request(`{"job":{"details":{"ids":null}}}`), new(input), 2) == nil {
+		t.Fatal("RPC accepted null")
+	}
+	w := httptest.NewRecorder()
+	h := httpserver.Invocation(nil, 2, func(context.Context) error { return nil }, func(context.Context, input) (job, error) { return job{}, nil })
+	h.ServeHTTP(w, request("{}"))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"ids":null`) || !strings.Contains(w.Body.String(), `"meta":null`) {
+		t.Fatal(w.Code, w.Body)
 	}
 }

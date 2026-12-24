@@ -351,6 +351,12 @@ func (o Operation) SensitiveOutput() bool {
 	return slices.ContainsFunc(o.Output, func(name string) bool { return o.Rules[name].Sensitive })
 }
 
+// NoStore reports whether the generated operation handler disables caching.
+// MountContractOperation additionally disables caching for host-bound routes.
+func (o Operation) NoStore() bool {
+	return o.Handshake() || o.Dispatch() || o.Independent() || o.SensitiveOutput() || o.Action == "current"
+}
+
 func (o Operation) SensitiveInput() bool {
 	for field := range o.Input {
 		if o.Rules[field].Sensitive {

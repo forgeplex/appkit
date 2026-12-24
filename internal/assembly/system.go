@@ -3,6 +3,8 @@ package assembly
 import (
 	"fmt"
 	"go/ast"
+	"io/fs"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -14,8 +16,8 @@ import (
 
 const deploymentFile = "internal/assembly/deployment.gen.go"
 
-// retireTargets removes only intact, path-bound generated role bindings and
-// cmd/<target>/main.go files. A handwritten file is never a deletion request.
+// retireTargets removes only intact, path-bound generated target and adapter
+// files. A handwritten file is never a deletion request.
 func retireTargets(dir string, p *manifest.Project, out map[string][]byte, reads *driftReads) error {
 	candidate := func(name string) error {
 		if _, ok := out[name]; ok {
@@ -34,13 +36,38 @@ func retireTargets(dir string, p *manifest.Project, out map[string][]byte, reads
 		}
 		return nil
 	}
-	for _, pkg := range p.Adapters.Transport {
-		if err := candidate(pkg + "/" + embeddedTargetFile); err != nil {
+	// A removed transport grant no longer names its directory. Look for the
+	// two reserved basenames only in this module, without following links.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return err
 		}
-		if err := candidate(pkg + "/" + adapterFile); err != nil {
-			return err
+		if name == "." {
+			return nil
 		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") || d.Name() == "vendor" || manifest.InNodeModules(d.Name()) || name == "sdk" || name == "docs" {
+				return fs.SkipDir
+			}
+			if _, err := root.Lstat(name + "/go.mod"); err == nil {
+				return fs.SkipDir
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && path.Dir(name) != "." && (d.Name() == embeddedTargetFile || d.Name() == adapterFile) {
+			return candidate(name)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if err := candidate(deploymentFile); err != nil {
 		return err
@@ -127,7 +154,8 @@ func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(as
 // import them. In particular the host cannot install a test helper.
 func testSupportDir(p *manifest.Project) string { return "internal/" + p.System + "/testsupport" }
 
-func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast.Node, string)) {
+func inspectSystem(m model, rel string, f *ast.File, report func(ast.Node, string)) {
+	p := m.Project
 	systemBindings(p, rel, f, report)
 	dir := path.Dir(rel)
 	target, command := p.TargetIn(dir)
@@ -135,6 +163,27 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 	storage := slices.Contains(p.Adapters.Storage, dir)
 	transport := slices.Contains(p.Adapters.Transport, dir)
 	aliases := map[string]string{}
+	// The old protocol selector was exported as <Service>HTTP. Match the
+	// declared adapter and service, not unrelated functions ending in HTTP.
+	protocolOption := func(pkg, name string) bool {
+		if pkg == "" || !strings.HasSuffix(name, "HTTP") {
+			return false
+		}
+		for _, route := range m.packages.adapters[pkg].Routes {
+			if route.Expose != "" && name == route.Service+"HTTP" {
+				return true
+			}
+		}
+		return false
+	}
+	const moveOption = "删除手写协议选择，在目标的 handlers 中选择 @expose 适配器并指定 surface，执行 appkit gen app"
+	if transport {
+		for _, id := range f.Unresolved {
+			if protocolOption(dir, id.Name) {
+				report(id, moveOption)
+			}
+		}
+	}
 	for _, s := range f.Imports {
 		imp, _ := strconv.Unquote(s.Path.Value)
 		name := path.Base(imp)
@@ -220,6 +269,8 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 			report(x.Sel, "本地存储只能通过 localstore.Open 或 localstore.OpenSQLiteReadOnly 装配")
 		case (target.RequestGuard || len(target.Handlers) > 0 || p.IsHTTPAssembly(dir)) && imp == manifest.Framework && sel == "New":
 			report(x.Sel, "声明 requestGuard 或 handlers 的目标必须使用生成的 newHTTPApp")
+		case strings.HasPrefix(imp, p.Module+"/") && protocolOption(strings.TrimPrefix(imp, p.Module+"/"), sel):
+			report(x.Sel, moveOption)
 		case sel == "AppKitRegisterHTTP" && !transport:
 			report(x.Sel, "HTTP 注册只能由生成的目标入口调用，请在 targets[].handlers 中声明")
 		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ActionMiddleware" || sel == "ObserveResponse"):

@@ -3,12 +3,11 @@ package gen
 import (
 	"bytes"
 	"fmt"
-	"github.com/forgeplex/appkit/contract/wire"
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 
+	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/refs"
 )
 
@@ -18,9 +17,9 @@ import (
 // 标量一律经 strconv.Quote 输出（yaml 双引号字符串兼容 Go 转义），
 // doc 文本里的冒号/引号/换行不会破坏 yaml 结构。
 func renderOpenAPI(doc *contractDoc) []byte {
-	named := map[string]bool{}
+	named := map[string]string{}
 	for _, t := range doc.Types {
-		named[t.Name] = true
+		named[t.Name] = t.Name
 	}
 
 	var b bytes.Buffer
@@ -60,14 +59,14 @@ func renderOpenAPI(doc *contractDoc) []byte {
 
 	b.WriteString("components:\n  schemas:\n")
 	for _, t := range doc.Types {
-		renderOpenAPISchema(&b, t.Name, t.Doc, t.Fields, nil, false)
+		renderOpenAPISchema(&b, t.Name, t.Doc, t.Fields, schemaView{})
 	}
 	for _, m := range doc.Methods {
 		if len(m.Request) > 0 {
-			renderOpenAPISchema(&b, m.Name+"Request", m.Name+" 的请求 DTO。", m.Request, named, false)
+			renderOpenAPISchema(&b, m.Name+"Request", m.Name+" 的请求 DTO。", m.Request, schemaView{names: named})
 		}
 		if len(m.Response) > 0 {
-			renderOpenAPISchema(&b, m.Name+"Reply", m.Name+" 的响应 DTO。", m.Response, named, true)
+			renderOpenAPISchema(&b, m.Name+"Reply", m.Name+" 的响应 DTO。", m.Response, schemaView{names: named, response: true})
 		}
 	}
 	// Problem 与 apperr.Problem 的 json 字段一一对应。
@@ -96,23 +95,32 @@ func renderOpenAPI(doc *contractDoc) []byte {
 	return b.Bytes()
 }
 
+// A shared DTO may have distinct request and response representations.
+// Only V2 output collections without an omit tag are described as nullable.
+type schemaView struct {
+	names                            map[string]string
+	response, nilCollections, closed bool
+}
+
 // renderOpenAPISchema 渲染 components.schemas 下的一个 object schema。
-func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, named map[string]bool, response bool) {
+func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, view schemaView) {
 	fmt.Fprintf(b, "    %s:\n      type: object\n", name)
 	if doc != "" {
 		fmt.Fprintf(b, "      description: %s\n", strconv.Quote(doc))
 	}
 	if len(fields) > 0 && fields[0].rule != nil {
 		b.WriteString("      additionalProperties: false\n      x-appkit-validation: server-authoritative\n")
+	} else if view.closed {
+		b.WriteString("      additionalProperties: false\n")
 	}
 	b.WriteString("      properties:\n")
 	var required []string
 	for _, f := range fields {
 		fmt.Fprintf(b, "        %s:\n", strconv.Quote(f.Name))
 		if f.rule != nil {
-			renderRule(b, "          ", *f.rule, fieldDoc{}, false, response)
+			renderRule(b, "          ", *f.rule, fieldDoc{}, false, view.response)
 		} else {
-			writeOpenAPIType(b, "          ", f.Type, named)
+			view.writeField(b, "          ", f)
 		}
 		if f.Required {
 			required = append(required, f.Name)
@@ -126,18 +134,34 @@ func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, n
 	}
 }
 
-// writeOpenAPIType 按缩进写出字段类型（标量/数组/命名 DTO 引用）。
-func writeOpenAPIType(b *bytes.Buffer, indent, typeStr string, named map[string]bool) {
-	if strings.HasPrefix(typeStr, "[]") {
-		fmt.Fprintf(b, "%stype: array\n%sitems:\n", indent, indent)
-		writeOpenAPIType(b, indent+"  ", typeStr[2:], named)
+func (v schemaView) writeField(b *bytes.Buffer, indent string, f fieldDef) {
+	v.nilCollections = v.nilCollections && f.Omit == ""
+	v.writeType(b, indent, f.Type)
+}
+
+func (v schemaView) writeType(b *bytes.Buffer, indent, typeStr string) {
+	prefix, base := payloadType(typeStr)
+	if prefix == "[]" || prefix == "map[string]" {
+		kind, property := "array", "items"
+		if prefix == "map[string]" {
+			kind, property = "object", "additionalProperties"
+		}
+		if v.nilCollections {
+			kind = "[" + kind + ", \"null\"]"
+		}
+		fmt.Fprintf(b, "%stype: %s\n%s%s:\n", indent, kind, indent, property)
+		v.writeType(b, indent+"  ", base)
 		return
 	}
-	if named != nil && named[typeStr] {
-		fmt.Fprintf(b, "%s$ref: %s\n", indent, strconv.Quote("#/components/schemas/"+typeStr))
+	if name := v.names[base]; name != "" {
+		fmt.Fprintf(b, "%s$ref: %s\n", indent, strconv.Quote("#/components/schemas/"+name))
 		return
 	}
-	switch typeStr {
+	switch base {
+	case "int":
+		fmt.Fprintf(b, "%stype: integer\n", indent)
+	case "number":
+		fmt.Fprintf(b, "%stype: number\n", indent)
 	case "string":
 		fmt.Fprintf(b, "%stype: string\n", indent)
 	case "int64":

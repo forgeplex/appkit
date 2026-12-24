@@ -13,7 +13,7 @@ import (
 )
 
 type HTTPSet struct {
-	nativeFields map[string]bool
+	nativeFields map[string]string
 	docs         map[string]fieldDocs
 	Constructor  *HandlerConstructor             `yaml:"-"`
 	Imports      map[string]string               `yaml:"-"`

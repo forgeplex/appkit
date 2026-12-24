@@ -2,12 +2,13 @@ package assembly
 
 import (
 	"errors"
-	"github.com/forgeplex/appkit/internal/manifest"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
 )
 
 const viewSources = `syntax = "v2"
@@ -92,11 +93,12 @@ import(
 type native struct{}
 func(*native)ServeHTTP(w http.ResponseWriter,r *http.Request){w.WriteHeader(202)}
 func TestHandlers(t *testing.T) {
- for _,mode:=range []string{"on","off","error","nil","missing","field","restricted","filtered","duplicate","undeclared","migrate","absent","cycle","owner-error"}{
+ for _,mode:=range []string{"on","off","error","nil","missing","field","typed-nil","restricted","filtered","duplicate","undeclared","migrate","absent","cycle","owner-error"}{
  t.Run(mode,func(t *testing.T){
    in:=&web.Input{Mode:mode}
    if mode=="on"{in.Native=&native{}}
    if mode=="field"{in.Mode="on"}
+   if mode=="typed-nil"{in.Mode="on";in.Native=(*native)(nil)}
    m:=appkit.ModuleFunc("library",func(reg *appkit.Registry)error{
     if mode=="owner-error"{return errors.New("owner failed")}
     reg.Setup(func(context.Context)error{
@@ -125,10 +127,10 @@ func TestHandlers(t *testing.T) {
    }
    err:=a.BuildHandlers(t.Context())
    switch mode{
-   case "error","nil","missing","field","duplicate","undeclared","cycle","owner-error":
+   case "error","nil","missing","field","typed-nil","duplicate","undeclared","cycle","owner-error":
       if err==nil{t.Fatal("expected startup failure")}
       if mode=="missing"&&!errors.Is(err,appkit.ErrNotProvided){t.Fatal(err)}
-      for k,v:=range map[string]string{"field":"nil Handler.Page","error":"bad options","cycle":"依赖循环","owner-error":"owner failed"}{
+      for k,v:=range map[string]string{"typed-nil":"nil Handler.Page","field":"nil Handler.Page","error":"bad options","cycle":"依赖循环","owner-error":"owner failed"}{
          if mode==k&&!strings.Contains(err.Error(),v){t.Fatal(err)}
       }
       return
@@ -166,6 +168,8 @@ func TestHandlerDeclarationDiagnostics(t *testing.T) {
 	for _, tt := range []struct{ name, cfg, handler, dsl, why string }{
 		{"unselected", fleet, valid, viewSources, "handlers"},
 		{"owner", strings.Replace(cfg, ", module: lib", "", 1), valid, viewSources, "module"},
+		{"hidden native field", cfg, strings.Replace(valid, "type Handler struct{}", "import \"net/http\";type Handler struct{Page http.Handler}", 1), strings.Replace(viewSources, "@public @handler Page", `@middleware(Limit) @scheme("peer","health") @handler Page`, 1), "would hide"},
+		{"hidden native object", cfg, valid, strings.Replace(viewSources, "@public @handler Page", `@middleware(Limit) @scheme("peer","health") @handler ServeHTTP`, 1), "would hide"},
 		{"no ctor", cfg, "package web", viewSources, "NewHandler"},
 		{"duplicate", cfg, valid + "func NewHandler()*Handler{return nil}", viewSources, "one NewHandler"},
 		{"constructor results", cfg, "package web;func NewHandler()(v,e *Handler){return}", viewSources, "NewHandler"},
@@ -215,5 +219,119 @@ func TestInspectHandlerSelection(t *testing.T) {
 	}
 	if len(inv.Changes) != 2 || inv.Changes[0].Adapter != "internal/web" || inv.Changes[1].Target != "shop" {
 		t.Fatal(inv.Changes)
+	}
+}
+
+func TestDelegatedCommandOwnsNoSessionBindings(t *testing.T) {
+	dir := webFixture(t)
+	config := strings.NewReplacer("adapters:\n", "adapters:\n  composition: [internal/web]\n", "requestGuard: true", `requestGuard: true, assembly: internal/web, handlers: [{adapter: internal/web, module: host}], http: ops, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`).Replace(fleet)
+	write(t, dir, declaration, []byte(config))
+	write(t, dir, "internal/web/site.go", []byte(`package web
+import "net/http"
+type Handler struct{}
+func NewHandler()*Handler{return &Handler{}}
+func(*Handler)ServeHTTP(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)}`))
+	write(t, dir, "http/site.appkit", []byte(`syntax="v2"
+@server(adapter:"internal/web") service Site { @public @handler ServeHTTP get /site }`))
+	write(t, dir, "http/ops.appkit", []byte(`syntax="v2"
+@server(auth:opsSession) service user {
+ @middleware(CheckAccess) @handler catalog.Detail get /detail { id = principal.user_id }
+}`))
+	for _, check := range []bool{false, true} {
+		if err := Generate(t.Context(), dir, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, dir, "mod", "tidy")
+	run(t, dir, "test", "-mod=readonly", "./cmd/editor", "./internal/web")
+
+	// Retire both projections in one edit, including removal of the old grant.
+	write(t, dir, declaration, []byte(strings.Replace(fleet, "transport: [internal/web]", "transport: [internal/other]", 1)))
+	for _, name := range []string{"internal/web/site.go", "http/site.appkit", "http/ops.appkit"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := CheckDrift(t.Context(), dir)
+	if err != nil || len(report.Issues) == 0 {
+		t.Fatal(report, err)
+	}
+	for _, file := range []string{adapterFile, embeddedTargetFile} {
+		if _, err := os.Stat(filepath.Join(dir, "internal/web", file)); err != nil {
+			t.Fatal("check removed output", err)
+		}
+	}
+	for _, check := range []bool{false, true} {
+		if err := Generate(t.Context(), dir, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{adapterFile, embeddedTargetFile} {
+		if _, err := os.Stat(filepath.Join(dir, "internal/web", file)); !os.IsNotExist(err) {
+			t.Fatal("retained", file, err)
+		}
+	}
+}
+func TestAdapterRetirementScope(t *testing.T) {
+	dir := t.TempDir()
+	p, err := manifest.ParseV2([]byte(fleet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "child/go.mod", []byte("module example.org/child\n"))
+	for _, pkg := range []string{"old", "modified", "copied", "vendor/old", "node_modules/pkg", "ui/Node_Modules/pkg", ".old", "child/internal/web", "docs/old", "sdk/old"} {
+		for _, file := range []string{adapterFile, embeddedTargetFile} {
+			name := pkg + "/" + file
+			content := mark(name, []byte("package web\n"))
+			if pkg == "modified" {
+				content = append(content, ' ')
+			}
+			if pkg == "copied" {
+				content = mark("old/"+file, []byte("package web\n"))
+			}
+			write(t, dir, name, content)
+		}
+	}
+	out := map[string][]byte{}
+	if err := retireTargets(dir, p, out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("unexpected deletions %v", out)
+	}
+	for _, file := range []string{adapterFile, embeddedTargetFile} {
+		if b, found := out["old/"+file]; !found || b != nil {
+			t.Fatal(file)
+		}
+	}
+}
+
+func TestHandlerPresetMiddleware(t *testing.T) {
+	dir := webFixture(t)
+	config := strings.Replace(fleet, "  - {name: shop, mode: postgres, tasks: true}", `  - {name: shop, mode: postgres, middleware: [Quota], exposurePresets: {read: reader}, exposure: {catalog.ReadItem: {audience: public}}}
+  - {name: reader, mode: postgres, handlers: [{adapter: internal/web, module: host}], exposure: {catalog.ReadItem: {audience: public}}}`, 1)
+	write(t, dir, "internal/web/site.go", []byte("package web\ntype Handler struct{}\nfunc NewHandler()*Handler{return &Handler{}}\n"))
+	write(t, dir, "http/local.appkit", []byte(`syntax="v2"
+@server(adapter:"internal/web")
+service Web {
+ @middleware(Quota) @public @handler Page get /local
+}`))
+	for _, tc := range []struct{ config, want string }{
+		{config, "preset read selects reader"},
+		{strings.Replace(config, "middleware: [Quota]", "middleware: [Limit]", 1), ""},
+		{strings.Replace(config, "module: host", "module: host, surface: aux", 1), ""},
+		{strings.NewReplacer("middleware: [Quota]", "middleware: [Limit]", "name: reader,", "name: reader, middleware: [Quota],").Replace(config), "target reader"},
+	} {
+		write(t, dir, declaration, []byte(tc.config))
+		err := Generate(t.Context(), dir, false)
+		if tc.want == "" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "http/local.appkit:4: middleware Quota") {
+			t.Fatalf("want %q at middleware location, got %v", tc.want, err)
+		}
 	}
 }

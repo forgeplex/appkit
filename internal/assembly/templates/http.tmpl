@@ -26,7 +26,7 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Declaration}},binding map[string]string{{end}}{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-        {{if or .Handshake .Dispatch .Independent .SensitiveOutput (eq .Action "current")}}w.Header().Set("Cache-Control","no-store")
+        {{if .NoStore}}w.Header().Set("Cache-Control","no-store")
         {{end}}{{if .Handshake}}
  if len(r.Header.Values("Idempotency-Key"))!=0||len(r.Header.Values("X-Action-Auth-ID"))!=0||r.URL.RawQuery!=""||r.URL.ForceQuery{
  httpserver.WriteError(log,w,apperr.InvalidArgument("handshake requires a single request body"));return

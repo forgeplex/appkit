@@ -54,7 +54,7 @@ type documentedRoute struct {
 // and reports. It must never use an RPC response as a user HTTP reply.
 func operationResponse(o Operation) HTTPResponse {
 	c := HTTPResponse{ResponseContract: httpserver.ResponseContract{Status: o.Success, Kind: "data", Fields: map[string]wire.Rule{}}, docs: o.outputDocs}
-	if o.Handshake() || o.Dispatch() || o.Independent() || o.SensitiveOutput() || o.Action == "current" {
+	if o.Declaration != nil || o.NoStore() {
 		c.Headers = map[string]string{"Cache-Control": "no-store"}
 	}
 	if o.Invocation() {
@@ -65,7 +65,7 @@ func operationResponse(o Operation) HTTPResponse {
 		c.Kind = "json"
 		c.Fields["data"] = o.Rules["items"]
 		c.Fields["pagination"] = wire.Rule{Fields: pageMetadata(o)}
-		c.docs = fieldDocs{"data": o.outputDocs["items"], "pagination": {fields: o.outputDocs}}
+		c.docs = fieldDocs{"data": {fields: o.outputDocs}}
 		if o.Summary != nil {
 			c.Fields["summary"] = wire.Rule{Fields: o.Summary}
 			c.docs["summary"] = fieldDoc{fields: o.summaryDocs}
@@ -383,14 +383,24 @@ func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 		desc = fmt.Sprintf("HTTP %d", c.Status)
 	}
 	fmt.Fprintf(b, "        \"%d\":\n          description: %q\n", c.Status, desc)
+	// An explicit status overrides OpenAPI's default. Generated handlers can
+	// still reject a request before selecting any business response. Headers
+	// then need not be present and may differ (for example Retry-After).
+	problem := !c.native() && c.Status >= 400
 	if len(c.Headers) > 0 {
 		b.WriteString("          headers:\n")
 		for _, key := range slices.Sorted(maps.Keys(c.Headers)) {
-			fmt.Fprintf(b, "            %q:\n              required: true\n              schema:\n                type: string\n", key)
+			fmt.Fprintf(b, "            %q:\n", key)
+			indent := "              "
+			if problem {
+				b.WriteString("              required: false\n              schema: {type: string}\n              x-appkit-declared-response:\n")
+				indent += "  "
+			}
+			fmt.Fprintf(b, "%[1]srequired: true\n%[1]sschema:\n%[1]s  type: string\n", indent)
 			if value := c.Headers[key]; value != "" {
-				fmt.Fprintf(b, "                const: %q\n", value)
+				fmt.Fprintf(b, "%s  const: %q\n", indent, value)
 			} else {
-				b.WriteString("                minLength: 1\n")
+				b.WriteString(indent + "  minLength: 1\n")
 			}
 		}
 	}
@@ -402,13 +412,23 @@ func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 		b.WriteString("          x-appkit-coverage: stream-headers-only\n          content:\n            text/event-stream:\n              schema: {type: string}\n")
 		return
 	case "empty":
-		return
+		if !problem {
+			return
+		}
+		b.WriteString("          x-appkit-declared-empty: true\n")
 	case "native":
 		if c.Fields == nil {
 			return
 		}
 	}
-	b.WriteString("          content:\n            application/json:\n              schema:\n")
+	b.WriteString("          content:\n")
+	if problem {
+		b.WriteString("            application/problem+json: {schema: {type: object}}\n")
+		if c.Kind == "empty" {
+			return
+		}
+	}
+	b.WriteString("            application/json:\n              schema:\n")
 	if c.Kind == "invocation" {
 		fmt.Fprintf(b, "                type: object\n                additionalProperties: false\n                required: [data]\n                properties: {data: {$ref: %q}}\n", "#/components/schemas/"+c.Type)
 		return

@@ -395,6 +395,10 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 	return inv, nil
 }
 
+func liveSession(b manifest.HTTPExposure) bool {
+	return b.Audience == "user" && b.Policy != "" && b.Provider != ""
+}
+
 type inspectionBinding struct {
 	manifest.HTTPExposure
 	route *gen.HTTPRoute
@@ -489,7 +493,7 @@ func (s inspectionSource) appendEntries(inv *MigrationInventory, t MigrationTarg
 			// The template binds platform and tenant-user (dispatch) to users.
 			case o.Confirmation != "" && b.Audience != "user" && (b.Audience != "api" || o.Platform() || o.Dispatch()):
 				row.Status, row.Reason = "unverified", "confirmation_audience_mismatch"
-			case o.Public != (b.Audience == "public") || o.Handshake() && (b.Audience != "user" || b.Policy == ""):
+			case o.Public != (b.Audience == "public") || o.Handshake() && !liveSession(b.HTTPExposure):
 				row.Status, row.Reason = "unverified", "audience_mismatch"
 			}
 		}

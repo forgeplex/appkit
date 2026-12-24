@@ -110,7 +110,7 @@ func (h model) exportHTTP(dir string, opt ExportOptions, ops map[string]operatio
 		}
 		return doc.Render()
 	}
-	if opt.Kind != "go" || opt.Surface != "" || opt.Role != "" || len(doc.Adapters) > 0 || opt.Domain == "" {
+	if opt.Kind != "go" || opt.Surface != "" || opt.Role != "" || len(t.Handlers) > 0 || opt.Domain == "" {
 		return nil, fmt.Errorf("Go export requires a target with domain operation bindings only")
 	}
 	return gen.RenderTarget(opt.Target, doc.Bindings, doc.Ceiling, ops, opt.Kind)
@@ -151,6 +151,10 @@ func (h model) publishedOperations(dir string, selected map[string]manifest.HTTP
 			}
 			pattern, permission := literalString(call.Args[1]), literalString(call.Args[2])
 			_, dup := routes[key]
+			if kind == "MountHandshake" && (!liveSession(policy) || !strings.HasPrefix(pattern, "POST /") || !strings.HasSuffix(pattern, "/handshake")) {
+				err = fmt.Errorf("%s: handshake requires POST .../handshake and a live user session with provider and policy", key)
+				return false
+			}
 			if dup || !strings.Contains(pattern, " /") || (permission == "") != (policy.Audience == "public") || (kind != "MountOperation" && policy.Audience != "user") {
 				err = fmt.Errorf("%s: repeated or incompatible published binding", key)
 				return false

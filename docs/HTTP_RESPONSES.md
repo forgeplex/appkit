@@ -110,9 +110,10 @@ if err := web.CheckHTTPResponse("Jobs", "POST /v1/jobs", res); err != nil {
 }
 ```
 
+- 生成式接口声明 4xx 或 5xx 时，同一状态可能来自框架拒绝。OpenAPI 同时列出业务响应和 `application/problem+json`。业务分支必需的头记录在 `x-appkit-declared-response`，空正文分支标作 `x-appkit-declared-empty`。不能对框架拒绝强制要求业务响应头。
 - 断言只匹配已声明分支。业务用例另行断言预期状态、字段值和头值。框架拒绝和准入拒绝也要分别测试。
 - JSON 检查最多读取 4 MiB，空正文检查最多读 1 字节。需要另作断言时，先保存响应，再传入副本。调用方负责关闭正文。
-- SSE 和 WebSocket 仅检查响应状态与握手头，保留流给真实客户端。WebSocket 的握手关联由客户端完成。消息顺序、内容、取消、关闭和重连都要用对应客户端验证。
+- SSE 和 WebSocket 仅检查响应状态与握手头，保留流给真实客户端。WebSocket 的握手关联由客户端完成。V2 双向调用的请求和响应还须协商 `Sec-WebSocket-Protocol: appkit.contract.bidi.v1`。通用原生 WebSocket 没有这个要求。消息顺序、内容、取消、关闭和重连都要用对应客户端验证。
 
 ## 只读导出
 
@@ -125,6 +126,8 @@ appkit gen app -dir ./system -target shop -surface portal -export openapi
 appkit gen app -dir ./system -target shop -role reader -export openapi
 appkit gen app -dir ./system -target shop -domain ./domain -export openapi
 ```
+
+V2 调用的请求和响应若共用一个 Go 类型，序列化结果仍可能不同。例如，未省略的`nil` 切片或映射在响应中写成 `null`，严格请求解码仍拒绝 `null`。文档只在两侧语义不同时拆分对应的类型引用。
 
 输出为标准输出上的 OpenAPI 3.1 YAML。上述命令不改写应用。导出范围取决于目标和监听面。
 
