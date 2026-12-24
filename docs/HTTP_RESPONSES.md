@@ -58,15 +58,22 @@ service Jobs {
 | 声明 | 默认状态 | 响应正文 |
 | --- | --- | --- |
 | `returns (Receipt)` | 200 | `{"data":{"id":"42","status":"done"}}` |
+| `returns ([]Receipt)` | 200 | `{"data":[{"id":"42","status":"done"}]}` |
 | `returns (json Receipt)` | 200 | `{"id":"42","status":"done"}` |
+| `returns (json []Receipt)` | 200 | `[{"id":"42","status":"done"}]` |
 | `returns (empty)` | 204 | 无正文 |
 | `returns (native Receipt)` | 200 | 原生处理器自行写入顶层 JSON 对象，检查时只允许声明字段 |
 | `returns (native Receipt, ...)` | 200 | 检查已声明字段，允许其他顶层属性 |
 | `returns (native []Receipt)` | 200 | 原生处理器写入顶层 JSON 数组，逐项核对对象字段，允许空数组 |
 | `returns (native []Receipt, ...)` | 200 | 数组每项都要满足已声明字段，允许各项带额外属性 |
 | `returns (native)` | 204 | 原生处理器写入空响应 |
+| `returns (binary)` / `returns (binary "text/csv")` / `returns (media "text/html")` | 200 | 显式二进制/非 JSON 媒体流边界；若指定媒体类型则检查 `Content-Type` |
+| `returns (redirect)` | 303 | 显式 HTTP 重定向边界（3xx），回放检查 `Location` 头 |
+| `returns (passthrough)` | 200 | 显式透传/上游反向代理边界，不强制 JSON 校验 |
 | `returns (sse)` | 200 | GET 或 POST，检查 `text/event-stream` |
 | `returns (websocket)` | 101 | GET，检查 HTTP 升级响应头 |
+
+同一状态码支持联合分支 `|`，例如 `200 (json []Receipt | json ReceiptPage)` 或 `200 (native []Receipt | native ReceiptPage)`：生成类型按类型名区分字段（如 `Status200ReceiptList` / `Status200ReceiptPage`），回放检查在任意匹配分支通过时放行，OpenAPI 导出 `oneOf`。显式边界 `binary`、`media`、`redirect`、`passthrough` 属于已声明响应，`appkit viz -lint-routes` 不会对其误报 `route-doc-untyped-response`。
 
 单个 JSON 返回类型且没有动态头时，保留 `(Receipt, error)` 形式。多状态、动态头或空正文使用生成的 `服务名方法名Response`。一次只选一个分支。空正文用 `Status204: true`。业务错误若已有指定 JSON 结构，直接选相应分支。返回非空 `error` 时走框架统一错误处理。
 
@@ -130,7 +137,6 @@ appkit gen app -dir ./domain -export openapi
 appkit gen app -dir ./system -target shop -export openapi
 appkit gen app -dir ./system -target shop -surface portal -export openapi
 appkit gen app -dir ./system -target shop -role reader -export openapi
-appkit gen app -dir ./system -target shop -domain ./domain -export openapi
 ```
 
 V2 能力调用的 HTTP 与 RPC 入口共用 `wire.ReadInvocation`。升级前请核对旧 HTTP 客户端，必须准确匹配字段名，省略不发送的可选字段，按 JSON 数字发送数值。显式 `null`、带引号的数字、未知或重复字段会返回 422。鉴权仍在读取请求体之前，超出大小限制返回 413。
@@ -139,10 +145,9 @@ V2 调用的请求和响应若共用一个 Go 类型，序列化结果仍可能�
 
 输出为标准输出上的 OpenAPI 3.1 YAML。上述命令不改写应用。导出范围取决于目标和监听面。
 
-1. 独立 Domain 导出自己的本地操作、协议及探针。内部 RPC 保持各自的契约包文档。域仅声明接口而由宿主绑定 URL 时，在宿主上用 `-domain`。
+1. 独立 Domain 导出自己的本地操作、协议及探针。内部 RPC 保持各自的契约包文档。
 2. System 默认筛选目标的默认监听面 Handler，另附整份目标操作授权。`-surface` 只选该具名监听面声明的 Handler 和 `@expose`。`SurfaceOperations` 的实际运行分配可能改变域操作所在监听面，详见 `x-appkit-operation-surface` 和 `x-appkit-operation-scope`。运行时设置了 `SurfaceOperations` 的具名监听面会继承目标准入，即使该进程没有启用所分配的域。声明了 `requestGuard` 的默认入口以及声明了 `@expose` 的具名入口标记 `x-appkit-request-guard`。即使本次不启用被引用的域，保护仍然生效。其他具名入口以 `x-appkit-request-guard-if-surface-operations` 标明有条件的继承。`x-appkit-middleware` 只列出 DSL 中的分组和操作检查。
 3. 主目标声明 `exposurePresets` 时，省略 `-role` 或使用 `all` 选择主目标。具体角色只选清单指向的子目标，不会继承主目标入口。其他角色无法离线推断，导出会失败。
-4. 目标设置 `http` 与 `session` 时，用 `-domain` 提供对应域工作副本，逐项校验权限上限。`-export go` 只支持完全由域操作绑定组成的目标，遇到混合接口会拒绝生成不完整 SDK。
 
 没有声明响应的原生接口保留 `default` 和 `x-appkit-schema: unspecified`。已发布域根模块的 `exposure` 依据 `go.mod`、`go.sum` 和本机缓存中的注册表核对路径、方法、权限及版本。独立契约模块可能与根模块版本不同，故这类操作只报告 `registration-only`，完整类型需从相应域的源码导出。缺少固定模块、校验不符或授权项没有匹配注册时导出失败。
 

@@ -18,20 +18,16 @@ import (
 // supplies its adapters, never every transport package in the repository.
 // A domain can publish a separate inventory of its own HTTP declarations.
 type HTTPDocument struct {
-	RuntimeSurfaces  bool
-	Invocations      PublishedPackage
-	Name, Surface    string
-	RequestGuard     bool
-	Role             string
-	Exposure         []PublishedOperation
-	Provider, Policy string
-	Bindings         HTTPSet
-	Ceiling          []string
-	Operations       map[string]Operation
-	Adapters         []HTTPSet
-	Local            []Operation
-	Protocols        []Protocol
-	Domain           bool
+	RuntimeSurfaces bool
+	Invocations     PublishedPackage
+	Name, Surface   string
+	RequestGuard    bool
+	Role            string
+	Exposure        []PublishedOperation
+	Adapters        []HTTPSet
+	Local           []Operation
+	Protocols       []Protocol
+	Domain          bool
 }
 
 type PublishedOperation struct {
@@ -87,16 +83,9 @@ func (d HTTPDocument) routes() ([]documentedRoute, error) {
 		}
 		routes = append(routes, documentedRoute{HTTPRoute: r, id: o.Name, operation: &o, input: o.Rules, docs: o.inputDocs})
 	}
-	for _, r := range d.Bindings.Routes {
-		resolved, err := r.Resolve(d.Operations, d.Ceiling)
-		if err != nil {
-			return nil, err
-		}
-		addOp(resolved, d.Operations[r.Operation])
-	}
 	for _, o := range d.Local {
 		if o.Declaration != nil {
-			return nil, fmt.Errorf("%s: export host-bound operations from their system target", o.Name)
+			return nil, fmt.Errorf("%s: declare service routes in contract/<domain>.appkit", o.Name)
 		}
 		addOp(HTTPRoute{Method: o.Method, Path: o.Path, Bind: o.Input}, o)
 	}
@@ -238,18 +227,10 @@ func (d HTTPDocument) Render() ([]byte, error) {
 			invocations = append(invocations, r.operation.Capability())
 		}
 	}
-	if len(invocations) > 0 || len(d.Bindings.Routes) > 0 {
-		out.WriteString("components:\n")
-	}
 	if len(invocations) > 0 {
+		out.WriteString("components:\n")
 		if err := d.Invocations.renderInvocationSchemas(&out, invocations); err != nil {
 			return nil, err
-		}
-	}
-	if len(d.Bindings.Routes) > 0 {
-		out.WriteString("  securitySchemes:\n    session: {type: http, scheme: bearer}\n")
-		if d.Policy != "" {
-			fmt.Fprintf(&out, "  x-appkit-session: {provider: %q, policy: %q}\n", d.Provider, d.Policy)
 		}
 	}
 	return out.Bytes(), nil
@@ -314,9 +295,7 @@ func (r documentedRoute) writeOperation(b *bytes.Buffer) {
 	}
 	r.writeRequest(b)
 	b.WriteString("      responses:\n")
-	for _, c := range a.Responses {
-		c.writeOpenAPI(b)
-	}
+	writeOpenAPIResponses(b, a.Responses)
 	if r.operation != nil || r.Typed() {
 		b.WriteString("        default: {description: 'Request rejected', content: {application/problem+json: {schema: {type: object}}}}\n")
 	} else if r.published != nil {
@@ -381,6 +360,165 @@ func (r documentedRoute) writeRequest(b *bytes.Buffer) {
 	}
 }
 
+func writeOpenAPIResponses(b *bytes.Buffer, responses []HTTPResponse) {
+	var groups [][]HTTPResponse
+	for _, c := range responses {
+		if len(groups) > 0 && groups[len(groups)-1][0].Status == c.Status {
+			groups[len(groups)-1] = append(groups[len(groups)-1], c)
+		} else {
+			groups = append(groups, []HTTPResponse{c})
+		}
+	}
+	for _, g := range groups {
+		if len(g) == 1 {
+			g[0].writeOpenAPI(b)
+			continue
+		}
+		writeOpenAPIUnion(b, g)
+	}
+}
+
+func writeOpenAPIUnion(b *bytes.Buffer, g []HTTPResponse) {
+	c0 := g[0]
+	desc := http.StatusText(c0.Status)
+	if desc == "" {
+		desc = fmt.Sprintf("HTTP %d", c0.Status)
+	}
+	fmt.Fprintf(b, "        \"%d\":\n          description: %q\n", c0.Status, desc)
+	problem := !c0.native() && c0.Status >= 400
+	var jsonBranches []HTTPResponse
+	binaryMedia := map[string]bool{}
+	boundaries := map[string]bool{}
+	var hasSSE, hasWS, hasRedirect, hasPassthrough, hasEmpty bool
+	for _, c := range g {
+		switch c.Kind {
+		case "binary":
+			boundaries["binary"] = true
+			media := c.Media
+			if media == "" {
+				media = "application/octet-stream"
+			}
+			binaryMedia[media] = true
+		case "redirect":
+			boundaries["redirect"] = true
+			hasRedirect = true
+		case "passthrough":
+			boundaries["passthrough"] = true
+			hasPassthrough = true
+		case "sse":
+			hasSSE = true
+		case "websocket":
+			hasWS = true
+		case "empty":
+			hasEmpty = true
+		case "native":
+			if c.Fields != nil {
+				jsonBranches = append(jsonBranches, c)
+			} else {
+				hasEmpty = true
+			}
+		default:
+			jsonBranches = append(jsonBranches, c)
+		}
+	}
+	headers := c0.Headers
+	if hasRedirect {
+		headers = maps.Clone(c0.Headers)
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		if _, ok := headers["Location"]; !ok {
+			headers["Location"] = ""
+		}
+	}
+	writeOpenAPIHeaders(b, headers, problem)
+	if hasWS {
+		b.WriteString("          x-appkit-upgrade: websocket\n          x-appkit-coverage: handshake-only\n")
+	}
+	if hasSSE {
+		b.WriteString("          x-appkit-coverage: stream-headers-only\n")
+	}
+	sortedBoundaries := slices.Sorted(maps.Keys(boundaries))
+	if len(sortedBoundaries) == 1 {
+		fmt.Fprintf(b, "          x-appkit-boundary: %s\n", sortedBoundaries[0])
+	} else if len(sortedBoundaries) > 1 {
+		fmt.Fprintf(b, "          x-appkit-boundaries: [%s]\n", strings.Join(sortedBoundaries, ", "))
+	}
+	if hasPassthrough {
+		b.WriteString("          x-appkit-schema: passthrough\n")
+	}
+	if hasEmpty {
+		b.WriteString("          x-appkit-declared-empty: true\n")
+	}
+	if !problem && len(jsonBranches) == 0 && len(binaryMedia) == 0 && !hasSSE {
+		return
+	}
+	b.WriteString("          content:\n")
+	if problem {
+		b.WriteString("            application/problem+json: {schema: {type: object}}\n")
+	}
+	if len(jsonBranches) == 1 {
+		b.WriteString("            application/json:\n              schema:\n")
+		jsonBranches[0].writeJSONSchema(b, "                ")
+	} else if len(jsonBranches) > 1 {
+		b.WriteString("            application/json:\n              schema:\n                oneOf:\n")
+		for _, c := range jsonBranches {
+			b.WriteString("                  -\n")
+			c.writeJSONSchema(b, "                    ")
+		}
+	}
+	for _, media := range slices.Sorted(maps.Keys(binaryMedia)) {
+		fmt.Fprintf(b, "            %q:\n              schema: {type: string, format: binary}\n", media)
+	}
+	if hasSSE {
+		b.WriteString("            text/event-stream:\n              schema: {type: string}\n")
+	}
+}
+
+func writeOpenAPIHeaders(b *bytes.Buffer, headers map[string]string, problem bool) {
+	if len(headers) == 0 {
+		return
+	}
+	b.WriteString("          headers:\n")
+	for _, key := range slices.Sorted(maps.Keys(headers)) {
+		fmt.Fprintf(b, "            %q:\n", key)
+		indent := "              "
+		if problem {
+			b.WriteString("              required: false\n              schema: {type: string}\n              x-appkit-declared-response:\n")
+			indent += "  "
+		}
+		fmt.Fprintf(b, "%[1]srequired: true\n%[1]sschema:\n%[1]s  type: string\n", indent)
+		if value := headers[key]; value != "" {
+			fmt.Fprintf(b, "%s  const: %q\n", indent, value)
+		} else {
+			b.WriteString(indent + "  minLength: 1\n")
+		}
+	}
+}
+
+func (c HTTPResponse) writeJSONSchema(b *bytes.Buffer, indent string) {
+	if c.Kind == "invocation" {
+		fmt.Fprintf(b, "%[1]stype: object\n%[1]sadditionalProperties: false\n%[1]srequired: [data]\n%[1]sproperties: {data: {$ref: %q}}\n", indent, "#/components/schemas/"+c.Type)
+		return
+	}
+	rule := wire.Rule{Fields: c.Fields}
+	doc := fieldDoc{fields: c.docs}
+	if c.Kind == "data" && !c.Array {
+		rule = wire.Rule{Fields: map[string]wire.Rule{"data": rule}}
+		doc = fieldDoc{fields: fieldDocs{"data": doc}}
+	}
+	if c.Array {
+		if c.Kind == "data" {
+			fmt.Fprintf(b, "%[1]stype: object\n%[1]sadditionalProperties: false\n%[1]srequired: [data]\n%[1]sproperties:\n%[1]s  data:\n%[1]s    type: array\n%[1]s    items:\n", indent)
+			renderRule(b, indent+"      ", rule, doc, c.Open, true)
+			return
+		}
+		fmt.Fprintf(b, "%[1]stype: array\n%[1]sitems:\n", indent)
+		indent += "  "
+	}
+	renderRule(b, indent, rule, doc, c.Open, true)
+}
+
 func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 	desc := http.StatusText(c.Status)
 	if desc == "" {
@@ -391,29 +529,36 @@ func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 	// still reject a request before selecting any business response. Headers
 	// then need not be present and may differ (for example Retry-After).
 	problem := !c.native() && c.Status >= 400
-	if len(c.Headers) > 0 {
-		b.WriteString("          headers:\n")
-		for _, key := range slices.Sorted(maps.Keys(c.Headers)) {
-			fmt.Fprintf(b, "            %q:\n", key)
-			indent := "              "
-			if problem {
-				b.WriteString("              required: false\n              schema: {type: string}\n              x-appkit-declared-response:\n")
-				indent += "  "
-			}
-			fmt.Fprintf(b, "%[1]srequired: true\n%[1]sschema:\n%[1]s  type: string\n", indent)
-			if value := c.Headers[key]; value != "" {
-				fmt.Fprintf(b, "%s  const: %q\n", indent, value)
-			} else {
-				b.WriteString(indent + "  minLength: 1\n")
-			}
+	headers := c.Headers
+	if c.Kind == "redirect" {
+		headers = maps.Clone(c.Headers)
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		if _, ok := headers["Location"]; !ok {
+			headers["Location"] = ""
 		}
 	}
+	writeOpenAPIHeaders(b, headers, problem)
 	switch c.Kind {
 	case "websocket":
 		b.WriteString("          x-appkit-upgrade: websocket\n          x-appkit-coverage: handshake-only\n")
 		return
 	case "sse":
 		b.WriteString("          x-appkit-coverage: stream-headers-only\n          content:\n            text/event-stream:\n              schema: {type: string}\n")
+		return
+	case "redirect":
+		b.WriteString("          x-appkit-boundary: redirect\n")
+		return
+	case "passthrough":
+		b.WriteString("          x-appkit-boundary: passthrough\n          x-appkit-schema: passthrough\n")
+		return
+	case "binary":
+		media := c.Media
+		if media == "" {
+			media = "application/octet-stream"
+		}
+		fmt.Fprintf(b, "          x-appkit-boundary: binary\n          content:\n            %q:\n              schema: {type: string, format: binary}\n", media)
 		return
 	case "empty":
 		if !problem {
@@ -433,22 +578,7 @@ func (c HTTPResponse) writeOpenAPI(b *bytes.Buffer) {
 		}
 	}
 	b.WriteString("            application/json:\n              schema:\n")
-	if c.Kind == "invocation" {
-		fmt.Fprintf(b, "                type: object\n                additionalProperties: false\n                required: [data]\n                properties: {data: {$ref: %q}}\n", "#/components/schemas/"+c.Type)
-		return
-	}
-	rule := wire.Rule{Fields: c.Fields}
-	doc := fieldDoc{fields: c.docs}
-	if c.Kind == "data" {
-		rule = wire.Rule{Fields: map[string]wire.Rule{"data": rule}}
-		doc = fieldDoc{fields: fieldDocs{"data": doc}}
-	}
-	indent := "                "
-	if c.Array {
-		fmt.Fprintf(b, "%[1]stype: array\n%[1]sitems:\n", indent)
-		indent += "  "
-	}
-	renderRule(b, indent, rule, doc, c.Open, true)
+	c.writeJSONSchema(b, "                ")
 }
 
 func middlewareList(names []string) string {

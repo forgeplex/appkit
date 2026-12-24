@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -37,6 +36,13 @@ func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 	if err := s.writeResponses(&responses, imports); err != nil {
 		return nil, err
 	}
+	for _, fields := range s.Types {
+		for _, r := range fields {
+			if ruleUsesRawJSON(r) {
+				imports["encoding/json"] = true
+			}
+		}
+	}
 	aliases, args := s.Constructor.dependencies(imports)
 	fmt.Fprintf(&b, "package %s\nimport (\n", s.Package)
 	for _, pkg := range slices.Sorted(maps.Keys(imports)) {
@@ -45,7 +51,7 @@ func RenderAdapterGo(s HTTPSet) ([]byte, error) {
 	b.WriteString(")\n")
 	b.WriteString(responses.String())
 	for _, name := range slices.Sorted(maps.Keys(s.Types)) {
-		fmt.Fprintf(&b, "type %s %s\n", name, goShape(wire.Rule{Fields: s.Types[name]}))
+		fmt.Fprintf(&b, "type %s %s\n", name, goShapeNamedStruct(s.Types[name]))
 	}
 	s.Constructor.writeProvider(&b, args, s.Adapter)
 	s.writeMounts(&b)
@@ -160,9 +166,11 @@ func (s HTTPSet) writeTyped(b *strings.Builder, r HTTPRoute) {
 		fmt.Fprintf(b, "var in %s\n", r.Input)
 		bindFields(b, fields, "in", fail)
 		for _, f := range fields {
-			fmt.Fprintf(b, "if err:=rules[%q].Validate(%q,in.%s);err!=nil{%s}\n", f.Name, f.Name, camel(f.Name), fail)
+			member := goFieldName(f.Name, *f.rule)
+			fmt.Fprintf(b, "if err:=rules[%q].Validate(%q,in.%s);err!=nil{%s}\n", f.Name, f.Name, member, fail)
 			if f.rule.DistinctFrom != "" {
-				fmt.Fprintf(b, "if err:=wire.Distinct(%q,in.%s,in.%s);err!=nil{%s}\n", f.Name, camel(f.Name), camel(f.rule.DistinctFrom), fail)
+				otherMember := goFieldName(f.rule.DistinctFrom, input[f.rule.DistinctFrom])
+				fmt.Fprintf(b, "if err:=wire.Distinct(%q,in.%s,in.%s);err!=nil{%s}\n", f.Name, member, otherMember, fail)
 			}
 		}
 	}

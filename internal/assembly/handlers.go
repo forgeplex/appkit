@@ -21,11 +21,6 @@ func (m model) handlerProblems() []Problem {
 	selected := map[string]bool{}
 	for _, target := range m.Targets {
 		muxes := map[string]*http.ServeMux{"": http.NewServeMux()}
-		for _, r := range m.packages.httpSets[target.Name].Routes {
-			if err := r.CheckPattern(muxes[""]); err != nil {
-				problems = append(problems, Problem{r.Source, r.Line, err.Error()})
-			}
-		}
 		for _, h := range target.Handlers {
 			set, ok := m.packages.adapters[h.Adapter]
 			if !ok {

@@ -25,7 +25,7 @@ type HTTPResponse struct {
 
 func (c HTTPResponse) native() bool {
 	switch c.Kind {
-	case "native", "sse", "websocket":
+	case "native", "sse", "websocket", "binary", "redirect", "passthrough":
 		return true
 	}
 	return false
@@ -50,66 +50,128 @@ func (r HTTPRoute) resultType() string {
 	if r.choice() {
 		return r.Service + r.Handler + "Response"
 	}
+	if r.Access.Responses[0].Array {
+		return "[]" + r.Access.Responses[0].Type
+	}
 	return r.Access.Responses[0].Type
+}
+
+func (p *syntaxParser) parseOneResponseBranch(status int) HTTPResponse {
+	var c HTTPResponse
+	c.Status = status
+	switch {
+	case p.take("json"):
+		c.Kind = "json"
+		c.Array = p.take("[")
+		if c.Array {
+			p.want("]")
+		}
+		c.Type = p.ident()
+	case p.take("native"):
+		c.Kind = "native"
+		if p.tok != ")" && p.tok != "|" {
+			c.Array = p.take("[")
+			if c.Array {
+				p.want("]")
+			}
+			c.Type = p.ident()
+			if p.take(",") {
+				p.want(".")
+				p.want(".")
+				p.want(".")
+				c.Open = true
+			}
+		}
+	case p.take("binary"):
+		c.Kind = "binary"
+		if p.tok != ")" && p.tok != "|" {
+			c.Media = p.str()
+			if c.Media == "" {
+				p.fail("empty binary media type")
+			}
+		}
+	case p.take("media"):
+		c.Kind = "binary"
+		c.Media = p.str()
+		if c.Media == "" {
+			p.fail("empty media type")
+		}
+	case p.tok == "sse" || p.tok == "websocket" || p.tok == "empty" || p.tok == "redirect" || p.tok == "passthrough":
+		c.Kind = p.next()
+	default:
+		c.Kind = "data"
+		c.Array = p.take("[")
+		if c.Array {
+			p.want("]")
+		}
+		c.Type = p.ident()
+	}
+	return c
 }
 
 func (p *syntaxParser) responses(method string) []HTTPResponse {
 	p.want("returns")
 	block := p.take("{")
 	var out []HTTPResponse
-	seen := map[int]bool{}
+	type branchKey struct {
+		status int
+		kind   string
+		array  bool
+		typ    string
+		media  string
+	}
+	seenStatus := map[int]bool{}
+	seenBranch := map[branchKey]bool{}
 	for {
-		var c HTTPResponse
+		status := 0
 		if block {
 			if len(p.tok) != 3 {
 				p.fail("expected three-digit HTTP status")
 			}
-			c.Status = p.number()
-			if c.Status == 0 {
+			status = p.number()
+			if status == 0 {
 				p.fail("invalid HTTP status")
 			}
+			if seenStatus[status] {
+				p.fail("duplicate response status %d (use | inside the same status line for union branches)", status)
+			}
+			seenStatus[status] = true
 		}
 		p.want("(")
-		switch {
-		case p.take("json"):
-			c.Kind, c.Type = "json", p.ident()
-		case p.take("native"):
-			c.Kind = "native"
-			if p.tok != ")" {
-				c.Array = p.take("[")
-				if c.Array {
-					p.want("]")
-				}
-				c.Type = p.ident()
-				if p.take(",") {
-					p.want(".")
-					p.want(".")
-					p.want(".")
-					c.Open = true
-				}
+		var group []HTTPResponse
+		for {
+			c := p.parseOneResponseBranch(status)
+			if c.Status == 0 {
+				c.Status = c.defaultStatus()
 			}
-		case p.tok == "sse" || p.tok == "websocket" || p.tok == "empty":
-			c.Kind = p.next()
-		default:
-			c.Kind, c.Type = "data", p.ident()
+			if err := c.validateStatus(method); err != nil {
+				p.fail("%v", err)
+			}
+			bk := branchKey{c.Status, c.Kind, c.Array, c.Type, c.Media}
+			if seenBranch[bk] {
+				p.fail("duplicate response branch for status %d", c.Status)
+			}
+			seenBranch[bk] = true
+			if len(out)+len(group) > 0 && c.native() != firstResponse(out, group).native() {
+				p.fail("cannot mix native and generated responses")
+			}
+			group = append(group, c)
+			if !p.take("|") {
+				break
+			}
 		}
 		p.want(")")
-		if c.Status == 0 {
-			c.Status = c.defaultStatus()
+		if len(group) > 1 {
+			for i := range group {
+				if group[i].Status != group[0].Status {
+					p.fail("union branches must share the same HTTP status")
+				}
+			}
 		}
-		if err := c.validateStatus(method); err != nil {
-			p.fail("%v", err)
-		}
-		if seen[c.Status] {
-			p.fail("duplicate response status %d", c.Status)
-		}
-		seen[c.Status] = true
-		if len(out) > 0 && c.native() != out[0].native() {
-			p.fail("cannot mix native and generated responses")
-		}
+		var headers map[string]string
 		if p.take("headers") {
 			p.want("(")
-			c.Headers = map[string]string{}
+			headers = map[string]string{}
 			for {
 				name := p.str()
 				p.want(":")
@@ -122,22 +184,32 @@ func (p *syntaxParser) responses(method string) []HTTPResponse {
 				if err != nil {
 					p.fail("%v", err)
 				}
-				if _, exists := c.Headers[key]; exists {
+				if _, exists := headers[key]; exists {
 					p.fail("repeated response header %s", key)
 				}
-				c.Headers[key] = value
+				headers[key] = value
 				if p.take(")") {
 					break
 				}
 			}
 		}
-		out = append(out, c)
+		for i := range group {
+			group[i].Headers = maps.Clone(headers)
+		}
+		out = append(out, group...)
 		if !block || p.take("}") {
 			break
 		}
 	}
-	slices.SortFunc(out, func(a, b HTTPResponse) int { return cmp.Compare(a.Status, b.Status) })
+	slices.SortStableFunc(out, func(a, b HTTPResponse) int { return cmp.Compare(a.Status, b.Status) })
 	return out
+}
+
+func firstResponse(a, b []HTTPResponse) HTTPResponse {
+	if len(a) > 0 {
+		return a[0]
+	}
+	return b[0]
 }
 
 func streamResponse(kind string) HTTPResponse {
@@ -151,6 +223,8 @@ func (c HTTPResponse) defaultStatus() int {
 	switch {
 	case c.Kind == "websocket":
 		return http.StatusSwitchingProtocols
+	case c.Kind == "redirect":
+		return http.StatusFound
 	case c.Kind == "empty" || c.Kind == "native" && c.Type == "":
 		return http.StatusNoContent
 	}
@@ -169,6 +243,16 @@ func (c HTTPResponse) validateStatus(method string) error {
 			return fmt.Errorf("sse requires GET or POST and 200")
 		}
 		return nil
+	case "redirect":
+		if c.Status < 300 || c.Status > 399 {
+			return fmt.Errorf("redirect requires a 3xx HTTP status, got %d", c.Status)
+		}
+		return nil
+	case "binary", "passthrough":
+		if c.Status < 200 || c.Status > 599 {
+			return fmt.Errorf("invalid response status %d", c.Status)
+		}
+		return nil
 	}
 	if c.Status < 200 || c.Status > 599 {
 		return fmt.Errorf("invalid response status %d", c.Status)
@@ -179,39 +263,61 @@ func (c HTTPResponse) validateStatus(method string) error {
 	return nil
 }
 
+func renderOneBranch(b *strings.Builder, c HTTPResponse) {
+	if c.Kind != "data" {
+		b.WriteString(c.Kind)
+		if c.Type != "" || c.Media != "" {
+			b.WriteByte(' ')
+		}
+	}
+	if c.Media != "" {
+		b.WriteString(strconv.Quote(c.Media))
+	} else {
+		b.WriteString(c.outputType())
+	}
+	if c.Open {
+		b.WriteString(", ...")
+	}
+}
+
 func renderResponses(b *strings.Builder, a []HTTPResponse, indent string) {
 	if len(a) == 0 {
 		return
 	}
+	// Group consecutive responses with identical status (sorted by status).
+	var groups [][]HTTPResponse
+	for _, c := range a {
+		if len(groups) > 0 && groups[len(groups)-1][0].Status == c.Status {
+			groups[len(groups)-1] = append(groups[len(groups)-1], c)
+		} else {
+			groups = append(groups, []HTTPResponse{c})
+		}
+	}
 	b.WriteString(" returns ")
-	block := len(a) > 1 || a[0].Status != a[0].defaultStatus()
+	block := len(groups) > 1 || groups[0][0].Status != groups[0][0].defaultStatus()
 	if block {
 		b.WriteString("{\n")
 	}
-	for _, c := range a {
+	for _, g := range groups {
 		if block {
-			fmt.Fprintf(b, "%s    %d ", indent, c.Status)
+			fmt.Fprintf(b, "%s    %d ", indent, g[0].Status)
 		}
 		b.WriteByte('(')
-		if c.Kind != "data" {
-			b.WriteString(c.Kind)
-			if c.Type != "" {
-				b.WriteByte(' ')
+		for i, c := range g {
+			if i > 0 {
+				b.WriteString(" | ")
 			}
-		}
-		b.WriteString(c.outputType())
-		if c.Open {
-			b.WriteString(", ...")
+			renderOneBranch(b, c)
 		}
 		b.WriteByte(')')
-		if len(c.Headers) > 0 {
+		if len(g[0].Headers) > 0 {
 			b.WriteString(" headers (")
-			for i, key := range slices.Sorted(maps.Keys(c.Headers)) {
+			for i, key := range slices.Sorted(maps.Keys(g[0].Headers)) {
 				if i > 0 {
 					b.WriteByte(' ')
 				}
 				value := "string"
-				if v := c.Headers[key]; v != "" {
+				if v := g[0].Headers[key]; v != "" {
 					value = strconv.Quote(v)
 				}
 				fmt.Fprintf(b, "%q: %s", key, value)

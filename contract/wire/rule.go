@@ -2,9 +2,11 @@ package wire
 
 import (
 	"errors"
+	"math"
 	"math/big"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,7 +16,13 @@ import (
 
 // Rule describes a wire field. Numeric bounds are exact decimal strings.
 type Rule struct {
-	Optional       bool            `yaml:"optional"` // Omittable scalar, top-level body field or output object. Zero means required.
+	Type           string          `yaml:"type,omitempty"`        // "", "string", "int", "int64", "float64", "bool", "raw"
+	GoName         string          `yaml:"-"`                     // Explicit Go field identifier when json key differs from snake_case.
+	TypeName       string          `yaml:"-"`                     // Local named struct identifier for Go code generation.
+	Optional       bool            `yaml:"optional"`              // Omittable field or composite. Zero means required.
+	Nullable       bool            `yaml:"nullable,omitempty"`    // Allow explicit JSON null on optional fields.
+	AllowEmpty     bool            `yaml:"allow_empty,omitempty"` // Allow empty string "" on plain string fields.
+	RawBytes       int             `yaml:"raw_bytes,omitempty"`   // Max UTF-8 byte length for bounded opaque JSON (Type == "raw").
 	Default        string          `yaml:"-"`
 	Cursor         bool            `yaml:"-"`
 	Fields         map[string]Rule `yaml:"fields"`
@@ -34,17 +42,38 @@ type Rule struct {
 	Scale          int             `yaml:"scale"`
 }
 
+// ScalarType returns the normalized leaf type ("string" when omitted).
+func (r Rule) ScalarType() string {
+	if r.Type == "" {
+		return "string"
+	}
+	return r.Type
+}
+
+// IsTypedScalar reports whether r is a non-string JSON scalar (int, int64, float64, bool).
+func (r Rule) IsTypedScalar() bool {
+	switch r.Type {
+	case "int", "int64", "float64", "bool":
+		return true
+	}
+	return false
+}
+
+// IsRaw reports whether r is a bounded raw JSON value (json.RawMessage).
+func (r Rule) IsRaw() bool { return r.Type == "raw" }
+
 // Tenant keys are opaque storage keys. Never lowercase, trim or resolve them.
 var tenantKeyPattern = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
 var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 var exactPattern = regexp.MustCompile("^-?(0|[1-9][0-9]*)([.][0-9]+)?$")
+var exactIntPattern = regexp.MustCompile("^-?(0|[1-9][0-9]*)$")
 
 func (r Rule) number(v string) *big.Rat {
 	if len(v) > 128 || !exactPattern.MatchString(v) {
 		return nil
 	}
 	whole, frac, point := strings.Cut(strings.TrimPrefix(v, "-"), ".")
-	if r.Format == "integer" && point {
+	if (r.Format == "integer" || r.Type == "int" || r.Type == "int64") && point {
 		return nil
 	}
 	if r.Format == "decimal" && (len(frac) > r.Scale || len(strings.TrimLeft(whole, "0")) > r.Precision-r.Scale) {
@@ -57,19 +86,69 @@ func (r Rule) number(v string) *big.Rat {
 	return n
 }
 
+func (r Rule) checkIntBound(v string) bool {
+	if !exactIntPattern.MatchString(v) || v == "-0" {
+		return false
+	}
+	bitSize := 64
+	if r.Type == "int" {
+		bitSize = strconv.IntSize
+	}
+	_, err := strconv.ParseInt(v, 10, bitSize)
+	return err == nil
+}
+
+func (r Rule) inNumericBounds(x *big.Rat) bool {
+	if x == nil {
+		return false
+	}
+	for _, bound := range []struct {
+		v   string
+		min bool
+	}{{r.Min, true}, {r.Max, false}} {
+		if bound.v == "" {
+			continue
+		}
+		b := r.number(bound.v)
+		if b == nil || bound.min && x.Cmp(b) < 0 || !bound.min && x.Cmp(b) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (r Rule) validFloat(f float64) bool {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return false
+	}
+	if r.Min == "" && r.Max == "" {
+		return true
+	}
+	return r.inNumericBounds(new(big.Rat).SetFloat64(f))
+}
+
+func (r Rule) validInt64(n int64) bool {
+	if r.Min == "" && r.Max == "" {
+		return true
+	}
+	return r.inNumericBounds(new(big.Rat).SetInt64(n))
+}
+
 // Check rejects contradictory declarations during generation.
 func (r Rule) Check() error { return r.check(0) }
 func (r Rule) check(depth int) error {
 	invalid := errors.New("字段规则无效")
-	// Composite optionality is declared at the top level of an operation.
-	if r.Optional && (r.Composite() && depth != 0 || r.Sensitive && r.Fields != nil || r.DistinctFrom != "" || r.Cursor || r.Default != "") {
+	if r.Optional && (r.Sensitive && r.Fields != nil || r.DistinctFrom != "" || r.Cursor || r.Default != "") {
+		return invalid
+	}
+	if r.Nullable && (!r.Optional || r.Cursor || r.Default != "") {
 		return invalid
 	}
 	if depth > 6 || depth > 0 && (r.Sensitive || r.DistinctFrom != "") {
 		return invalid
 	}
 	if r.Composite() {
-		if r.Format != "" || r.Enum != nil || r.MinLength != 0 || r.MaxLength != 0 || r.Min != "" || r.Max != "" || r.Precision != 0 || r.Scale != 0 || r.DistinctFrom != "" {
+		if r.Type != "" || r.AllowEmpty || r.RawBytes != 0 || r.Format != "" || r.Enum != nil || r.MinLength != 0 || r.MaxLength != 0 || r.Min != "" || r.Max != "" || r.Precision != 0 || r.Scale != 0 || r.DistinctFrom != "" {
 			return invalid
 		}
 		if r.StringMapBytes != 0 {
@@ -92,52 +171,101 @@ func (r Rule) check(depth int) error {
 				return err
 			}
 		}
+		return nil
 	}
 	if r.MinItems != 0 || r.MaxItems != 0 {
 		return invalid
 	}
-	if r.MinLength < 0 || r.MaxLength < 0 || r.MaxLength > 0 && r.MaxLength < r.MinLength {
-		return invalid
-	}
-	switch r.Format {
-	case "", "uuid", "tenant_key", "utc", "integer":
-		if r.Precision != 0 || r.Scale != 0 {
+	switch r.ScalarType() {
+	case "string":
+		if r.RawBytes != 0 {
 			return invalid
 		}
-	case "decimal":
-		if r.Precision < 1 || r.Precision > 38 || r.Scale < 0 || r.Scale > 18 || r.Scale > r.Precision {
+		if r.AllowEmpty && (r.Format != "" || r.MinLength != 0) {
 			return invalid
 		}
-	default:
-		return invalid
-	}
-	if r.Min != "" || r.Max != "" {
-		if r.Format != "decimal" && r.Format != "integer" {
+		if r.MinLength < 0 || r.MaxLength < 0 || r.MaxLength > 0 && r.MaxLength < r.MinLength {
+			return invalid
+		}
+		switch r.Format {
+		case "", "uuid", "tenant_key", "utc", "integer":
+			if r.Precision != 0 || r.Scale != 0 {
+				return invalid
+			}
+		case "decimal":
+			if r.Precision < 1 || r.Precision > 38 || r.Scale < 0 || r.Scale > 18 || r.Scale > r.Precision {
+				return invalid
+			}
+		default:
+			return invalid
+		}
+		if r.Min != "" || r.Max != "" {
+			if r.Format != "decimal" && r.Format != "integer" {
+				return invalid
+			}
+			lo, hi := r.number(r.Min), r.number(r.Max)
+			if r.Min != "" && lo == nil || r.Max != "" && hi == nil || lo != nil && hi != nil && lo.Cmp(hi) > 0 {
+				return invalid
+			}
+		}
+		if r.Enum != nil && len(r.Enum) == 0 {
+			return invalid
+		}
+		seen := map[string]bool{}
+		for _, v := range r.Enum {
+			if seen[v] || !r.valid(v) {
+				return invalid
+			}
+			seen[v] = true
+		}
+		return nil
+	case "int", "int64":
+		if r.Format != "" || r.Precision != 0 || r.Scale != 0 || r.MinLength != 0 || r.MaxLength != 0 || r.Enum != nil || r.AllowEmpty || r.RawBytes != 0 || r.Cursor || r.DistinctFrom != "" {
+			return invalid
+		}
+		if r.Min != "" && !r.checkIntBound(r.Min) || r.Max != "" && !r.checkIntBound(r.Max) {
+			return invalid
+		}
+		if r.Min != "" && r.Max != "" && r.number(r.Min).Cmp(r.number(r.Max)) > 0 {
+			return invalid
+		}
+		return nil
+	case "float64":
+		if r.Format != "" || r.Precision != 0 || r.Scale != 0 || r.MinLength != 0 || r.MaxLength != 0 || r.Enum != nil || r.AllowEmpty || r.RawBytes != 0 || r.Cursor || r.DistinctFrom != "" {
 			return invalid
 		}
 		lo, hi := r.number(r.Min), r.number(r.Max)
 		if r.Min != "" && lo == nil || r.Max != "" && hi == nil || lo != nil && hi != nil && lo.Cmp(hi) > 0 {
 			return invalid
 		}
-	}
-	if r.Enum != nil && len(r.Enum) == 0 {
-		return invalid
-	}
-	seen := map[string]bool{}
-	for _, v := range r.Enum {
-		if seen[v] || !r.valid(v) {
+		return nil
+	case "bool":
+		if r.Format != "" || r.Precision != 0 || r.Scale != 0 || r.MinLength != 0 || r.MaxLength != 0 || r.Min != "" || r.Max != "" || r.Enum != nil || r.AllowEmpty || r.RawBytes != 0 || r.Cursor || r.DistinctFrom != "" {
 			return invalid
 		}
-		seen[v] = true
+		return nil
+	case "raw":
+		if r.RawBytes < 1 || r.RawBytes > 65536 || r.Format != "" || r.Precision != 0 || r.Scale != 0 || r.MinLength != 0 || r.MaxLength != 0 || r.Min != "" || r.Max != "" || r.Enum != nil || r.AllowEmpty || r.Sensitive || r.Cursor || r.DistinctFrom != "" {
+			return invalid
+		}
+		return nil
+	default:
+		return invalid
 	}
-	return nil
 }
 
 func (r Rule) valid(v string) bool {
 	if r.Cursor && v == "" {
 		return true
 	}
-	if !ValidInput(v) {
+	if r.AllowEmpty && v == "" {
+		return true
+	}
+	if r.AllowEmpty {
+		if !ValidText(v) {
+			return false
+		}
+	} else if !ValidInput(v) {
 		return false
 	}
 	n := utf8.RuneCountInString(v)
@@ -155,20 +283,7 @@ func (r Rule) valid(v string) bool {
 	case "uuid":
 		return uuidPattern.MatchString(v)
 	case "integer", "decimal":
-		x := r.number(v)
-		if x == nil {
-			return false
-		}
-		for _, bound := range []string{r.Min, r.Max} {
-			if bound == "" {
-				continue
-			}
-			b := r.number(bound)
-			if b == nil || bound == r.Min && x.Cmp(b) < 0 || bound == r.Max && x.Cmp(b) > 0 {
-				return false
-			}
-		}
-		return true
+		return r.inNumericBounds(r.number(v))
 	}
 	return false
 }

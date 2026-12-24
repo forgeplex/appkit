@@ -5,7 +5,6 @@ import (
 	"go/token"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"text/scanner"
 
@@ -59,7 +58,6 @@ func (p *syntaxParser) middlewareNames() []string {
 func (p *syntaxParser) services() {
 	h := &p.file.http
 	h.Version = 1
-	h.Audience = "user"
 	p.readImports()
 	if p.tok == "type" {
 		p.file.Types = map[string]map[string]wire.Rule{}
@@ -92,19 +90,7 @@ func (p *syntaxParser) services() {
 				}
 				h.Adapter = adapter
 			case "auth":
-				var auth string
-				if p.kind == scanner.String {
-					auth = p.str()
-				} else {
-					auth = p.ident()
-				}
-				if strings.TrimSpace(auth) == "" {
-					p.fail("empty auth")
-				}
-				if h.Auth != "" && h.Auth != auth {
-					p.fail("one approved session policy per target")
-				}
-				h.Auth = auth
+				p.fail("@server auth has been removed; declare access on each handler inside an adapter service")
 			case "prefix":
 				g.prefix = p.routePath()
 			case "when":
@@ -120,17 +106,8 @@ func (p *syntaxParser) services() {
 				p.fail("unsupported @server key %s", k)
 			}
 		}
-		if h.Adapter != "" {
-			if seen["auth"] || !seen["adapter"] {
-				p.fail("adapter services declare access on each handler")
-			}
-			h.Audience = ""
-		} else if g.when != "" {
-			p.fail("when requires a local handler")
-		} else if p.file.Types != nil || len(p.file.imports) > 0 {
-			p.fail("local HTTP types require a transport adapter")
-		} else if !seen["auth"] {
-			p.fail("missing @server auth")
+		if !seen["adapter"] || h.Adapter == "" {
+			p.fail("missing @server adapter")
 		}
 		if p.take("@") {
 			p.want("middleware")
@@ -150,22 +127,11 @@ func (p *syntaxParser) services() {
 				r.Middleware = append(r.Middleware, p.middlewareNames()...)
 				p.want("@")
 			}
-			if h.Adapter != "" {
-				r.Service, r.When = g.service, g.when
-				p.adapterRoute(&r, g)
-				if r.Expose != "" && r.When != "" {
-					p.fail("@expose cannot depend on a local handler")
-				}
-				h.Routes = append(h.Routes, r)
-				continue
+			r.Service, r.When = g.service, g.when
+			p.adapterRoute(&r, g)
+			if r.Expose != "" && r.When != "" {
+				p.fail("@expose cannot depend on a local handler")
 			}
-			p.want("handler")
-			alias := p.ident()
-			p.want(".")
-			r.Operation = alias + "." + p.ident()
-			r.Method = strings.ToUpper(p.ident())
-			r.Path = g.prefix + p.routePath()
-			p.bindings(&r)
 			h.Routes = append(h.Routes, r)
 		}
 		g.end = len(h.Routes)
@@ -180,23 +146,11 @@ func (p *syntaxParser) services() {
 }
 func (f sourceFile) renderHTTP(b *strings.Builder) {
 	h := f.http
-	groups := f.groups
-	if len(groups) == 0 {
-		groups = []routeGroup{{service: h.Audience, end: len(h.Routes)}}
-	}
-	for i, g := range groups {
+	for i, g := range f.groups {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		auth := h.Auth
-		if !token.IsIdentifier(auth) {
-			auth = strconv.Quote(auth)
-		}
-		if h.Adapter != "" {
-			fmt.Fprintf(b, "@server (\n    adapter: %q\n", h.Adapter)
-		} else {
-			fmt.Fprintf(b, "@server (\n    auth: %s\n", auth)
-		}
+		fmt.Fprintf(b, "@server (\n    adapter: %q\n", h.Adapter)
 		if g.when != "" {
 			fmt.Fprintf(b, "    when: %s\n", g.when)
 		}

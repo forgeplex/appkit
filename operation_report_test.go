@@ -91,19 +91,19 @@ func TestInspectOperationsSelectionMatchesHTTP(t *testing.T) {
 	})
 	records := ak.ModuleFunc("records", func(r *ak.Registry) error {
 		r.Permissions(ak.PermissionDecl{Code: "records:read", Name: "Read", Category: "records"})
-		r.MountContractOperation("Read", "GET", "records:read", nil, http.NotFoundHandler())
+		r.MountOperation("Read", "GET /records", "records:read", http.NotFoundHandler())
 		r.MountHandshake("Handshake", "POST /handshake", "records:read", http.NotFoundHandler())
 		r.MountUserProtocol("Stream", "GET /stream", "records:read", http.NotFoundHandler())
 		return nil
 	})
-	route := ak.ContractRoute{Binding: ak.OperationBinding{Operation: "records.Read", Audience: "user", Provider: "sessions", Policy: "portal"}, Method: "GET", Path: "/records"}
+	binding := ak.OperationBinding{Operation: "records.Read", Audience: "user", Provider: "sessions", Policy: "portal"}
 	for _, tc := range []struct {
 		target, selection string
 		status            int
 	}{
 		{"all", "selected", 401}, {"sessions", "module_excluded", 404}, {"records", "provider_excluded", 404},
 	} {
-		opts := []ak.Option{ak.Security(ak.SecurityMixed), ak.Target(tc.target), ak.ExposeContractRoutes([]string{"records:read"}, route)}
+		opts := []ak.Option{ak.Security(ak.SecurityMixed), ak.Target(tc.target), ak.ExposeOperations(binding)}
 		mods := []ak.Module{records, sessions}
 		report, err := ak.InspectOperations(mods, opts...)
 		if err != nil || report.HasFailures() || report.Target != tc.target {

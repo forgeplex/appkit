@@ -25,7 +25,6 @@ type appConfig struct {
 	httpBindings      []HTTPBinding
 	httpSelections    [][]HTTPSelection
 	protocols         []selectedProtocol
-	contractRoutes    []contractRoute
 	confirmers        []confirmer
 	operations        []OperationBinding
 	publicPeers       publicProxyConfig

@@ -172,9 +172,6 @@ func matchesRenderedStamp(name string, want, got []byte) bool {
 func (m model) outputSource(name string) string {
 	dir, base := path.Split(name)
 	if strings.HasPrefix(name, "cmd/") {
-		if target, ok := m.TargetIn(path.Dir(name)); ok && target.HTTP != "" {
-			return declaration + ", http/" + target.HTTP + ".appkit"
-		}
 		return declaration
 	}
 	if strings.HasPrefix(dir, "contract/") && dir != "contract/api/" && dir != "contract/catalog/" {

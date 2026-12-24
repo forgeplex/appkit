@@ -13,6 +13,12 @@ import (
 
 // FormatDSL accepts only the current syntax and verifies its round trip.
 func FormatDSL(path string, data []byte) ([]byte, error) {
+	if isPublishedContractHeader(data) {
+		if _, _, _, err := parseContractDSL(path, data); err != nil {
+			return nil, err
+		}
+		return append([]byte(nil), data...), nil
+	}
 	f, err := parseSource(path, data)
 	if err != nil {
 		return nil, err

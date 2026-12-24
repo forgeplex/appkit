@@ -234,7 +234,7 @@ func TestInspectHandlerSelection(t *testing.T) {
 
 func TestDelegatedCommandOwnsNoSessionBindings(t *testing.T) {
 	dir := webFixture(t)
-	config := strings.NewReplacer("adapters:\n", "adapters:\n  composition: [internal/web]\n", "requestGuard: true", `requestGuard: true, assembly: internal/web, http: {default: {contract: ops, services: [{service: internal/web, module: host}]}}, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`).Replace(fleet)
+	config := strings.NewReplacer("adapters:\n", "adapters:\n  composition: [internal/web]\n", "requestGuard: true", `requestGuard: true, assembly: internal/web, http: {default: {services: [{service: internal/web, module: host}]}}`).Replace(fleet)
 	write(t, dir, declaration, []byte(config))
 	write(t, dir, "internal/web/site.go", []byte(`package web
 import "net/http"
@@ -243,10 +243,6 @@ func NewHandler()*Handler{return &Handler{}}
 func(*Handler)ServeHTTP(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)}`))
 	write(t, dir, "http/site.appkit", []byte(`syntax="v2"
 @server(adapter:"internal/web") service Site { @public @handler ServeHTTP get /site }`))
-	write(t, dir, "http/ops.appkit", []byte(`syntax="v2"
-@server(auth:opsSession) service user {
- @middleware(CheckAccess) @handler catalog.Detail get /detail { id = principal.user_id }
-}`))
 	for _, check := range []bool{false, true} {
 		if err := Generate(t.Context(), dir, check); err != nil {
 			t.Fatal(err)
@@ -255,9 +251,9 @@ func(*Handler)ServeHTTP(w http.ResponseWriter,r *http.Request){w.WriteHeader(204
 	run(t, dir, "mod", "tidy")
 	run(t, dir, "test", "-mod=readonly", "./cmd/editor", "./internal/web")
 
-	// Retire both projections in one edit, including removal of the old grant.
+	// Retire the adapter projection in one edit.
 	write(t, dir, declaration, []byte(strings.Replace(fleet, "transport: [internal/web]", "transport: [internal/other]", 1)))
-	for _, name := range []string{"internal/web/site.go", "http/site.appkit", "http/ops.appkit"} {
+	for _, name := range []string{"internal/web/site.go", "http/site.appkit"} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}

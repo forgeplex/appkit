@@ -190,15 +190,21 @@ type Service interface { @permission(read)
 		t.Fatalf("wrong operation location: %+v", issue)
 	}
 	host := systemFixture(t)
-	write(t, host, declaration, []byte(strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {contract: self}}, session: {provider: sessions, policy: selfSession, permissions: [\"catalog:read\"]}", 1)))
-	write(t, host, "http/self.appkit", []byte(`syntax = "v2"
-@server(auth: selfSession)
-service user {
-    @handler catalog.GetItem
-    get /v1/me { id = principal.tenant_id }
+	write(t, host, declaration, []byte(strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {services: [{service: internal/web, module: host}]}}", 1)))
+	write(t, host, "internal/web/site.go", []byte(`package web
+import "net/http"
+type Handler struct{}
+func NewHandler()*Handler{return &Handler{}}
+func(*Handler)Ping(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)}`))
+	write(t, host, "http/web.appkit", []byte(`syntax = "v2"
+@server(adapter: "internal/web")
+service Web {
+    @public
+    @handler Ping
+    get /v1/ping
 }
 `))
-	if d := driftIssues(t, host)["cmd/shop/main.go"]; d.Source != declaration+", http/self.appkit" || d.Kind != "outdated" {
+	if d := driftIssues(t, host)["cmd/shop/main.go"]; d.Source != declaration || d.Kind != "outdated" {
 		t.Fatalf("wrong target source: %+v", d)
 	}
 	checkRegenerated(t, host)

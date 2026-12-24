@@ -20,7 +20,6 @@ type packageInputs struct {
 	domain      map[string][]byte
 	loadTypes   gen.PackageLoader
 	typeImports map[string]bool
-	httpSets    map[string]gen.HTTPSet
 	adapters    map[string]gen.HTTPSet
 
 	invocations gen.PublishedPackage
@@ -41,11 +40,12 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 	out := map[string][]byte{}
 	inputs := packageInputs{tree: tree, files: out}
 	var candidates []string
+	publishedPkgs := map[string]string{}
 	for _, e := range tree.Entries {
 		if e.Kind != workspace.DirectoryFile || e.Path == "contract.yaml" {
 			continue
 		}
-		if strings.HasSuffix(e.Path, ".appkit") {
+		if strings.HasSuffix(e.Path, ".appkit") && path.Base(e.Path) != "contract.appkit" {
 			if strings.Count(e.Path, "/") > 1 {
 				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit or contract/<package>/*.appkit", e.Path)
 			}
@@ -70,15 +70,19 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 		pkg, name, ok := strings.Cut(e.Path, "/")
 		rel := "contract/" + e.Path
 		if !ok || strings.Contains(name, "/") || pkg == "api" || pkg == "catalog" {
-			if path.Base(rel) == "contract.yaml" {
-				return packageInputs{}, fmt.Errorf("%s: 契约声明只能放在 contract/<包名>/contract.yaml，api 和 catalog 为保留目录", rel)
+			if path.Base(rel) == "contract.yaml" || path.Base(rel) == "contract.appkit" {
+				return packageInputs{}, fmt.Errorf("%s: 契约声明只能放在 contract/<包名>/contract.appkit 或 contract/<包名>/contract.yaml，api 和 catalog 为保留目录", rel)
 			}
 			continue
 		}
 		switch name {
 		case "codes.yaml", "events.yaml", "codes.gen.go", "events.gen.go":
-			return packageInputs{}, fmt.Errorf("%s: 请将 errors 和 events 合并到同包 contract.yaml 并移走旧生成物", rel)
-		case "contract.yaml":
+			return packageInputs{}, fmt.Errorf("%s: 请将 errors 和 events 合并到同包 contract.appkit/contract.yaml 并移走旧生成物", rel)
+		case "contract.yaml", "contract.appkit":
+			if prev, exists := publishedPkgs[pkg]; exists {
+				return packageInputs{}, fmt.Errorf("%s: 与 %s 冲突，同一契约包只能保留一份契约声明", rel, prev)
+			}
+			publishedPkgs[pkg] = rel
 			data, f, err := required(dir, rel)
 			if err != nil {
 				return packageInputs{}, err

@@ -28,12 +28,15 @@ func TestDiagnosticReports(t *testing.T) {
 				path = filepath.Join(dir, "contract/catalog.appkit")
 				spec = `syntax = "v2"
 domain catalog
-permission read "读取"
 type Key struct { ID string }
 type Item struct { ID string Title string }
 
 type Service interface { @permission(read)
     @query GetItem(Key) (Item, error)
+}
+service catalog {
+    @handler GetItem
+    get /catalog/v1/items/{id} { id = path.id }
 }
 `
 			}

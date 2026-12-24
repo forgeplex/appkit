@@ -134,32 +134,32 @@ func TestOrder(t *testing.T){
 }
 
 func TestEmbeddedActionMiddleware(t *testing.T) {
-	dir := systemFixture(t)
-	config := strings.Replace(fleet, "requestGuard: true", `requestGuard: true, http: {default: {contract: ops}}, session: {provider: sessions, policy: opsSession, permissions: ["catalog:read"]}`, 1)
+	dir := webFixture(t)
+	config := strings.Replace(fleet, "requestGuard: true", `requestGuard: true, http: {default: {services: [{service: internal/web, module: host}]}}`, 1)
 	write(t, dir, declaration, []byte(config))
-	write(t, dir, "http/ops.appkit", []byte(`syntax = "v2"
- @server(auth: opsSession)
- service user {
-   @middleware(CheckAccess)
-   @handler catalog.Detail
-   get /detail { id = principal.user_id }
- }`))
+	write(t, dir, "internal/web/handler.go", []byte(`package web
+import ("context";"net/http";"github.com/forgeplex/appkit/httpserver")
+type Handler struct{}
+func NewHandler()*Handler{return &Handler{}}
+func (*Handler) CheckAccess(context.Context, httpserver.AdmissionRequest) (httpserver.Permit, error) { return httpserver.Permit{}, nil }
+func (*Handler) Detail(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }
+`))
+	write(t, dir, "http/web.appkit", []byte(`syntax = "v2"
+@server(adapter: "internal/web")
+service Web {
+  @middleware(CheckAccess)
+  @authenticated
+  @handler Detail
+  get /detail
+}`))
 	if err := Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", root)))
 	write(t, dir, "cmd/editor/target_test.go", []byte(`package main
- import("context";"testing";"log/slog";"github.com/forgeplex/appkit/httpserver")
- func TestEmbedded(t *testing.T) {
-   checks:=targetMiddleware{CheckAccess:func(context.Context,httpserver.AdmissionRequest)(httpserver.Permit,error){return httpserver.Permit{},nil}}
-   if app:=newHTTPApp(nil,slog.Default(),nil,checks);app==nil{t.Fatal("missing app")}
-   defer func(){ if recover()!="httpserver: missing admission check" {t.Fatal("missing check accepted")} }()
-   newHTTPApp(nil,slog.Default(),nil,targetMiddleware{})
- }`))
+import("testing";"log/slog")
+func TestEmbedded(t *testing.T) {
+  if app:=newHTTPApp(nil,slog.Default(),nil);app==nil{t.Fatal("missing app")}
+}`))
 	run(t, dir, "mod", "tidy")
 	run(t, dir, "test", "-mod=readonly", "./cmd/editor")
 }

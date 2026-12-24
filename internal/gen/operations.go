@@ -737,18 +737,19 @@ func (o Operation) validate(owner string) error {
 				return fmt.Errorf("公开 search 至少需要两个必填的敏感条件")
 			}
 			for _, name := range o.Output {
-				if o.Complex(name) {
+				if o.Rules[name].Composite() || o.Rules[name].IsRaw() {
 					return fmt.Errorf("公开 search 只返回单条标量投影")
 				}
 			}
 		}
 	}
 	for field, src := range o.Input {
-		if sensitive && (OperationField(field) == "String" || OperationField(field) == "GoString" || OperationField(field) == "LogValue") {
+		member := o.FieldName(field)
+		if sensitive && (member == "String" || member == "GoString" || member == "LogValue") {
 			return fmt.Errorf("字段 %q 与脱敏方法冲突", field)
 		}
 		loc, key, _ := strings.Cut(src, ".")
-		if !fieldName.MatchString(field) || keys[OperationField(field)] || !fieldName.MatchString(key) || sources[src] {
+		if !jsonFieldKey.MatchString(field) || keys[member] || !jsonFieldKey.MatchString(key) || sources[src] {
 			return fmt.Errorf("无效或重复的输入映射 %q → %q", field, src)
 		}
 		if (o.Action == "search" || o.Redemption()) && loc != "body" {
@@ -757,20 +758,21 @@ func (o Operation) validate(owner string) error {
 		if !(loc == "query" || src == "path.id" || o.acceptsBody() && loc == "body") {
 			return fmt.Errorf("输入来源 %q 不可用", src)
 		}
-		keys[OperationField(field)], sources[src] = true, true
+		keys[member], sources[src] = true, true
 	}
 	if strings.Contains(o.Path, "/{id}") != sources["path.id"] {
 		return fmt.Errorf("路径参数 {id} 必须与 path.id 一一对应")
 	}
 	keys = map[string]bool{}
 	for _, field := range o.Output {
-		if o.SensitiveOutput() && slices.Contains([]string{"String", "GoString", "LogValue"}, OperationField(field)) {
+		member := o.FieldName(field)
+		if o.SensitiveOutput() && slices.Contains([]string{"String", "GoString", "LogValue"}, member) {
 			return fmt.Errorf("敏感输出与脱敏方法同名 %q", field)
 		}
-		if !fieldName.MatchString(field) || keys[OperationField(field)] {
+		if !jsonFieldKey.MatchString(field) || keys[member] {
 			return fmt.Errorf("无效或重复的输出字段 %q", field)
 		}
-		keys[OperationField(field)] = true
+		keys[member] = true
 	}
 	return nil
 }

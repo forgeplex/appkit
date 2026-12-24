@@ -4,7 +4,7 @@
 
 ## 检查现有声明
 
-常规生成和格式化只读取 `syntax = "v2"` 的 `.appkit` 文件。早期 YAML 或 `syntax = "v1"` 写法仅在[只读对比](MIGRATION_INSPECTION.md)的旧侧解析。检查命令不生成替换源码或可应用的计划。保留旧提交，在独立分支人工修改声明，并对照调用方、授权和实际响应。
+常规生成和格式化只读取 `syntax = "v2"` 的 `.appkit` 文件。v0.26.1 起不再接受早期 YAML 或 `syntax = "v1"` 写法，请直接按当前 `syntax = "v2"` 维护声明。检查命令不生成替换源码或可应用的计划。保留旧提交，在独立分支人工修改声明，并对照调用方、授权和实际响应。
 
 ```sh
 appkit gen app -fmt -check
@@ -82,7 +82,8 @@ type Service interface {
 
 - `@query` 读取单条结果，带 `ID` 时按对象标识处理。`@query(list)` 与 `@query(report)` 返回行类型，框架补分页参数和响应元数据。`@query(current)` 不接受输入字段，`@query(search)` 要求敏感正文输入。旧契约的公开令牌检查 `inspect` 不能用于需要权限的领域接口。
 - `@command` 默认创建。需要其他执行语义时标注 `@command(patch)`、`@command(replace)`、`@command(delete)`、`@command(action.cancel)` 或 `@command(dispatch)` 等。HTTP 入口只在宿主声明。`@confirmation` 表达通用逐笔确认要求，`@inbox("topic")`、`@awaitJob("name")` 继续复用执行器。具体校验和授权由业务代码实现。
-- 字段用导出的 Go 名，默认推导 snake_case。显式 `json` 名需与生成的 Go 名一致。`*string` 表示可选，仍受操作规则限制。金额、整数和时间沿用字符串传输，使用 `validate:"decimal,precision=18,scale=2"`、`validate:"integer,min=1"`、`validate:"utc"`。`sensitive:"true"` 声明敏感字段。切片要限定长度，例如 `[]string` 搭配 `validate:"max_items=20,dive,uuid"`。`map[string]string` 需要 `validate:"max_bytes=1024"`。可以引用具名结构体或内嵌 `struct { ... }`。
+- 字段用导出的 Go 名，默认推导 snake_case。可写显式 `json:"orderId"`（支持 camelCase / PascalCase / snake_case），支持原生 Go 标量 `string`、`int`、`int64`、`float64`、`bool` 及有界 `json.RawMessage`（配合 `validate:"max_bytes=..."`）。`*T` 表示可选（切片、`map[string]string`、`json.RawMessage` 直接用 `json:",omitempty"` 即可），并支持嵌套可选复合类型与 `validate:"nullable"`、`validate:"allow_empty"`。金额与高精度字段继续沿用字符串 `validate:"decimal,precision=18,scale=2"`，存量整数字符串仍兼容 `validate:"integer,min=1"`，`validate:"utc"` 校验时间字符串。`sensitive:"true"` 声明敏感字段。切片要限定长度，例如 `[]string` 搭配 `validate:"max_items=20,dive,uuid"`。`map[string]string` 需要 `validate:"max_bytes=1024"`。可以引用具名结构体或内嵌 `struct { ... }`。
+- 发布独立的 RPC / 流式契约包时，也可用 `contract/<pkg>/contract.appkit`（`syntax = "v2"` + `contract <pkg>` + `system <sys>`，支持 `@rpc`、`@internalRPC`、`@idempotent`、`@permission`、`@invokeMiB`、`@cursor`、`@terminalEvent`），与 `contract.yaml` 通过 `appkit gen contract` 和 `appkit gen app` 生成逐字节一致的契约包代码；同一包目录只能保留其中一份源声明。
 - 事件和错误仍写作 `event Updated "merchant.updated" { id "string" required }`、`error INVALID_ENTRY 400 "无效条目"`。支持 `//` 和 `/* */` 注释。`-fmt` 会展开类型分组、补全标签并验证往返一致性。
 
 ## 复用类型
@@ -125,40 +126,20 @@ type Service interface {
 
 ## HTTP 入口
 
-宿主通过 `@handler 域.方法` 引用契约，沿用项目清单的域模块。请求、响应、权限与字段约束从领域读取。`service` 用于组织路由，已选目标共享同一会话策略。`group` 导出为 OpenAPI 标签，`@doc` 导出为接口摘要。
+System 应用统一通过 `applications.<程序>.http.<入口>.services` 选择 `http/*.appkit` 中的适配器服务与已发布域协议（不再提供已移除的 `http.default.contract` 与 `session` 绑定链）。`group` 导出为 OpenAPI 标签，`@doc` 导出为接口摘要，分组和方法的 `@middleware(...)` 按声明顺序执行。
 
-```text
-syntax = "v2"
-
-@server (
-    auth: opsSession
-    group: merchants
-    prefix: /v1
-)
-@middleware(CheckSession)
-service ops {
-    @doc "修改商户费率"
-    @middleware(CheckLimit)
-    @handler merchant.UpdateMerchantFee
-    patch /merchants/{id}/fee
-}
-```
-
-省略绑定块时，`{id}` 取自路径，GET、DELETE 和分页参数使用同名 query，其他输入使用同名请求体字段。显式块必须列全字段，末尾用 `...` 才推导余项。例如 `{ id = principal.tenant_id ... }`。可信身份必须显式绑定，自动推导不会替代领域授权。已有明确来源的声明应保持显式，后续开启自动绑定会进入边界差异。带连字符的策略使用双引号。一个文件可包含多个服务分组，分组中间件在操作中间件前按声明顺序执行。
-
-1. 程序通过 `http.default.contract: ops` 选中 `http/ops.appkit`，配好 `session`。运行 `appkit gen app`。在 PostgreSQL 宿主的 `options(f entry.Flags, checks *targetMiddleware)` 内给 `checks.CheckSession` 和 `checks.CheckLimit` 赋值，使用[同一套 Admission 回调](APPLICATIONS.md)。嵌入式目标通过生成的 `newHTTPApp` 传入同一类型。缺少回调会阻止服务正常启动。
-2. 同组操作的共同检查写在 `service` 前的 `@middleware`。同名检查可在不同操作间共用。同一操作中重复，包括分组与操作重复，生成时会报错。禁止另建路由表或第二条绑定链。
-3. 请求先经过入口保护、路由权限和会话检查，再按顺序执行操作检查。失败后立即停止，清理函数逆序执行。此时请求体尚未经过领域校验，`ReadBody` 只提供有限副本。逐笔确认仍交给 `@confirmation`，对象授权、幂等和事务复核仍由原执行器负责。操作中间件只覆盖该 HTTP 绑定。非 HTTP 入口所需的业务约束应由领域实现。
-4. 同一回调可通过 `AdmissionKey` 传递私有业务值，用 `SetResponseHeader` 设置受限响应头，并用 `AfterResponse` 观察结果。参见[业务上下文和响应](APPLICATIONS.md#业务上下文和响应)。
-5. 用 `appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json` 核对各目标的绑定和操作检查顺序。框架只识别回调名称与类型。身份提供方、宿主和领域各自负责身份凭证、准入判断和业务规则。
+- 同组操作的共同检查写在 `service` 前的 `@middleware`。同名检查可在不同操作间共用。同一操作中重复，包括分组与操作重复，生成时会报错。禁止另建路由表或第二条绑定链。
+- 请求先经过入口保护、路由权限和会话检查，再按顺序执行操作检查。失败后立即停止，清理函数逆序执行。此时请求体尚未经过领域校验，`ReadBody` 只提供有限副本。
+- 同一回调可通过 `AdmissionKey` 传递私有业务值，用 `SetResponseHeader` 设置受限响应头，并用 `AfterResponse` 观察结果。参见[业务上下文和响应](APPLICATIONS.md#业务上下文和响应)。
+- 用 `appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json` 核对各目标的绑定和操作检查顺序。
 
 ### System 自有接口和已发布的域协议
 
 先确定谁定义接口。每个入口只在一个地方声明方法、路径、访问策略和处理器。
 
-| 需求 | 在 `http/*.appkit` 中写什么 | 谁实现 |
+| 需求 | 在 `http/*.appkit` / `.appkit.yml` 中写什么 | 谁实现 |
 |---|---|---|
-| 将域操作绑定到宿主 URL | 上面的 `@handler catalog.Read` 与目标会话策略 | 域负责契约与用例 |
+| 发布域操作并在宿主授权挂载 | 域内声明 `service` / 操作，宿主通过 `exposure` 选择挂载范围 | 域负责契约与用例 |
 | 原样选用域已注册的公开或签名 HTTP 协议 | `@expose catalog.Notify` | 域负责已有路径、策略及原处理器 |
 | 宿主自己的业务方法或协议 | 在 `adapter` 服务中写访问策略和本地 `@handler` | 宿主提供方法，生成器负责注册 |
 

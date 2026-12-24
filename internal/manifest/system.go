@@ -10,20 +10,11 @@ import (
 	"golang.org/x/mod/module"
 )
 
-// Session fixes an independently reviewed provider and permission ceiling.
-type Session struct {
-	Provider    string   `yaml:"provider"`
-	Policy      string   `yaml:"policy"`
-	Permissions []string `yaml:"permissions"`
-}
-
 // Target names a generated cmd/<name>/main.go. Flags and adapter selection
 // belong to the executable, never to an individual domain or business route.
 type Target struct {
 	Assembly string    `yaml:"assembly"`
 	Handlers []Handler `yaml:"-"`
-	HTTP     string    `yaml:"-"`
-	Session  *Session  `yaml:"session"`
 
 	ObserveResponse bool                    `yaml:"observeResponse"`
 	RequestGuard    bool                    `yaml:"requestGuard"`
@@ -78,29 +69,6 @@ func ValidMiddlewareName(name string) bool { return middlewareName.MatchString(n
 var commandName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 func (p Project) validateTargets() error {
-	for _, t := range p.Targets {
-		if t.HTTP == "" && t.Session == nil {
-			continue
-		}
-		if p.Kind != "system" || !commandName.MatchString(t.HTTP) || t.Session == nil || t.Exposure != nil || t.ExposurePresets != nil || p.Exposure != nil || (t.Mode != "postgres" && !(t.Mode == "embedded" && t.RequestGuard)) {
-			return fmt.Errorf("applications.%s.http.default.contract requires a session, HTTP program and no exposure or presets", t.Name)
-		}
-		session := t.Session
-		if session.Policy == "" || len(session.Permissions) == 0 {
-			return fmt.Errorf("target %s: session policy and permission ceiling required", t.Name)
-		}
-		if err := validateExposure(map[string]HTTPExposure{"app.Operation": {Audience: "user", Policy: session.Policy, Provider: session.Provider}}); err != nil {
-			return err
-		}
-		seen := map[string]bool{}
-		for _, code := range session.Permissions {
-			if !permissionCode.MatchString(code) || seen[code] {
-				return fmt.Errorf("target %s: invalid or repeated permission %q", t.Name, code)
-			}
-			seen[code] = true
-		}
-	}
-
 	groups := []struct {
 		name  string
 		paths []string

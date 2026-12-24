@@ -24,9 +24,10 @@ import (
 type ResponseContract struct {
 	Status  int                  `json:"status"`
 	Kind    string               `json:"kind"`
+	Media   string               `json:"media,omitempty"` // Optional expected media type for "binary" responses.
 	Headers map[string]string    `json:"headers,omitempty"`
 	Open    bool                 `json:"open,omitempty"`
-	Array   bool                 `json:"array,omitempty"` // native JSON array of objects described by Fields
+	Array   bool                 `json:"array,omitempty"` // JSON array of objects described by Fields.
 	Fields  map[string]wire.Rule `json:"-"`
 }
 
@@ -60,6 +61,56 @@ func (c ResponseContract) headers(h http.Header, writing bool) (http.Header, err
 	return out, nil
 }
 
+// WriteArray is called by generated typed array handlers (returns (json []T) or
+// returns ([]T)). No header, status or body is committed until every item validates.
+func (c ResponseContract) WriteArray(w http.ResponseWriter, dynamic http.Header, items []map[string]any) {
+	invalid := func() { WriteError(nil, w, apperr.New("INVALID_OUTPUT", 500, "操作输出不符合契约")) }
+	headers, err := c.headers(dynamic, true)
+	if err != nil || c.Status < 200 || c.Status > 599 || !c.Array || c.Status == 204 || c.Status == 205 || c.Status == 304 {
+		invalid()
+		return
+	}
+	if c.Kind != "json" && c.Kind != "data" {
+		invalid()
+		return
+	}
+	if items == nil {
+		items = []map[string]any{}
+	}
+	for _, fields := range items {
+		if !c.validFields(fields) {
+			invalid()
+			return
+		}
+	}
+	for key, values := range headers {
+		w.Header().Set(key, values[0])
+	}
+	if c.Kind == "json" {
+		writeJSON(w, c.Status, items)
+	} else {
+		writeEnvelope(w, c.Status, items, nil, nil)
+	}
+}
+
+func (c ResponseContract) validFields(fields map[string]any) bool {
+	if fields == nil {
+		return false
+	}
+	count := 0
+	for key, rule := range c.Fields {
+		v, ok := fields[key]
+		if !ok && rule.Optional {
+			continue
+		}
+		if !ok || rule.Sensitive || rule.Validate("", v) != nil {
+			return false
+		}
+		count++
+	}
+	return count == len(fields)
+}
+
 // Write is called by generated handlers only after selecting one response.
 // No header, status or body is committed until validation succeeds.
 func (c ResponseContract) Write(w http.ResponseWriter, dynamic http.Header, fields map[string]any) {
@@ -76,23 +127,7 @@ func (c ResponseContract) Write(w http.ResponseWriter, dynamic http.Header, fiel
 			return
 		}
 	case "json", "data":
-		if c.Status == 204 || c.Status == 205 || c.Status == 304 || fields == nil {
-			invalid()
-			return
-		}
-		count := 0
-		for key, rule := range c.Fields {
-			v, ok := fields[key]
-			if !ok && rule.Optional {
-				continue
-			}
-			if !ok || rule.Sensitive || rule.Validate("", v) != nil {
-				invalid()
-				return
-			}
-			count++
-		}
-		if count != len(fields) {
+		if c.Status == 204 || c.Status == 205 || c.Status == 304 || !c.validFields(fields) {
 			invalid()
 			return
 		}
@@ -115,89 +150,157 @@ func (c ResponseContract) Write(w http.ResponseWriter, dynamic http.Header, fiel
 
 // CheckResponse checks a captured response against a generated returns
 // declaration. The caller owns Body. JSON and empty bodies are consumed;
-// streams and upgraded connections are never read, buffered or closed.
-// Diagnostics do not include field values, response bodies or headers.
+// streams, binary files, redirects, passthrough and upgraded connections are
+// never read, buffered or closed. Diagnostics do not include field values,
+// response bodies or headers.
 func CheckResponse(res *http.Response, cases ...ResponseContract) error {
 	if res == nil {
 		return errors.New("missing HTTP response")
 	}
+	var matched []ResponseContract
 	for _, c := range cases {
-		if c.Status != res.StatusCode {
-			continue
+		if c.Status == res.StatusCode {
+			matched = append(matched, c)
 		}
-		if c.Array && (c.Kind != "native" || c.Fields == nil) {
-			return errors.New("native array requires an item type")
+	}
+	if len(matched) == 0 {
+		return fmt.Errorf("undeclared HTTP status %d", res.StatusCode)
+	}
+	// Buffer the body at most once if any candidate for this status inspects body bytes.
+	var bodyRead bool
+	var bodyBytes []byte
+	var bodyOversized bool
+	readBody := func(limit int64) ([]byte, bool, error) {
+		if bodyRead {
+			return bodyBytes, bodyOversized || int64(len(bodyBytes)) > limit, nil
 		}
-		if _, err := c.headers(res.Header, false); err != nil {
-			return err
+		bodyRead = true
+		if res.Body == nil {
+			return nil, false, nil
 		}
-		if c.Kind == "websocket" {
-			if c.Status != 101 || len(res.Header.Values("Upgrade")) != 1 || !strings.EqualFold(res.Header.Get("Upgrade"), "websocket") || !hasToken(res.Header.Values("Connection"), "upgrade") || len(res.Header.Values("Sec-WebSocket-Accept")) != 1 || strings.TrimSpace(res.Header.Get("Sec-WebSocket-Accept")) == "" {
-				return errors.New("expected WebSocket upgrade")
-			}
+		const maxLimit = 4 << 20
+		capLimit := max(limit, maxLimit)
+		raw, err := io.ReadAll(io.LimitReader(res.Body, capLimit+1))
+		if err != nil {
+			return nil, false, err
+		}
+		bodyOversized = int64(len(raw)) > capLimit
+		bodyBytes = raw
+		return bodyBytes, bodyOversized || int64(len(bodyBytes)) > limit, nil
+	}
+	var lastErr error
+	for _, c := range matched {
+		if err := c.checkOne(res, readBody); err == nil {
 			return nil
+		} else {
+			lastErr = err
 		}
-		if c.Kind == "empty" || c.Kind == "native" && c.Fields == nil {
-			if res.Body == nil {
-				return nil
+	}
+	return lastErr
+}
+
+func (c ResponseContract) checkOne(res *http.Response, readBody func(limit int64) ([]byte, bool, error)) error {
+	if c.Array && (c.Kind != "native" && c.Kind != "json" && c.Kind != "data" || c.Fields == nil) {
+		return errors.New("array response requires an item type")
+	}
+	if _, err := c.headers(res.Header, false); err != nil {
+		return err
+	}
+	switch c.Kind {
+	case "websocket":
+		if c.Status != 101 || len(res.Header.Values("Upgrade")) != 1 || !strings.EqualFold(res.Header.Get("Upgrade"), "websocket") || !hasToken(res.Header.Values("Connection"), "upgrade") || len(res.Header.Values("Sec-WebSocket-Accept")) != 1 || strings.TrimSpace(res.Header.Get("Sec-WebSocket-Accept")) == "" {
+			return errors.New("expected WebSocket upgrade")
+		}
+		return nil
+	case "redirect":
+		if c.Status < 300 || c.Status > 399 || strings.TrimSpace(res.Header.Get("Location")) == "" {
+			return errors.New("expected HTTP redirect with Location header")
+		}
+		return nil
+	case "passthrough":
+		return nil
+	case "binary":
+		if c.Media != "" {
+			media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+			if err != nil || len(res.Header.Values("Content-Type")) != 1 || !strings.EqualFold(media, c.Media) {
+				return errors.New("unexpected media content type")
 			}
-			if data, err := io.ReadAll(io.LimitReader(res.Body, 1)); err != nil || len(data) > 0 {
+		}
+		return nil
+	case "empty":
+		data, oversized, err := readBody(1)
+		if err != nil || oversized || len(data) > 0 {
+			return errors.New("expected empty response")
+		}
+		return nil
+	case "native":
+		if c.Fields == nil {
+			data, oversized, err := readBody(1)
+			if err != nil || oversized || len(data) > 0 {
 				return errors.New("expected empty response")
 			}
 			return nil
 		}
-		media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
-		if err != nil || len(res.Header.Values("Content-Type")) != 1 {
-			return errors.New("invalid response content type")
-		}
-		if c.Kind == "sse" {
-			if media != "text/event-stream" {
-				return errors.New("expected SSE response")
-			}
-			return nil
-		}
-		if media != "application/json" || res.Body == nil {
-			return errors.New("expected JSON response")
-		}
-		const limit = 4 << 20
-		raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		if err != nil || len(raw) > limit {
-			return errors.New("invalid or oversized response body")
-		}
-		if !c.Array {
-			return c.checkObject(raw)
-		}
-		// Keep the same body budget and object validation for every item.
-		// Decode one raw object at a time so repeated keys remain visible.
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
-			return errors.New("expected native JSON array")
-		}
-		var item json.RawMessage
-		for dec.More() {
-			if err := dec.Decode(&item); err != nil {
-				return errors.New("invalid native JSON array")
-			}
-			if err := c.checkObject(item); err != nil {
-				return err
-			}
-		}
-		if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
-			return errors.New("invalid native JSON array")
-		}
-		if _, err := dec.Token(); err != io.EOF {
-			return errors.New("unexpected data after native JSON array")
+	}
+	media, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || len(res.Header.Values("Content-Type")) != 1 {
+		return errors.New("invalid response content type")
+	}
+	if c.Kind == "sse" {
+		if media != "text/event-stream" {
+			return errors.New("expected SSE response")
 		}
 		return nil
 	}
-	return fmt.Errorf("undeclared HTTP status %d", res.StatusCode)
+	if media != "application/json" || res.Body == nil {
+		return errors.New("expected JSON response")
+	}
+	const limit = 4 << 20
+	raw, oversized, err := readBody(limit)
+	if err != nil || oversized {
+		return errors.New("invalid or oversized response body")
+	}
+	if !c.Array {
+		return c.checkObject(raw)
+	}
+	if c.Kind == "data" {
+		var env map[string]json.RawMessage
+		if json.Unmarshal(raw, &env) != nil || len(env) != 1 || env["data"] == nil {
+			return errors.New("expected data array envelope")
+		}
+		raw = env["data"]
+	}
+	// Keep the same body budget and object validation for every item.
+	// Decode one raw object at a time so repeated keys remain visible.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return errors.New("expected JSON array")
+	}
+	var item json.RawMessage
+	for dec.More() {
+		if err := dec.Decode(&item); err != nil {
+			return errors.New("invalid JSON array")
+		}
+		if err := c.checkObject(item); err != nil {
+			return err
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+		return errors.New("invalid JSON array")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after JSON array")
+	}
+	return nil
 }
 
 func (c ResponseContract) checkObject(raw []byte) error {
 	fields := c.Fields
 	switch c.Kind {
 	case "data":
-		fields = map[string]wire.Rule{"data": {Fields: fields}}
+		if !c.Array {
+			fields = map[string]wire.Rule{"data": {Fields: fields}}
+		}
 	case "native":
 		if c.Open {
 			var err error
@@ -271,7 +374,7 @@ func validResponseKeys(raw []byte, root wire.Rule) bool {
 					return false
 				}
 				child = rule.Fields[key]
-				if rule.StringMapBytes == 0 {
+				if rule.StringMapBytes == 0 && !rule.IsRaw() {
 					key = strings.Map(foldKeyRune, key)
 				}
 				if keys[key] {

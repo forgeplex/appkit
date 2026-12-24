@@ -40,6 +40,34 @@ func RenderProtocolChecks(groups []Protocol) (ProtocolChecks, error) {
 	return ProtocolChecks{Imports: slices.Sorted(maps.Keys(imports)), Source: out.String()}, nil
 }
 
+func statusDupMap(responses []HTTPResponse) map[int]bool {
+	counts := map[int]int{}
+	for _, c := range responses {
+		counts[c.Status]++
+	}
+	dups := map[int]bool{}
+	for s, n := range counts {
+		if n > 1 {
+			dups[s] = true
+		}
+	}
+	return dups
+}
+
+func choiceFieldName(c HTTPResponse, dupStatus bool) string {
+	base := fmt.Sprintf("Status%d", c.Status)
+	if !dupStatus {
+		return base
+	}
+	if c.Kind == "empty" {
+		return base + "Empty"
+	}
+	if c.Array {
+		return base + c.Type + "List"
+	}
+	return base + c.Type
+}
+
 func (s HTTPSet) writeResponses(b *strings.Builder, imports map[string]bool) error {
 	choices := map[string]HTTPRoute{}
 	var cases strings.Builder
@@ -62,13 +90,16 @@ func (s HTTPSet) writeResponses(b *strings.Builder, imports map[string]bool) err
 			}
 			if !seen {
 				choices[key] = r
+				dups := statusDupMap(r.Access.Responses)
 				fmt.Fprintf(b, "type %s struct{\nHeader http.Header\n", key)
 				for _, c := range r.Access.Responses {
 					typ := "*" + c.Type
 					if c.Kind == "empty" {
 						typ = "bool"
+					} else if c.Array {
+						typ = "*[]" + c.Type
 					}
-					fmt.Fprintf(b, "Status%d %s\n", c.Status, typ)
+					fmt.Fprintf(b, "%s %s\n", choiceFieldName(c, dups[c.Status]), typ)
 				}
 				b.WriteString("}\n")
 			}
@@ -76,6 +107,9 @@ func (s HTTPSet) writeResponses(b *strings.Builder, imports map[string]bool) err
 		fmt.Fprintf(&cases, "case %q:return []httpserver.ResponseContract{\n", r.Service+" "+r.Pattern())
 		for _, c := range r.Access.Responses {
 			fmt.Fprintf(&cases, "{Status:%d,Kind:%q,Headers:%#v,Open:%t,", c.Status, c.Kind, c.Headers, c.Open)
+			if c.Media != "" {
+				fmt.Fprintf(&cases, "Media:%q,", c.Media)
+			}
 			if c.Array {
 				cases.WriteString("Array:true,")
 			}
@@ -115,13 +149,20 @@ func httpFields(fields map[string]wire.Rule) []fieldDef {
 func (r HTTPRoute) writeResponse(b *strings.Builder) {
 	fmt.Fprintf(b, "cases:=appkitHTTPResponses(%q,%q)\n", r.Service, r.Pattern())
 	if !r.choice() {
-		writeValues(b, r.Access.Responses[0], "out")
+		c := r.Access.Responses[0]
+		if c.Array {
+			writeArrayValues(b, c, "out")
+			b.WriteString("cases[0].WriteArray(w,nil,items)\n")
+			return
+		}
+		writeValues(b, c, "out")
 		b.WriteString("cases[0].Write(w,nil,values)\n")
 		return
 	}
+	dups := statusDupMap(r.Access.Responses)
 	b.WriteString("selected,count:=-1,0\n")
 	for i, c := range r.Access.Responses {
-		present := fmt.Sprintf("out.Status%d", c.Status)
+		present := "out." + choiceFieldName(c, dups[c.Status])
 		if c.Kind != "empty" {
 			present += "!=nil"
 		}
@@ -130,10 +171,22 @@ func (r HTTPRoute) writeResponse(b *strings.Builder) {
 	b.WriteString("if count!=1{httpserver.WriteError(nil,w,apperr.New(\"INVALID_OUTPUT\",500,\"操作输出必须选择一个响应\"));return}\nswitch selected {\n")
 	for i, c := range r.Access.Responses {
 		fmt.Fprintf(b, "case %d:\n", i)
-		writeValues(b, c, fmt.Sprintf("out.Status%d", c.Status))
-		b.WriteString("cases[selected].Write(w,out.Header,values)\n")
+		ref := "out." + choiceFieldName(c, dups[c.Status])
+		if c.Array {
+			writeArrayValues(b, c, "*"+ref)
+			b.WriteString("cases[selected].WriteArray(w,out.Header,items)\n")
+		} else {
+			writeValues(b, c, ref)
+			b.WriteString("cases[selected].Write(w,out.Header,values)\n")
+		}
 	}
 	b.WriteString("}\n")
+}
+
+func writeArrayValues(b *strings.Builder, c HTTPResponse, sliceExpr string) {
+	fmt.Fprintf(b, "items:=make([]map[string]any,0,len(%s))\nfor _,elem:=range %s{\n", sliceExpr, sliceExpr)
+	writeValues(b, c, "elem")
+	b.WriteString("items=append(items,values)\n}\n")
 }
 
 // Project individual declared fields before JSON encoding. In particular a
@@ -141,12 +194,17 @@ func (r HTTPRoute) writeResponse(b *strings.Builder) {
 func writeValues(b *strings.Builder, c HTTPResponse, body string) {
 	b.WriteString("values:=map[string]any{}\n")
 	for _, key := range slices.Sorted(maps.Keys(c.Fields)) {
-		field := body + "." + camel(key)
-		if c.Fields[key].Optional {
-			fmt.Fprintf(b, "if %s!=nil{", field)
+		rule := c.Fields[key]
+		field := body + "." + goFieldName(key, rule)
+		if rule.Optional {
+			if rule.IsRaw() {
+				fmt.Fprintf(b, "if len(%s)>0{", field)
+			} else {
+				fmt.Fprintf(b, "if %s!=nil{", field)
+			}
 		}
 		fmt.Fprintf(b, "values[%q]=%s\n", key, field)
-		if c.Fields[key].Optional {
+		if rule.Optional {
 			b.WriteString("}\n")
 		}
 	}

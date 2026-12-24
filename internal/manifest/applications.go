@@ -19,7 +19,6 @@ type application struct {
 }
 
 type httpEntry struct {
-	Contract string      `yaml:"contract"`
 	Services []yaml.Node `yaml:"services"`
 }
 
@@ -73,13 +72,10 @@ func (p *Project) selectApplications(apps map[string]application) error {
 			entry := a.HTTP[key]
 			surface := key
 			if key == "default" {
-				t.HTTP = entry.Contract
 				surface = ""
-			} else if entry.Contract != "" {
-				return fmt.Errorf("applications.%s.http.%s: contract 仅允许在 http.default 声明", name, key)
 			}
-			if len(entry.Services) == 0 && (entry.Contract == "" || entry.Services != nil) {
-				return fmt.Errorf("applications.%s.http.%s: 需要非空 services 或默认入口 contract", name, key)
+			if len(entry.Services) == 0 {
+				return fmt.Errorf("applications.%s.http.%s: 需要非空 services 列表", name, key)
 			}
 			for _, node := range entry.Services {
 				h, err := serviceHandler(node)
@@ -135,7 +131,7 @@ func checkDeclaration(n *yaml.Node, keys []string) error {
 		case len(keys) == 1 && (n.Kind != yaml.MappingNode || len(n.Content) == 0):
 			return fail("必须是非空应用映射")
 		case len(keys) == 3 && keys[2] == "http" && (n.Kind != yaml.MappingNode || len(n.Content) == 0):
-			return fail("需要非空入口映射，请用 http.default.contract 或 http.<入口>.services")
+			return fail("需要非空入口映射，请用 http.<入口>.services")
 		case len(keys) == 3 && keys[2] == "tasks" && n.Kind != yaml.SequenceNode:
 			return fail("需要任务引用列表，原 tasks: true 请改为 commandFlags: true")
 		case len(keys) == 3 && (keys[2] == "commandFlags" || keys[2] == "requestGuard" || keys[2] == "observeResponse"):
@@ -163,6 +159,10 @@ func checkDeclaration(n *yaml.Node, keys []string) error {
 					return fmt.Errorf(".appkit.yml:%d: %s 已移除，请在 applications.<程序>.http.<入口>.services 中声明，默认入口为 default", k.Line, k.Value)
 				case "middleware":
 					return fmt.Errorf(".appkit.yml:%d: middleware 已移除，请在 HTTP DSL 声明 @middleware", k.Line)
+				case "contract":
+					return fmt.Errorf(".appkit.yml:%d: http.default.contract 已移除，请使用 applications.<程序>.http.<入口>.services 与 http/*.appkit adapter", k.Line)
+				case "session":
+					return fmt.Errorf(".appkit.yml:%d: applications.<程序>.session 已移除，请在 http/*.appkit 中声明访问策略与 @middleware", k.Line)
 				}
 			}
 			if err := checkDeclaration(v, append(keys, k.Value)); err != nil {

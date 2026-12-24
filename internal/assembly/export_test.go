@@ -116,20 +116,9 @@ func install(){
 }
 
 func TestNoPartialSDKFromOtherListener(t *testing.T) {
-	domain := t.TempDir()
-	write(t, domain, declaration, []byte(project))
-	write(t, domain, "contract/item.appkit", []byte(`syntax="v2"
-domain catalog
-permission read "Read"
-type Key struct{ ID string }
-type Item struct{ ID string Title string }
-type Service interface { @permission(read) @query GetItem(Key) (Item,error) }
-`))
 	host := systemFixture(t)
-	config := strings.Replace(fleet, "commandFlags: true", `commandFlags: true, http: {default: {contract: self}, tools: {services: [{service: internal/web, module: tools}]}}, session: {provider: sessions, policy: selfSession, permissions: ["catalog:read"]}`, 1) + "modules: [{path: example.org/catalog, postgres: true}]\n"
+	config := strings.Replace(fleet, "commandFlags: true", `commandFlags: true, http: {tools: {services: [{service: internal/web, module: tools}]}}`, 1)
 	write(t, host, declaration, []byte(config))
-	write(t, host, "http/self.appkit", []byte(`syntax="v2"
-@server(auth:selfSession) service user { @handler catalog.GetItem get /items/{id} }`))
 	write(t, host, "http/web.appkit", []byte(`syntax="v2"
 @server(adapter:"internal/web") service Web { @public @handler Events get /logs returns (sse) }`))
 	write(t, host, "internal/web/routes.go", []byte(`package web
@@ -137,13 +126,12 @@ import "net/http"
 type Handler struct{}
 func NewHandler()*Handler{return &Handler{}}
 func (*Handler) Events(http.ResponseWriter,*http.Request){}`))
-	opt := ExportOptions{Domain: domain, Kind: "go", Target: "shop"}
-	if _, err := ExportTarget(t.Context(), host, opt); err == nil || !strings.Contains(err.Error(), "domain operation bindings only") {
-		t.Fatal("partial SDK", err)
+	// -export go and -domain are removed along with http.default.contract.
+	if _, err := ExportTarget(t.Context(), host, ExportOptions{Kind: "go", Target: "shop"}); err == nil {
+		t.Fatal("expected error for removed -export go")
 	}
-	opt.Kind = "openapi"
-	data, err := ExportTarget(t.Context(), host, opt)
-	if err != nil || !strings.Contains(string(data), "/items/{id}") || !strings.Contains(string(data), "no-store") || strings.Contains(string(data), "/logs") {
-		t.Fatal("default listener", err)
+	data, err := ExportTarget(t.Context(), host, ExportOptions{Kind: "openapi", Target: "shop", Surface: "tools"})
+	if err != nil || !strings.Contains(string(data), "/logs") {
+		t.Fatal("tools surface openapi", err, string(data))
 	}
 }

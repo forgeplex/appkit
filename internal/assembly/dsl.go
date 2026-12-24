@@ -182,18 +182,8 @@ func Explain(ctx context.Context, host, domain, name string) (Explanation, error
 	}
 	for _, t := range h.Targets {
 		x := TargetExplanation{Target: t.Name}
-		set := h.packages.httpSets[t.Name]
-		for _, r := range set.Routes {
-			if !strings.HasPrefix(r.Operation, d.Domain+".") {
-				continue
-			}
-			r, err := r.Resolve(ops, t.Session.Permissions)
-			if err != nil {
-				return Explanation{}, fmt.Errorf("target %s: %w", t.Name, err)
-			}
-			if r.Operation == name {
-				x = TargetExplanation{Target: t.Name, Mounted: true, Middleware: r.Middleware, Method: r.Method, Path: r.Path, Location: r.Location, Bind: r.Bind, Audience: set.Audience, Policy: set.Auth, Provider: t.Session.Provider}
-			}
+		if b, ok := t.Exposure[name]; ok {
+			x = TargetExplanation{Target: t.Name, Mounted: true, Audience: b.Audience, Policy: b.Policy, Provider: b.Provider}
 		}
 		e.Targets = append(e.Targets, x)
 	}

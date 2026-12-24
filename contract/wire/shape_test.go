@@ -57,10 +57,11 @@ func TestOptionalScalar(t *testing.T) {
 	if opt.Validate("", (*string)(nil)) != nil || opt.Validate("", nil) == nil || opt.Validate("", "ok") == nil {
 		t.Fatal("unexpected optional type")
 	}
-	for _, r := range []Rule{{Fields: map[string]Rule{"nested": {Optional: true, Fields: map[string]Rule{"x": {}}}}}, {Items: &opt, MaxItems: 1}} {
-		if r.Check() == nil {
-			t.Fatal(r)
-		}
+	if (Rule{Fields: map[string]Rule{"nested": {Optional: true, Fields: map[string]Rule{"x": {}}}}}).Check() != nil {
+		t.Fatal("nested optional object should be allowed")
+	}
+	if (Rule{Items: &opt, MaxItems: 1}).Check() == nil {
+		t.Fatal("optional array item should still be rejected")
 	}
 }
 
@@ -86,8 +87,8 @@ func TestOptionalCommandArray(t *testing.T) {
 		t.Fatal("local array presence")
 	}
 	rule.Sensitive = false
-	if (Rule{Fields: map[string]Rule{"tags": rule}}).Check() == nil {
-		t.Fatal("nested optional array")
+	if (Rule{Fields: map[string]Rule{"tags": rule}}).Check() != nil {
+		t.Fatal("nested optional array should be allowed")
 	}
 }
 

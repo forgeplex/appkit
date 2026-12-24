@@ -24,7 +24,7 @@ var _ func(*domain.Service,context.Context,domain.{{.Name}}Input)(domain.{{.Name
 
 {{if or .ReplayWrite .Dispatch}}var _ func(*domain.Service,context.Context,domain.{{.Name}}Input){{if .LookupTenant}}(string,error){{else}}error{{end}}=(*domain.Service).Authorize{{.Name}}{{end}}
 
-func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Declaration}},binding map[string]string{{end}}{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
+func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .ReplayWrite}},replay func(http.ResponseWriter,*http.Request,map[string]string,http.Handler){{end}}{{if .Confirmation}},confirm appkit.CommandConfirmation{{end}}) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
         {{if .NoStore}}w.Header().Set("Cache-Control","no-store")
         {{end}}{{if .Handshake}}
@@ -59,17 +59,18 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Declaration}}
             r=r.WithContext(r.Context())
             r.Body=io.NopCloser(io.TeeReader(r.Body,&original))
         }
-        {{end}}{{if .Input}}fields{{else if .ReplayWrite}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,{{if .Declaration}}binding{{else}}map[string]string{
+        {{end}}{{if .Input}}fields{{else if .ReplayWrite}}fields{{else}}_{{end}},err:=httpserver.JSONFields(r,map[string]string{
             {{range $key,$src:=.Input}}"{{$key}}":"{{$src}}",
             {{end}}
-        }{{end}},map[string]wire.Rule{ {{range $key,$src:=.Input}}"{{$key}}":{{$op.RuleLiteral $key}},{{end}} })
+        },map[string]wire.Rule{ {{range $key,$src:=.Input}}"{{$key}}":{{$op.RuleLiteral $key}},{{end}} })
         if err!=nil{httpserver.WriteError(log,w,err);return}
         var in domain.{{.Name}}Input
     {{range $key,$src:=.Input}}
-    {{if and ($op.Complex $key) (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{if err:=wire.Bind(v,&in.{{field $key}});err!=nil{httpserver.WriteError(log,w,err);return}}
-    {{else if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{field $key}});err!=nil{httpserver.WriteError(log,w,err);return}
-    {{else if (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{in.{{field $key}}=&v}
-    {{else}}in.{{field $key}}=fields["{{$key}}"]{{end}}
+    {{if and ($op.Complex $key) (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{if err:=wire.Bind(v,&in.{{$op.FieldName $key}});err!=nil{httpserver.WriteError(log,w,err);return}}
+    {{else if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{$op.FieldName $key}});err!=nil{httpserver.WriteError(log,w,err);return}
+    {{else if and (index $op.Rules $key).Optional (index $op.Rules $key).Nullable}}if v,ok:=fields["{{$key}}"];ok&&v!="null"{in.{{$op.FieldName $key}}=&v}
+    {{else if (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{in.{{$op.FieldName $key}}=&v}
+    {{else}}in.{{$op.FieldName $key}}=fields["{{$key}}"]{{end}}
     {{end}}
         {{if .ReplayWrite}}
         if err=domain.Validate{{.Name}}Input(in);err!=nil{httpserver.WriteError(log,w,err);return}
@@ -98,11 +99,11 @@ func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service{{if .Declaration}}
         httpserver.{{if .Summary}}WriteReport{{else}}WritePage{{end}}(w,out.Items,map[string]string{"limit":in.Limit,{{if eq .Action "list"}}"next_cursor":out.NextCursor,{{else}}"page":in.Page,"total":out.Total,{{end}}}{{if .Summary}},out.Summary{{end}})
         {{else}}
         {{if .HasOptionalOutput}}values:=map[string]any{ {{else}}httpserver.WriteFields(w,{{.Success}},map[string]any{ {{end}}
-            {{range .Output}}{{if (index $op.Rules .).Optional}}{{continue}}{{end}}"{{.}}":{{if $op.Complex .}}out.{{field .}}{{else}}httpserver.PublicScalar(out.{{field .}}){{end}},
+            {{range .Output}}{{if (index $op.Rules .).Optional}}{{continue}}{{end}}"{{.}}":{{if $op.Complex .}}out.{{$op.FieldName .}}{{else}}httpserver.PublicScalar(out.{{$op.FieldName .}}){{end}},
             {{end}}
         }{{if .HasOptionalOutput}}
         {{range .Output}}{{if (index $op.Rules .).Optional}}
-        if value:=out.{{field .}};value!=nil{values["{{.}}"]={{if $op.Complex .}}*value{{else}}httpserver.PublicScalar(*value){{end}}}
+        if value:=out.{{$op.FieldName .}};value!=nil{values["{{.}}"]={{if $op.DerefOptional .}}{{if $op.Complex .}}*value{{else}}httpserver.PublicScalar(*value){{end}}{{else}}value{{end}}}
         {{end}}{{end}}
         httpserver.WriteFields(w,{{.Success}},values){{else}}){{end}}
         {{end}}

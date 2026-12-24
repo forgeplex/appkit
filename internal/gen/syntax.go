@@ -31,14 +31,12 @@ type syntaxParser struct {
 	kind          rune
 	tok           string
 	file          sourceFile
-	legacy        bool
 	used          map[string]bool
 	seenInterface bool
 }
 type syntaxError struct{ error }
 
-func parseSource(path string, data []byte) (sourceFile, error) { return parseDSL(path, data, false) }
-func parseDSL(path string, data []byte, legacy bool) (file sourceFile, err error) {
+func parseSource(path string, data []byte) (file sourceFile, err error) {
 	defer func() {
 		if e := recover(); e != nil {
 			if failure, ok := e.(syntaxError); ok {
@@ -48,7 +46,7 @@ func parseDSL(path string, data []byte, legacy bool) (file sourceFile, err error
 			panic(e)
 		}
 	}()
-	p := syntaxParser{legacy: legacy, used: map[string]bool{}}
+	p := syntaxParser{used: map[string]bool{}}
 	p.s.Init(bytes.NewReader(data))
 	p.s.Filename = path
 	p.s.Mode = scanner.ScanIdents | scanner.ScanInts | scanner.ScanStrings | scanner.ScanComments | scanner.ScanRawStrings
@@ -60,21 +58,17 @@ func parseDSL(path string, data []byte, legacy bool) (file sourceFile, err error
 	p.next()
 	p.want("=")
 	version := p.str()
-	if legacy && version != "v1" || !legacy && version != "v2" {
-		p.fail("expected syntax = %q; see docs/DSL.md", map[bool]string{true: "v1", false: "v2"}[legacy])
+	if version != "v2" {
+		p.fail("expected syntax = \"v2\"; see docs/DSL.md")
 	}
-	p.file.library = !legacy && p.take("package")
+	p.file.library = p.take("package")
 	if p.file.library || p.take("domain") {
 		p.file.domainSource = domainSource{Version: 1, Domain: p.ident(), Permissions: map[string]string{}, Types: map[string]map[string]wire.Rule{}, Operations: map[string]Definition{}}
 		p.file.locations = map[string]string{}
-		if !legacy {
-			p.readImports()
-		}
+		p.readImports()
 		for p.kind != scanner.EOF {
 			p.declaration()
 		}
-	} else if legacy {
-		p.legacyService()
 	} else {
 		p.services()
 	}
@@ -156,7 +150,7 @@ func (p *syntaxParser) declaration() {
 		p.fail("shared packages only declare structs")
 	}
 	switch {
-	case !p.legacy && p.take("service"):
+	case p.take("service"):
 		if f.service != nil || p.ident() != f.Domain {
 			p.fail("expected a single service matching domain %s", f.Domain)
 		}
@@ -165,10 +159,7 @@ func (p *syntaxParser) declaration() {
 		name := p.name("permissions")
 		f.Permissions[name] = p.str()
 	case p.take("type"):
-		if p.legacy {
-			name := p.name("types")
-			f.Types[name] = p.fields(0)
-		} else if p.take("(") {
+		if p.take("(") {
 			for !p.take(")") {
 				p.structDecl()
 			}
@@ -200,10 +191,7 @@ func (p *syntaxParser) declaration() {
 		}
 		f.Events = append(f.Events, e)
 	default:
-		if !p.legacy {
-			p.fail("expected type, permission, event or error")
-		}
-		p.method()
+		p.fail("expected type, permission, event or error")
 	}
 }
 func (p *syntaxParser) method() {
@@ -213,7 +201,7 @@ func (p *syntaxParser) method() {
 
 	for p.take("@") {
 		attr := p.ident()
-		if !p.legacy && (attr == "command" || attr == "query") {
+		if attr == "command" || attr == "query" {
 			if kind != "" {
 				p.fail("choose one of @query or @command")
 			}
@@ -227,7 +215,7 @@ func (p *syntaxParser) method() {
 			}
 			continue
 		}
-		if !p.legacy && p.policyAnnotation(attr, &def) {
+		if p.policyAnnotation(attr, &def) {
 			continue
 		}
 		p.want("(")
@@ -257,14 +245,6 @@ func (p *syntaxParser) method() {
 		}
 		p.want(")")
 	}
-	if p.legacy {
-		if p.take("query") {
-			kind = "query"
-		} else {
-			p.want("command")
-			kind = "command"
-		}
-	}
 	if kind == "" {
 		p.fail("method needs @query or @command")
 	}
@@ -272,26 +252,12 @@ func (p *syntaxParser) method() {
 	p.want("(")
 	def.Input = p.typeName()
 	p.want(")")
-	if p.legacy {
-		p.want("returns")
-	}
 	p.want("(")
 	def.Output = p.typeName()
-	if !p.legacy {
-		p.want(",")
-		p.want("error")
-	}
+	p.want(",")
+	p.want("error")
 	p.want(")")
-	if p.legacy {
-		p.want("on")
-		def.Resource = p.str()
-		action = p.ident()
-		if p.take(".") {
-			action += "." + p.ident()
-		}
-	} else {
-		def.Resource = strings.ToLower(name)
-	}
+	def.Resource = strings.ToLower(name)
 	if kind == "query" {
 		if action == "" {
 			action = "read"
