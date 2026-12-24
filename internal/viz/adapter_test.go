@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/contracttest"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
@@ -284,4 +285,158 @@ adapters: {transport: [internal/web]}
 	if len(got) != 1 || !slices.Equal(got["portal"], []string{"shop", "alpha"}) {
 		t.Fatal(got)
 	}
+}
+
+func TestDomainProtocolResponseInventory(t *testing.T) {
+	dir := t.TempDir()
+	const config = `version: 2
+kind: domain
+domain: jobs
+module: example.org/jobs
+postgres: true
+exposure:
+  jobs.Receipt: {audience: user}
+`
+	const src = `syntax = "v2"
+domain jobs
+type View struct { ID string }
+service jobs {
+    @protocol Receipt {
+        @permission("jobs:read") get "/jobs/receipt/{id}" returns (native View, ...) headers ("Cache-Control": "no-store")
+    }
+    @protocol Callback {
+        @scheme("gateway", "write") post "/jobs/notify" returns (native)
+    }
+    @protocol Ready {
+        @public get "/jobs/tracker" returns { 200 (native View) 202 (native) }
+        @public get "/jobs/archive"
+    }
+    @protocol Events {
+        @internal post "/jobs/events" returns (sse)
+    }
+}
+`
+	put := func(file, text string) {
+		t.Helper()
+		path := filepath.Join(dir, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const dsl = "contract/jobs.appkit"
+	const module = "internal/module/module.go"
+	const checker = "internal/http/handler.go"
+	put(".appkit.yml", config)
+	put(dsl, src)
+	if err := assembly.Generate(t.Context(), dir, false); err != nil {
+		t.Fatal(err)
+	}
+	scan := func(want ...string) map[string]RouteInfo {
+		t.Helper()
+		s, err := ScanWorkspace(dir)
+		if err != nil || len(s.Repos) != 1 {
+			t.Fatal(err)
+		}
+		if d := s.Repos[0].Declarations; d == nil || d.Error != "" {
+			t.Fatal(d)
+		}
+		routes := map[string]RouteInfo{}
+		for _, r := range s.Repos[0].Routes {
+			routes[r.Pattern] = r
+		}
+		var warnings []string
+		for _, issue := range s.RouteDocLint.Issues {
+			if issue.Rule == "route-doc-untyped-response" {
+				warnings = append(warnings, issue.Route)
+			}
+		}
+		slices.Sort(warnings)
+		if !slices.Equal(warnings, want) {
+			t.Fatal(warnings)
+		}
+		return routes
+	}
+	routes := scan("GET /jobs/archive")
+	if len(routes) != 5 {
+		t.Fatal(len(routes))
+	}
+	user := routes["/jobs/receipt/{id}"]
+	if user.Security != "permission" || user.Permission != "jobs:read" || user.File != module || user.Summary != "Receipt" || user.Spec == nil || len(user.Spec.PathParams) != 1 || len(user.Spec.Responses) != 1 {
+		t.Fatalf("%+v", user)
+	}
+	res := user.Spec.Responses[0]
+	if res.Status != 200 || !res.Open || res.Headers["Cache-Control"] != "no-store" || res.Type != "View" || len(res.Fields) != 1 || res.Fields[0].Name != "id" {
+		t.Fatal(res)
+	}
+	signed := routes["/jobs/notify"]
+	if signed.Security != "api-auth" || signed.AuthScheme != "gateway" || signed.AuthPolicy != "write" || signed.Spec == nil || signed.Spec.ResponseStatus != 204 {
+		t.Fatal(signed)
+	}
+	if s := routes["/jobs/tracker"].Spec; s == nil || len(s.Responses) != 2 || s.ResponseStatus != 0 || s.Responses[1].Status != 202 {
+		t.Fatal(s)
+	}
+	if r := routes["/jobs/events"]; r.Security != "internal-service" || r.Spec == nil || len(r.Spec.Responses) != 1 || r.Spec.Responses[0].Kind != "sse" {
+		t.Fatal(r)
+	}
+	// A coincident path, permission or auth label cannot establish ownership.
+	index := func(bindings ...assembly.AdapterBinding) protocolResponses {
+		return indexProtocolResponses(&RepoInfo{Kind: "domain", Declarations: &DeclarationReport{Adapters: bindings}})
+	}
+	b := *user.declaredBinding
+	if index(b, b, b).match(&user) != nil {
+		t.Fatal("ambiguous protocol")
+	}
+	for _, security := range []string{"auth", "authenticated", "mount", "", "unknown", "public", "api-auth", "internal-service"} {
+		route := user
+		route.Security = security
+		if index(b).match(&route) != nil {
+			t.Fatalf("unexpected match for %q", security)
+		}
+	}
+	for _, change := range []func(*assembly.AdapterBinding){
+		func(x *assembly.AdapterBinding) { x.Authenticated = true },
+		func(x *assembly.AdapterBinding) { x.Permission = "jobs:write" },
+		func(x *assembly.AdapterBinding) { x.Public = true },
+		func(x *assembly.AdapterBinding) { x.VerifiedModule = "other.go" },
+		func(x *assembly.AdapterBinding) { x.Responses = nil },
+	} {
+		altered := b
+		change(&altered)
+		if index(altered).match(&user) != nil {
+			t.Fatalf("unexpected match for %+v", altered)
+		}
+	}
+	badPolicy := *signed.declaredBinding
+	badPolicy.Policy = "read"
+	if index(badPolicy).match(&signed) != nil {
+		t.Fatal("auth policy mismatch")
+	}
+	stale := []string{"GET /jobs/archive", "GET /jobs/receipt/{id}", "GET /jobs/tracker", "POST /jobs/notify"}
+	for _, file := range []string{module, checker, dsl} {
+		body, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch file {
+		case dsl:
+			put(dsl, strings.Replace(src, "no-store", "private", 1))
+		case module:
+			// Preserve path and permission but change the user protocol identity.
+			put(module, strings.Replace(string(body), `MountUserProtocol("Receipt"`, `MountUserProtocol("Other"`, 1))
+		default:
+			put(file, string(body)+"\n// drift\n")
+		}
+		if err := assembly.Generate(t.Context(), dir, true); err == nil {
+			t.Fatalf("%s drift not detected", file)
+		}
+		scan(stale...)
+		put(file, string(body))
+	}
+	if err := os.Remove(filepath.Join(dir, checker)); err != nil {
+		t.Fatal(err)
+	}
+	scan(stale...)
 }

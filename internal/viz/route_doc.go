@@ -327,6 +327,14 @@ func applyRouteDocAndLint(
 		}
 	}
 
+	// Preserve the path, request and documentation inferred from the existing
+	// domain mount. Only the response comes from the verified contract.
+	if b := r.declaredBinding; b != nil && b.VerifiedModule != "" {
+		if r.Spec == nil {
+			r.Spec = &RouteSpec{}
+		}
+		setResponses(r.Spec, b)
+	}
 	// Build a ready-to-paste @route comment stub for developer convenience
 	r.DocStub = buildRouteDocStub(r)
 	if r.Adapter != "" {

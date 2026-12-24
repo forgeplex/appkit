@@ -135,6 +135,7 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 	// Index all structs and functions in internal/http (and fallback internal/ for system repos like gatewayauth/bff)
 	httpIndex := buildHTTPCodeIndex(repoDir, repo.Kind == "system")
 	fileCache := map[string][]string{}
+	protocols := indexProtocolResponses(repo)
 
 	for i := range repo.Routes {
 		r := &repo.Routes[i]
@@ -150,6 +151,9 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 		spec := buildRouteSpec(r, httpIndex, enums, contracts)
 		if spec != nil {
 			r.Spec = spec
+		}
+		if b := protocols.match(r); b != nil {
+			r.declaredBinding = b
 		}
 		applyRouteDocAndLint(repoDir, r, fd, httpIndex, enums, contracts, fileCache)
 	}
@@ -546,7 +550,7 @@ func cleanComment(cg *ast.CommentGroup) string {
 }
 
 func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contracts map[string]*ContractSpec) *RouteSpec {
-	if b := r.declaredBinding; b != nil && len(b.Responses) > 0 {
+	if b := r.declaredBinding; b != nil && b.Adapter != "" && len(b.Responses) > 0 {
 		return adapterSpec(b)
 	}
 	spec := &RouteSpec{}

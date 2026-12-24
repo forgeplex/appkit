@@ -43,6 +43,8 @@ func (c MountCandidate) advice() string {
 	}
 }
 
+// mountCandidates consumes matching entries in the fresh rendering. Missing
+// or stale files remain in generated, even if they contain no mount call.
 func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate, error) {
 	var sites []MountCandidate
 	err := filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
@@ -68,6 +70,7 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 			return err
 		}
 		if body, ok := generated[rel]; ok && bytes.Equal(body, src) {
+			delete(generated, rel)
 			return nil
 		}
 		set := token.NewFileSet()
