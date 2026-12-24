@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -51,13 +53,18 @@ func RequestID() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := callctx.Extract(r.Header.Get)
-			if m.RequestID == "" {
-				m.RequestID = uuid.NewString()
-			}
+			m.RequestID = ensureRequestID(m.RequestID)
 			w.Header().Set(headerRequestID, m.RequestID)
 			next.ServeHTTP(w, r.WithContext(callctx.Merge(r.Context(), m)))
 		})
 	}
+}
+
+func ensureRequestID(id string) string {
+	if id == "" || !utf8.ValidString(id) || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		return uuid.NewString()
+	}
+	return id
 }
 
 // RequestIDFrom 取出当前请求的 request id；不存在时返回空串。

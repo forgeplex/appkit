@@ -119,7 +119,11 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 	// Assign stable IDs to all routes
 	for i := range repo.Routes {
 		r := &repo.Routes[i]
-		if r.Surface != "" {
+		if r.Adapter != "" && r.Surface != "" {
+			r.ID = fmt.Sprintf("%s|%s|%s|%s|%s|%s", repo.Name, r.Adapter, r.Service, r.Surface, r.Method, r.Pattern)
+		} else if r.Adapter != "" {
+			r.ID = fmt.Sprintf("%s|%s|%s|%s|%s", repo.Name, r.Adapter, r.Service, r.Method, r.Pattern)
+		} else if r.Surface != "" {
 			r.ID = fmt.Sprintf("%s|%s|%s|%s", repo.Name, r.Surface, r.Method, r.Pattern)
 		} else {
 			r.ID = fmt.Sprintf("%s|%s|%s", repo.Name, r.Method, r.Pattern)
@@ -131,17 +135,21 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 	// Index all structs and functions in internal/http (and fallback internal/ for system repos like gatewayauth/bff)
 	httpIndex := buildHTTPCodeIndex(repoDir, repo.Kind == "system")
 	fileCache := map[string][]string{}
+	protocols := indexProtocolResponses(repo)
 
 	for i := range repo.Routes {
 		r := &repo.Routes[i]
 		fnName := extractHandlerFuncName(r.Handler)
-		routeDir := filepath.ToSlash(filepath.Dir(r.File))
+		routeDir := r.handlerDir()
 		var fd *funcDef
 		if dirFuncs := httpIndex.funcsByDir[routeDir]; dirFuncs != nil {
 			fd = dirFuncs[fnName]
 		}
-		if fd == nil {
+		if fd == nil && r.Adapter == "" {
 			fd = httpIndex.funcs[fnName]
+		}
+		if b := protocols.match(r); b != nil {
+			r.declaredBinding = b
 		}
 		spec := buildRouteSpec(r, httpIndex, enums, contracts)
 		if spec != nil {
@@ -541,7 +549,14 @@ func cleanComment(cg *ast.CommentGroup) string {
 	return s
 }
 
+func (r *RouteInfo) looksLikeProbe() bool {
+	return strings.Contains(r.Handler, "ProbeHandler") || strings.HasSuffix(r.Pattern, "/ping")
+}
+
 func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contracts map[string]*ContractSpec) *RouteSpec {
+	if b := r.declaredBinding; b != nil && b.Adapter != "" && len(b.Responses) > 0 {
+		return adapterSpec(b)
+	}
 	spec := &RouteSpec{}
 
 	// 1. Path params from route pattern {id}, {slug}, {token}
@@ -559,6 +574,13 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 		}
 	}
 
+	// Preserve path parameters on declared protocols. Do not guess an RPC
+	// package from the access mode or a probe response from the URL suffix.
+	probe := r.looksLikeProbe()
+	if (r.Security == "internal-service" || probe) && r.protocolResponse() {
+		return spec
+	}
+
 	// 2. Internal service contract mount (e.g. /internal/v1/checkout/)
 	if r.Security == "internal-service" {
 		for pkg, c := range contracts {
@@ -573,7 +595,7 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 	}
 
 	// 3. Probe / ping route
-	if strings.Contains(r.Handler, "ProbeHandler") || strings.HasSuffix(r.Pattern, "/ping") {
+	if probe {
 		spec.ResponseStatus = 200
 		spec.ResponseType = "ProbeResponse"
 		spec.ResponseBody = []RouteField{
@@ -585,12 +607,12 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 
 	// 4. Locate handler function in AST by Handler name, preferring the same directory as the route file
 	fnName := extractHandlerFuncName(r.Handler)
-	routeDir := filepath.ToSlash(filepath.Dir(r.File))
+	routeDir := r.handlerDir()
 	var fd *funcDef
 	if dirFuncs := idx.funcsByDir[routeDir]; dirFuncs != nil {
 		fd = dirFuncs[fnName]
 	}
-	if fd == nil {
+	if fd == nil && r.Adapter == "" {
 		fd = idx.funcs[fnName]
 	}
 	if fd == nil || fd.decl == nil || fd.decl.Body == nil {

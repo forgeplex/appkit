@@ -13,13 +13,12 @@ import (
 )
 func TestGetItem(t *testing.T){
  svc:=catalog.NewService(catalog.Dependencies{})
- h:=api.NewGetItemHandler(slog.Default(),svc{{if .}},map[string]string{"id":"path.id"}{{end}})
+ h:=api.NewGetItemHandler(slog.Default(),svc)
  mux:=http.NewServeMux()
  mux.Handle("GET /catalog/v1/items/{id}",h)
  ctx:=appkit.WithActor(t.Context(),appkit.Actor{UserID:"test",Perms:[]string{"catalog:read"}})
  for _,c:=range []struct{id string; status int; code string}{
   {"ok",200,""},{"missing",400,"SAMPLE_UNLISTED"},
-  {{if .}}{"outside",403,"PERMISSION_DENIED"},{{end}}
  }{
   rec:=httptest.NewRecorder()
   mux.ServeHTTP(rec,httptest.NewRequestWithContext(ctx,"GET","/catalog/v1/items/"+c.id,nil))

@@ -3,6 +3,8 @@ package assembly
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -35,7 +37,11 @@ type UseCase struct {
 	Write bool
 }
 type Report struct {
+	Adapters          []AdapterBinding
 	ConsumerContracts map[string]ConsumerContract
+	// LocalServiceRequiresConform excludes a protocol-only root. RPCs from
+	// published packages are checked independently.
+	LocalServiceRequiresConform bool
 	// ErrorDeclarations come from the same input snapshot as Files.
 	ErrorDeclarations []gen.ErrorDeclaration
 
@@ -70,6 +76,10 @@ func required(dir, path string) ([]byte, workspace.File, error) {
 // Resolve the login once from the same optional permission contract used by
 // db-access. The plan also binds absence so a concurrent addition is detected.
 func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, workspace.File, error) {
+	return resolveSources(dir, p, api, gen.CurrentDSL)
+}
+
+func resolveSources(dir string, p *manifest.Project, api []byte, syntax gen.DSLInput) (model, workspace.File, error) {
 	if p.Kind == "domain" || api != nil {
 		if _, state, err := workspace.ReadFile(dir, retiredAPIFile, maxFile); err != nil {
 			return model{}, workspace.File{}, err
@@ -93,23 +103,26 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
-		if len(packages.domain) > 0 && (api != nil || p.Exposure != nil) {
-			return model{}, workspace.File{}, fmt.Errorf("contract/*.appkit cannot coexist with %s or exposure", APIFile)
+		if len(packages.domain) > 0 && api != nil {
+			return model{}, workspace.File{}, fmt.Errorf("contract/*.appkit cannot coexist with %s", APIFile)
 		}
 		if api == nil && len(packages.domain) == 0 {
 			return model{}, workspace.File{}, fmt.Errorf("%s: 缺少声明文件", APIFile)
 		}
 	} else {
 		var err error
-		packages, err = targetSources(dir, p)
+		packages, err = targetSources(dir, p, syntax)
 		if err != nil {
 			return model{}, workspace.File{}, err
 		}
 	}
+	packages.syntax = syntax
 	if err := packages.loadConsumerContracts(dir, p); err != nil {
 		return model{}, workspace.File{}, err
 	}
 	m, err := resolveWithPackages(p, api, packages)
+	m.packages.sources = packages.sources
+	m.packages.loadTypes = nil
 	if err != nil || p.Kind != "domain" || !p.Postgres {
 		return m, workspace.File{}, err
 	}
@@ -129,6 +142,31 @@ func resolveWorkspace(dir string, p *manifest.Project, api []byte) (model, works
 // candidate Go package or runs generators from the candidate checkout.
 func Inspect(dir string, p *manifest.Project) (Report, error) {
 	return inspect(dir, p, nil)
+}
+
+// Distinguish permission codes such as "public" from access categories.
+func bindingAccess(b gen.Binding) string {
+	if b.Permission != "" {
+		return "permission " + b.Permission
+	}
+	return b.Access()
+}
+
+// Include all status branches and resolved types. Keep example values,
+// header literals and validation rules out of boundary review logs.
+func responseDigest(b gen.Binding, input any) (string, error) {
+	if len(b.Responses) == 0 {
+		return "", nil
+	}
+	shape := []any{input}
+	for _, c := range b.Responses {
+		shape = append(shape, c, c.Fields)
+	}
+	data, err := json.Marshal(shape)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(" schema=%x", sha256.Sum256(data)), nil
 }
 
 func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error) {
@@ -155,13 +193,16 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		return Report{}, err
 	}
 	report := Report{Files: out, Access: map[string]RouteAccess{}}
-	report.ErrorDeclarations = m.packages.errors
+	m.handlerAccess(&report)
+	_, report.Adapters = m.adapterBindings()
+	report.LocalServiceRequiresConform = m.localService && (len(m.Operations) > 0 || len(m.Protocols) == len(m.packages.rpc))
+	report.ErrorDeclarations = m.errors
 	report.ConsumerContracts = m.packages.consumers
 	if drift != nil {
 		// Include the generation plan's retired paths in this comparison.
 		// They must not also be scanned as unrelated Go sources.
 		if p.Kind == "system" {
-			if err := retireTargets(dir, out, reads); err != nil {
+			if err := retireTargets(dir, p, out, reads); err != nil {
 				return Report{}, err
 			}
 		}
@@ -173,13 +214,18 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 			report.Problems = append(report.Problems, Problem{name, 1, "契约包生成物已退役，请执行 appkit gen app"})
 		}
 	}
-	for _, target := range p.Targets {
-		set, ok := m.packages.httpSets[target.Name]
-		if !ok {
-			continue
-		}
-		for _, route := range set.Routes {
-			report.Access["HTTP "+target.Name+" "+route.Method+" "+route.Path] = RouteAccess{Policy: fmt.Sprintf("%s %s %s %s %v %v", route.Operation, set.Audience, set.Auth, target.Session.Provider, target.Session.Permissions, route.Bind)}
+	for key, set := range m.packages.adapters {
+		for _, r := range set.Routes {
+			policy := fmt.Sprintf("%s%s %s middleware=%v input=%s bind=%v output=%s", r.Expose, r.Handler, bindingAccess(r.Access), r.Middleware, r.Input, r.Bind, r.Access.OutputType())
+			if r.When != "" {
+				policy += " when=" + r.When
+			}
+			schema, err := responseDigest(r.Access, set.Types[r.Input])
+			if err != nil {
+				return Report{}, err
+			}
+			policy += schema
+			report.Access["HTTP adapter "+key+" "+r.Service+" "+r.Pattern()] = RouteAccess{Policy: policy}
 		}
 	}
 	for _, o := range m.Operations {
@@ -212,10 +258,12 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 	}
 	for _, group := range m.Protocols {
 		for _, b := range group.Routes {
-			access := b.Access()
-			if b.Permission != "" {
-				access = "permission " + b.Permission
+			access := bindingAccess(b)
+			schema, err := responseDigest(b, nil)
+			if err != nil {
+				return Report{}, err
 			}
+			access += schema
 			if group.When != "" {
 				access += " when=" + group.When
 			}
@@ -268,6 +316,13 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		report.Problems = append(report.Problems, Problem{name, 1, "受管文件" + why + "，请恢复手改后执行 appkit gen app"})
 	}
 	if drift == nil && (p.Kind == "domain" || m.Composition) {
+		if _, ok := out[typePins]; !ok && p.Kind == "domain" {
+			if _, f, e := workspace.ReadFile(dir, typePins, maxFile); e != nil {
+				return Report{}, e
+			} else if f.Exists {
+				report.Problems = append(report.Problems, Problem{typePins, 1, "契约引用已退役，请执行 appkit gen app"})
+			}
+		}
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			path := "contract/api/" + name
 			b, f, e := workspace.ReadFile(dir, path, maxFile)
@@ -284,6 +339,7 @@ func inspect(dir string, p *manifest.Project, drift *DriftReport) (Report, error
 		}
 	}
 	extra, err := scan(dir, m, out, drift != nil)
+	extra = append(extra, m.handlerProblems()...)
 	report.Problems = append(report.Problems, extra...)
 	if drift != nil {
 		for _, v := range extra {
@@ -328,7 +384,7 @@ func inspectPlan(ctx context.Context, dir string, check bool, add string) (works
 			return nil
 		}
 		var err error
-		plan, err = prepare(dir, p, f, add, nil)
+		plan, err = prepare(dir, p, f, add)
 		return err
 	})
 	return plan, err
@@ -348,7 +404,7 @@ func withProject(ctx context.Context, dir string, inspect func(*manifest.Project
 	})
 }
 
-func prepare(dir string, p *manifest.Project, config workspace.File, add string, migration *Migration) (workspace.Plan, error) {
+func prepare(dir string, p *manifest.Project, config workspace.File, add string) (workspace.Plan, error) {
 	before := map[string]workspace.File{declaration: config}
 	changes := []workspace.Change{{Path: declaration, Operation: workspace.OperationAssert}}
 	api, state, err := applicationInput(dir, p)
@@ -369,21 +425,23 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 		before[accessFile] = access
 		changes = append(changes, workspace.Change{Path: accessFile, Operation: workspace.OperationAssert})
 	}
-	if migration != nil {
-		m, err = migration.convert(dir, m, before, &changes)
-		if err != nil {
-			return workspace.Plan{}, err
-		}
+	for _, f := range m.packages.sources {
+		before[f.Path] = f
+		changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
 	}
 	out, err := m.renderFiles()
 	if err != nil {
 		return workspace.Plan{}, err
 	}
+	if issues := m.handlerProblems(); len(issues) != 0 {
+		v := issues[0]
+		return workspace.Plan{}, fmt.Errorf("%s:%d: %s", v.File, v.Line, v.Message)
+	}
 	if err := retentionMigration(dir, p, out); err != nil {
 		return workspace.Plan{}, err
 	}
 	if p.Kind == "system" {
-		if err := retireTargets(dir, out, nil); err != nil {
+		if err := retireTargets(dir, p, out, nil); err != nil {
 			return workspace.Plan{}, err
 		}
 	}
@@ -394,10 +452,6 @@ func prepare(dir string, p *manifest.Project, config workspace.File, add string,
 	if m.packages.tree.Path != "" {
 		packages := m.packages
 		guards = append(guards, packages.tree)
-	}
-	for _, f := range m.packages.sources {
-		before[f.Path] = f
-		changes = append(changes, workspace.Change{Path: f.Path, Operation: workspace.OperationAssert})
 	}
 	if err := retireOutputs(dir, m, out, nil); err != nil {
 		return workspace.Plan{}, err
@@ -493,6 +547,15 @@ func retireOutputs(dir string, m model, out map[string][]byte, reads *driftReads
 	// Never remove a directory, an arbitrary path from a manifest or an
 	// unrecognised file based on its generated header.
 	if p.Kind == "domain" || m.Composition {
+		if _, ok := out[typePins]; !ok && p.Kind == "domain" {
+			if reads != nil {
+				out[typePins] = nil
+			} else if _, f, err := workspace.ReadFile(dir, typePins, maxFile); err != nil {
+				return err
+			} else if f.Exists {
+				out[typePins] = nil
+			}
+		}
 		for _, name := range gen.RetiredContractFiles(m.SDK) {
 			out["contract/api/"+name] = nil
 		}

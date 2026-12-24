@@ -172,14 +172,15 @@ func TestDriftDSLSources(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, declaration, []byte(project))
 	const source = "contract/items.appkit"
-	write(t, dir, source, []byte(`version: 1
-domain: catalog
-permissions: {read: 读取}
-types:
-  Key: {id: {}}
-  Item: {id: {}, title: {}}
-operations:
-  GetItem: {query: read, resource: items, input: Key, output: Item, permission: read}
+	write(t, dir, source, []byte(`syntax = "v2"
+domain catalog
+permission read "读取"
+type Key struct { ID string }
+type Item struct { ID string Title string }
+
+type Service interface { @permission(read)
+    @query GetItem(Key) (Item, error)
+}
 `))
 	checkRegenerated(t, dir)
 	if err := os.Remove(filepath.Join(dir, "internal/http/op_getitem.gen.go")); err != nil {
@@ -189,17 +190,21 @@ operations:
 		t.Fatalf("wrong operation location: %+v", issue)
 	}
 	host := systemFixture(t)
-	write(t, host, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, http: self, session: {provider: sessions, policy: selfSession, permissions: [\"catalog:read\"]}", 1)))
-	write(t, host, "http/self.appkit", []byte(`version: 1
-audience: user
-auth: selfSession
-routes:
-  - operation: catalog.GetItem
-    method: GET
-    path: /v1/me
-    bind: {id: principal.tenant_id}
+	write(t, host, declaration, []byte(strings.Replace(fleet, "commandFlags: true", "commandFlags: true, http: {default: {services: [{service: internal/web, module: host}]}}", 1)))
+	write(t, host, "internal/web/site.go", []byte(`package web
+import "net/http"
+type Handler struct{}
+func NewHandler()*Handler{return &Handler{}}
+func(*Handler)Ping(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)}`))
+	write(t, host, "http/web.appkit", []byte(`syntax = "v2"
+@server(adapter: "internal/web")
+service Web {
+    @public
+    @handler Ping
+    get /v1/ping
+}
 `))
-	if d := driftIssues(t, host)["cmd/shop/main.go"]; d.Source != declaration+", http/self.appkit" || d.Kind != "outdated" {
+	if d := driftIssues(t, host)["cmd/shop/main.go"]; d.Source != declaration || d.Kind != "outdated" {
 		t.Fatalf("wrong target source: %+v", d)
 	}
 	checkRegenerated(t, host)

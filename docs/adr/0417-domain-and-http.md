@@ -4,9 +4,9 @@
 
 ## 决定
 
-采用严格的 YAML 子集作为 `.appkit` 的语法。已有字段规则、格式、枚举、事件和错误可复用同一套定义。禁止锚点、合并、标签、空值、多个文档以及未声明的键。项目不执行文件中的代码。业务能力以操作命名，实体和数据库映射不属于这套语法。
+采用[专用语法](../DSL.md)，早期 YAML 格式的 `.appkit` 仅在[只读对比](../MIGRATION_INSPECTION.md)的旧侧读取。字段规则、枚举、事件和错误复用同一套定义。项目不执行文件中的代码。业务能力以操作命名，实体和数据库映射不属于这套语法。
 
-1. 领域在 `contract/*.appkit` 声明 version、domain、permissions、types、operations。文件按路径排序，名称在整个域内唯一，引用可跨文件。字段复用 wire.Rule，空映射表示必填字符串，optional 表示可省略，enum 限定完整取值。输入和输出同名字段须使用相同约束。每个操作选 query 或 command，指定既有动作、资源、具名输入输出及本域权限。权限名不含域前缀，目录生成完整码。这里不登记 HTTP 入口。
+1. 领域在 `contract/*.appkit` 声明 syntax、domain、permission、type 和 query 或 command。文件按路径排序，名称在整个域内唯一，引用可跨文件。字段复用 wire.Rule，string 表示必填字符串，optional 表示可省略，enum 限定完整取值。输入和输出同名字段须使用相同约束。每个操作选 query 或 command，指定既有动作、资源、具名输入输出及本域权限。权限名不含域前缀，目录生成完整码。这里不登记 HTTP 入口。
 2. 系统在 `http/<入口集>.appkit` 指定受众、策略引用及每条路由唯一的字段来源。目标在 `.appkit.yml` 通过 http 选择入口集，由 session 绑定策略实现和明确的权限上限。上限交由独立边界评审。旧 exposure 和新入口集不能同时生效。首批只支持显式用户会话，签名 API、服务身份及特殊协议保留原有声明，不能借用户路由降级。
 3. 编译时使用同一个 Operation、规则、服务 SDK 和用例生成器。读操作可以映射 GET 或只读 POST。写操作保持领域动作要求的 HTTP 方法和执行器。字段只来自 path.id、query、body、principal.user_id 或 principal.tenant_id。身份来源来自已验证 Actor。示例假定租户与商户一一对应。不具备这个条件的系统必须先实现可信归属解析，不能把令牌里的任意字段当成商户。
 4. 运行时按操作名与域声明关联。缺少声明、权限超出上限、字段不完整、会话策略未注册或被旧入口引用时拒绝预检。路由表只决定实例能接收哪些请求。当前主体要通过精确权限及实时会话检查。每个领域操作的 Authorize 方法在使用数据前检查具体对象及范围。命令在回放前检查，执行时在事务内复核。不能从静态声明推断真实归属、跨租户授权、签发方的可靠性或业务最终状态。
@@ -27,4 +27,4 @@
 
 ## 验证范围
 
-运行 `go test ./internal/gen -run TestDomainAndTargetDSL` 和带有一次性 TEST_DATABASE_URL 的 `go test -race ./internal/acceptance -run TestContractDSL`。首次测试包含独立域构建、分目标的生成和受限数据库登录、事务回滚、重放与撤权。两个目标用临时测试密钥签发令牌，经过 OIDCVerifier 校验各自的签发方和受众。运行时会话状态由测试模块提供。外部 SSO、依赖级公开 SDK 和完整跨仓成本单独验收。未迁移项目继续以原声明工作。
+运行 `go test ./internal/gen -run TestDomainAndTargetDSL` 和带有一次性 TEST_DATABASE_URL 的 `go test -race ./internal/acceptance -run TestContractDSL`。首次测试包含独立域构建、分目标的生成和受限数据库登录、事务回滚、重放与撤权。两个目标用临时测试密钥签发令牌，经过 OIDCVerifier 校验各自的签发方和受众。运行时会话状态由测试模块提供。外部 SSO、依赖级公开 SDK 和完整跨仓成本单独验收。使用 contract.yaml 的项目继续以原声明工作。

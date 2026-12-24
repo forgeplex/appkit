@@ -21,7 +21,10 @@ type App struct {
 }
 
 type appConfig struct {
-	contractRoutes    []contractRoute
+	taskSets          [][]string
+	httpBindings      []HTTPBinding
+	httpSelections    [][]HTTPSelection
+	protocols         []selectedProtocol
 	confirmers        []confirmer
 	operations        []OperationBinding
 	publicPeers       publicProxyConfig
@@ -228,6 +231,9 @@ func moduleNames(ms []Module) string {
 
 // register 执行声明阶段：应用 Remote 绑定、逐个调用 Module.Register。
 func (a *App) register(enabled []Module) error {
+	if err := a.reg.selectTasks(a.cfg.taskSets, enabled); err != nil {
+		return err
+	}
 	for _, r := range a.cfg.remotes {
 		if err := r(a.reg); err != nil {
 			return err
@@ -241,6 +247,11 @@ func (a *App) registerModules(enabled []Module) error {
 		if err := a.registerModule(m); err != nil {
 			return err
 		}
+	}
+	// Preflight may remove implicit routes before Setup. Keep the original
+	// registration positions on the surviving routes for the deferred groups.
+	for i := range a.reg.mounts {
+		a.reg.mounts[i].registration = i + 1
 	}
 	a.reg.current = ""
 	// Register 阶段结束：此后 Permissions 声明视为迟到（Setup 期汇总即被

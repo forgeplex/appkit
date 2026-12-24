@@ -27,17 +27,82 @@ func malformed(path string) *apperr.Error {
 
 func (r Rule) read(d *json.Decoder, path string, reply bool) (any, error) {
 	if !r.Composite() {
-		var s *string
-		if err := d.Decode(&s); err != nil || s == nil || !ValidInput(*s) && !(r.Cursor && *s == "") {
+		var raw json.RawMessage
+		if err := d.Decode(&raw); err != nil {
 			return nil, malformed(path)
 		}
-		if reply && r.validateString(path, *s) != nil {
+		trimmed := bytes.TrimSpace(raw)
+		if bytes.Equal(trimmed, []byte("null")) {
+			if r.Nullable {
+				return nil, nil
+			}
 			return nil, malformed(path)
 		}
-		return *s, nil
+		switch r.ScalarType() {
+		case "string":
+			var s string
+			if len(trimmed) == 0 || trimmed[0] != '"' || json.Unmarshal(trimmed, &s) != nil {
+				return nil, malformed(path)
+			}
+			if !r.validTextInput(s) {
+				return nil, malformed(path)
+			}
+			if reply && r.validateString(path, s) != nil {
+				return nil, malformed(path)
+			}
+			return s, nil
+		case "bool":
+			if bytes.Equal(trimmed, []byte("true")) {
+				return true, nil
+			}
+			if bytes.Equal(trimmed, []byte("false")) {
+				return false, nil
+			}
+			return nil, malformed(path)
+		case "int", "int64":
+			s := string(trimmed)
+			if !exactIntPattern.MatchString(s) || s == "-0" {
+				return nil, malformed(path)
+			}
+			bitSize := 64
+			if r.Type == "int" {
+				bitSize = strconv.IntSize
+			}
+			n, err := strconv.ParseInt(s, 10, bitSize)
+			if err != nil || !r.validInt64(n) {
+				return nil, malformed(path)
+			}
+			if r.Type == "int" {
+				return int(n), nil
+			}
+			return n, nil
+		case "float64":
+			s := string(trimmed)
+			if len(s) == 0 || s[0] == '"' {
+				return nil, malformed(path)
+			}
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil || !r.validFloat(f) {
+				return nil, malformed(path)
+			}
+			return f, nil
+		case "raw":
+			if len(trimmed) == 0 || len(trimmed) > r.RawBytes || !utf8.Valid(trimmed) || bytes.Contains(trimmed, []byte{0}) {
+				return nil, malformed(path)
+			}
+			return json.RawMessage(trimmed), nil
+		default:
+			return nil, malformed(path)
+		}
 	}
 	tok, err := d.Token()
 	if err != nil {
+		return nil, malformed(path)
+	}
+	if tok == nil {
+		if r.Nullable {
+			return nil, nil
+		}
 		return nil, malformed(path)
 	}
 	if r.Items != nil {
@@ -112,6 +177,16 @@ func (r Rule) read(d *json.Decoder, path string, reply bool) (any, error) {
 	return obj, nil
 }
 
+func (r Rule) validTextInput(s string) bool {
+	if r.Cursor && s == "" {
+		return true
+	}
+	if r.AllowEmpty {
+		return ValidText(s)
+	}
+	return ValidInput(s)
+}
+
 // A string map is data, never a second set of field names. Keep keys out of diagnostics.
 func consumePair(remaining *int, key, value string) bool {
 	*remaining -= len(key) + len(value)
@@ -133,8 +208,20 @@ func (r Rule) Validate(path string, value any) error {
 	return r.validate(path, reflect.ValueOf(value))
 }
 func (r Rule) validate(path string, v reflect.Value) error {
+	if !v.IsValid() {
+		return malformed(path)
+	}
 	if r.StringMapBytes != 0 {
-		if !v.IsValid() || v.Type() != reflect.TypeFor[map[string]string]() || v.IsNil() && !r.Optional {
+		if v.Kind() == reflect.Pointer && r.Optional {
+			if v.Type().Elem() != reflect.TypeFor[map[string]string]() {
+				return malformed(path)
+			}
+			if v.IsNil() {
+				return nil
+			}
+			v = v.Elem()
+		}
+		if v.Type() != reflect.TypeFor[map[string]string]() || v.IsNil() && !r.Optional {
 			return malformed(path)
 		}
 		remaining := r.StringMapBytes
@@ -145,18 +232,56 @@ func (r Rule) validate(path string, v reflect.Value) error {
 		}
 		return nil
 	}
-	if r.Optional && r.Items != nil && v.Kind() == reflect.Slice && v.IsNil() {
+	if r.IsRaw() {
+		if v.Kind() == reflect.Pointer && r.Optional {
+			if v.Type().Elem() != reflect.TypeFor[json.RawMessage]() {
+				return malformed(path)
+			}
+			if v.IsNil() {
+				return nil
+			}
+			v = v.Elem()
+		}
+		if v.Type() != reflect.TypeFor[json.RawMessage]() {
+			return malformed(path)
+		}
+		raw := bytes.TrimSpace(v.Bytes())
+		if len(raw) == 0 {
+			if r.Optional {
+				return nil
+			}
+			return malformed(path)
+		}
+		if bytes.Equal(raw, []byte("null")) {
+			if r.Nullable {
+				return nil
+			}
+			return malformed(path)
+		}
+		if len(raw) > r.RawBytes || !utf8.Valid(raw) || bytes.Contains(raw, []byte{0}) || !json.Valid(raw) {
+			return malformed(path)
+		}
 		return nil
+	}
+	if r.Optional && r.Items != nil {
+		if v.Kind() == reflect.Pointer {
+			if v.Type().Elem().Kind() != reflect.Slice {
+				return malformed(path)
+			}
+			if v.IsNil() {
+				return nil
+			}
+			v = v.Elem()
+		}
+		if v.Kind() == reflect.Slice && v.IsNil() {
+			return nil
+		}
 	}
 	if r.Optional && r.Items == nil {
 		if v.Kind() != reflect.Pointer {
 			return malformed(path)
 		}
-		if r.Fields != nil {
-			if v.Type().Elem().Kind() != reflect.Struct {
-				return malformed(path)
-			}
-		} else if v.Type() != reflect.TypeFor[*string]() {
+		if !r.matchesElemType(v.Type().Elem()) {
 			return malformed(path)
 		}
 		if v.IsNil() {
@@ -191,8 +316,52 @@ func (r Rule) validate(path string, v reflect.Value) error {
 		}
 		return nil
 	}
-	if v.Kind() != reflect.String {
+	switch r.ScalarType() {
+	case "string":
+		if v.Kind() != reflect.String {
+			return malformed(path)
+		}
+		return r.validateString(path, v.String())
+	case "bool":
+		if v.Kind() != reflect.Bool {
+			return malformed(path)
+		}
+		return nil
+	case "int":
+		if v.Kind() != reflect.Int || !r.validInt64(v.Int()) {
+			return malformed(path)
+		}
+		return nil
+	case "int64":
+		if v.Kind() != reflect.Int64 || !r.validInt64(v.Int()) {
+			return malformed(path)
+		}
+		return nil
+	case "float64":
+		if v.Kind() != reflect.Float64 || !r.validFloat(v.Float()) {
+			return malformed(path)
+		}
+		return nil
+	default:
 		return malformed(path)
 	}
-	return r.validateString(path, v.String())
+}
+
+func (r Rule) matchesElemType(t reflect.Type) bool {
+	if r.Fields != nil {
+		return t.Kind() == reflect.Struct
+	}
+	switch r.ScalarType() {
+	case "string":
+		return t == reflect.TypeFor[string]()
+	case "bool":
+		return t == reflect.TypeFor[bool]()
+	case "int":
+		return t == reflect.TypeFor[int]()
+	case "int64":
+		return t == reflect.TypeFor[int64]()
+	case "float64":
+		return t == reflect.TypeFor[float64]()
+	}
+	return false
 }

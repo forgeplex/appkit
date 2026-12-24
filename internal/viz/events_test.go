@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/contracttest"
 )
 
@@ -286,13 +287,13 @@ func TestEventInventoryTargets(t *testing.T) {
 	cache := contracttest.Cache(os.Getenv("APPKIT_CONTRACT_CACHE"))
 	cache.Pin(t, host, "example.test/shipping/contract", "v0.9.0", map[string]string{"contract.yaml": eventRead(t, shipping, "contract/contract.yaml")})
 	eventFile(t, host, ".appkit.yml", eventRead(t, host, ".appkit.yml")+`  - {path: example.test/shipping, postgres: true}
-targets:
-  - {name: worker, mode: postgres}
-  - {name: shop, mode: postgres}
-  - {name: offline, mode: postgres}
-  - {name: dynamic, mode: postgres}
-  - {name: helper, mode: postgres}
-  - {name: absent, mode: command}
+applications:
+  worker: {}
+  shop: {}
+  offline: {}
+  dynamic: {}
+  helper: {}
+  absent: {mode: command}
 `)
 	const program = `package main
 import (
@@ -380,6 +381,40 @@ func options(entry.Flags)(bootstrap.Options,error){
 	if dynamic != 1 {
 		t.Fatal(inv.Text())
 	}
+
+	// Tasks filter generated Consumers by topic, independently of the
+	// operation name. Neither selecting an inactive module nor selecting
+	// a task in a dynamic program is proof of an active subscription.
+	const inbox = "billing.catalog.item.created.v1"
+	eventFile(t, host, ".appkit.yml", strings.NewReplacer(
+		"worker: {}", "worker: {tasks: ["+inbox+"]}",
+		"shop: {}", "shop: {tasks: []}",
+		"offline: {}", "offline: {tasks: ["+inbox+"]}",
+		"dynamic: {}", "dynamic: {tasks: ["+inbox+"]}",
+	).Replace(eventRead(t, host, ".appkit.yml")))
+	filtered := mustInventory(t, host, producer, shipping, consumer)
+	if len(filtered.Coverage) != len(inv.Coverage) {
+		t.Fatal(filtered.Text())
+	}
+	for _, c := range filtered.Coverage {
+		var want []string
+		if c.Target == "worker" {
+			want = []string{"billing.CreateInvoice"}
+		}
+		if !slices.Equal(c.EnabledSubscribers, want) {
+			t.Fatal(filtered.Text())
+		}
+	}
+	for _, e := range filtered.Entries {
+		if e.Kind != "inbox" {
+			continue
+		}
+		if e.Target == "shop" && e.Domain == "billing" || e.Target == "worker" && e.Domain == "shipping" {
+			if e.Workers != "disabled" || e.WorkerSource != ".appkit.yml applications."+e.Target+".tasks" {
+				t.Fatal(e)
+			}
+		}
+	}
 }
 
 func TestEventInventoryScope(t *testing.T) {
@@ -403,17 +438,15 @@ func TestEventInventoryDSL(t *testing.T) {
 	if err := os.Remove(filepath.Join(producer, "contract/contract.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	source := `version: 1
-domain: catalog
-permissions: {create: 新建}
-types:
-  Key: {id: {}}
-operations:
-  CreateItem: {command: create, resource: items, input: Key, output: Key, permission: create}
-events:
-  - name: ItemCreated
-    topic: catalog.item.created.v1
-    fields: [{name: id, type: string, required: true}]
+	source := `syntax = "v2"
+domain catalog
+permission create "新建"
+type Key struct { ID string }
+
+type Service interface { @permission(create)
+@command CreateItem(Key) (Key, error) }
+
+event ItemCreated "catalog.item.created.v1" {id "string" required}
 `
 	eventFile(t, producer, "contract/catalog.appkit", source)
 	eventFile(t, host, "go.sum", "")
@@ -421,5 +454,48 @@ events:
 	inv := mustInventory(t, host, producer, consumer)
 	if len(inv.Entries) != 3 || inv.Entries[1].ContractEvidence != "verified" || inv.Entries[1].Declaration != "contract/catalog.appkit:9" {
 		t.Fatal(inv.Text())
+	}
+}
+
+func TestLocalServiceEventSources(t *testing.T) {
+	host, producer, consumer := eventFixture(t)
+	for dir, src := range map[string]string{
+		producer: `syntax="v2"
+ domain catalog
+ type Key struct { ID string }
+ type Service interface { @permission(create) @command CreateItem(Key) (Key,error) }
+ service catalog { @handler CreateItem post /catalog/v1/items }
+ event ItemCreated "catalog.item.created.v1" { id "string" required }
+`,
+		consumer: `syntax="v2"
+ domain billing
+ type Key struct { ID string }
+ type Service interface { @permission(create) @inbox("catalog.item.created.v1") @command CreateInvoice(Key) (Key,error) }
+ service billing { @handler CreateInvoice post /billing/v1/invoices }
+`,
+	} {
+		domain := "catalog"
+		if dir == consumer {
+			domain = "billing"
+		}
+		if err := os.Remove(filepath.Join(dir, assembly.APIFile)); err != nil {
+			t.Fatal(err)
+		}
+		eventFile(t, dir, "contract/"+domain+".appkit", src)
+		if err := assembly.Generate(t.Context(), dir, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inv := mustInventory(t, host, producer, consumer)
+	if len(inv.Entries) != 3 {
+		t.Fatal(inv.Text())
+	}
+	for _, row := range inv.Entries {
+		if row.ContractEvidence == "verified" || !strings.HasPrefix(row.Declaration, "contract/"+row.Domain+".appkit") {
+			t.Fatal("stale pin or source", row)
+		}
+		if row.Kind == "inbox" && row.Source != row.Declaration {
+			t.Fatal(row)
+		}
 	}
 }

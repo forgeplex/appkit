@@ -226,8 +226,15 @@ func TestAgentApplicationPlanAndGenerationAgree(t *testing.T) {
 	if err := scaffold.Domain(opts, nil); err != nil {
 		t.Fatal(err)
 	}
-	decl := filepath.Join(dir, "contract/contract.yaml")
-	data := []byte("version: 1\noperations:\n  - name: GetItem\n    resource: catalog/v1/items\n    action: read\n    input: {id: path.id}\n    output: [id]\n    permission: catalog:read\n")
+	decl := filepath.Join(dir, "contract/catalog.appkit")
+	data := []byte(`syntax = "v2"
+domain catalog
+permission read "Read"
+type Key struct { ID string }
+type Service interface { @permission(read)
+    @query GetItem(Key) (Key, error)
+}
+`)
 	if err := os.WriteFile(decl, data, 0644); err != nil {
 		t.Fatal(err)
 	}

@@ -81,8 +81,8 @@ func Surface(name, addr string, opts ...SurfaceOption) Option {
 
 // SurfaceOperations 将指定模块显式开放的受管操作放在这个具名监听面。
 // 用于 Headless 关闭默认监听、多个监听面隔离服务的宿主。每个模块只归属一个面。
-// 不扩大 ExposeOperations 的范围，该模块的其他路由不对外开放。应用根中间件（包括生成
-// 的请求守卫）在本面的中间件之前运行，身份边界仍在最外层。
+// 仅保留 ExposeOperations 选定的操作，以及 ExposeProtocols 明确选择在本面开放的协议。
+// 应用根中间件（包括生成的请求守卫）在本面的中间件之前运行，身份边界仍在最外层。
 func SurfaceOperations(module string, others ...string) SurfaceOption {
 	names := append([]string{module}, others...)
 	return func(s *surfaceConfig) { s.operationModules = append(s.operationModules, names...) }
@@ -218,7 +218,7 @@ func (s *SurfaceRegistry) MountPublic(pattern string, h http.Handler) {
 
 // MountAuthenticated 在该 Surface 挂载只要求有效用户身份的路由。
 func (s *SurfaceRegistry) MountAuthenticated(pattern string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	s.reg.mountOn(s.name, pattern, requireUser(h), routeAuthenticated, "")
@@ -226,7 +226,7 @@ func (s *SurfaceRegistry) MountAuthenticated(pattern string, h http.Handler) {
 
 // MountPermission 在该 Surface 挂载要求指定权限码的用户路由；code 必须已由某模块声明。
 func (s *SurfaceRegistry) MountPermission(pattern, code string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	s.reg.mountOn(s.name, pattern, s.reg.Require(code, h), routePermission, code)
@@ -234,7 +234,7 @@ func (s *SurfaceRegistry) MountPermission(pattern, code string, h http.Handler) 
 
 // MountInternalService 在该 Surface 挂载只接受已验证服务身份的内部路由。
 func (s *SurfaceRegistry) MountInternalService(pattern string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	s.reg.mountOn(s.name, pattern, requireService(h), routeInternalService, "")
@@ -539,7 +539,7 @@ func (a *App) wrapSurface(s surfaceConfig, h http.Handler) http.Handler {
 	for i := len(s.middleware) - 1; i >= 0; i-- {
 		h = s.middleware[i](h)
 	}
-	if len(s.operationModules) > 0 {
+	if len(s.operationModules) > 0 || a.reg.protocolEntries[s.name] {
 		return a.wrap(h)
 	}
 	// 与默认监听面一致：identityBoundary 始终包在最外层，保证不可信头与预置主体被剥离。

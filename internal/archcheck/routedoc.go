@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/forgeplex/appkit/internal/assembly"
 )
 
 var (
@@ -40,7 +42,7 @@ var allowedRouteDocDirectives = map[string]bool{
 // Syntax errors (unknown @route directives, empty summary) are blocking violations;
 // missing @route annotations on non-exempt routes are reported as non-blocking advice
 // so existing repositories can adopt @route annotations incrementally.
-func checkRouteDocs(dir string, advice *[]Violation) ([]Violation, error) {
+func checkRouteDocs(dir string, advice *[]Violation, bindings ...assembly.AdapterBinding) ([]Violation, error) {
 	var violations []Violation
 	fset := token.NewFileSet()
 
@@ -96,8 +98,62 @@ func checkRouteDocs(dir string, advice *[]Violation) ([]Violation, error) {
 		return nil, err
 	}
 
+	check := func(file string, line int, folder, routeLabel, handlerName string, comments []string) {
+		if hName := extractSimpleHandlerIdent(handlerName); hName != "" {
+			if dirDocs := funcDocsByDir[folder]; dirDocs != nil {
+				comments = append(comments, dirDocs[hName]...)
+			}
+		}
+
+		hasTag, summary, badKeys := parseRouteDocComments(comments)
+		for _, bad := range badKeys {
+			violations = append(violations, Violation{
+				File: file,
+				Line: line,
+				Msg:  fmt.Sprintf("路由 %s 的 @route 指令 %q 非法（允许: summary, desc, tag, req, res, query, enum, deprecated）", routeLabel, bad),
+			})
+		}
+		if !hasTag {
+			if advice != nil {
+				message := fmt.Sprintf("路由 %s 缺少 // @route <摘要> 注释（可用 `appkit viz -lint -changed` 生成模板）", routeLabel)
+				if strings.HasSuffix(file, ".appkit") {
+					message = fmt.Sprintf("路由 %s 缺少 @doc 摘要", routeLabel)
+				}
+				*advice = append(*advice, Violation{
+					File: file,
+					Line: line,
+					Msg:  message,
+				})
+			}
+		} else if strings.TrimSpace(summary) == "" {
+			violations = append(violations, Violation{
+				File: file,
+				Line: line,
+				Msg:  fmt.Sprintf("路由 %s 写了 @route 注释但缺少摘要内容", routeLabel),
+			})
+		}
+
+	}
+	generated := map[string]bool{}
+	for _, b := range bindings {
+		generated[b.GeneratedFile()] = true
+		// The imported protocol and its documentation remain domain-owned.
+		if b.Expose != "" || isRouteDocExempt(b.Pattern, b.Handler) {
+			continue
+		}
+		var comments []string
+		if b.Doc != "" {
+			for _, line := range strings.Split(b.Doc, "\n") {
+				comments = append(comments, "// @route "+line)
+			}
+		}
+		check(b.Source, b.Line, b.Adapter, b.Pattern, b.Handler, comments)
+	}
 	fileLineCache := map[string][]string{}
 	for _, pf := range files {
+		if generated[pf.rel] {
+			continue
+		}
 		ast.Inspect(pf.file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -114,35 +170,7 @@ func checkRouteDocs(dir string, advice *[]Violation) ([]Violation, error) {
 			pos := fset.Position(call.Pos())
 			var comments []string
 			comments = append(comments, readLeadingCommentLines(pf.abs, pos.Line, fileLineCache)...)
-			if hName := extractSimpleHandlerIdent(handlerName); hName != "" {
-				if dirDocs := funcDocsByDir[pf.dir]; dirDocs != nil {
-					comments = append(comments, dirDocs[hName]...)
-				}
-			}
-
-			hasTag, summary, badKeys := parseRouteDocComments(comments)
-			for _, bad := range badKeys {
-				violations = append(violations, Violation{
-					File: pf.rel,
-					Line: pos.Line,
-					Msg:  fmt.Sprintf("路由 %s 的 @route 指令 %q 非法（允许: summary, desc, tag, req, res, query, enum, deprecated）", routeLabel, bad),
-				})
-			}
-			if !hasTag {
-				if advice != nil {
-					*advice = append(*advice, Violation{
-						File: pf.rel,
-						Line: pos.Line,
-						Msg:  fmt.Sprintf("路由 %s 缺少 // @route <摘要> 注释（可用 `appkit viz -lint -changed` 生成模板）", routeLabel),
-					})
-				}
-			} else if strings.TrimSpace(summary) == "" {
-				violations = append(violations, Violation{
-					File: pf.rel,
-					Line: pos.Line,
-					Msg:  fmt.Sprintf("路由 %s 写了 @route 注释但缺少摘要内容", routeLabel),
-				})
-			}
+			check(pf.rel, pos.Line, pf.dir, routeLabel, handlerName, comments)
 			return true
 		})
 	}

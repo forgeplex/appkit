@@ -15,10 +15,10 @@ const fleet = `version: 2
 kind: system
 system: shop
 module: example.org/shop
-targets:
-  - {name: shop, mode: postgres, tasks: true}
-  - {name: inventory-cli, mode: command}
-  - {name: editor, mode: embedded, requestGuard: true}
+applications:
+  shop: {mode: postgres, commandFlags: true}
+  inventory-cli: {mode: command}
+  editor: {mode: embedded, requestGuard: true}
 adapters:
   transport: [internal/web]
   storage: [internal/store, internal/localstore]
@@ -61,12 +61,13 @@ func execute(ctx context.Context,args []string)error{fmt.Println(args);return ct
 
 func TestGeneratedSystemPrograms(t *testing.T) {
 	dir := systemFixture(t)
-	targets := strings.Replace(fleet, "  - {name: shop, mode: postgres, tasks: true}", `  - {name: shop, mode: postgres, tasks: true, observeResponse: true, exposurePresets: {read: reader}, exposure: {catalog.ReadItem: {audience: user}, catalog.Full: {audience: user}, catalog.Export: {audience: api, provider: primary, scheme: signed, policy: export}}}
-  - {name: observer, mode: postgres, observeResponse: true}
-  - {name: reader, mode: postgres, exposure: {catalog.ReadItem: {audience: user}, catalog.Export: {audience: api, provider: regional, scheme: signed, policy: export}}}
-  - {name: plain, mode: postgres}`, 1)
+	targets := strings.Replace(fleet, "  shop: {mode: postgres, commandFlags: true}", `  shop: {mode: postgres, commandFlags: true, observeResponse: true, exposurePresets: {read: reader}, exposure: {catalog.ReadItem: {audience: user}, catalog.Full: {audience: user}, catalog.Export: {audience: api, provider: primary, scheme: signed, policy: export}}}
+  observer: {mode: postgres, observeResponse: true}
+  reader: {mode: postgres, exposure: {catalog.ReadItem: {audience: user}, catalog.Export: {audience: api, provider: regional, scheme: signed, policy: export}}}
+  worker: {tasks: [catalog.Refresh]}
+  plain: {mode: postgres, tasks: []}`, 1)
 	write(t, dir, declaration, []byte(targets))
-	for _, name := range []string{"observer", "reader", "plain"} {
+	for _, name := range []string{"observer", "reader", "worker", "plain"} {
 		write(t, dir, "cmd/"+name+"/program.go", []byte(`package main
 import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
 func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}
@@ -81,6 +82,35 @@ func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},ni
 	if err := Generate(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
 	}
+	write(t, dir, "cmd/worker/background_test.go", []byte(`package main
+import(
+ "context"
+ "net/http"
+ "net/http/httptest"
+ "testing"
+ "github.com/forgeplex/appkit"
+ "github.com/forgeplex/appkit/bootstrap"
+ "github.com/jackc/pgx/v5/pgxpool"
+)
+func TestTaskSelectionKeepsDefaultListener(t *testing.T){
+    opts:=withTargetBindings(bootstrap.Options{})
+    if len(opts.AppOptions(bootstrap.Deps{}))!=0{t.Fatal("minimal must not start workers")}
+    for _,registered:=range []bool{false,true}{
+      mod:=appkit.ModuleFunc("catalog",func(r *appkit.Registry)error{
+          if registered {r.Worker("Refresh",func(context.Context)error{return nil})}
+          r.MountPublic("GET /probe", http.NotFoundHandler())
+          return nil
+      })
+      extra:=opts.AppOptions(bootstrap.Deps{Pool:&pgxpool.Pool{}})
+      a:=appkit.New([]appkit.Module{mod},append(extra,appkit.Security(appkit.SecurityMixed))...)
+      if err:=a.BuildHandlers(t.Context());(err==nil)!=registered{t.Fatal(registered,err)}
+      if !registered{continue}
+      w:=httptest.NewRecorder()
+      a.Handler().ServeHTTP(w,httptest.NewRequest("GET","/healthz",nil))
+      if w.Code!=http.StatusOK{t.Fatal(w.Code)}
+    }
+}
+`))
 	write(t, dir, "cmd/observer/target_test.go", []byte(`package main
 import (
  "testing"
@@ -241,8 +271,8 @@ func TestSystemCapabilityBoundaries(t *testing.T) {
 
 func TestSystemTargetShapeAndRetirement(t *testing.T) {
 	for _, bad := range []string{
-		strings.Replace(fleet, "shop, mode", "../shop, mode", 1),
-		strings.Replace(fleet, "inventory-cli, mode", "shop, mode", 1),
+		strings.Replace(fleet, "shop: {mode", "../shop: {mode", 1),
+		strings.Replace(fleet, "inventory-cli: {mode", "shop: {mode", 1),
 		strings.Replace(fleet, "mode: postgres", "mode: custom", 1),
 		strings.Replace(fleet, "mode: postgres", "mode: command", 1),
 		strings.Replace(fleet, "internal/store", "internal/web", 1),
@@ -284,8 +314,8 @@ func TestSystemTargetShapeAndRetirement(t *testing.T) {
 	}
 }
 
-func TestRequestGuardOnlyForEmbeddedTarget(t *testing.T) {
-	for _, mode := range []string{"postgres", "command"} {
+func TestRequestGuardRejectsCommand(t *testing.T) {
+	for _, mode := range []string{"command"} {
 		dir := systemFixture(t)
 		write(t, dir, declaration, []byte(strings.Replace(fleet, "mode: embedded", "mode: "+mode, 1)))
 		if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), "requestGuard") {
@@ -306,8 +336,8 @@ func TestResponseObservationOnlyForPostgres(t *testing.T) {
 
 func TestTargetComposition(t *testing.T) {
 	dir := systemFixture(t)
-	targets := strings.Replace(fleet, "tasks: true}", "tasks: true, exposurePresets: {browse: plain}, exposure: {catalog.ReadItem: {audience: user}, shop.ReadItem: {audience: public}, shop.ReadCurrent: {audience: user}}}\n  - {name: plain, mode: postgres, exposure: {catalog.ReadItem: {audience: user}}}", 1)
-	targets = strings.Replace(targets, "requestGuard: true}", "requestGuard: true, exposure: {shop.ReadCurrent: {audience: user}}}\n  - {name: offline, mode: embedded, requestGuard: true, exposure: {catalog.ReadItem: {audience: user}}}", 1)
+	targets := strings.Replace(fleet, "commandFlags: true}", "commandFlags: true, exposurePresets: {browse: plain}, exposure: {catalog.ReadItem: {audience: user}, shop.ReadItem: {audience: public}, shop.ReadCurrent: {audience: user}}}\n  plain: {mode: postgres, exposure: {catalog.ReadItem: {audience: user}}}", 1)
+	targets = strings.Replace(targets, "requestGuard: true}", "requestGuard: true, exposure: {shop.ReadCurrent: {audience: user}}}\n  offline: {mode: embedded, requestGuard: true, exposure: {catalog.ReadItem: {audience: user}}}", 1)
 	for _, invalid := range []string{
 		strings.Replace(targets, "requestGuard: true, exposure", "requestGuard: false, exposure", 1),
 		strings.Replace(targets, "mode: command}", "mode: command, exposure: {shop.ReadItem: {audience: public}}}", 1),
@@ -564,5 +594,42 @@ func TestBusinessTestEvidence(t *testing.T) {
 	}
 	if got := inspectSource(m, evidence, []byte(`package trace;import "time";var now=time.Now`)); len(got) == 0 {
 		t.Fatal("test support inherited unrelated privileges")
+	}
+}
+
+func TestApplicationHasOneRootDeclaration(t *testing.T) {
+	dir := systemFixture(t)
+	name := "cmd/shop/" + declaration
+	write(t, dir, name, []byte(fleet))
+	for _, check := range []bool{true, false} {
+		if err := Generate(t.Context(), dir, check); err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "applications") {
+			t.Fatalf("expected nested application location and guidance (check=%t), got %v", check, err)
+		}
+	}
+	issues := driftIssues(t, dir)
+	if len(issues) != 1 || issues[name].Kind != "rule" || issues[name].Line != 1 || !strings.Contains(issues[name].Message, "applications") {
+		t.Fatalf("missing guidance in drift report: %#v", issues)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != fleet {
+		t.Fatal(err, string(b))
+	}
+}
+
+func TestSystemGuide(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/SYSTEM.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(string(raw), "```yaml\n")
+	data, _, end := strings.Cut(after, "```")
+	if !found || !end {
+		t.Fatal("missing example")
+	}
+	v, err := manifest.ParseV2([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Targets) != 3 || len(v.Targets[0].Handlers) != 3 || len(v.Targets[2].Tasks) != 2 {
+		t.Fatal(v.Targets)
 	}
 }

@@ -28,9 +28,10 @@ const (
 // Mode 为 "full"（默认）时生成含 HTTP client/server/openapi 的全套契约文件；
 // 为 "inprocess" 时仅生成 service.gen.go 与 wrap.gen.go，供纯进程内集成。
 type contractDoc struct {
-	labels     map[string]string
-	Operations []Operation `yaml:"operations,omitempty"`
-	Protocols  []Protocol  `yaml:"protocols,omitempty"`
+	localService bool
+	labels       map[string]string
+	Operations   []Operation `yaml:"operations,omitempty"`
+	Protocols    []Protocol  `yaml:"protocols,omitempty"`
 
 	Version int         `yaml:"version"`
 	Mode    string      `yaml:"mode"`
@@ -167,8 +168,9 @@ func RenderContractSource(sourceName string, data []byte) (map[string][]byte, er
 // PublishedPackage describes both artifacts and the explicitly opted-in
 // internal methods from a single decoded package declaration.
 type PublishedPackage struct {
-	Events []EventDeclaration
-	Errors []ErrorDeclaration
+	invocations *contractDocV2
+	Events      []EventDeclaration
+	Errors      []ErrorDeclaration
 	// InvocationLimits carries the validated caps of service-only, non-retrying unary methods.
 	InvocationLimits map[string]int
 	Version          int
@@ -221,6 +223,19 @@ func validateRPC(at, name, access, system, permission, kind string) error {
 }
 
 func renderPackageSource(sourceName string, data []byte, pkg string, published *PublishedPackage) (map[string][]byte, error) {
+	if isContractDSL(sourceName, data) {
+		version, v1doc, v2doc, err := parseContractDSL(sourceName, data)
+		if err != nil {
+			return nil, err
+		}
+		if published != nil {
+			published.Version = version
+		}
+		if version == 2 {
+			return renderPublishedV2(sourceName, v2doc, pkg, published)
+		}
+		return renderPublishedV1(sourceName, v1doc, pkg, published)
+	}
 	version, err := contractSourceVersion(sourceName, data)
 	if err != nil {
 		return nil, err
@@ -233,42 +248,7 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		if err != nil {
 			return nil, err
 		}
-		if pkg != "" && doc.Package != pkg {
-			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
-		}
-		for _, method := range doc.Methods {
-			if published != nil && method.InvokeMiB > 0 {
-				if published.InvocationLimits == nil {
-					published.InvocationLimits = map[string]int{}
-				}
-				published.InvocationLimits[method.Name] = method.InvokeMiB
-			}
-			published.addInternal(method.Path, method.InternalRPC, method.Permission)
-		}
-		files := renderContractV2(doc)
-		for _, name := range contractV2Filenames {
-			if !strings.HasSuffix(name, ".go") {
-				continue
-			}
-			formatted, err := format.Source(files[name])
-			if err != nil {
-				return nil, fmt.Errorf("格式化生成代码失败（生成器 bug，目标 %s）: %w", name, err)
-			}
-			files[name] = formatted
-		}
-		if len(doc.Events) > 0 {
-			if published != nil {
-				published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events, doc.Types)
-			}
-			files[v2EventsFile], err = doc.renderEvents(sourceName)
-			if err != nil {
-				return nil, err
-			}
-			if err := checkPackageNames(sourceName, files); err != nil {
-				return nil, err
-			}
-		}
-		return files, nil
+		return renderPublishedV2(sourceName, doc, pkg, published)
 	}
 	if version != 1 {
 		return nil, fmt.Errorf("%s: 不支持的 version %d（当前支持 1、2）", sourceName, version)
@@ -277,6 +257,51 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 	if err != nil {
 		return nil, err
 	}
+	return renderPublishedV1(sourceName, doc, pkg, published)
+}
+
+func renderPublishedV2(sourceName string, doc *contractDocV2, pkg string, published *PublishedPackage) (map[string][]byte, error) {
+	if pkg != "" && doc.Package != pkg {
+		return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
+	}
+	for _, method := range doc.Methods {
+		if published != nil && method.InvokeMiB > 0 {
+			published.invocations = doc
+			if published.InvocationLimits == nil {
+				published.InvocationLimits = map[string]int{}
+			}
+			published.InvocationLimits[method.Name] = method.InvokeMiB
+		}
+		published.addInternal(method.Path, method.InternalRPC, method.Permission)
+	}
+	files := renderContractV2(doc)
+	for _, name := range contractV2Filenames {
+		if !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		formatted, err := format.Source(files[name])
+		if err != nil {
+			return nil, fmt.Errorf("格式化生成代码失败（生成器 bug，目标 %s）: %w", name, err)
+		}
+		files[name] = formatted
+	}
+	if len(doc.Events) > 0 {
+		if published != nil {
+			published.Events = eventDeclarations(doc.Package, sourceName, 2, doc.Events, doc.Types)
+		}
+		var err error
+		files[v2EventsFile], err = doc.renderEvents(sourceName)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkPackageNames(sourceName, files); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+func renderPublishedV1(sourceName string, doc *contractDoc, pkg string, published *PublishedPackage) (map[string][]byte, error) {
 	if pkg != "" {
 		if doc.Package != pkg {
 			return nil, fmt.Errorf("%s: package 必须与目录 %s 一致", sourceName, pkg)
@@ -286,7 +311,7 @@ func renderPackageSource(sourceName string, data []byte, pkg string, published *
 		}
 	}
 	if published != nil {
-		published.Events = eventDeclarations(doc.Package, sourceName, version, doc.Events, doc.Types)
+		published.Events = eventDeclarations(doc.Package, sourceName, 1, doc.Events, doc.Types)
 		published.Errors = doc.errorDeclarations()
 	}
 	for _, method := range doc.Methods {
@@ -430,6 +455,10 @@ func renderContractAPI(doc *contractDoc) (map[string][]byte, error) {
 }
 
 func contractSourceVersion(sourceName string, data []byte) (int, error) {
+	if isContractDSL(sourceName, data) {
+		version, _, _, err := parseContractDSL(sourceName, data)
+		return version, err
+	}
 	var header struct {
 		Version int `yaml:"version"`
 	}
@@ -440,6 +469,16 @@ func contractSourceVersion(sourceName string, data []byte) (int, error) {
 }
 
 func parseContractSource(inPath string, data []byte) (*contractDoc, error) {
+	if isContractDSL(inPath, data) {
+		version, doc, _, err := parseContractDSL(inPath, data)
+		if err != nil {
+			return nil, err
+		}
+		if version != 1 {
+			return nil, fmt.Errorf("%s: 不支持的 version %d（当前仅支持 1）", inPath, version)
+		}
+		return doc, nil
+	}
 	if err := rejectV2MethodKeys(inPath, data); err != nil {
 		return nil, err
 	}

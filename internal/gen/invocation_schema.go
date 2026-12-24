@@ -156,38 +156,134 @@ func (d *contractDocV2) renderPayloads(b *bytes.Buffer) {
 	}
 }
 
-func (d *contractDocV2) renderPayloadSchemas(b *bytes.Buffer) {
-	for _, t := range d.payloads {
-		fmt.Fprintf(b, "    %sV2:\n", t.Name)
-		if t.Alias != "" {
-			fmt.Fprintf(b, "      $ref: \"#/components/schemas/%sV2\"\n", t.Alias)
+// schemaViews uses the same V2 graph for the whole contract and for the
+// subset reachable from user-facing invocations. A nil selection means all.
+func (d *contractDocV2) schemaViews(selected map[string]bool) (in, out schemaView, strict map[string]bool) {
+	strict = map[string]bool{}
+	types := map[string]typeDef{}
+	for _, list := range [][]typeDef{d.Types, d.payloads} {
+		for _, t := range list {
+			types[t.Name] = t
+		}
+	}
+	in = schemaView{names: map[string]string{}}
+	out = schemaView{names: map[string]string{}, response: true, nilCollections: true}
+	// Only split a shared schema when the wire representation of this type
+	// or one of its descendants differs between input and output.
+	differs := map[string]bool{}
+	var include func(schemaView, string) bool
+	include = func(v schemaView, name string) bool {
+		t, ok := types[name]
+		if !ok {
+			return false
+		}
+		// A type may have been visited through a stream first. Walk its
+		// children again when strict unary decoding becomes applicable.
+		newStrict := v.closed && !strict[name]
+		if newStrict {
+			strict[name] = true
+		}
+		if v.names[name] != "" && !newStrict {
+			return differs[name]
+		}
+		v.names[name] = name + "V2"
+		different := include(v, t.Alias)
+		for _, f := range t.Fields {
+			prefix, base := payloadType(f.Type)
+			if include(v, strings.TrimLeft(base, "[]")) || (prefix == "[]" || prefix == "map[string]") && f.Omit == "" {
+				different = true
+			}
+		}
+		differs[name] = different
+		return different
+	}
+	outputs := map[string]bool{}
+	for _, m := range d.Methods {
+		if selected != nil && !selected[m.Name] {
 			continue
 		}
-		b.WriteString("      type: object\n      additionalProperties: false\n      properties:\n")
-		for _, f := range t.Fields {
-			fmt.Fprintf(b, "        %q:\n", f.Name)
-			prefix, base := payloadType(f.Type)
-			indent := "          "
-			switch prefix {
-			case "[]":
-				b.WriteString(indent + "type: array\n" + indent + "items:\n")
-				indent += "  "
-			case "map[string]":
-				b.WriteString(indent + "type: object\n" + indent + "additionalProperties:\n")
-				indent += "  "
-			}
-			switch base {
-			case "number":
-				b.WriteString(indent + "type: number\n")
-			case "int":
-				b.WriteString(indent + "type: integer\n")
-			default:
-				if _, ok := payloadScalars[base]; ok {
-					writeOpenAPIType(b, indent, base, nil)
-				} else {
-					fmt.Fprintf(b, "%s$ref: \"#/components/schemas/%sV2\"\n", indent, base)
-				}
+		in.closed = m.Kind == "unary"
+		if m.InvokeMiB != 0 {
+			include(in, m.Name+"Request")
+			include(out, m.Name+"Response")
+			outputs[m.Name+"Response"] = true
+			continue
+		}
+		for _, f := range m.Request {
+			include(in, strings.TrimLeft(f.Type, "[]"))
+		}
+		for _, f := range m.Response {
+			include(out, strings.TrimLeft(f.Type, "[]"))
+		}
+	}
+	for name, different := range differs {
+		if different && in.names[name] != "" && out.names[name] != "" {
+			// Keep top-level invocation references stable, including when a
+			// request happens to embed a response from another capability.
+			if outputs[name] {
+				in.names[name] += ".Input"
+			} else {
+				out.names[name] += ".Output"
 			}
 		}
 	}
+	for _, t := range d.Types {
+		if selected == nil && in.names[t.Name] == "" && out.names[t.Name] == "" {
+			in.names[t.Name] = t.Name + "V2"
+		}
+	}
+	in.closed = false
+	return in, out, strict
+}
+
+func (d *contractDocV2) renderSchemas(b *bytes.Buffer, selected map[string]bool) {
+	in, out, strict := d.schemaViews(selected)
+	render := func(t typeDef, closed bool) {
+		for _, v := range []schemaView{in, out} {
+			name := v.names[t.Name]
+			if name == "" || v.response && name == in.names[t.Name] {
+				continue
+			}
+			if t.Alias != "" {
+				fmt.Fprintf(b, "    %s:\n      $ref: \"#/components/schemas/%s\"\n", name, v.names[t.Alias])
+				continue
+			}
+			v.closed = closed || !v.response && strict[t.Name]
+			renderOpenAPISchema(b, name, t.Doc, t.Fields, v)
+		}
+	}
+	for _, t := range d.Types {
+		render(t, false)
+	}
+	for _, t := range d.payloads {
+		render(t, true)
+	}
+	if selected != nil {
+		return
+	}
+	for _, m := range d.Methods {
+		if len(m.Request) > 0 {
+			in.closed = m.Kind == "unary"
+			renderOpenAPISchema(b, m.Name+"RequestV2", m.Name+" V2 request DTO.", m.Request, in)
+		}
+		if len(m.Response) > 0 {
+			renderOpenAPISchema(b, m.Name+"ResponseV2", m.Name+" V2 response DTO.", m.Response, out)
+		}
+	}
+}
+
+func (p PublishedPackage) renderInvocationSchemas(b *bytes.Buffer, names []string) error {
+	if p.invocations == nil {
+		return fmt.Errorf("missing V2 invocation declarations")
+	}
+	selected := map[string]bool{}
+	for _, name := range names {
+		if p.InvocationLimits[name] == 0 {
+			return fmt.Errorf("unknown V2 invocation %s", name)
+		}
+		selected[name] = true
+	}
+	b.WriteString("  schemas:\n")
+	p.invocations.renderSchemas(b, selected)
+	return nil
 }

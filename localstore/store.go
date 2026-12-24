@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -61,6 +63,47 @@ func Open(ctx context.Context, engine Engine, dsn string, src fs.FS) (*Store, er
 	if err != nil {
 		return nil, err
 	}
+	return open(ctx, engine, dsn, func(tx Executor) error { return migrate(ctx, tx, files) })
+}
+
+// OpenSQLiteReadOnly opens an existing SQLite file without running migrations.
+// It checks the applied migration prefix if a ledger exists. For a legacy file
+// without a ledger, the caller must check which application tables are present.
+// Pass a filesystem path, not a DSN. SQLite still observes uncheckpointed WAL data.
+func OpenSQLiteReadOnly(ctx context.Context, path string, src fs.FS) (*Store, error) {
+	if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
+		return nil, errors.New("localstore: invalid SQLite path")
+	}
+	files, err := plan(src, SQLite)
+	if err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	// A Windows drive letter belongs in the path (file:///C:/...), never the host.
+	uriPath := "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")
+	// Apply both restrictions on every connection, including pool replacements.
+	u := url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)"}
+	return open(ctx, SQLite, u.String(), func(tx Executor) error {
+		var kind string
+		err := tx.QueryRowContext(ctx, "SELECT type FROM main.sqlite_schema WHERE name='appkit_local_migrations' COLLATE NOCASE").Scan(&kind)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if kind != "table" {
+			return errors.New("localstore: invalid SQLite migration ledger")
+		}
+		_, err = appliedPrefix(ctx, tx, files)
+		return err
+	})
+}
+
+func open(ctx context.Context, engine Engine, dsn string, initialize func(Executor) error) (*Store, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("localstore: missing database location")
 	}
@@ -71,7 +114,7 @@ func Open(ctx context.Context, engine Engine, dsn string, src fs.FS) (*Store, er
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	store := &Store{db}
-	if err := store.Atomic(ctx, func(tx Executor) error { return migrate(ctx, tx, files) }); err != nil {
+	if err := store.Atomic(ctx, initialize); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return store, nil
@@ -81,27 +124,8 @@ func migrate(ctx context.Context, tx Executor, files []migration) error {
 	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS appkit_local_migrations(version INTEGER PRIMARY KEY, filename VARCHAR NOT NULL, checksum VARCHAR NOT NULL)`); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT version,filename,checksum FROM appkit_local_migrations ORDER BY version")
+	applied, err := appliedPrefix(ctx, tx, files)
 	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	applied := 0
-	for rows.Next() {
-		var version int
-		var name, sum string
-		if err := rows.Scan(&version, &name, &sum); err != nil {
-			return err
-		}
-		if version != applied+1 || applied >= len(files) || files[applied].name != name || files[applied].sum != sum {
-			return fmt.Errorf("localstore: migration history mismatch at %d", version)
-		}
-		applied++
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := rows.Close(); err != nil {
 		return err
 	}
 	for i := applied; i < len(files); i++ {
@@ -114,6 +138,30 @@ func migrate(ctx context.Context, tx Executor, files []migration) error {
 		}
 	}
 	return nil
+}
+
+func appliedPrefix(ctx context.Context, tx Executor, files []migration) (int, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT version,filename,checksum FROM appkit_local_migrations ORDER BY version")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	applied := 0
+	for rows.Next() {
+		var version int
+		var name, sum string
+		if err := rows.Scan(&version, &name, &sum); err != nil {
+			return 0, err
+		}
+		if version != applied+1 || applied >= len(files) || files[applied].name != name || files[applied].sum != sum {
+			return 0, fmt.Errorf("localstore: migration history mismatch at %d", version)
+		}
+		applied++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return applied, rows.Close()
 }
 
 func (s *Store) Close() error { return s.db.Close() }

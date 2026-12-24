@@ -125,7 +125,7 @@ func (r *Registry) MountPublic(pattern string, h http.Handler) {
 
 // MountAuthenticated 挂载只要求有效用户身份、无需具体权限码的路由。
 func (r *Registry) MountAuthenticated(pattern string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	r.mount(pattern, requireUser(h), routeAuthenticated, "")
@@ -133,7 +133,7 @@ func (r *Registry) MountAuthenticated(pattern string, h http.Handler) {
 
 // MountPermission 挂载要求指定权限码的用户路由；code 必须已由某模块声明。
 func (r *Registry) MountPermission(pattern, code string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	r.mount(pattern, r.Require(code, h), routePermission, code)
@@ -141,7 +141,7 @@ func (r *Registry) MountPermission(pattern, code string, h http.Handler) {
 
 // MountInternalService 挂载只接受已验证服务身份的内部路由。
 func (r *Registry) MountInternalService(pattern string, h http.Handler) {
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	r.mount(pattern, requireService(h), routeInternalService, "")

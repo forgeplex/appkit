@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -58,11 +59,14 @@ func runGen(args []string) error {
 		return scaffold.GenerateSQLC(context.Background(), *dir)
 	case "app":
 		dir := fs.String("dir", ".", "应用仓库根目录")
+		inspect := fs.Bool("inspect-migration", false, "只读盘点迁移前后的 HTTP 入口，输出 JSON")
+		compare := fs.String("compare", "", "配合 -inspect-migration 指定候选应用目录")
+		compareDomain := fs.String("compare-domain", "", "配合 -inspect-migration 指定候选宿主对应的域目录")
 		target := fs.String("target", "", "配合 -export 指定独立目标名")
-		domain := fs.String("domain", "", "配合 -export 指定域工作副本，配合宿主迁移指定旧域工作副本")
-		export := fs.String("export", "", "输出本目标完整 HTTP 绑定的 openapi 或 go 契约")
-		candidate := fs.String("migrate", "", "预览独立域的候选文件，或配合 -domain 预览宿主候选目录")
-		apply := fs.String("apply", "", "配合 -migrate 指定预览返回的计划摘要")
+		domain := fs.String("domain", "", "配合 -export 指定域工作副本，配合只读盘点指定基准域工作副本")
+		export := fs.String("export", "", "导出 HTTP DSL 的 openapi 或 go 契约")
+		surface := fs.String("surface", "", "配合 -target 和 -export openapi 选择具名监听面")
+		role := fs.String("role", "", "配合 -target 和 -export openapi 选择 exposurePresets 角色")
 		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
 		var report *string
@@ -74,36 +78,60 @@ func runGen(args []string) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
+		// Presence matters. Even -compare="" or -inspect-migration=false
+		// must never fall through to the default (writing) generator.
+		inspection, invalid := false, false
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "inspect-migration", "compare", "compare-domain":
+				inspection = true
+			case "dir", "domain":
+			default:
+				invalid = true
+			}
+			if f.Value.String() == "" {
+				invalid = true
+			}
+		})
+		if inspection {
+			if !*inspect || invalid || fs.NArg() != 0 || (*compareDomain != "" && (*domain == "" || *compare == "")) {
+				return errors.New("用法: gen app -inspect-migration -dir BASE [-domain DOMAIN] [-compare NEXT [-compare-domain NEXT_DOMAIN]]")
+			}
+			inventory, err := assembly.InspectMigration(context.Background(), *dir, *domain, *compare, *compareDomain)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(inventory)
+		}
 		if report != nil && (!*check || *format || (*report != "text" && *report != "json")) {
 			return fmt.Errorf("用法: gen app -check -report text|json")
 		}
 		if fs.NArg() != 0 {
 			return errors.New("gen app 不接受位置参数")
 		}
-		if *candidate != "" && *domain != "" && *target == "" && *export == "" && !*format && !*check {
-			ctx := context.Background()
-			m, err := assembly.PlanHostMigration(ctx, *dir, *domain, *candidate)
-			if err != nil {
-				return err
+		exporting, valid := false, true
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "export", "target", "domain", "surface", "role":
+				exporting = true
+			case "dir":
+			default:
+				valid = false
 			}
-			return applyMigration(ctx, *dir, m, *apply, os.Stdout)
-		}
-		if *target != "" || *domain != "" || *export != "" {
-			if *target == "" || *domain == "" || *export == "" || *candidate != "" || *apply != "" || *format || *check {
-				return fmt.Errorf("gen app -dir SYSTEM -domain DOMAIN -target NAME -export go|openapi")
+			if f.Value.String() == "" {
+				valid = false
 			}
-			data, err := assembly.ExportTarget(context.Background(), *dir, *domain, *target, *export)
+		})
+		if exporting {
+			if !valid || *export != "openapi" || *domain != "" || ((*surface != "" || *role != "") && *target == "") {
+				return fmt.Errorf("gen app -dir DOMAIN -export openapi | gen app -dir SYSTEM -target NAME [-surface NAME] [-role NAME] -export openapi")
+			}
+			data, err := assembly.ExportTarget(context.Background(), *dir, assembly.ExportOptions{Target: *target, Surface: *surface, Role: *role, Kind: *export})
 			if err != nil {
 				return err
 			}
 			_, err = os.Stdout.Write(data)
 			return err
-		}
-		if *candidate != "" || *apply != "" {
-			if *candidate == "" || *format || *check {
-				return fmt.Errorf("gen app -migrate FILE [-apply DIGEST]")
-			}
-			return migrateDomain(context.Background(), *dir, *candidate, *apply, os.Stdout)
 		}
 		if *format {
 			return assembly.FormatSources(context.Background(), *dir, *check)
@@ -113,7 +141,7 @@ func runGen(args []string) error {
 		}
 		return assembly.Generate(context.Background(), *dir, *check)
 	case "contract":
-		in := fs.String("in", "", "输入 contract.yaml 文件")
+		in := fs.String("in", "", "输入 contract.appkit 或 contract.yaml 文件")
 		dir := fs.String("dir", "", "契约包输出目录")
 		check := fs.Bool("check", false, "只检查生成物是否与契约一致，不写文件")
 		if err := fs.Parse(args[1:]); err != nil {

@@ -96,17 +96,48 @@ func JSONFields(r *http.Request, binding map[string]string, rules map[string]wir
 		}
 	}
 	for _, field := range slices.Sorted(maps.Keys(result)) {
-		if !wire.ValidInput(result[field]) && !(rules[field].Cursor && result[field] == "") {
+		rule := rules[field]
+		val := result[field]
+		if rule.Nullable && val == "null" && strings.HasPrefix(binding[field], "body.") {
+			continue
+		}
+		if rule.IsRaw() || rule.Composite() {
+			continue
+		}
+		if rule.IsTypedScalar() {
+			if err := validateTypedQueryScalar(field, val, rule); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if rule.AllowEmpty {
+			if !wire.ValidText(val) {
+				return nil, apperr.InvalidArgument("输入值包含非法字符").WithDetail("field", field)
+			}
+			continue
+		}
+		if !wire.ValidInput(val) && !(rule.Cursor && val == "") {
 			return nil, apperr.InvalidArgument("输入值为空或无效").WithDetail("field", field)
 		}
 	}
 	return result, nil
 }
 
+func validateTypedQueryScalar(field, val string, rule wire.Rule) error {
+	if _, err := wire.DecodeFields([]byte(`{"v":`+val+`}`), map[string]wire.Rule{"v": {
+		Type: rule.Type,
+		Min:  rule.Min,
+		Max:  rule.Max,
+	}}); err != nil {
+		return apperr.InvalidArgument("输入值类型或范围不符合契约").WithDetail("field", field)
+	}
+	return nil
+}
+
 // PublicScalar limits generated responses to primitive values. In particular
 // a nested object, JSON marshaler or embedded struct cannot expose extra keys.
 func PublicScalar[T interface {
-	string | bool | int | int32 | int64 | uint | uint32 | uint64
+	string | bool | int | int32 | int64 | uint | uint32 | uint64 | float64
 }](v T) any {
 	return v
 }
@@ -128,11 +159,15 @@ func WriteReport(w http.ResponseWriter, items any, metadata map[string]string, s
 }
 
 func writeEnvelope(w http.ResponseWriter, status int, values any, metadata map[string]string, summary any) {
-	data, err := json.Marshal(struct {
+	writeJSON(w, status, struct {
 		Data       any               `json:"data"`
 		Pagination map[string]string `json:"pagination,omitempty"`
 		Summary    any               `json:"summary,omitempty"`
 	}{values, metadata, summary})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	data, err := json.Marshal(body)
 	if err != nil {
 		apperr.WriteProblem(w, apperr.From(err))
 		return

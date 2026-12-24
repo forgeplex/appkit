@@ -41,7 +41,7 @@ type Project struct {
 	Jobs              []Job                   `yaml:"jobs"`
 	Exposure          map[string]HTTPExposure `yaml:"exposure"`
 	ManagedPrefix     string                  `yaml:"managedPrefix"`
-	Targets           []Target                `yaml:"targets"`
+	Targets           []Target                `yaml:"-"`
 	Adapters          Adapters                `yaml:"adapters"`
 	Settings          bool                    `yaml:"settings"`
 	WriteCodec        bool                    `yaml:"writeCodec"`
@@ -97,18 +97,32 @@ var binding = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 // ParseV2 is the only project decoder. Reject older formats before processing
 // optional fields, loading source, running tools or materializing any files.
 func ParseV2(data []byte) (*Project, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf(".appkit.yml: 解析 version: %w", err)
+	}
 	var header struct {
 		Version int `yaml:"version"`
 	}
-	if err := yaml.Unmarshal(data, &header); err != nil {
+	if err := document.Decode(&header); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析 version: %w", err)
 	}
 	if header.Version != 2 {
 		return nil, fmt.Errorf(".appkit.yml: 仅支持 version: 2，当前为 %d。请先迁移项目声明、入口和装配，参见 docs/APPLICATIONS.md", header.Version)
 	}
-	var p Project
-	if err := Strict(data, &p); err != nil {
+	if err := checkDeclaration(&document, nil); err != nil {
+		return nil, err
+	}
+	var declaration struct {
+		Project      `yaml:",inline"`
+		Applications map[string]application `yaml:"applications"`
+	}
+	if err := Strict(data, &declaration); err != nil {
 		return nil, fmt.Errorf(".appkit.yml: 解析失败: %w", err)
+	}
+	p := declaration.Project
+	if err := p.selectApplications(declaration.Applications); err != nil {
+		return nil, err
 	}
 	if err := p.consumerMethods(data); err != nil {
 		return nil, err

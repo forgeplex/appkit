@@ -2,6 +2,164 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.1（2026-12-25）
+
+升级 .appkit 类型系统、显式响应边界与 contract.appkit，移除废弃 http.contract 链路
+
+本版完善 .appkit 声明表达力、消除非 JSON 路由的误报告警、支持发布型契约包使用 .appkit，并清理零使用的旧版链路与解析器。
+
+主要变更：
+1. .appkit 类型系统与 Wire Codec 升级
+   - 支持原生 Go 标量 int、int64、float64、bool，支持显式 json tag（camelCase / PascalCase / snake_case），放开嵌套可选复合结构，新增 validate:"allow_empty" 与 validate:"nullable"，支持有界 json.RawMessage（强制 validate:"max_bytes=..."）。
+   - 支持顶层 typed []T 数组响应（returns ([]T) / returns (json []T)）及同状态码联合分支 |（OpenAPI 3.1 导出 oneOf）；生成适配器保留局部具名结构体类型，不再退化为匿名 struct。
+   - 保留存量 string 字段上的 validate:"decimal" 与 validate:"integer" 兼容，避免对存量金额与整数字符串契约造成破坏性变更。
+2. 显式原生响应边界与 viz 路由检查
+   - 新增 returns (binary) / returns (binary "mime") / returns (media "mime")、returns (redirect)、returns (passthrough)，与 sse / websocket 并列。
+   - 生成的 CheckHTTPResponse 按声明校验媒体类型与 3xx Location 头，OpenAPI 导出 x-appkit-boundary，appkit viz -lint-routes 不再对显式边界误报 route-doc-untyped-response。
+3. gen contract 与 gen app 原生支持 .appkit
+   - 支持 contract/<pkg>/contract.appkit（v1 与 v2 streaming），通过 appkit gen contract、appkit gen app、appkit contract-check 及双向兼容检查，与 contract.yaml 生成逐字节一致的契约包代码与 OpenAPI。
+4. 架构减法与不兼容清理（相对 v0.26.0）
+   - 移除零使用的 http.default.contract / session 绑定链、-export go / -domain 导出以及旧版 YAML / syntax = "v1" .appkit 解析器。
+   - 根模块公开 API 移除 5 个废弃符号：(*Registry).MountContractOperation、ActionChain、ContractRoute、ExposeContractRoutes、httpserver.ActionMiddleware；lint 与 cache/redis 两个嵌套模块无不兼容 API 变更。
+
+升级指引：
+1. 同步升级主模块、lint（lint/v0.26.1）、cache/redis（cache/redis/v0.26.1）及 CLI / CI 引用到 v0.26.1。
+2. 如项目曾引用已移除的 http.default.contract 或 session，改用 applications.<程序>.http.<入口>.services 引用 adapter 服务，域操作使用 exposure。
+3. 运行 appkit sync、appkit gen app、appkit gen app -check 与 appkit check；原有使用匿名内联结构体的适配器生成文件会自动收敛为具名结构体，直接重新生成并复核单测即可。
+4. 可按需为非 JSON 路由补充 returns (binary / media / redirect / passthrough)，为 camelCase/PascalCase/数值字段补充原生类型，并将 contract/<pkg>/contract.yaml 迁移为 contract.appkit。
+
+## v0.26.0（2026-12-24）
+
+用一份 applications 声明装配程序、HTTP 入口和后台任务
+
+实质变更：
+System 的根目录只保留一份 .appkit.yml。每个独立启动的程序在 applications 下声明一次。入口引用已有的本地服务或域协议，同一服务可被多个程序、多个入口复用。在同一个程序中同时启用多个入口时，处理器只构造一次。先按模块顺序，再按入口内同一模块的服务顺序注册。每个入口独立执行访问检查。后台任务复用模块已有的 Worker 和消费者。
+
+本版改变了 System 清单、HTTP DSL 中的分组中间件写法和生成绑定。旧声明须在升级时一起修改。三个 Go 模块的公开 API 比对没有删除项。根包新增 ApplicationTasks、HTTPBinding、DeclareHTTP、HTTPSelection、SelectHTTP 和 Registry.HTTPEntries。业务程序通过生成绑定使用声明，只在需要按运行配置缩小范围时传入 SelectHTTP。
+
+路由检查会在域的路由注册和响应检查代码都与当前生成结果一致时，读取协议中声明的响应状态码、字段和响应头。生成代码过期时，先运行 appkit gen app -check 核对差异。多状态响应中分别展示数组和单条记录。已核对响应声明的内部协议不再沿用按路径猜测的 RPC 包。静态声明仍需要实际请求验证。
+
+从 v0.25.12 升级
+
+1. 先用旧版保存 `appkit gen app -inspect-migration` 结果、各角色的启动结果、路由、权限和实际请求。新旧清单须分别用对应版本盘点后对照。新版 `-compare` 不能直接读取带 `targets` 的旧基线。所有 `.appkit.yml`，包括 Domain 清单，都须把 YAML 别名和合并键展开为显式字段。
+2. 同步升级根模块、使用到的 lint 和 cache/redis、CLI 与 CI 引用。把 `targets` 中的程序名改成 `applications` 下的键，保留原 `mode`，省略时默认为 `postgres`。将 `handlers` 的服务包移到 `http.<入口>.services`。本地服务的模块名与目录末段不同时显式填写 `module`。仅用 `@expose` 引用域协议的服务省略 `module`。原 `http: ops` 改为 `http.default.contract: ops`，保留 `session` 和原授权范围。
+3. **先区分默认监听和同名具名监听。** 只有原先入口名为空时才写 `http.default`。旧清单若曾用 `surface: default` 表示独立监听，必须先改成一个未使用的名字，例如 `office`，在清单中写成 `http.office`，同步调整 `appkit.Surface`、运行配置、入口选择与测试。保持原地址、端口和访问限制，验证主监听没有新增这些路由。直接写成 `http.default` 会将接口移到主监听。
+4. 只有 `postgres` 模式支持 `tasks` 和 `commandFlags`。原 `tasks: true` 改为 `commandFlags: true` 以保留命令参数。原 `tasks: false` 直接删去该字段。两种情况均省略新 `tasks` 即可保留已选模块的 Worker 和消费者。若要明确筛选后台任务，使用“模块名.任务名”列表。`tasks: []` 会关闭这两类任务，生命周期回调和框架投递仍会运行。纯后台程序须核对探针和 pprof，省去业务 HTTP 服务不会自动关闭默认监听。
+5. 将 `@server` 内的 `middleware` 字段改为写在 `@server(...)` 与 `service` 之间的 `@middleware(...)`。操作级检查仍写在方法前。原清单中的业务检查按原顺序移到 HTTP DSL 的分组或操作上。在匹配路由前保护整个入口的限制使用 `requestGuard`，绑定守卫后验证公开路径及未匹配路径。守卫只能追加限制。默认入口、使用 `SurfaceOperations` 或声明了 `@expose` 的入口继承这层保护。`exposurePresets` 引用的程序若有守卫，主程序也须提供守卫。
+6. 按项目需要运行 `appkit sync` 和 `appkit gen app`。同步更新生成绑定的调用点，测试优先通过生成的程序入口启动。自行注入依赖时同时保留 `Modules` 与 `AppOptions`。运行 `appkit gen app -check` 和 `appkit check`。检查工具只给出诊断和修改提示，不会重写业务源码或 DSL。
+7. 同步核对边界与 OpenAPI。原先读取 `x-appkit-middleware-if-surface-operations` 的工具改读 `x-appkit-request-guard` 和 `x-appkit-request-guard-if-surface-operations`，分别检查固定和有条件的入口保护。`x-appkit-middleware` 只列出 DSL 的分组和操作检查。可视化清单中带适配器的具名入口路由 ID 新增入口名，依赖旧 ID 的索引须重新生成。
+8. 省略 `SelectHTTP` 时按清单启用，`SelectHTTP()` 选择零个服务。`HTTPSelection.Entry` 用空字符串表示默认入口。省略 `Services` 会选择该入口已启用模块的服务，显式传入非 nil 的空列表会报错。只能选择已声明且可用的组合。已筛去的域协议不会恢复为隐式路由。选择服务不会关闭其他域的隐式路由、已授权操作和默认监听。空的具名入口沿用原有的监听启动条件。逐项验证单入口、多入口、部分服务、冲突与无权限请求。回退时一起恢复依赖、清单、DSL、调用点及生成物。
+
+示例及检查步骤见 docs/SYSTEM.md、docs/APPLICATIONS.md、docs/DSL.md、docs/HTTP_RESPONSES.md 和 docs/MIGRATION_INSPECTION.md。
+
+## v0.25.12（2026-12-24）
+
+统一 System HTTP 装配、响应契约和 OpenAPI，移除源码与 DSL 自动迁移工具
+
+System 在目标的 handlers 中选择适配包、模块和监听面。生成器通过现有 Module 与 Registry 解析 NewHandler 的依赖，在启用模块中按声明顺序注册。@server 的 when 控制整组接口。@expose 复用域提供的协议。业务方通过既有 @middleware 传递请求级业务值、设置受限响应头、提前拒绝或观察完成状态。身份、租户、权限和分发仍由框架控制。
+
+HTTP DSL 的 returns 支持多状态、响应头、顶层 JSON、原生对象与数组、空响应、SSE 和 WebSocket。普通 returns (T) 仍默认返回 200 和 data 包装。用生成的 CheckHTTPResponse 在测试中检查实际响应。流式响应只检查状态与头，升级连接只检查握手，消息内容仍需用真实客户端验证。运行 appkit gen app -target NAME -export openapi 导出 OpenAPI 3.1。独立域省略 -target，具名监听面用 -surface。未声明的原生响应不会推断为完整模型。
+
+升级注意事项
+
+- 已删除 gen app 的 -migrate、-migrate-http、-migrate-syntax 和 -apply 及相关预览和改写功能。先用 appkit check -json、appkit gen app -check -report json 和只读的 -inspect-migration 盘点，再在独立分支修改声明。数据库迁移照常使用。
+- 将手写挂载和仅转交注册的包装函数改为目标声明与 NewHandler，按需用 @middleware 实现业务检查。嵌入目标在创建应用时使用生成的 newHTTPApp。认证方案需要读取原始处理器具体类型时，不要先通过操作级中间件包装该对象。即使配置未启用某个域，显式指定的监听面也须和域协议一致。
+- V2 HTTP 与 RPC 统一使用严格的请求解码。客户端须按字段名大小写传值，省略无值的可选项，数字传 JSON 数值。未知字段、显式 null 和数字字符串会被拒绝。重新生成 V2 文档并核对双向调用使用的 WebSocket 方法和子协议。
+- 同步更新使用中的根模块、lint、cache/redis、CLI 和 CI 引用。适用的项目先运行 appkit sync，再运行 appkit gen app、appkit gen app -check 和 appkit check。分别验证权限、启用条件、注册顺序和实际响应。回退时同步恢复依赖、声明、业务代码和生成物。
+
+详见 docs/APPLICATIONS.md、docs/DSL.md、docs/HTTP_RESPONSES.md 和 docs/MIGRATION_INSPECTION.md。
+
+## v0.25.11（2026-12-24）
+
+System 复用已发布的域 HTTP 协议并声明本地接口
+
+宿主在 http/*.appkit 中使用 @expose 选择已装配域的公开或签名协议。沿用域的处理器、路径和访问策略，避免重复转发和认证。按固定的域根模块检查完整协议组，在启动时复核实际监听面与登记信息。普通域操作继续通过原有的 @handler 和目标策略绑定。
+
+System 自有接口在获准的 transport 包内使用本地 @handler。带类型的方法复用字段绑定、校验和响应处理。已有流式、升级连接与特殊报文可以保留原始 HTTP 处理器。宿主仍负责业务和授权判断。使用中间件时，挂载前会检查所有具名回调，宿主应传回挂载错误。公开 Go API 新增 ProtocolRoute 与 ExposeProtocols。
+
+升级时同步固定使用中的 AppKit 模块、CLI 和 lint 工具版本。在可信工作副本中运行 appkit gen app -dir . -migrate-http，核对 HTTP、SourceReaders 和 Changes，再用同一命令追加 -apply 及本次 Digest。两步使用相同的构建标签。动态注册和协议引用建议需要核对业务条件、监听面及生命周期。工具不会代为更新依赖。
+
+运行 appkit gen app -fmt -check、appkit gen app -check、appkit check 和项目测试，逐目标核验实际路由、权限及响应。回退时一并恢复源文件、声明、生成物和依赖。示例与迁移说明见 docs/DSL.md 和 docs/APPLICATIONS.md。
+
+## v0.25.10（2026-12-22）
+
+域内服务声明可直接迁移到 .appkit
+
+已有根 contract/contract.yaml 的域可以继续使用原来的 exposure、协议、租户边界和权限。域接口与 service 路由共用现有的类型、字段绑定、操作验证及生成流程。宿主挂载与授权策略保持原样。迁移不要求切换宿主，不改 SQL 或业务代码。
+
+升级时同步固定使用中的 AppKit 模块和工具版本。先恢复生成基线，运行 appkit gen app -dir . -migrate-syntax，检查 Changes 后使用同一命令追加 -apply 和本次 Digest。成功后只保留新的根声明。子包契约、项目清单和独立协议实现保留。原声明中的注释移到文件头。旧版 .appkit 的升级步骤见 v0.25.9 和 docs/DSL.md。
+
+无法等价表达操作、权限、协议、事件、错误或 SDK，生成文件发生变化或输入已过期时，迁移会停止。运行 appkit gen app -fmt -check、appkit gen app -check、appkit check 和项目测试复核。回退时一起恢复旧声明、工具和依赖版本。本次未变更公开 Go API。
+
+## v0.25.9（2026-12-22）
+
+领域接口、共享类型与 HTTP 操作级中间件
+
+实质变更：.appkit 源文件使用 syntax = "v2"。领域用 Go 风格的结构体、字段标签和 Service 接口表达输入、输出与执行约束。同域文件共享声明，跨包可使用 import。跨仓导入按项目清单逐包授权，使用 go.mod、go.sum 和本地模块归档核验，生成的依赖引用在 go mod tidy 后保留。
+
+宿主通过 @server、service 和 @handler 选择路径与操作。可在目标、服务分组与单个操作上按顺序挂载业务方提供的准入回调。框架检查装配和执行顺序，身份验证策略与对象授权由应用负责。可推导同名字段，可信身份来源需要明确绑定，推导开关纳入边界复核。解释、Go 客户端与 OpenAPI 导出使用同一契约。修正分页响应导出及租户 inbox 生成。
+
+迁移指引
+1. 升级工具和项目依赖后，分别在域与宿主执行 appkit gen app -migrate-syntax 预览旧 YAML 格式的 .appkit 和 v1 源文件。常规生成只读取 v2。核对 Changes 后，用 appkit gen app -migrate-syntax -apply '<Digest>' 应用当前计划，再执行 appkit gen app 和 appkit gen app -check。
+2. 迁移保留现有显式字段来源。单独审查自动推导、中间件与权限变化。项目清单 .appkit.yml 和已有 contract.yaml 沿用各自格式。独立契约切换需按 docs/APPLICATIONS.md 核验域和宿主，不能用语法迁移代替。详见 docs/DSL.md。
+3. 对照 v0.25.8，主模块、lint 和 cache/redis 未检测到不兼容的公开 Go API 变更。回退时同步恢复源文件、生成物和工具版本。
+
+## v0.25.8（2026-12-22）
+
+升级 AppKit 时，可以在同一份可审查的计划里更新依赖、校验和与受管规则。升级前后能够区分已有契约差异、本次新增问题和无法继续核验的内容，减少逐版维护替换脚本和手工比对报告的工作。
+
+- 用目标正式版 CLI 执行 `appkit plan upgrade -dir . -to v0.25.8`，审查计划和复核提示后用现有 `appkit apply` 应用。默认包含直属契约，其他模块用可重复的 `-module-dir` 指定。三个 AppKit 模块必须来自同一提交。手写测试和定制工作流中的固定版本或特定 PR 条件只提示复核。
+- 用 `appkit doctor -modules -target v0.25.8` 核对本机实际选版。选版未知、替换或与目标不一致时返回 3。未指定目标时保留原有诊断方式。
+- `appkit viz -upgrade` 支持独立契约根、目标声明和基线比较。用同一版 CLI 对固定的旧提交重新生成基线，再用 `-baseline` 和 `-strict-new` 检查新增问题与证据丢失。旧报告缺少必要的源码摘要时需重扫。原有 `-strict` 仍检查全部问题。
+- 受管域 CI 在 Go 模块代理传输中断时，对发生故障的 `go mod tidy -diff` 最多重试两次。真实文件差异、权限错误、校验和冲突和混合错误直接报告失败。
+
+本次不改变运行时公开 Go API。升级操作与核验范围见 docs/AGENT_WORKFLOW.md 和 docs/UPGRADE_PLAN.md。
+
+## v0.25.7（2026-12-22）
+
+只读检查已有 SQLite 文件时，应用可以在执行迁移前识别旧数据。这样，版本回退和启动探测不会提前改动数据库，也能识别只允许读取的文件。
+
+- `localstore.OpenSQLiteReadOnly(ctx, path, src)` 接收文件路径和迁移目录。它以只读方式建立连接，不创建数据库、不建迁移表、不执行待应用的迁移。
+- 文件中已有迁移记录时，逐项核对版本、文件名和校验和。旧文件没有迁移表时，由应用确认所需的表和记录是否存在。
+- 仍可读取 WAL 中已提交的数据。使用 WAL 时需要满足 SQLite 对共享内存和辅助文件的访问条件。
+
+升级与回退
+
+需要探测或回退的应用可选用新入口。正常启动仍使用 `localstore.Open` 迁移和写入。现有调用无需修改。回退框架版本前，请先移除对新增入口的依赖，并同步恢复模块版本与校验和。
+
+## v0.25.6（2026-12-21）
+
+升级前可以逐个核对宿主将开放哪些入口、跨版本请求会在哪个方向失败，以及哪些契约和消费方需要一起验证。
+
+- `appkit gen app -inspect-migration` 列出各目标的静态入口、身份来源、权限、确认要求和报文形状。用 `-compare` 对照候选。历史域同时保留旧 HTTP 声明与过渡契约时，只有指定替换版本后才能读取旧侧入口，过渡契约只记录摘要供复核。
+- `appkit.InspectOperations` 在一次注册中检查所选操作、实际挂载、依赖和确认器。核对报告中的预期入口并检查 `HasFailures()`，再独立验证资源、监听和实际授权。
+- `appkit contract-check -directions` 分别报告旧客户端访问新服务和新客户端访问旧服务的静态风险。`apptest.CheckRPCMatrix` 使用两套编译后的客户端和 HTTP 处理器，核对 HTTPS 状态、解码结果及业务调用次数。
+- `appkit viz -upgrade` 按显式输入列出模块依赖顺序，使用调用方固定的离线归档对照契约包，区分生成标记、接口方法和其他 Go 源码变化。`-strict` 对需要复核的结果返回 3。
+
+升级与回退
+
+保持原命令、声明和启动参数即可延续现有行为。所有新增检查均按需使用。先在测试环境对照新旧版本，按目标核验实际模块版本和业务行为。回退前移除新增的检查参数和测试辅助调用，恢复匹配的模块版本及校验和。操作示例与适用范围见 docs/APPLICATIONS.md。
+
+## v0.25.5（2026-12-21）
+
+在保留已有项目默认行为的前提下，让调用方能收窄服务依赖，让 CI 能核对业务错误码和必需的事件订阅。
+
+- 在 `packages[].consumes[].methods` 选择一元方法，生成器按固定契约归档提供窄接口和适配器。沿用原有进程内和远程调用守卫。独立边界报告显示新增、收窄、换实例和恢复全服务等变化。
+- 域可选择 `errorCodes: strict` 或 `errorCodes: baseline`。使用 `appkit check -preview-error-baseline` 预览存量，审阅后保存。默认继续提示，缺少目录和无法解析的值仍单列为未核验。
+- `appkit viz -events` 按宿主目标展示声明、发布及订阅证据。可通过 `-event-policy` 核对必需的订阅、固定版本及 JSON 解码兼容性。静态结果不证明实际投递和业务终态。
+
+直接从 v0.25.3 或更早的 v0.25.x 升级可同时获得 v0.25.4 的任务和投递诊断。未启用新配置的项目无需补录声明。采用前先升级工具和模块，按 docs/CONSUMER_METHODS.md、docs/APPLICATIONS.md 和 docs/EVENT_POLICY.md 准备受信契约缓存及审批输入。回退前先撤回新配置并恢复匹配的生成物和契约版本。
+
+## v0.25.4（2026-12-21）
+
+让值班人员能区分任务已经派发、外部结果待查证和数据库已经保存，并定位事件重投的原因。
+
+- `job.Policy.Inspect` 只读解释下一步动作、到期时间和人工恢复条件。它不执行回调、不写指标，实际派发仍须先通过修订号检查。存储实现可用 `job.ErrRevisionConflict` 标明修订冲突。
+- `appkit.job.execution` 分别记录同步首发、后台查证和结果保存。`appkit.outbox.relay.events` 区分总线调用、数据库标记、重试、死信、释放和租约丢失。原指标含义保持不变。
+- 增加受管任务中断与同版本竞争验收，验证 Inbox 已提交但发布标记尚未写入时的接管和重投。排障步骤见 docs/JOB_DIAGNOSTICS.md 和 docs/RELAY_DIAGNOSTICS.md。
+
+升级无需修改任务表、事件表或业务声明。投递仍为至少一次，消息确认不能单独证明业务完成。外部终态和人工恢复仍由领域核实。
+
 ## v0.25.3（2026-12-21）
 
 增加四项只读诊断，帮助开发者在修改生成文件或启动服务之前分清声明差异、版本来源和运行依赖缺口。

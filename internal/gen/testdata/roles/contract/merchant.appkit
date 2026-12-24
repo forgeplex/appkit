@@ -1,44 +1,49 @@
-version: 1
-domain: merchant
-permissions:
-  profile_read: 读取商户基础资料
-  detail_read: 读取商户管理详情
-  fee_update: 修改商户费率
-types:
-  GetMerchantReq:
-    id: {format: uuid}
-  MerchantProfile:
-    id: {format: uuid}
-    name: {}
-    merchant_rate: {format: decimal, precision: 6, scale: 4}
-  MerchantDetail:
-    id: {format: uuid}
-    name: {}
-    merchant_rate: {format: decimal, precision: 6, scale: 4}
-    provider_rate: {format: decimal, precision: 6, scale: 4}
-    internal_note: {}
-  UpdateFeeReq:
-    id: {format: uuid}
-    merchant_rate: {format: decimal, precision: 6, scale: 4}
-  FeeUpdateReceipt:
-    id: {format: uuid}
-operations:
-  GetMerchantProfile:
-    query: read
-    resource: merchants
-    input: GetMerchantReq
-    output: MerchantProfile
-    permission: profile_read
-  GetMerchantDetail:
-    query: read
-    resource: merchants
-    input: GetMerchantReq
-    output: MerchantDetail
-    permission: detail_read
-  UpdateMerchantFee:
-    command: patch
-    resource: merchants
-    input: UpdateFeeReq
-    output: FeeUpdateReceipt
-    permission: fee_update
-    confirmation: update_fee
+syntax = "v2"
+
+domain merchant
+
+permission detail_read "读取商户管理详情"
+permission fee_update "修改商户费率"
+permission profile_read "读取商户基础资料"
+
+type FeeUpdateReceipt struct {
+    ID string `json:"id" validate:"uuid"`
+}
+
+type GetMerchantReq struct {
+    ID string `json:"id" validate:"uuid"`
+}
+
+type MerchantDetail struct {
+    ID string `json:"id" validate:"uuid"`
+    InternalNote string `json:"internal_note"`
+    MerchantRate string `json:"merchant_rate" validate:"decimal,precision=6,scale=4"`
+    Name string `json:"name"`
+    ProviderRate string `json:"provider_rate" validate:"decimal,precision=6,scale=4"`
+}
+
+type MerchantProfile struct {
+    ID string `json:"id" validate:"uuid"`
+    MerchantRate string `json:"merchant_rate" validate:"decimal,precision=6,scale=4"`
+    Name string `json:"name"`
+}
+
+type UpdateFeeReq struct {
+    ID string `json:"id" validate:"uuid"`
+    MerchantRate string `json:"merchant_rate" validate:"decimal,precision=6,scale=4"`
+}
+
+type Service interface {
+    @permission(detail_read)
+    @query
+    GetMerchantDetail(GetMerchantReq) (MerchantDetail, error)
+
+    @permission(profile_read)
+    @query
+    GetMerchantProfile(GetMerchantReq) (MerchantProfile, error)
+
+    @permission(fee_update)
+    @confirmation(update_fee)
+    @command(patch)
+    UpdateMerchantFee(UpdateFeeReq) (FeeUpdateReceipt, error)
+}

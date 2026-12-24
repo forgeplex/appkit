@@ -135,6 +135,17 @@ func (r *DriftReport) add(m model, name string, want, got []byte, exists bool) {
 	r.Issues = append(r.Issues, d)
 }
 
+// GeneratedBody strips only an intact ownership stamp, using the same
+// path rules as drift inspection. It does not establish generator freshness.
+func GeneratedBody(name string, data []byte) []byte {
+	if !verifiedOutput(name, data) {
+		return data
+	}
+	_, tail, _ := bytes.Cut(data, []byte("\n"))
+	_, body, _ := bytes.Cut(tail, []byte("\n"))
+	return body
+}
+
 func verifiedOutput(name string, data []byte) bool {
 	if key, ok := strings.CutPrefix(name, "contract/api/"); ok {
 		return gen.IntactSDK(key, data)
@@ -161,9 +172,6 @@ func matchesRenderedStamp(name string, want, got []byte) bool {
 func (m model) outputSource(name string) string {
 	dir, base := path.Split(name)
 	if strings.HasPrefix(name, "cmd/") {
-		if target, ok := m.TargetIn(path.Dir(name)); ok && target.HTTP != "" {
-			return declaration + ", http/" + target.HTTP + ".appkit"
-		}
 		return declaration
 	}
 	if strings.HasPrefix(dir, "contract/") && dir != "contract/api/" && dir != "contract/catalog/" {
@@ -177,15 +185,26 @@ func (m model) outputSource(name string) string {
 		return "internal/" + m.Domain + "/aggregate/" + aggregate + "/state.yaml"
 	}
 	if operationFile.MatchString(base) || strings.HasPrefix(name, "contract/") || name == "api/http.gen.md" {
-		if len(m.packages.domain) == 0 {
-			return APIFile
-		}
 		for _, op := range m.Operations {
 			if op.Declaration != nil && base == "op_"+strings.ToLower(op.Name)+".gen.go" {
 				return op.Declaration.Location
 			}
 		}
-		return strings.Join(slices.Sorted(maps.Keys(m.packages.domain)), ", ")
+		return m.contractSource()
 	}
 	return declaration
+}
+
+func (m model) contractSource() string {
+	if len(m.packages.domain) == 0 {
+		return APIFile
+	}
+	if m.localService {
+		for source := range m.packages.domain {
+			if path.Dir(source) == "contract" {
+				return source
+			}
+		}
+	}
+	return strings.Join(slices.Sorted(maps.Keys(m.packages.domain)), ", ")
 }

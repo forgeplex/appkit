@@ -11,7 +11,7 @@ const splitSystem = `version: 2
 kind: system
 system: shop
 module: github.com/forgeplex/shop
-targets: [{name: shop, mode: embedded}]
+applications: {shop: {mode: embedded}}
 adapters: {composition: [internal/assembly]}
 modules:
 - path: github.com/forgeplex/domain-users
@@ -71,7 +71,7 @@ func TestRetireDeploymentRespectsOwnership(t *testing.T) {
 	} {
 		write(t, dir, deploymentFile, tc.body)
 		out := make(map[string][]byte)
-		if err := retireTargets(dir, out, nil); err != nil {
+		if err := retireTargets(dir, p, out, nil); err != nil {
 			t.Fatal(err)
 		}
 		if data, ok := out[deploymentFile]; ok != tc.remove || data != nil {

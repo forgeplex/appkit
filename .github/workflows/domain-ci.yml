@@ -127,6 +127,7 @@ jobs:
           echo "candidate=true" >> "$GITHUB_OUTPUT"
 
       - name: 正式模块整洁检查和依赖预取（不写回）
+        id: tidy
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,9 +142,32 @@ jobs:
             export GIT_CONFIG_KEY_1="http.https://github.com/${GITHUB_REPOSITORY}.git.extraheader"
             export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}"
           fi
-          GOWORK=off go mod tidy -diff
+          # tidy 只读预取依赖。仅当全部诊断都来自模块代理传输中断时重试。
+          # 遇到 diff、权限、校验和或未识别的错误（含混合失败）立即退出。
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          tidy() {
+            local attempt status
+            for attempt in 1 2 3; do
+              status=0
+              GOWORK=off go mod tidy -diff >"$log" 2>&1 || status=$?
+              cat "$log"
+              if (( status != 1 || attempt == 3 )); then return "$status"; fi
+              awk '
+                /^go: downloading [^ ]+ v[^ ]+$/ { next }
+                /^(go: |\t)[^ ]+ (imports|tested by)$/ { next }
+                sub(/^(go: |\t)([^ ]+: )?[^ ]+@v[^ ]+: (read|Get) "https?:\/\/[^"]+\/@v\/[^"]+\.(zip|mod|info)": /, "") &&
+                  /^(unexpected EOF|net\/http: TLS handshake timeout|stream error: stream ID [0-9]+; INTERNAL_ERROR; received from peer)$/ { retry=1; next }
+                { other=1 }
+                END { exit !(retry && !other) }
+              ' "$log" || return 1
+              echo "::notice::Go 模块下载中断，$attempt 秒后重试 tidy（第 $attempt/2 次重试）"
+              sleep "$attempt"
+            done
+          }
+          tidy
           if [ -f contract/go.mod ]; then
-            (cd contract && GOWORK=off go mod tidy -diff)
+            (cd contract && tidy)
           fi
 
       # 已发布版本不支持新增符号时，仍应报告嵌套模块和候选的结果。

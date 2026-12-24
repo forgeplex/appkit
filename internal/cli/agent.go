@@ -13,6 +13,7 @@ import (
 
 	"github.com/forgeplex/appkit/internal/agentplan"
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 	"github.com/forgeplex/appkit/internal/scaffold"
 	"github.com/forgeplex/appkit/internal/workspace"
 	"github.com/forgeplex/appkit/ruleset"
@@ -56,7 +57,7 @@ type agentExit struct{ code int }
 func (e *agentExit) Error() string { return "agent command failed" }
 
 func init() {
-	register(Command{Name: "plan", Summary: "生成 JSON 文件计划：app|add|fix|sync|contract|events|errors|wrap|new|schema（schema 需授权临时库）", Run: runPlan})
+	register(Command{Name: "plan", Summary: "生成 JSON 文件计划：app|add|fix|sync|upgrade|contract|events|errors|wrap|new|schema（schema 需授权临时库）", Run: runPlan})
 	register(Command{Name: "apply", Summary: "验证并应用已审查的 JSON 计划（冲突拒绝、可恢复重放）", Run: runApply})
 }
 
@@ -103,15 +104,15 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 	kind, name := "", ""
 	if command == "plan" {
 		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-			fmt.Fprintln(diagnostics, "用法: appkit plan <app|add|fix|sync|contract|events|errors|wrap> -dir <workspace> [flags]; appkit plan new <domain|system> <name> -dir <workspace> -target <relative-dir>; appkit plan schema -dir <workspace> -allow-temp-db [-dsn <url>]（执行可信迁移 SQL，不写仓库文件）")
+			fmt.Fprintln(diagnostics, "用法: appkit plan <app|add|fix|sync|upgrade|contract|events|errors|wrap> -dir <workspace> [flags]; appkit plan new <domain|system> <name> -dir <workspace> -target <relative-dir>; appkit plan schema -dir <workspace> -allow-temp-db [-dsn <url>]（执行可信迁移 SQL，不写仓库文件）")
 			return flag.ErrHelp
 		}
 		if len(args) == 0 {
-			return fmt.Errorf("%w: appkit plan <app|add|fix|sync|contract|events|errors|wrap|new|schema> -dir <workspace>", errAgentUsage)
+			return fmt.Errorf("%w: appkit plan <app|add|fix|sync|upgrade|contract|events|errors|wrap|new|schema> -dir <workspace>", errAgentUsage)
 		}
 		operation, args = args[0], args[1:]
 		switch operation {
-		case "app", "fix", "sync", "contract", "events", "errors", "wrap", "schema":
+		case "app", "fix", "sync", "upgrade", "contract", "events", "errors", "wrap", "schema":
 		case "add":
 			if len(args) < 1 {
 				return fmt.Errorf("%w: plan add <operation>", errAgentUsage)
@@ -132,6 +133,15 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 	timeout := flags.Duration("timeout", 30*time.Second, "等待工作区锁及执行的超时")
 	var input, target, planPath, expectedDigest, iface, system, module, dsn, workflowRef string
 	var tenant, noDB, allowTempDB bool
+	var dirs []string
+	var to string
+	if operation == "upgrade" {
+		flags.StringVar(&to, "to", "", "目标 AppKit 正式版本 vX.Y.Z")
+		flags.Func("module-dir", "要升级的模块相对目录（可重复，默认 .，自动包含直属 contract）", func(dir string) error {
+			dirs = append(dirs, dir)
+			return nil
+		})
+	}
 	if command == "plan" && (operation == "sync" || operation == "new") {
 		flags.StringVar(&workflowRef, "workflow-ref", "", "AppKit workflow 的完整 40 位 commit SHA（显式提供可离线规划）")
 	}
@@ -139,7 +149,8 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 		flags.BoolVar(&allowTempDB, "allow-temp-db", false, "授权在一次性临时库执行可信迁移 SQL（不是 SQL 沙箱；需建库权限）")
 		flags.StringVar(&dsn, "dsn", "", "临时库管理连接，默认 TEST_DATABASE_URL；不会写入计划")
 	}
-	if command == "plan" && operation != "add" && operation != "app" && operation != "fix" && operation != "sync" && operation != "schema" {
+	fileOperation := operation == "contract" || operation == "events" || operation == "errors" || operation == "new" || operation == "wrap"
+	if fileOperation {
 		flags.StringVar(&target, "target", "", "工作区相对输出路径（contract/new 是目录，其他是 .go 文件）")
 		if operation != "new" {
 			flags.StringVar(&input, "in", "", "工作区相对输入文件路径（wrap 显式选一个接口源文件）")
@@ -181,7 +192,7 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 	if command == "plan" {
 		var plan workspace.Plan
 		var err error
-		if operation != "add" && operation != "app" && operation != "fix" && operation != "sync" && operation != "schema" && (target == "" || (operation != "new" && input == "")) {
+		if fileOperation && (target == "" || (operation != "new" && input == "")) {
 			return fmt.Errorf("%w: plan %s requires -target and (except new) -in", errAgentUsage, operation)
 		}
 		switch operation {
@@ -191,6 +202,20 @@ func executeAgent(command string, args []string, out, diagnostics io.Writer) err
 			plan, err = fixPlan(ctx, *dir, Version(), ruleset.ResolveWorkflowRefContext)
 		case "app":
 			plan, err = assembly.Plan(ctx, *dir)
+		case "upgrade":
+			if !frameworkpin.Release(to) {
+				return fmt.Errorf("%w: plan upgrade requires -to vX.Y.Z", errAgentUsage)
+			}
+			// Rules are embedded in the CLI. A published tool must render its own
+			// release, even when the Go module cache contains other versions.
+			if v := Version(); v != "(devel)" && v != to {
+				return fmt.Errorf("%w: 请用与 -to 一致的 AppKit CLI 执行升级计划", errAgentUsage)
+			}
+			var notes []string
+			plan, notes, err = agentplan.Upgrade(ctx, *dir, dirs, to)
+			for _, note := range notes {
+				fmt.Fprintln(diagnostics, "需复核", note)
+			}
 		case "sync":
 			if workflowRef == "" {
 				plan, err = agentplan.Sync(ctx, *dir, Version())

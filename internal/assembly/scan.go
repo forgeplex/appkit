@@ -46,6 +46,9 @@ func scan(dir string, m model, out map[string][]byte, portable bool) ([]Problem,
 		if _, owned := out[rel]; owned {
 			return nil
 		}
+		if p.Kind == "system" && nestedDeclaration(rel) {
+			issues = append(issues, Problem{rel, 1, rootDeclarationHint})
+		}
 		if p.Kind == "system" && manifest.InNodeModules(rel) {
 			if strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql") || d.Name() == "go.mod" || d.Name() == "go.work" || d.Name() == "sqlc.yaml" {
 				return fmt.Errorf("%s: 前端依赖目录不能包含应用源码、Go 模块或 SQL", rel)
@@ -160,7 +163,7 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle, portable bool) [
 	// File-backed test evidence is isolated from production imports.
 	testEvidence := len(p.Targets) != 0 && manifest.Under(path.Dir(rel), testSupportDir(p))
 	if len(p.Targets) != 0 {
-		inspectSystem(p, rel, f, report)
+		inspectSystem(m, rel, f, report)
 		if !domain || len(problems) != 0 {
 			return problems
 		}
@@ -353,7 +356,15 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle, portable bool) [
 			if roles.ports && p.ContractModule(imp) != "" && strings.HasPrefix(x.Sel.Name, "WrapService") {
 				report(x.Sel, "契约包装一律由 provides 生成")
 			}
-			if routeSelector(x.Sel.Name) || roles.typed && (imp == manifest.Framework+"/idem" && roles.codec && x.Sel.Name != "HeaderKey" || roles.settings && (imp == manifest.Framework+"/bootstrap" && x.Sel.Name != "Deps" || imp == manifest.Framework || x.Sel.Name == "Pool" || x.Sel.Name == "Bus" || x.Sel.Name == "Exec" || x.Sel.Name == "Query" || x.Sel.Name == "QueryRow") || imp == "github.com/redis/go-redis/v9" && x.Sel.Name != "Client" ||
+			if routeSelector(x.Sel.Name) {
+				fix := domainMountFix
+				if p.Kind == "system" {
+					fix = systemMountFix
+				}
+				report(x.Sel, "禁止手写 "+x.Sel.Name+"。"+fix)
+				return true
+			}
+			if roles.typed && (imp == manifest.Framework+"/idem" && roles.codec && x.Sel.Name != "HeaderKey" || roles.settings && (imp == manifest.Framework+"/bootstrap" && x.Sel.Name != "Deps" || imp == manifest.Framework || x.Sel.Name == "Pool" || x.Sel.Name == "Bus" || x.Sel.Name == "Exec" || x.Sel.Name == "Query" || x.Sel.Name == "QueryRow") || imp == "github.com/redis/go-redis/v9" && x.Sel.Name != "Client" ||
 				imp == manifest.Framework+"/httpserver" && x.Sel.Name == "OpenLoopback" && !roles.builtin ||
 				imp == p.Module && x.Sel.Name == "Module" ||
 				imp == "net/http" && roles.exports && x.Sel.Name != "Client" ||
@@ -379,7 +390,7 @@ func restricted(p *manifest.Project, imp, sel string, pg, sqlc, remote bool) boo
 		return sel == "New"
 	case manifest.Framework:
 		switch sel {
-		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "ExposeContractRoutes", "ContractRoute", "ExposeOperations", "OperationBinding", "Remote", "RemoteNamed", "WithActor", "RunTenantCommand", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
+		case "New", "Start", "Run", "Registry", "Module", "ModuleFunc", "Middleware", "DeclareHTTP", "HTTPBinding", "HTTPEntries", "SelectHTTP", "HTTPSelection", "ApplicationTasks", "ExposeOperations", "OperationBinding", "Remote", "RemoteNamed", "WithActor", "RunTenantCommand", "Option", "Security", "Bus", "Provide", "ProvideNamed", "ProvideContract", "ProvideContractNamed":
 			return true
 		}
 		return registryFunction(sel)

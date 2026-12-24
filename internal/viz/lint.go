@@ -202,8 +202,12 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 	// 1. Permission consistency checks
 	if allowCat("permission") {
 		for _, r := range snap.Repos {
+			pinned := map[string]bool{}
+			for _, p := range r.ModulePermissions {
+				pinned[p.Code] = true
+			}
 			for _, rt := range r.Routes {
-				if rt.Permission == "" || allDeclared[rt.Permission] {
+				if rt.Permission == "" || allDeclared[rt.Permission] || pinned[rt.Permission] {
 					continue
 				}
 				if !matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
@@ -261,7 +265,9 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 		for _, r := range snap.Repos {
 			for _, rt := range r.Routes {
 				target := formatLintRouteTarget(rt)
-				if rt.Security == "api-auth" {
+				// An imported protocol's scheme and policy are owned by the
+				// linked domain. Registration is verified during preflight.
+				if rt.Security == "api-auth" && rt.Expose == "" {
 					if rt.AuthScheme != "" && !declaredSchemes[rt.AuthScheme] {
 						if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "error", false) {
 							addIssue(UnifiedLintIssue{
@@ -296,9 +302,12 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 				}
 				if rt.Security == "public" && strings.HasPrefix(rt.Pattern, "/v1/") && !strings.Contains(rt.Pattern, "/public/") && !strings.HasSuffix(rt.Pattern, "/ping") {
 					if matchesScope(r.Name, rt.Domain, rt.File, rt.Line, "warning", false) {
-						mountFix := fmt.Sprintf("Replace reg.MountPublic(%q, ...) with reg.MountAuthScheme(%q, scheme, policy, handler).", rt.Method+" "+rt.Pattern, rt.Method+" "+rt.Pattern)
+						mountFix := "Review @public in the HTTP declaration and select @scheme if required."
+						if rt.Expose != "" {
+							mountFix = "Review the original domain protocol before selecting this binding."
+						}
 						if rt.Surface != "" {
-							mountFix = fmt.Sprintf("Replace reg.Surface(%q).MountPublic(%q, ...) with reg.Surface(%q).MountAuthScheme(%q, scheme, policy, handler).", rt.Surface, rt.Method+" "+rt.Pattern, rt.Surface, rt.Method+" "+rt.Pattern)
+							mountFix += fmt.Sprintf(" Check the target binding for surface %q.", rt.Surface)
 						}
 						addIssue(UnifiedLintIssue{
 							Severity: "warning",
@@ -309,7 +318,7 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 							File:     rt.File,
 							Line:     rt.Line,
 							Target:   target,
-							Message:  fmt.Sprintf("route %s is mounted via MountPublic on an external /v1/* API path; use MountAuthScheme for authenticated APIs or move truly anonymous endpoints under /public/*", target),
+							Message:  fmt.Sprintf("public route %s is on an external /v1/* API path. Review its access policy and audience.", target),
 							Fix:      mountFix,
 						})
 					}
@@ -395,6 +404,14 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 						sev = "advisory"
 						fix = fmt.Sprintf("Add // @route res: 200 <ResponseStruct> above %s %s, or return a named struct in writeJSON.", rt.Method, rt.Pattern)
 					}
+					if b := rt.declaredBinding; di.Rule == "route-doc-untyped-response" && b != nil {
+						fix = "Declare returns in the HTTP DSL when the response can be described."
+						if b.VerifiedModule != "" {
+							fix = fmt.Sprintf("Declare returns in @protocol %s when applicable. Leave generated Go unchanged.", b.Group)
+						}
+					} else if rt.Adapter != "" {
+						fix = "Review @doc in the HTTP declaration.\n" + rt.DocStub
+					}
 					if !matchesScope(r.Name, rt.Domain, di.File, di.Line, sev, false) {
 						continue
 					}
@@ -475,6 +492,11 @@ func FormatUnifiedLintText(rep UnifiedLintReport, showFix bool) string {
 	for _, row := range rep.Declarations {
 		if c := row.Counts; c != nil {
 			fmt.Fprintf(&buf, "%s declarations: reads=%d writes=%d invocations=%d inboxes=%d adapter-groups=%d adapter-bindings=%d liveness-bindings=%d rpc-bindings=%d readiness-bindings=%d mount-candidates=%d\n", row.Repo, c.Reads, c.Writes, c.Invocations, c.Inboxes, c.AdapterGroups, c.AdapterBindings, c.LivenessBindings, c.RPCBindings, c.ReadinessBindings, len(row.MountCandidates))
+			if showFix {
+				for _, s := range row.MountCandidates {
+					fmt.Fprintf(&buf, "  %s/%s:%d:%d [%s] %s\n", row.Repo, s.File, s.Line, s.Column, s.Call, s.Next)
+				}
+			}
 		}
 	}
 	if len(rep.Summary.ByRule) > 0 {

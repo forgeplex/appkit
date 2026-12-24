@@ -25,17 +25,21 @@ var ErrNotProvided = errors.New("appkit: 依赖未注册")
 // 的惰性解析返回错误，而不是静默构造。冻结后的读取（Resolve 已实例化的绑定）
 // 安全，可在运行期并发调用。
 type Registry struct {
+	applicationTasks  map[applicationTask]bool
+	httpServices      map[string]*httpService
+	protocolEntries   map[string]bool
+	protocols         map[string]map[string][]selectedProtocol
 	operationSurfaces map[string]string
 
 	userSessions    map[string]sessionPolicy
 	confirmers      []confirmer
 	operations      map[string]OperationBinding
-	contractRoutes  map[string]contractRoute
 	publicPeers     publicProxyConfig
 	boundOperations map[string]bool
 	operationErr    error
 	runtimeErr      error
-	inspectRuntime  map[string]int // non-nil only in InspectDependencies
+	inspectRuntime  map[string]int // non-nil during declaration-only inspection
+	inspectOps      *operationInspection
 	needs           []requirement
 	settingUp       bool
 	bindings        map[bindingKey]*binding
@@ -100,7 +104,9 @@ type binding struct {
 }
 
 type mountReg struct {
+	registration int // position during Register, zero when mounted later
 	operation    bool
+	protocol     bool // selected protocol already projected during preflight
 	surface      string
 	pattern      string
 	handler      http.Handler
@@ -113,8 +119,9 @@ type mountReg struct {
 }
 
 type namedHook struct {
-	fn     HookFunc
-	module string
+	httpSlot int // one-based insertion point in the Register phase, zero for an ordinary Setup
+	fn       HookFunc
+	module   string
 }
 
 type startHook struct {
@@ -184,13 +191,17 @@ func (r *Registry) guardWritable(op string) {
 	}
 }
 
+// IsNilHTTPHandler reports both a nil interface and a typed nil. Generated
+// adapters check native fields before any middleware can hide a missing value.
+func IsNilHTTPHandler(h http.Handler) bool { return nilValue(h) }
+
 func (r *Registry) mount(pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.mountOn("", pattern, h, security, permission)
 }
 
 func (r *Registry) mountOn(surface, pattern string, h http.Handler, security routeSecurity, permission string) {
 	r.guardWritable(fmt.Sprintf("挂载路由 %q", pattern))
-	if h == nil {
+	if IsNilHTTPHandler(h) {
 		panic(fmt.Sprintf("路由 %q 的 handler 不能为 nil", pattern))
 	}
 	if r.httpRestrictions[r.current] != "" {
@@ -229,6 +240,9 @@ func (r *Registry) Migrations(schema string, fsys fs.FS) {
 // Register 与 Setup 阶段都可登记——框架在全部 Setup 之后统一订阅到 Bus。
 func (r *Registry) Consumer(topic string, h EventHandler) {
 	r.guardWritable(fmt.Sprintf("声明消费者 %q", topic))
+	if !r.allowTask(topic) {
+		return
+	}
 	r.consumers = append(r.consumers, ConsumerReg{Topic: topic, Handler: h, Module: r.current})
 }
 
@@ -247,6 +261,9 @@ func (r *Registry) NamedConsumer(name, topic string, h EventHandler, opts ...Con
 	}
 	if h == nil {
 		panic(fmt.Sprintf("appkit: NamedConsumer(%q, %q) 的 handler 不能为 nil", name, topic))
+	}
+	if !r.allowTask(name) {
+		return
 	}
 	var merged ConsumerOptions
 	for _, o := range opts {
@@ -545,12 +562,31 @@ func (r *Registry) resolveContribution(key bindingKey) error {
 func (r *Registry) runSetups(ctx context.Context) (err error) {
 	r.settingUp = true
 	defer func() { r.settingUp = false; r.current = "" }()
+	// Merge the deferred HTTP groups in one pass. Preserve the relative
+	// order of both earlier and later Register calls and ordinary Setups.
+	var ordered []mountReg
+	next := 0
 	for _, s := range r.setups {
+		before := len(r.mounts)
 		if e := r.runSetup(ctx, s); e != nil {
 			return e
 		}
+		if s.httpSlot > 0 && len(r.mounts) > before {
+			// Use ordinals, not indices. Protocol and surface selection can
+			// remove arbitrary entries from the middle of the original list.
+			start := next
+			for next < before && r.mounts[next].registration > 0 && r.mounts[next].registration < s.httpSlot {
+				next++
+			}
+			ordered = append(ordered, r.mounts[start:next]...)
+			ordered = append(ordered, r.mounts[before:]...)
+			r.mounts = r.mounts[:before]
+		}
 	}
-	return nil
+	if ordered != nil {
+		r.mounts = append(ordered, r.mounts[next:]...)
+	}
+	return r.checkTasks()
 }
 
 func (r *Registry) runSetup(ctx context.Context, s namedHook) (err error) {

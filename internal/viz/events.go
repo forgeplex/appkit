@@ -114,9 +114,17 @@ func ScanEvents(ctx context.Context, host string, domains []string) (EventInvent
 		evidence := h.checkContract(d, version)
 		for _, target := range inv.Targets {
 			workers, source := h.workers(target, d)
+			app, _ := h.TargetIn("cmd/" + target)
 			for _, row := range d.sites {
 				row.Target, row.Domain = target, d.Domain
 				row.Workers, row.WorkerSource = workers, source
+				// Generated Inbox handlers use Consumer(topic), so their task
+				// reference is exactly the module-qualified topic. Selection
+				// cannot enable a worker that was never mounted.
+				if row.Kind == "inbox" && workers == "enabled" && app.Tasks != nil && !slices.Contains(app.Tasks, row.InboxID) {
+					row.Workers = "disabled"
+					row.WorkerSource = ".appkit.yml applications." + target + ".tasks"
+				}
 				row.Version, row.VersionSource, row.ContractEvidence = version, origin, evidence
 				inv.add(row)
 			}
@@ -207,11 +215,20 @@ func readEventProject(ctx context.Context, dir string) (p eventProject, err erro
 			row.bind(d)
 			p.sites = append(p.sites, row)
 		}
+		// Local services preserve route-bound operations without a separate
+		// interface definition. Use the resolved root from this same snapshot.
+		root := assembly.APIFile
+		for _, f := range p.snapshot {
+			if f.Exists && strings.HasPrefix(f.Path, "contract/") && strings.HasSuffix(f.Path, ".appkit") && strings.Count(f.Path, "/") == 1 {
+				root = f.Path
+				break
+			}
+		}
 		for _, o := range p.ops {
 			if o.Inbox == "" {
 				continue
 			}
-			source := assembly.APIFile + "#operations." + o.Name
+			source := root + "#operations." + o.Name
 			if o.Declaration != nil {
 				source = o.Declaration.Location
 			}

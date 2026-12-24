@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/forgeplex/appkit/internal/frameworkpin"
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
@@ -142,8 +143,16 @@ func TestRejectArchiveLinkAndReplacement(t *testing.T) {
 		t.Fatalf("%v %v", m, err)
 	}
 	for _, s := range []string{"v0.2", "latest", "v0.1.0-dev", "v0.1.0+devel"} {
-		if release(s) {
+		if frameworkpin.Release(s) {
 			t.Errorf("accepted %q", s)
+		}
+	}
+}
+
+func TestReviewedDSLInputs(t *testing.T) {
+	for name, want := range map[string]bool{"contract/alpha.appkit": true, "http/ops.appkit": true, "deploy/other.appkit": false, "vendor/contract/other.appkit": false, ".env.appkit": false} {
+		if source(name) != want {
+			t.Error(name)
 		}
 	}
 }

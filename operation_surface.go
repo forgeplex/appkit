@@ -39,6 +39,13 @@ func (r *Registry) UserSessionPolicy(name string, check func(ctx context.Context
 		panic("appkit: UserSessionPolicy outside Register")
 	}
 	if !validPolicyName(name) || check == nil || r.userSessions[name].verify != nil {
+		if r.inspectOps != nil && r.userSessions[name].verify != nil {
+			for key, binding := range r.operations {
+				if binding.Audience == "user" && binding.Policy == name {
+					r.inspectOps.issue(key, "session_duplicate")
+				}
+			}
+		}
 		r.RequireRuntime(fmt.Errorf("appkit: invalid or repeated user session policy %q", name))
 		return
 	}
@@ -68,14 +75,6 @@ func operationTarget(target, module string) bool {
 }
 func (r *Registry) configureOperations(cfg *appConfig) {
 	target := cfg.target
-	r.contractRoutes = make(map[string]contractRoute)
-	for _, route := range cfg.contractRoutes {
-		if route.Binding.Audience != "user" || route.Binding.Policy == "" {
-			r.operationErr = fmt.Errorf("appkit: contract route %q requires a user session policy", route.Binding.Operation)
-			return
-		}
-		r.contractRoutes[route.Binding.Operation] = route
-	}
 	declared := map[string]bool{}
 	r.operations = map[string]OperationBinding{}
 	r.boundOperations = map[string]bool{}
@@ -124,6 +123,14 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 		}
 		r.operations[b.Operation] = b
 	}
+	if err := r.configureHTTP(cfg); err != nil {
+		r.operationErr = err
+		return
+	}
+	if err := r.configureProtocols(cfg, declared); err != nil {
+		r.operationErr = err
+		return
+	}
 	for _, surface := range cfg.surfaces {
 		for _, module := range surface.operationModules {
 			if cfg.httpEnabled {
@@ -144,6 +151,27 @@ func (r *Registry) configureOperations(cfg *appConfig) {
 			r.operationSurfaces[module] = surface.name
 		}
 	}
+	// SurfaceOperations wraps the entire listener, including local handlers,
+	// even when -target filters out the domain. Check explicit assignments
+	// against every declaration without requiring an inactive listener.
+	for _, p := range cfg.protocols {
+		module, _, _ := strings.Cut(p.Protocol, ".")
+		if surface, assigned := r.operationSurfaces[module]; assigned && surface != p.surface && p.service == "" {
+			r.operationErr = fmt.Errorf("appkit: wrong listener for protocol %s: assigned %q, declared %q", p.Protocol, surface, p.surface)
+			return
+		}
+	}
+}
+
+// Record an attempted registration even when the host did not expose it.
+// The selected map, including target and provider filtering, is shared by
+// both startup and inspection.
+func (r *Registry) selectedOperation(key string) (OperationBinding, bool) {
+	if r.inspectOps != nil {
+		r.inspectOps.entry(key)
+	}
+	b, ok := r.operations[key]
+	return b, ok
 }
 
 // MountUserProtocol binds a generated permission-protected wire adapter.
@@ -156,7 +184,7 @@ func (r *Registry) MountUserProtocol(name, pattern, permission string, h http.Ha
 		panic("appkit: MountUserProtocol outside Register")
 	}
 	key := r.current + "." + name
-	b, ok := r.operations[key]
+	b, ok := r.selectedOperation(key)
 	if !ok {
 		return false
 	}
@@ -175,10 +203,6 @@ func (r *Registry) MountUserProtocol(name, pattern, permission string, h http.Ha
 // MountOperation registers only explicitly exposed operations. The host
 // selects the identity source, never the business permission.
 func (r *Registry) MountOperation(name, pattern, permission string, h http.Handler) {
-	if _, bound := r.contractRoutes[r.current+"."+name]; bound {
-		r.RequireRuntime(fmt.Errorf("appkit: %s requires a domain contract declaration", name))
-		return
-	}
 	r.mountOperation(name, pattern, permission, h)
 }
 
@@ -188,11 +212,14 @@ func (r *Registry) mountOperation(name, pattern, permission string, h http.Handl
 		panic("appkit: MountOperation outside Register")
 	}
 	key := r.current + "." + name
-	b, ok := r.operations[key]
+	b, ok := r.selectedOperation(key)
 	if !ok {
 		return
 	}
 	if r.boundOperations[key] || h == nil {
+		if r.boundOperations[key] {
+			r.inspectOps.issue(key, "operation_duplicate")
+		}
 		r.RequireRuntime(fmt.Errorf("invalid or repeated operation %q", key))
 		return
 	}
@@ -250,52 +277,57 @@ func (r *Registry) mountOperation(name, pattern, permission string, h http.Handl
 	if len(r.mounts) > before {
 		r.mounts[before].operation = true
 		r.mounts[before].authProvider = b.Provider
-	}
-}
-
-// selectOperationRoutes runs after Register and again after Setup. A module
-// assigned to a named operation surface contributes only its bound operations.
-// This excludes implicit module probes, RPC and late manual mounts. Listener
-// probes and routes from unrelated transport modules keep their own policy.
-func (r *Registry) selectOperationRoutes() {
-	if len(r.operationSurfaces) == 0 {
-		return
-	}
-	r.mounts = slices.DeleteFunc(r.mounts, func(m mountReg) bool {
-		return r.operationSurfaces[m.module] != "" && !m.operation
-	})
-	for i := range r.mounts {
-		m := &r.mounts[i]
-		if m.operation {
-			m.surface = r.operationSurfaces[m.module]
+		if r.inspectOps != nil {
+			r.inspectOps.entry(key).Bound = true
+			if b.Audience == "api" {
+				r.inspectOps.apiMounts[key] = r.mounts[before]
+			}
 		}
 	}
 }
 
 func (a *App) validateOperations() error {
 	r := a.reg
-	if r.operationErr != nil {
-		return r.operationErr
-	}
+	// Headless startup without operation surfaces checks only actual
+	// mounts. Inspection also reports selected but unreachable operations.
 	if !a.cfg.httpEnabled && len(r.operationSurfaces) == 0 {
 		return nil
 	}
+	for _, err := range a.operationFailures {
+		return err
+	}
+	return nil
+}
+
+// Startup stops at the first failure in declaration order. Inspection uses
+// the same checks, retaining every finding but none of the error text.
+func (a *App) operationFailures(yield func(OperationIssue, error) bool) {
+	r := a.reg
 	for _, b := range a.cfg.operations {
 		module, _, _ := strings.Cut(b.Operation, ".")
 		if _, selected := r.operations[b.Operation]; !selected {
 			continue
 		}
 		if !a.cfg.httpEnabled && r.operationSurfaces[module] == "" {
-			return fmt.Errorf("appkit: missing operation surface for %q", module)
+			if !yield(OperationIssue{Operation: b.Operation, Code: "surface_missing"}, fmt.Errorf("appkit: missing operation surface for %q", module)) {
+				return
+			}
 		}
 		if b.Audience == "user" && b.Policy != "" && r.userSessions[b.Policy].provider != b.Provider {
-			return fmt.Errorf("appkit: operation %q has no user session policy %q", b.Operation, b.Policy)
+			code := "session_missing"
+			if _, ok := r.userSessions[b.Policy]; ok {
+				code = "session_provider_mismatch"
+			}
+			if !yield(OperationIssue{Operation: b.Operation, Code: code}, fmt.Errorf("appkit: operation %q has no user session policy %q", b.Operation, b.Policy)) {
+				return
+			}
 		}
 		if !r.boundOperations[b.Operation] {
-			return fmt.Errorf("appkit: unbound HTTP operation %q", b.Operation)
+			if !yield(OperationIssue{Operation: b.Operation, Code: "operation_unbound"}, fmt.Errorf("appkit: unbound HTTP operation %q", b.Operation)) {
+				return
+			}
 		}
 	}
-	return nil
 }
 
 type serviceOperationKey struct{}

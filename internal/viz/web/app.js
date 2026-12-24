@@ -1763,7 +1763,7 @@ function updateRoutesView() {
       if (docFilter !== 'missing' && r.docStatus !== docFilter) return false;
     }
     if (q) {
-      const hay = `${r.domain} ${r.repo} ${r.surface || ''} ${r.method} ${r.pattern} ${r.permission || ''} ${r.authScheme || ''} ${r.authPolicy || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
+      const hay = `${r.domain} ${r.repo} ${r.surface || ''} ${(r.applications || []).join(' ')} ${r.method} ${r.pattern} ${r.permission || ''} ${r.authScheme || ''} ${r.authPolicy || ''} ${r.handler || ''} ${r.summary || ''} ${r.description || ''} ${r.file}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1795,7 +1795,8 @@ function routeSpecSummaryText(r) {
   const reqCount = (sp.pathParams?.length || 0) + (sp.queryParams?.length || 0) + (sp.requestBody?.length || 0);
   const resCount = sp.responseBody?.length || 0;
   if (reqCount > 0) parts.push(`Req ${reqCount}`);
-  if (resCount > 0) parts.push(`Res ${resCount}`);
+  if (sp.responses?.length) parts.push(sp.responses.map(res => res.status).join(' / '));
+  else if (resCount > 0) parts.push(`Res ${resCount}`);
   return parts.join(' · ');
 }
 
@@ -1952,7 +1953,10 @@ function renderRouteAuthBox(r) {
 }
 
 function renderRouteSpecPanel(r) {
-  const docBox = renderRouteDocBox(r);
+  const apps = r.applications?.length
+    ? `<div class="muted-note">${esc(t('routes.applications'))} · ${esc(r.applications.join(', '))}</div>`
+    : '';
+  const docBox = apps + renderRouteDocBox(r);
   const authBox = renderRouteAuthBox(r);
   const sp = r.spec;
   if (!sp) {
@@ -2009,7 +2013,19 @@ function renderRouteSpecPanel(r) {
   const resCount = sp.responseBody?.length || 0;
 
   let resBodyHTML = '';
-  if (sp.contractPkg) {
+  const declared = sp.responses?.length > 0;
+  if (declared) {
+    resBodyHTML = sp.responses.map(res => {
+      const type = (res.array ? '[]' : '') + (res.type || '');
+      const headers = Object.entries(res.headers || {}).map(([k, v]) =>
+        `<div class="muted-note">${esc(k)}: ${esc(v || 'string')}</div>`).join('');
+      const fields = res.fields?.length ? renderParamFieldList(res.fields, false) : '';
+      return `<div><div class="spec-subhead">
+        <span>HTTP ${esc(res.status)}</span>
+        <span>${esc(res.kind)} ${esc(type)}${res.open ? ', …' : ''}</span>
+      </div>${headers}${fields}</div>`;
+    }).join('');
+  } else if (sp.contractPkg) {
     resBodyHTML = `
       <div class="muted-note">${esc(t('rspec.contractMountHint'))}</div>
       <div>
@@ -2030,7 +2046,11 @@ function renderRouteSpecPanel(r) {
   }
 
   const reqSampleAttr = bodyCount > 0 ? esc(JSON.stringify(buildSampleJSON(sp.requestBody), null, 2)) : '';
-  const resSampleAttr = resCount > 0 ? esc(JSON.stringify(buildSampleJSON(sp.responseBody), null, 2)) : '';
+  const branch = sp.responses?.[0];
+  let sample = resCount > 0 ? buildSampleJSON(sp.responseBody) : null;
+  if (sample && branch?.array) sample = [sample];
+  if (sample && branch?.kind === 'data') sample = {data: sample};
+  const resSampleAttr = sample ? esc(JSON.stringify(sample, null, 2)) : '';
 
   return `
     <div class="route-expand-panel">
@@ -2054,7 +2074,7 @@ function renderRouteSpecPanel(r) {
           <div class="spec-pane-head">
             <span class="spec-pane-title">
               <span>${esc(t('rspec.response'))}</span>
-              <span class="badge ${statusClass}">HTTP ${statusCode}</span>
+              ${declared ? '' : `<span class="badge ${statusClass}">HTTP ${statusCode}</span>`}
               ${sp.responseType ? `<span class="badge badge-violet">${esc(sp.responseType)}</span>` : ''}
             </span>
             <span class="chip-list">

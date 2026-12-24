@@ -1,12 +1,11 @@
 {{define "mountOperations"}}
         {{range .Operations}}
-        var handle{{.Name}} http.Handler{{if .Declaration}}
-        var bind{{.Name}} map[string]string{{end}}{{if .Confirmation}}
+        var handle{{.Name}} http.Handler{{if .Confirmation}}
         confirm{{.Name}}:=reg.CommandConfirmation("{{.Name}}","{{.Confirmation}}","{{if .Platform}}platform{{else if .Dispatch}}tenant-user{{else}}tenant{{end}}"){{end}}
         {{- if $.Embedded}}
         if !opts.Headless{{if .Write}} && !opts.Embedded{{end}} { {{end}}
         // @route {{.Name}}
-        {{if .Declaration}}bind{{.Name}}=reg.MountContractOperation("{{.Name}}","{{.Method}}","{{.Permission}}",map[string]string{ {{range $key,$src:=.Input}}"{{$key}}":"{{$src}}",{{end}} },{{else}}reg.{{if .Handshake}}MountHandshake{{else}}MountOperation{{end}}("{{.Name}}","{{.Pattern}}","{{.Permission}}",{{end}}http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){handle{{.Name}}.ServeHTTP(w,r)}))
+        reg.{{if .Handshake}}MountHandshake{{else}}MountOperation{{end}}("{{.Name}}","{{.Pattern}}","{{.Permission}}",http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){handle{{.Name}}.ServeHTTP(w,r)}))
         {{- if $.Embedded}}
         }{{end}}
         {{if .Inbox}}
@@ -23,6 +22,6 @@
             {{if .SingleDelivery}}singleDelivery:=idem.SingleDeliveryOperation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}
             {{if .ReplayWrites}}replay:=idem.Operation(idem.NewStore(opts.Pool,Schema),opts.Log){{end}}
             {{range .Operations}}
-            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if .Declaration}},bind{{.Name}}{{end}}{{if and .ReplayWrite .SensitiveOutput}},singleDelivery{{else if .ReplayWrite}},replay{{end}}{{if .Confirmation}},confirm{{.Name}}{{end}})
+            handle{{.Name}}=api.New{{.Name}}Handler(opts.Log,svc{{if and .ReplayWrite .SensitiveOutput}},singleDelivery{{else if .ReplayWrite}},replay{{end}}{{if .Confirmation}},confirm{{.Name}}{{end}})
             {{end}}
 {{end}}

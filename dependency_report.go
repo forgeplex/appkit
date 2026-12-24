@@ -43,7 +43,11 @@ type DependencyBinding struct {
 // An error indicates that registration could not be completed. Missing
 // dependencies and cycles are findings in the report, not execution errors.
 func InspectDependencies(modules []Module, opts ...Option) (DependencyReport, error) {
-	a := New(modules, opts...)
+	return New(modules, opts...).inspectDependencies()
+}
+
+// Both inspectors register exactly once on a disposable App.
+func (a *App) inspectDependencies() (DependencyReport, error) {
 	enabled, err := a.enabledModules()
 	if err != nil {
 		return DependencyReport{}, errors.New("appkit: 请核对目标和模块名，名称应存在且不重复")

@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"fmt"
+
 	"path"
 	"slices"
 	"strings"
@@ -12,18 +13,21 @@ import (
 )
 
 type packageInputs struct {
-	events    []gen.EventDeclaration
-	consumers map[string]ConsumerContract
-	errors    []gen.ErrorDeclaration
-	domain    map[string][]byte
-	httpSets  map[string]gen.HTTPSet
+	syntax      gen.DSLInput
+	events      []gen.EventDeclaration
+	consumers   map[string]ConsumerContract
+	errors      []gen.ErrorDeclaration
+	domain      map[string][]byte
+	loadTypes   gen.PackageLoader
+	typeImports map[string]bool
+	adapters    map[string]gen.HTTPSet
 
-	invocationLimits map[string]int
-	files            map[string][]byte
-	rpc              []protocol
-	tree             workspace.DirectorySnapshot
-	sources          []workspace.File
-	retired          []string
+	invocations gen.PublishedPackage
+	files       map[string][]byte
+	rpc         []protocol
+	tree        workspace.DirectorySnapshot
+	sources     []workspace.File
+	retired     []string
 }
 
 // Discover the published packages once. Bind directory membership as well as
@@ -36,13 +40,21 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 	out := map[string][]byte{}
 	inputs := packageInputs{tree: tree, files: out}
 	var candidates []string
+	publishedPkgs := map[string]string{}
 	for _, e := range tree.Entries {
 		if e.Kind != workspace.DirectoryFile || e.Path == "contract.yaml" {
 			continue
 		}
-		if strings.HasSuffix(e.Path, ".appkit") {
-			if strings.Contains(e.Path, "/") {
-				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit", e.Path)
+		if strings.HasSuffix(e.Path, ".appkit") && path.Base(e.Path) != "contract.appkit" {
+			if strings.Count(e.Path, "/") > 1 {
+				return packageInputs{}, fmt.Errorf("contract/%s: expected contract/*.appkit or contract/<package>/*.appkit", e.Path)
+			}
+			if pkg, _, ok := strings.Cut(e.Path, "/"); ok {
+				if !gen.ValidTypePackage(pkg) {
+					return packageInputs{}, fmt.Errorf("invalid shared type package %s", pkg)
+				}
+				marker := "contract/" + pkg + "/" + typeMarker
+				out[marker] = mark(marker, []byte("package "+pkg+"\n"))
 			}
 			data, state, err := required(dir, "contract/"+e.Path)
 			if err != nil {
@@ -58,15 +70,19 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 		pkg, name, ok := strings.Cut(e.Path, "/")
 		rel := "contract/" + e.Path
 		if !ok || strings.Contains(name, "/") || pkg == "api" || pkg == "catalog" {
-			if path.Base(rel) == "contract.yaml" {
-				return packageInputs{}, fmt.Errorf("%s: 契约声明只能放在 contract/<包名>/contract.yaml，api 和 catalog 为保留目录", rel)
+			if path.Base(rel) == "contract.yaml" || path.Base(rel) == "contract.appkit" {
+				return packageInputs{}, fmt.Errorf("%s: 契约声明只能放在 contract/<包名>/contract.appkit 或 contract/<包名>/contract.yaml，api 和 catalog 为保留目录", rel)
 			}
 			continue
 		}
 		switch name {
 		case "codes.yaml", "events.yaml", "codes.gen.go", "events.gen.go":
-			return packageInputs{}, fmt.Errorf("%s: 请将 errors 和 events 合并到同包 contract.yaml 并移走旧生成物", rel)
-		case "contract.yaml":
+			return packageInputs{}, fmt.Errorf("%s: 请将 errors 和 events 合并到同包 contract.appkit/contract.yaml 并移走旧生成物", rel)
+		case "contract.yaml", "contract.appkit":
+			if prev, exists := publishedPkgs[pkg]; exists {
+				return packageInputs{}, fmt.Errorf("%s: 与 %s 冲突，同一契约包只能保留一份契约声明", rel, prev)
+			}
+			publishedPkgs[pkg] = rel
 			data, f, err := required(dir, rel)
 			if err != nil {
 				return packageInputs{}, err
@@ -79,7 +95,7 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 			inputs.errors = append(inputs.errors, files.Errors...)
 			inputs.events = append(inputs.events, files.Events...)
 			if pkg == p.Domain+"v2" {
-				inputs.invocationLimits = files.InvocationLimits
+				inputs.invocations = *files
 			}
 			if len(files.Internal) > 0 {
 				suffix := ""
@@ -101,7 +117,7 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 				out[target] = mark(target, body)
 			}
 		default:
-			if gen.PublishedOutput(name) {
+			if name == typeMarker || gen.PublishedOutput(name) {
 				candidates = append(candidates, rel)
 			}
 		}

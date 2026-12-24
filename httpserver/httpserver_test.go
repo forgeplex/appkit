@@ -379,7 +379,9 @@ func TestOTelSpanName(t *testing.T) {
 		pattern  string
 		reqPath  string
 		wantSpan string
+		checks   bool
 	}{
+		{name: "嵌套准入保留匹配模板", pattern: "GET /books/{id}", reqPath: "/books/22", wantSpan: "GET /books/{id}", checks: true},
 		{name: "带方法的pattern不重复拼", pattern: "GET /things/{id}", reqPath: "/things/42", wantSpan: "GET /things/{id}"},
 		{name: "无方法的pattern前缀method", pattern: "/plain", reqPath: "/plain", wantSpan: "GET /plain"},
 	}
@@ -390,9 +392,19 @@ func TestOTelSpanName(t *testing.T) {
 			mux.HandleFunc(tt.pattern, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			})
-			h := OTel()(mux)
+			var next http.Handler = mux
+			var key AdmissionKey[string]
+			if tt.checks {
+				next = Admit(nil, func(_ context.Context, in AdmissionRequest) (Permit, error) { return Permit{}, key.Set(in, "local") })(next)
+				next = Admit(nil, func(_ context.Context, in AdmissionRequest) (Permit, error) { in.RequestID(); return Permit{}, nil })(next)
+			}
+			h := OTel()(next)
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.reqPath, nil))
+			req := httptest.NewRequest(http.MethodGet, tt.reqPath, nil)
+			h.ServeHTTP(rec, req)
+			if _, ok := key.From(req.Context()); ok {
+				t.Fatal("application state escaped to outer request")
+			}
 
 			spans := sr.Ended()[before:]
 			if len(spans) != 1 {

@@ -16,6 +16,10 @@ import (
 // Read exactly the declarations that generation would consume, without
 // importing, building or executing code from either checkout.
 func readSources(dir string) (model, []workspace.File, error) {
+	return readDeclarations(dir, gen.CurrentDSL)
+}
+
+func readDeclarations(dir string, syntax gen.DSLInput) (model, []workspace.File, error) {
 	data, config, err := required(dir, declaration)
 	if err != nil {
 		return model{}, nil, err
@@ -28,7 +32,7 @@ func readSources(dir string) (model, []workspace.File, error) {
 	if err != nil {
 		return model{}, nil, err
 	}
-	m, access, err := resolveWorkspace(dir, p, api)
+	m, access, err := resolveSources(dir, p, api, syntax)
 	if err != nil {
 		return model{}, nil, err
 	}
@@ -42,6 +46,9 @@ func readSources(dir string) (model, []workspace.File, error) {
 	return m, append(states, m.packages.sources...), nil
 }
 
+// FormatSources validates all current declarations together. Only an explicit
+// formatting request may update an existing .appkit file. Keep input snapshots
+// and directory membership as guards, including files which need no changes.
 func FormatSources(ctx context.Context, dir string, check bool) error {
 	var plan workspace.Plan
 	var changed []string
@@ -56,20 +63,20 @@ func FormatSources(ctx context.Context, dir string, check bool) error {
 			before[f.Path] = f
 			c := workspace.Change{Path: f.Path, Operation: workspace.OperationAssert}
 			if strings.HasSuffix(f.Path, ".appkit") {
-				data, state, err := required(dir, f.Path)
+				raw, state, err := required(dir, f.Path)
 				if err != nil {
 					return err
 				}
-				if state != f {
-					return fmt.Errorf("%s changed while formatting", f.Path)
+				if f != state {
+					return fmt.Errorf("%s: %w", f.Path, workspace.ErrChanged)
 				}
-				out, err := gen.FormatDSL(f.Path, data)
+				formatted, err := gen.FormatDSL(f.Path, raw)
 				if err != nil {
 					return err
 				}
-				if !bytes.Equal(data, out) {
+				if !bytes.Equal(raw, formatted) {
 					changed = append(changed, f.Path)
-					c.Operation, c.Mode, c.Content = workspace.OperationUpdate, f.Mode, out
+					c.Operation, c.Mode, c.Content = workspace.OperationUpdate, f.Mode, formatted
 				}
 			}
 			changes = append(changes, c)
@@ -86,7 +93,7 @@ func FormatSources(ctx context.Context, dir string, check bool) error {
 		}
 		for _, f := range plan.Preconditions() {
 			if before[f.Path] != f {
-				return fmt.Errorf("%s changed while formatting", f.Path)
+				return fmt.Errorf("%s: %w", f.Path, workspace.ErrChanged)
 			}
 		}
 		return nil
@@ -99,6 +106,7 @@ func FormatSources(ctx context.Context, dir string, check bool) error {
 }
 
 type TargetExplanation struct {
+	Middleware                                         []string `json:",omitempty"`
 	Target                                             string
 	Mounted                                            bool
 	Method, Path, Audience, Policy, Provider, Location string
@@ -115,19 +123,20 @@ type Explanation struct {
 	Targets                                                        []TargetExplanation
 }
 
+func readHTTPModel(ctx context.Context, dir string) (m model, err error) {
+	err = workspace.WithReadLock(ctx, dir, func() error { var readErr error; m, _, readErr = readSources(dir); return readErr })
+	return
+}
+
 func resolveTarget(ctx context.Context, host, domain string) (model, model, map[string]operation, error) {
-	load := func(dir string) (m model, err error) {
-		err = workspace.WithReadLock(ctx, dir, func() error { var readErr error; m, _, readErr = readSources(dir); return readErr })
-		return
-	}
-	d, err := load(domain)
+	d, err := readHTTPModel(ctx, domain)
 	if err != nil {
 		return model{}, model{}, nil, err
 	}
-	if d.Kind != "domain" || len(d.packages.domain) == 0 {
-		return model{}, model{}, nil, fmt.Errorf("expected a domain with contract/*.appkit")
+	if d.Kind != "domain" || len(d.packages.domain) == 0 || d.localService {
+		return model{}, model{}, nil, fmt.Errorf("expected a domain with a host-bound contract/*.appkit interface")
 	}
-	h, err := load(host)
+	h, err := readHTTPModel(ctx, host)
 	if err != nil {
 		return model{}, model{}, nil, err
 	}
@@ -139,18 +148,6 @@ func resolveTarget(ctx context.Context, host, domain string) (model, model, map[
 		ops[d.Domain+"."+op.Name] = op
 	}
 	return d, h, ops, nil
-}
-
-func ExportTarget(ctx context.Context, host, domain, target, kind string) ([]byte, error) {
-	_, h, ops, err := resolveTarget(ctx, host, domain)
-	if err != nil {
-		return nil, err
-	}
-	t, ok := h.TargetIn("cmd/" + target)
-	if !ok || t.Session == nil {
-		return nil, fmt.Errorf("target %s requires explicit HTTP bindings and session", target)
-	}
-	return gen.RenderTarget(target, h.packages.httpSets[t.Name], t.Session.Permissions, ops, kind)
 }
 
 // Explain joins an explicit checkout of one dependency with the system.
@@ -185,17 +182,8 @@ func Explain(ctx context.Context, host, domain, name string) (Explanation, error
 	}
 	for _, t := range h.Targets {
 		x := TargetExplanation{Target: t.Name}
-		set := h.packages.httpSets[t.Name]
-		for _, r := range set.Routes {
-			if !strings.HasPrefix(r.Operation, d.Domain+".") {
-				continue
-			}
-			if err := r.Check(ops, t.Session.Permissions); err != nil {
-				return Explanation{}, fmt.Errorf("target %s: %w", t.Name, err)
-			}
-			if r.Operation == name {
-				x = TargetExplanation{Target: t.Name, Mounted: true, Method: r.Method, Path: r.Path, Location: r.Location, Bind: r.Bind, Audience: set.Audience, Policy: set.Auth, Provider: t.Session.Provider}
-			}
+		if b, ok := t.Exposure[name]; ok {
+			x = TargetExplanation{Target: t.Name, Mounted: true, Audience: b.Audience, Policy: b.Policy, Provider: b.Provider}
 		}
 		e.Targets = append(e.Targets, x)
 	}

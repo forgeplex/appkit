@@ -227,10 +227,10 @@ func isRouteDocExempt(r *RouteInfo) bool {
 	if r.Security == "internal-service" {
 		return true
 	}
-	if strings.HasSuffix(r.Pattern, "/ping") || strings.Contains(r.Handler, "ProbeHandler") || strings.Contains(r.Handler, "NewPingHandler") {
-		return true
+	if r.protocolResponse() {
+		return false
 	}
-	return false
+	return r.looksLikeProbe() || strings.Contains(r.Handler, "NewPingHandler")
 }
 
 // applyRouteDocAndLint parses @route annotations for a route, merges overrides into RouteSpec,
@@ -244,9 +244,17 @@ func applyRouteDocAndLint(
 	contracts map[string]*ContractSpec,
 	fileCache map[string][]string,
 ) {
+	if r.Expose != "" {
+		r.DocStatus = "exempt"
+		return
+	}
 	// Collect comments from mount line first, then handler func doc
 	var commentLines []string
-	if r.File != "" && r.Line > 0 {
+	if r.declaredDoc != "" {
+		for _, line := range strings.Split(r.declaredDoc, "\n") {
+			commentLines = append(commentLines, "// @route "+line)
+		}
+	} else if r.File != "" && r.Line > 0 {
 		commentLines = append(commentLines, readLeadingComments(filepath.Join(repoDir, r.File), r.Line, fileCache)...)
 	}
 	if fd != nil && fd.decl != nil && fd.decl.Doc != nil {
@@ -265,6 +273,8 @@ func applyRouteDocAndLint(
 		if r.Spec == nil {
 			r.Spec = &RouteSpec{}
 		}
+	}
+	if parsed.HasTag && r.Output == "" && len(r.Spec.Responses) == 0 {
 		entityHint := inferEntityHint(extractHandlerFuncName(r.Handler), r.Pattern)
 
 		// Apply explicit @route req: / res: overrides
@@ -317,8 +327,26 @@ func applyRouteDocAndLint(
 		}
 	}
 
+	// Preserve the path, request and documentation inferred from the existing
+	// domain mount. Only the response comes from the verified contract.
+	binding := r.declaredBinding
+	protocol := binding != nil && binding.VerifiedModule != ""
+	if r.protocolResponse() {
+		if r.Spec == nil {
+			r.Spec = &RouteSpec{}
+		}
+		setResponses(r.Spec, binding)
+	}
 	// Build a ready-to-paste @route comment stub for developer convenience
-	r.DocStub = buildRouteDocStub(r)
+	if protocol {
+		// The registry is generated. Never suggest pasting a comment into it.
+		r.DocStub = ""
+	} else {
+		r.DocStub = buildRouteDocStub(r)
+	}
+	if r.Adapter != "" {
+		r.DocStub = fmt.Sprintf("@doc %q", strings.TrimPrefix(strings.ReplaceAll(r.DocStub, "\n// @route ", "\n"), "// @route "))
+	}
 
 	// Evaluate lint rules
 	routeLabel := fmt.Sprintf("%s %s", r.Method, r.Pattern)
@@ -345,6 +373,10 @@ func applyRouteDocAndLint(
 	}
 
 	if !parsed.HasTag {
+		message := fmt.Sprintf("route %s is missing a leading // @route <summary> comment above reg.Mount* or handler", routeLabel)
+		if r.Adapter != "" {
+			message = fmt.Sprintf("route %s is missing @doc in its HTTP declaration", routeLabel)
+		}
 		hasError = true
 		r.DocStatus = "missing"
 		r.DocIssues = append(r.DocIssues, RouteDocIssue{
@@ -354,7 +386,7 @@ func applyRouteDocAndLint(
 			Line:     r.Line,
 			Route:    routeLabel,
 			Repo:     r.Repo,
-			Message:  fmt.Sprintf("route %s is missing a leading // @route <summary> comment above reg.Mount* or handler", routeLabel),
+			Message:  message,
 		})
 	} else if strings.TrimSpace(parsed.Summary) == "" {
 		hasError = true
@@ -375,7 +407,13 @@ func applyRouteDocAndLint(
 	}
 
 	// Advisory: non-DELETE / non-204 route has no detectable response type & no @route res:
-	if r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
+	if r.Output == "" && (binding == nil || len(binding.Responses) == 0) && r.Method != "DELETE" && (r.Spec == nil || (r.Spec.ResponseStatus != 204 && len(r.Spec.ResponseBody) == 0 && r.Spec.ContractPkg == "")) {
+		message := fmt.Sprintf("response schema not statically inferred for %s; consider adding // @route res: 200 <ResponseType>", routeLabel)
+		if protocol {
+			message = fmt.Sprintf("response schema not inferred for %s, declare returns in @protocol %s if applicable", routeLabel, binding.Group)
+		} else if r.Adapter != "" {
+			message = fmt.Sprintf("response schema not inferred for %s, declare returns in the HTTP DSL if applicable", routeLabel)
+		}
 		r.DocIssues = append(r.DocIssues, RouteDocIssue{
 			Severity: "advisory",
 			Rule:     "route-doc-untyped-response",
@@ -383,7 +421,7 @@ func applyRouteDocAndLint(
 			Line:     r.Line,
 			Route:    routeLabel,
 			Repo:     r.Repo,
-			Message:  fmt.Sprintf("response schema not statically inferred for %s; consider adding // @route res: 200 <ResponseType>", routeLabel),
+			Message:  message,
 		})
 	}
 }
@@ -412,7 +450,7 @@ func buildRouteDocStub(r *RouteInfo) string {
 		}
 	}
 	lines = append(lines, "// @route "+summary)
-	if r.Spec != nil {
+	if r.Output == "" && r.Spec != nil && len(r.Spec.Responses) == 0 {
 		if r.Spec.RequestType != "" && r.Spec.RequestType != "JSON Body" {
 			lines = append(lines, "// @route req: "+r.Spec.RequestType)
 		}
@@ -430,15 +468,23 @@ func buildRouteDocStub(r *RouteInfo) string {
 }
 
 func buildRouteDocLintReport(repos []RepoInfo) RouteDocLintReport {
-	rep := RouteDocLintReport{}
+	rep := RouteDocLintReport{Status: "not_applicable"}
 	for _, repo := range repos {
-		if len(repo.Routes) == 0 {
+		unresolved := 0
+		if repo.Declarations != nil {
+			if repo.Declarations.Error != "" {
+				rep.Status = "unverified"
+			}
+			unresolved = repo.Declarations.UnresolvedSites
+		}
+		rep.UnresolvedSites += unresolved
+		if len(repo.Routes) == 0 && unresolved == 0 {
 			continue
 		}
 		rs := RepoDocLintSummary{
 			Repo:   repo.Name,
 			Domain: repo.Domain,
-			Total:  len(repo.Routes),
+			Total:  len(repo.Routes), UnresolvedSites: unresolved,
 		}
 		for _, rt := range repo.Routes {
 			rep.TotalRoutes++
@@ -467,10 +513,20 @@ func buildRouteDocLintReport(repos []RepoInfo) RouteDocLintReport {
 		}
 		rep.ByRepo = append(rep.ByRepo, rs)
 	}
+	if rep.Status != "unverified" {
+		switch {
+		case rep.UnresolvedSites > 0 && rep.TotalRoutes == 0:
+			rep.Status = "unresolved"
+		case rep.UnresolvedSites > 0:
+			rep.Status = "partial"
+		case rep.TotalRoutes > 0:
+			rep.Status = "resolved"
+		}
+	}
 	checked := rep.TotalRoutes - rep.ExemptRoutes
 	if checked > 0 {
 		rep.CoveragePct = (rep.DocumentedRoutes * 100) / checked
-	} else {
+	} else if rep.TotalRoutes > 0 && rep.UnresolvedSites == 0 {
 		rep.CoveragePct = 100
 	}
 	return rep

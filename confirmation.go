@@ -122,7 +122,11 @@ func (r *Registry) CommandConfirmation(name, policy, scope string) CommandConfir
 		panic("appkit: CommandConfirmation outside Register")
 	}
 	key := r.current + "." + name
-	b, ok := r.operations[key]
+	b, ok := r.selectedOperation(key)
+	if r.inspectOps != nil {
+		entry := r.inspectOps.entry(key)
+		entry.Confirmation, entry.Scope = policy, scope
+	}
 	if mode := r.httpRestrictions[r.current]; !ok || mode == noHTTP || mode == userQueries {
 		return CommandConfirmation{}
 	}
@@ -134,21 +138,33 @@ func (r *Registry) CommandConfirmation(name, policy, scope string) CommandConfir
 	case scope == "tenant" && b.Audience == "api":
 		binding = confirmationBinding{api: true, scheme: b.Scheme, route: b.Policy}
 	default:
+		r.inspectOps.issue(key, "confirmation_mismatch")
 		r.RequireRuntime(fmt.Errorf("appkit: %q requires a valid confirmation scope and audience", key))
 		return CommandConfirmation{}
 	}
 	var selected *confirmer
+	otherBinding := false
 	for i, c := range r.confirmers {
-		if c.policy != policy || c.binding != binding {
+		if c.policy != policy {
+			continue
+		}
+		if c.binding != binding {
+			otherBinding = true
 			continue
 		}
 		if selected != nil {
+			r.inspectOps.issue(key, "confirmation_duplicate")
 			r.RequireRuntime(fmt.Errorf("appkit: duplicate confirmation for %q", key))
 			return CommandConfirmation{}
 		}
 		selected = &r.confirmers[i]
 	}
 	if policy == "" || selected == nil || selected.verify == nil {
+		code := "confirmation_missing"
+		if policy != "" && selected == nil && otherBinding {
+			code = "confirmation_mismatch"
+		}
+		r.inspectOps.issue(key, code)
 		r.RequireRuntime(fmt.Errorf("appkit: %q requires a matching confirmation verifier for %q", key, policy))
 		return CommandConfirmation{}
 	}

@@ -188,7 +188,12 @@ func (a *App) validateMigrations(only bool) error {
 // validateRoutes is run twice. Legacy Setup callbacks may introduce routes,
 // so repeat validation after Setup and before subscribing or listening.
 func (a *App) validateRoutes(start bool) ([]surfaceConfig, error) {
-	a.reg.selectOperationRoutes()
+	if err := a.reg.selectOperationRoutes(a.cfg.httpEnabled); err != nil {
+		return nil, err
+	}
+	if err := a.validateHTTPEntries(); err != nil {
+		return nil, err
+	}
 	if err := a.validateOperations(); err != nil {
 		return nil, err
 	}
@@ -236,6 +241,13 @@ func (a *App) preflight(start bool) error {
 			return errors.Join(err, a.reg.runtimeErr)
 		}
 	}
+	if err := a.preflightRoutes(start); err != nil {
+		return err
+	}
+	return a.reg.runtimeErr
+}
+
+func (a *App) preflightRoutes(start bool) error {
 	surfaces, err := a.validateRoutes(start)
 	if err != nil {
 		return err
@@ -250,5 +262,5 @@ func (a *App) preflight(start bool) error {
 			return err
 		}
 	}
-	return a.reg.runtimeErr
+	return nil
 }

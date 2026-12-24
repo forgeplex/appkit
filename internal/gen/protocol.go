@@ -28,7 +28,12 @@ func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
 
 // Readiness checks the domain service before reporting a healthy probe.
 func (p Protocol) Readiness() bool { return p.Name == "Readiness" }
-func (p Protocol) Probe() bool     { return p.Liveness() || p.Readiness() }
+func (p Protocol) httpRoute(b Binding) HTTPRoute {
+	method, path, _ := strings.Cut(b.Pattern, " ")
+	return HTTPRoute{Service: p.Name, Method: method, Path: path, Doc: b.Doc, Access: b, When: p.When}
+}
+
+func (p Protocol) Probe() bool { return p.Liveness() || p.Readiness() }
 
 // UserBound protocols have exactly one route and one target selection.
 func (p Protocol) UserBound() bool {
@@ -36,18 +41,23 @@ func (p Protocol) UserBound() bool {
 }
 
 type Binding struct {
-	RPCPermission string `yaml:"-"`
-	TenantRPC     bool   `yaml:"-"`
-	Pattern       string `yaml:"pattern"`
-	Public        bool   `yaml:"public"`
-	Permission    string `yaml:"permission"`
-	Internal      bool   `yaml:"internal"`
-	Scheme        string `yaml:"scheme"`
-	Policy        string `yaml:"policy"`
+	Responses     []HTTPResponse `yaml:"-"`
+	Doc           string         `yaml:"-"`
+	Authenticated bool           `yaml:"-"`
+	RPCPermission string         `yaml:"-"`
+	TenantRPC     bool           `yaml:"-"`
+	Pattern       string         `yaml:"pattern"`
+	Public        bool           `yaml:"public"`
+	Permission    string         `yaml:"permission"`
+	Internal      bool           `yaml:"internal"`
+	Scheme        string         `yaml:"scheme"`
+	Policy        string         `yaml:"policy"`
 }
 
 func (b Binding) Access() string {
 	switch {
+	case b.Authenticated:
+		return "authenticated"
 	case b.Public:
 		return "public"
 	case b.TenantRPC && b.RPCPermission != "":
@@ -70,8 +80,15 @@ func (b Binding) validate() error {
 	if !routePattern.MatchString(b.Pattern) || strings.Contains(b.Pattern, "//") || strings.Contains(b.Pattern, "..") || strings.HasSuffix(b.Pattern, "/") {
 		return fmt.Errorf("invalid protocol route %q: declare an HTTP method and a single path without a trailing slash", b.Pattern)
 	}
+	return b.validateAccess(false)
+}
+
+func (b Binding) validateAccess(local bool) error {
+	if b.Internal && local || b.Authenticated && !local {
+		return fmt.Errorf("invalid access for %q", b.Pattern)
+	}
 	kinds := 0
-	for _, present := range []bool{b.Public, b.Internal, b.Permission != "", b.Scheme != "" || b.Policy != ""} {
+	for _, present := range []bool{b.Authenticated, b.Public, b.Internal, b.Permission != "", b.Scheme != "" || b.Policy != ""} {
 		if present {
 			kinds++
 		}

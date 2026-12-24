@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,9 +32,19 @@ func TestDoctorModulesCommand(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &report); err != nil || len(report.Modules) != 1 || report.Modules[0].Source != "main" || strings.Contains(buf.String(), "private.invalid") {
 		t.Fatalf("json: %v %s", err, &buf)
 	}
-	for _, invalid := range [][]string{{"-json"}, {"-modules", "extra"}, {"-modules", "-module", "https://private.invalid"}} {
+	for _, invalid := range [][]string{{"-modules", "-target", ""}, {"-target", "v0.1.0"}, {"-modules", "-target", "latest"}, {"-json"}, {"-modules", "extra"}, {"-modules", "-module", "https://private.invalid"}} {
 		if err := doctorCommand(invalid, &buf); err == nil || strings.Contains(err.Error(), "private.invalid") {
 			t.Fatalf("unsafe or missing error for %q: %v", invalid, err)
 		}
+	}
+}
+
+func TestDoctorTargetReturnsDiagnosticBeforeFailing(t *testing.T) {
+	var out bytes.Buffer
+	var exit *agentExit
+	err := doctorCommand([]string{"-modules", "-target", "v0.1.0", "-json", "-dir", t.TempDir()}, &out)
+	var report doctor.ModulesReport
+	if !errors.As(err, &exit) || exit.code != 3 || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Modules) != 1 || report.Modules[0].Status != "unknown" {
+		t.Fatalf("%v %s", err, out.String())
 	}
 }

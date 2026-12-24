@@ -35,9 +35,14 @@ func ReadFields(r io.Reader, fields map[string]Rule) (map[string]string, error) 
 	return decode(data, fields, FieldLimit, request)
 }
 
+// ValidText rejects invalid UTF-8 and NUL-containing strings while permitting empty strings.
+func ValidText(v string) bool {
+	return utf8.ValidString(v) && !strings.ContainsRune(v, 0)
+}
+
 // ValidInput rejects empty, invalid UTF-8 and NUL-containing strings.
 func ValidInput(v string) bool {
-	return strings.TrimSpace(v) != "" && utf8.ValidString(v) && !strings.ContainsRune(v, 0)
+	return strings.TrimSpace(v) != "" && ValidText(v)
 }
 
 // DecodeFields is also used by the generated Inbox adapter. The token stream
@@ -82,7 +87,9 @@ func decode(data []byte, fields map[string]Rule, limit int, kind messageKind) (m
 		if err != nil {
 			return nil, err
 		}
-		if str, ok := v.(string); ok {
+		if v == nil {
+			out[key] = "null"
+		} else if str, ok := v.(string); ok {
 			out[key] = str
 		} else {
 			raw, e := json.Marshal(v)

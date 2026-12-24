@@ -6,6 +6,8 @@
 
 消费方法、业务错误码与事件消费要求均可逐项启用。保持原声明时无需补录。先在独立环境对照生成物与现有测试，再按需采用以下检查。
 
+- 升级前先用[迁移盘点](MIGRATION_INSPECTION.md)核对各目标的入口和未挂载项，按[跨仓顺序](UPGRADE_PLAN.md)检查依赖版本和契约包差异。
+- 用[双向契约检查](CONTRACT_COMPATIBILITY.md)区分客户端和服务端的风险，再用编译后的客户端互调。在各目标测试中执行[操作装配预检](OPERATION_PREFLIGHT.md)，核对实际注册结果和运行依赖。
 - 在调用方选择[消费方法](CONSUMER_METHODS.md)，对照变更前后的独立边界报告。授权仍由提供方执行。
 - 按[验收与迁移](#验收与迁移)启用 `errorCodes`。变更存量次数或撤回限制时一并审阅审批范围。
 - 在组合宿主核对[事件清单](EVENT_INVENTORY.md)，按目标配置[消费要求](EVENT_POLICY.md)，再用真实处理器验证投递和去重。
@@ -32,10 +34,12 @@ AppKit 依赖固定为根模块使用的版本。在该目录执行 `GOWORK=off 
 
 ## 按业务能力拆分契约和 HTTP 入口
 
-已使用 `contract/contract.yaml` 的仓库继续沿用原命令。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方。不能在同一个域同时保存两套普通操作，也不能在同一个目标把 `exposure` 与 `http` 并用。
+`.appkit` 文件使用[专用语法](DSL.md)。常规生成、格式化与检查只接受 `syntax = "v2"` 的 `.appkit` 声明。
+
+已使用 `contract/contract.yaml` 的仓库继续沿用原命令，也可按需迁移到 `contract/<pkg>/contract.appkit`。采用[领域与 HTTP 分离声明](adr/0417-domain-and-http.md)的项目，每份事实只改一个地方：域操作在域仓库的 `contract/*.appkit` 声明，宿主入口统一通过 `applications.<程序>.http.<入口>.services` 与 `exposure` 装配。
 
 - 复制[商户契约](../internal/gen/testdata/roles/contract/merchant.appkit)到示例域的 `contract/merchant.appkit`。个人资料与运营详情可见字段和权限不同，分别使用 GetMerchantProfile 和 GetMerchantDetail。只改变 URL 或查询范围时，复用 GetMerchantProfile，并由领域在取数前检查对象归属。写入费率的 UpdateMerchantFee 单独要求 fee_update 和逐笔确认 update_fee，回执仅含 id。需要由事件触发的普通写入单独声明 inbox 主题，不能借事件跳过逐笔确认。
-- 宿主的 [ops](../internal/gen/testdata/roles/http/ops.appkit) 与 [self](../internal/gen/testdata/roles/http/self.appkit) 文件放在 `http/` 下。各目标在清单中声明 `http: self` 或 `http: ops` 和对应 session。自助示例使用 `session: {provider: sessions, policy: selfSession, permissions: ["merchant:profile_read"]}`。仅当可信租户和目标一一对应时才可使用 principal.tenant_id。身份提供方须核验签发方、受众和当前会话。授权上限由独立边界评审，禁止从路由清单自动增补。
+- 宿主的 HTTP 适配服务放在 `http/*.appkit`，并在 `.appkit.yml` 的 `applications.<程序>.http.<入口>.services` 中引用对应包；域操作授权上限由 `exposure` 与独立边界评审控制，禁止从路由清单自动增补。
 - 在领域目录按操作执行 `make add OPERATION=GetMerchantProfile` 和 `make add OPERATION=GetMerchantDetail`。已有文件受保护。补齐生成骨架中的 Authorize 方法、业务实现及测试，执行 `make gen` 和 `make verify`。禁止手改 Handler、SDK 和装配。
 - 在域或宿主根目录运行 `appkit gen app -fmt -check` 只检查声明格式，`appkit gen app -fmt` 一次格式化当前仓库的声明。先解决未定义权限、冲突路由等错误，再执行生成命令。
 
@@ -47,57 +51,38 @@ appkit viz -root . -domain ../merchant -explain merchant.GetMerchantDetail -json
 appkit viz -root . -domain ../merchant -explain merchant.UpdateMerchantFee -json
 ```
 
-Mounted 表示该系统目标显式选择了这条绑定。false 表示未挂载。检查的范围仅为指定域和当前系统声明。此命令不连接线上实例，也不校验工作副本和已发布版本相同。Runtime 列出的会话有效性、精确权限、对象授权、回放及事务内复核仍须在运行时满足。若自助目标误选管理详情，按报错中的入口和操作位置修正绑定，保持已批准的自助权限上限。
+Mounted 表示该系统目标显式选择了这条绑定。false 表示未挂载。检查的范围仅为指定域和当前系统声明。此命令不连接线上实例，也不校验工作副本和已发布版本相同。Runtime 列出的会话有效性、精确权限、对象授权、回放及事务内复核仍须在运行时满足。
 
-### 只交付一个目标的 HTTP 契约
+### 导出目标的 OpenAPI 契约
 
-对单个域提供的普通非分页 HTTP 目标，使用同一份域工作副本和系统声明导出。命令将完整结果写到标准输出。先在临时目录检查成功产物，再交付给对应调用方。
-
-```sh
-appkit gen app -dir . -domain ../merchant -target self -export openapi
-appkit gen app -dir . -domain ../merchant -target self -export go
-```
-
-Go 产物包含请求类型、构造相对路径请求的 HTTPRequest 方法和带 data 的响应类型。调用方负责可信地址、会话和发送。自助示例使用 `sdk.GetMerchantProfileRequest{}.HTTPRequest(ctx)`，无须传入身份字段。运营写入的方法需要额外传入幂等键和逐笔确认凭据。只读请求不会自动变为写入。完整域服务的 SDK 与 OpenAPI 包含域内 RPC，不能作为面向用户的 HTTP 契约分发。
-
-目标引用其他域、超出权限上限、使用分页信封或缺少明确绑定时，导出命令会报告错误并停止，避免交付不完整清单。导出文件不用于挂载，也不写回领域或系统声明。
-
-### 先在隔离副本比对独立域
-
-以下迁移只支持普通操作且不带 exposure 的独立域。先固定依赖和使用方清单，在隔离分支上核对旧版本的 `make verify`。将审阅过的单文件候选契约保存在仓库之外，保留原有权限目录（包括原有 read 和适用的 read_all）、操作名、动作、字段、校验、事件和执行约束。区分固定输出和依赖角色临时裁剪的输出。后者须先决定如何拆分权限和使用方，不能自动迁移。先在各自的 usecase 文件补齐并测试 Service.Authorize 方法。检测到同名方法只能说明存在此声明，具体签名、对象范围和取数顺序仍须编译和业务测试确认。
+对 System 目标导出 OpenAPI 3.1 文档（写到标准输出，不改写应用）：
 
 ```sh
-appkit gen app -migrate ../candidate.appkit
-appkit gen app -migrate ../candidate.appkit -apply "$REVIEWED_DIGEST"
-appkit gen app -check
-make verify
+appkit gen app -dir . -target self -export openapi
 ```
 
-第一条命令只读，核对 Operations 中原先的派生路径、字段、权限和实现，检查 Changes 的范围，再将 Digest 赋给 REVIEWED_DIGEST。原路径只说明原操作可以如何挂载，实际开放面需另查宿主。只有操作模型、权限码及挑战要求、服务 SDK 和 OpenAPI 等价才能进入应用步骤。工具把旧声明退出、新声明写入及装配更新放在同一工作区计划中。预览之后文件变化需重新审核。已应用相同候选且生成物一致时没有额外改动。
+### 核对宿主 HTTP 入口
 
-域迁移不更新依赖版本或使用方。原有宿主仍需固定旧依赖，直至按实际目标逐一核对路由和身份策略、迁移绑定并一起切换依赖。新域无法使用旧 exposure 挂载。组合宿主、协议适配器、签发方映射和多仓依赖切换不由上述命令推断或修改。
-
-### 核对并迁移显式宿主入口
-
-先固定旧域、旧宿主和待审阅的域候选。旧宿主使用具名 targets，各目标通过 exposure 显式选择同一个域的普通用户操作，已配置 provider 和 policy。为审查保留旧域工作副本，其中要有经核对的原有生成物、用例、授权方法和测试。
-
-在仓库外建立候选目录，放入三个来源。
-
-- `domain.appkit` 与独立域预览时使用的候选一致，用于核对旧路径、字段来源、权限与 SDK。
-- `.appkit.yml` 保留原模块和目标。只把相关目标的 exposure 换成 http 与已批准的 session，权限上限恰好覆盖原有操作。
-- `http/<入口集>.appkit` 逐条保留方法、路径、字段来源、受众、认证提供方和策略。未挂载操作不能借迁移开放。无 HTTP 的目标保持原声明。
+先固定旧域、旧宿主和各自的候选提交。用[只读盘点](MIGRATION_INSPECTION.md)逐目标核对入口、字段来源、响应形状和授权。用下面的命令检查当前工作副本，命令不会改写业务代码或 DSL。
 
 ```sh
-appkit gen app -dir . -domain ../old-domain -migrate ../reviewed
-appkit gen app -dir . -domain ../old-domain -migrate ../reviewed -apply "$REVIEWED_HOST_DIGEST"
-appkit gen app -check
+appkit gen app -fmt -check
+appkit gen app -check -report json
+appkit check -json
+appkit viz -root . -lint -category declaration -json
+appkit viz -root . -lint-routes -json
 ```
 
-预览核对 Routes 和 Changes 后再设置 REVIEWED_HOST_DIGEST。审批摘要同时绑定旧域迁移计划和宿主变更，写入事务只覆盖宿主。工具不会更新依赖。分别固定并验证新的依赖和宿主装配，再进行跨仓验收。组合查询、跨域绑定、预设、签名 API、改变身份来源和扩大权限的情形必须另行评审，禁止把旧路径参数自动改成可信身份。
+1. 在每个实际的模块根查阅 `AK002` 和 `mountCandidates` 的文件、物理行号及建议。前者报告受管装配违规，后者也包含可能属于其他用途的包装调用和独立服务。一个调用位置可能对应多条路由，也可能与 HTTP 无关。
+2. 按[接口归属表](DSL.md#system-自有接口和已发布的域协议)人工更新唯一的声明。宿主自有接口用 `@handler`，原样引用域已发布的公开或签名协议用 `@expose`。域操作的会话提供方、访问策略、字段来源和授权上限需独立核对，不能借切换开放原本未挂载的操作。
+3. 在 `applications.<程序>.http.<入口>.services` 引用服务包。每个包含本地接口的包提供 `NewHandler` 和对应方法，生成器通过现有模块的 Registry 解析依赖。分组开关在 `@server` 里写 `when`。只引用域协议的包不需要构造器。
+4. 移除重复注册后运行 `appkit gen app` 更新受管生成物，复跑检查和 `make verify`。生成器不会编写或改写业务处理器。按相同构建标签、开关和监听面回放两版 `Routes()`，比对注册顺序、方法、路径、受众、权限和策略，验证匿名、拒绝、成功及流式场景。
+5. 用 `appkit gen app -target NAME -export openapi` 核对[响应契约](HTTP_RESPONSES.md)，分别测试普通请求、原生处理器及使用具名监听面的角色。确认开启、关闭、缺失依赖和禁止访问的行为。静态文档中的未声明项不能作为已验收记录。
+6. 逐项核对调用方和依赖模块。回退时一并恢复原始源码、声明、生成物及固定依赖。退役整个适配器包时，一并撤销 HTTP 声明、关联引用与清单的目录授权，运行 `appkit gen app` 清理生成物。只回收当前模块内路径和内容摘要都吻合的受管文件，手改文件须自行核对。
 
 ## 一个 Agent 接手一个仓库
 
-先读 `.appkit.yml`、`contract/contract.yaml` 和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
+新建域使用 `contract/<域名>.appkit`，操作示例见[专用语法](DSL.md)。本节 YAML 示例适用于已有 `contract/contract.yaml` 的项目。需保留现有挂载和授权时，参考[域内服务声明](DSL.md#保留域内服务的现有入口)核对声明和实际行为。先读 `.appkit.yml`、现有契约和本仓的 `AGENTS.md`。应用只需检出本仓和取得固定版本的依赖。常规接口改动依次运行下面两条命令。
 
 ```sh
 make gen
@@ -652,7 +637,7 @@ appkit.Surface("staff", staffAddr, appkit.SurfaceSecurityMode(appkit.SecurityUse
 一个模块只能归属一个监听面，不能逐个操作换端口。没有开放的操作仍然不可达。
 分配到具名监听面的模块只开放绑定的操作。该模块自带的探针、内部 RPC 和额外挂载不会暴露。健康检查使用监听面自己的探针。
 默认端口与上述配置互斥。模块名拼错、重复分配、选中的操作没有归属或缺少策略都在预检时拒绝。
-按 `Target` 启用部分模块时，多个进程可共用同一份开放清单。未启用模块无需分配端口，也不会引入路由。没有其他路由或常驻配置的监听面不会占用端口。
+按 `Target` 启用部分模块时，多个进程可共用同一份开放清单。未启用模块无需分配端口，也不会引入路由。如果仍为它配置了 `SurfaceOperations`，分配的监听面必须与 `@expose` 一致，否则预检会拒绝启动。没有其他路由或常驻配置的监听面不会占用端口。
 纯后台进程继续关闭 HTTP，不分配监听面。
 
 启用 `SurfaceOperations` 的整个监听面在身份边界内先执行应用根中间件和生成的请求守卫，
@@ -679,18 +664,18 @@ operations:
 设置 `challenge: true` 时同时检查二次确认的时间。用例从可信上下文取得当前身份，
 并负责对象授权。按指定对象 ID 查询仍使用 `read`。
 
-普通组合仓只写 `modules`，由生成器装配。需要发布多个可执行程序、嵌入运行时或提供独立命令时，在同一份 `.appkit.yml` 声明 `targets`。每个目标只有一个生成的 `cmd/<name>/main.go`，手写绑定只放在相邻的 `program.go`。所有进程都经过 `entry.Main`。目标列表必须包含主程序，不能同时使用自动 `remotes`。
+整个 System 只维护根目录的一份 `.appkit.yml`。每个 `applications` 键代表一个可独立启动的程序，包含与 `system` 同名的主程序。只需默认组合时可以省略整张表，生成器按原有 `modules` 生成默认程序。显式声明应用时不能同时使用自动 `remotes`。每个程序的 `cmd/<name>/main.go` 均由生成器创建，由 `entry.Main` 启动。在相邻的 `program.go` 提供宿主的配置和模块。多入口复用、后台任务和升级步骤见[程序与入口](SYSTEM.md)。
 
 ```yaml
 version: 2
 kind: system
 system: shop
 module: example.org/shop
-targets:
-  - name: shop
-    mode: postgres
+applications:
+  shop:
+    requestGuard: true
     exposure: {shop.ReadCurrent: {audience: user}}
-  - {name: export, mode: command}
+  export: {mode: command}
 adapters:
   composition: [internal/assembly]
   transport: [internal/web]
@@ -700,7 +685,8 @@ adapters:
 
 | 用途 | 唯一手写绑定 | 框架负责 |
 | --- | --- | --- |
-| 运行标准服务 `postgres` | `options(entry.Flags) (bootstrap.Options, error)` | 解析通用参数，构造服务，预检并按所选操作运行 |
+| 启用 `requestGuard` 的 `postgres` | `options(entry.Flags) (bootstrap.Options, []httpserver.Admission, error)` | 绑定整条入口的附加限制，禁止空链、缺项或同时设置 `Options.Admission` |
+| 普通 `postgres` | `options(entry.Flags) (bootstrap.Options, error)` | 解析参数，构造服务，预检并运行 |
 | 单次命令 `command` | `execute(context.Context, []string) error` | 传入去掉程序名的参数并统一处理退出错误，不引入驱动 |
 | 嵌入现有进程 `embedded` | `execute(context.Context, []string) error` | 保留宿主的参数协议，允许在装配包构造受管运行时 |
 
@@ -711,17 +697,65 @@ adapters:
 提供这些策略的模块可以不同。预设名必须是单个命令名，保留 `all`，不允许嵌套或重复指向。
 映射变更需要独立审查。主程序仍负责按同一参数装配模块和总线，保留自己的观测回调。
 未匹配预设的参数继续使用主程序声明并按实际模块筛选，最小模式不开放这些入口。
-自行提供测试依赖时，配置预设的主程序使用生成的 `withTargetBindings(opts, run.Target)`。
+自行提供测试依赖时，只配置预设且没有守卫和操作回调的主程序使用生成的 `withTargetBindings(opts, run.Target)`。
 
-服务需要附加的一次性操作时，在该目标声明 `tasks: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
+服务需要附加的一次性操作时，在该程序声明 `commandFlags: true`，用 `task(*flag.FlagSet) func(context.Context, entry.Flags) (bool, error)` 注册参数。回调返回已处理或错误时直接退出。服务显式传入的 `-config` 不能为空，文件必须存在。命令和嵌入程序自行解析各自的参数。禁止自行增加 `main`、`init` 或第二套启动流程。删除或重命名目标时一起调整 `program.go`，执行 `appkit gen app`，生成器只回收内容和路径摘要仍匹配的旧入口。
 
-在 `postgres` 目标的 `bootstrap.Options.Admission` 配置单个请求准入函数。它在宿主身份校验之后、业务路由之前执行，公开请求可能没有登录身份。回调只接收上下文和请求快照，返回 `httpserver.Permit` 及错误。拒绝时框架写入错误，并按需设置 `Retry-After`。取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。迁移命令不安装此回调。
+### 区分入口保护与业务中间件
+
+业务检查只写在 [HTTP DSL](DSL.md) 的分组或操作上。`@middleware` 中的名字对应本地 Handler 的方法，或域操作绑定所生成的 `targetMiddleware` 字段。后者的 `options` 增加第二个参数 `checks *targetMiddleware`，在启动前填入回调。框架先验证权限和会话，再依次执行分组及操作的检查。失败立即停止，释放函数逆序调用。不要在清单或代码中另建业务路径表。
+
+只有需要在路由分发前保护整个入口时才使用 `requestGuard`。例如，维护窗口要挡住默认入口上的全部流量，包括公开接口及未匹配的请求。宿主身份校验完成后，守卫可以提前拒绝请求，无法跳过后面的路由授权。使用 `SurfaceOperations` 或声明了 `@expose` 的入口继承这层保护，即使该次启动关闭了所分配的域。独立入口保留自己的链。上例的 `cmd/shop/program.go` 可以这样提供额外限制。
+
+```go
+func options(f entry.Flags) (bootstrap.Options, []httpserver.Admission, error) {
+    opts, err := hostOptions(f)
+    return opts, []httpserver.Admission{maintenance}, err
+}
+```
+
+`maintenance` 是宿主的 `httpserver.Admission`。除仅执行数据库迁移外，守卫链不能为空，所需回调不能有空值。测试使用与生成入口相同的 `withTargetBindings(opts, guards, flags)`。还有域操作回调时，在 `opts` 后先传 `checks`。不要手写 `appkit.Middleware` 或 `httpserver.Admit`。准入回调只能取得上下文和请求快照，返回 `httpserver.Permit` 及错误，不能改写原请求或直接调用下游。
+
+### 业务上下文和响应
+
+例如在 `@middleware(CheckWorkspace)` 对应的检查里查出当前主体可访问的工作区，供同一请求后续步骤和处理器使用。检查逻辑由宿主实现。
+
+```go
+var workspaceID httpserver.AdmissionKey[string]
+
+func (h *Handler) CheckWorkspace(ctx context.Context, req httpserver.AdmissionRequest) (httpserver.Permit, error) {
+    id, err := h.allowedWorkspace(ctx, req.PathValue("workspace"))
+    if err != nil {
+        return httpserver.Permit{}, err
+    }
+    if err := workspaceID.Set(req, id); err != nil {
+        return httpserver.Permit{}, err
+    }
+    if err := req.SetResponseHeader("Cache-Control", "no-store"); err != nil {
+        return httpserver.Permit{}, err
+    }
+    pattern := req.Pattern
+    return httpserver.Permit{}, req.AfterResponse(func(ctx context.Context, res httpserver.Response) {
+        h.recordStatus(pattern, res.Status)
+    })
+}
+```
+
+- 用包内私有变量声明每个键。检查通过后才能从 `workspaceID.From(ctx)` 读取值。不能覆盖主体、租户和权限，跨契约时不传递。优先使用不可变值，框架不会深拷贝业务对象。
+- `Pattern` 和 `PathValue` 来自已匹配的路由，匹配前可能为空。指标用路由模板，避免记录原始路径。`RemoteAddr` 是连接对端，`Accept` 和 `HeaderValues` 所得的请求头均不可信。读取重复的自定义头时仍会排除框架保留的身份头。
+- `req.RequestID()` 复用请求编号，缺少时分配一个，并在响应中回显。普通响应头只允许非保留的 `X-` 字段和 `Cache-Control: no-store`，在放行或拒绝前写入。重复绑定业务键、无效响应头、重复登记响应观察会阻止分发。
+- 每步可登记一个 `AfterResponse`。已完成的响应，包括本步或内层拒绝，都会按从内到外的顺序通知观察函数，各自早于本步资源释放。观察函数可见当前步骤已获准的值。发生 panic 或连接已被接管时不报告完成。
+- 拒绝通常返回标准错误，按需设置 `RetryAfterSeconds`。已有 JSON 协议可用 `httpserver.RejectJSON(status, body)`。需要保留既有错误页时，用 `httpserver.RejectResponse(status, header, body)` 返回已渲染的 4xx 或 5xx。只接受合法 JSON、UTF-8 文本或 HTML，以及受限的缓存和内容安全策略头。HTML 错误页可替换框架默认 CSP，宿主自定义策略继续生效。宿主负责转义并剔除私密信息。非法响应会转换为标准内部错误。
+
+取得并发额度后立即同步调用 `request.OnRelease(release)`。框架在正常返回、拒绝、准入回调或下游 panic 时逆序执行已登记的释放函数。登记之前的资源仍由获取方负责。
 
 业务操作已知冷却时间时，返回 `apperr.New(code, http.StatusTooManyRequests, message).WithRetryAfter(delay)`。框架将正时长向上取整到秒，写入问题详情 `details.retry_after_seconds` 和 HTTP `Retry-After`。已有响应头优先。这个提示不会发起自动重试，也不会改变命令的幂等回放规则。
 
-确实需要查看原始请求时，在回调内同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。此时内容未经业务验签，不得作为授权依据。准入阶段不得写业务数据、占用幂等键或重复下游校验。
+回调期间用 `request.Header("X-Receipt")` 读取单值自定义头。仅支持 `X-` 开头的名称，保留的身份头、重复头和缺失头返回空字符串。登录主体从上下文读取。每一步可同步调用一次 `ReadBody`，指定正数上限。框架保留原始字节，读取失败会中止请求。请求头和报文均不可信。凭据内容、验证规则和拒绝信息由宿主决定。准入阶段不得写业务数据、占用幂等键或重复下游校验。已通过 `ConfirmCommands` 声明的命令继续在命令边界确认，不能再在准入中核销一次。
 
-在 `postgres` 目标的命令包内做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
+### 集成与观察
+
+未配置守卫、域操作回调或预设的 `postgres` 程序做集成测试时，若测试自行构造了 `bootstrap.Options`，用 `bootstrap.Postgres(withTargetBindings(opts))(ctx, flags)` 启动。生成的 `main` 也使用这个包内函数，按声明追加响应观察和操作绑定。测试只替换依赖，不复制路由清单。生产代码的 `options` 返回原始选项，重复应用绑定会导致重复注册。未声明的操作保持隐藏。显式开发模式 `-minimal` 只装配独立的最小模块，保留已声明的响应观察，不挂载数据面操作。独立域及单入口组合程序同样只启用探针，跳过生成的远端服务绑定。正常启动仍校验选中模块的全部开放声明。
 
 需要统计业务响应时，在对应的 `postgres` 目标声明 `observeResponse: true`，并在该命令包实现 `func observeResponse(ctx context.Context, e httpserver.Response)`。生成入口将回调放在宿主选项之后。回调在下游正常返回后执行一次，读取 `e.Method`、`e.Path`、`e.Status`。路径不含查询串，必须先归类再作为指标标签。回调应快速返回。外层拒绝、异常退出和接管连接不触发回调。
 
@@ -767,7 +801,7 @@ cp ../errors.proposed.json .appkit-errors.json
 
 将 `errorCodes: baseline` 和已审阅的 `.appkit-errors.json` 一起提交。基线按相对文件、差异种类、错误码、实际与声明状态记录次数，忽略行号。存量显示 `baselined: true`，超出次数的新增调用会失败。缺失或损坏的基线也会失败。CI 只运行检查，禁止自动刷新存量。修复后重新预览，核对差异只减少存量，再替换基线。清零后改用 `strict`。撤回时移除 `errorCodes` 即恢复默认建议，降级到旧工具前也须移除此字段。
 
-**Go 模块来源**。用 `doctor -modules` 查看文本，按需指定 `-dir`。先比较根模块和嵌套 `contract` 的 `standalone` 结果，再查看生效的 `workspace`。可用 `GOWORK=off` 单独复核。检查使用临时元数据副本和本机下载缓存，独立解析时允许 Go 在副本中计算版本选择。缓存不全、工具版本不明等情况标为 `unknown`。版本偏差是诊断信息，仍需独立构建验证。工具栏只反映当前 CLI 及本机可识别的 appkit-lint，不代表 CI 安装的版本。
+**Go 模块来源**。[升级已发布的 AppKit](AGENT_WORKFLOW.md#升级已发布的-appkit) 时用 `doctor -modules -target vX.Y.Z` 检查实际选版，证据不全或不匹配会返回 3。用 `doctor -modules` 查看文本，按需指定 `-dir`。先比较根模块和嵌套 `contract` 的 `standalone` 结果，再查看生效的 `workspace`。可用 `GOWORK=off` 单独复核。检查使用临时元数据副本和本机下载缓存，独立解析时允许 Go 在副本中计算版本选择。缓存不全、工具版本不明等情况标为 `unknown`。版本偏差是诊断信息，仍需独立构建验证。工具栏只反映当前 CLI 及本机可识别的 appkit-lint，不代表 CI 安装的版本。
 
 **实例依赖**。在宿主中传入与启动时一致的模块和选项。使用无敏感信息的目标名、模块名和绑定名。
 
@@ -1196,6 +1230,10 @@ tenantChildren，也只为实际依赖父表的子表配置间接归属，不能
 从嵌入的 sqlite 或 duckdb 目录加载连续编号的迁移文件（从 000001_init.sql 起）。
 迁移必须支持事务，不得自行提交。启动先核对所有历史版本及校验和。
 以 Store.Atomic 执行单库事务，退出时由宿主 Close。执行器不暴露提交或回滚方法。
+SQLite 只读探测或回退时，使用 `localstore.OpenSQLiteReadOnly(ctx, path, src)`。
+传入已有文件的路径和同一份迁移目录。只读打开会检查已有迁移记录的版本、文件名及校验和，
+不创建数据库、迁移表或执行待应用的迁移。旧文件没有迁移记录时，由宿主检查所需的表和数据。
+读取可见的 WAL 内容仍需 SQLite 的常规共享内存访问条件。
 不同数据库的 SQL 分开维护。运行 scripts/test-localstore.sh sqlite 或
 scripts/test-localstore.sh duckdb 独立验收驱动。
 
@@ -1302,7 +1340,7 @@ version: 2
 kind: system
 system: shop
 module: github.com/forgeplex/shop
-targets: [{name: shop, mode: embedded}]
+applications: {shop: {mode: embedded}}
 adapters: {composition: [internal/assembly]}
 modules:
 - path: github.com/forgeplex/domain-users

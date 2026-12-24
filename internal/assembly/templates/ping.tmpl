@@ -1,8 +1,13 @@
 package http
+{{- $checks := .ProtocolChecks}}
 
-{{if or .HasRPC .HasReadiness}}
+{{if or .HasRPC .HasReadiness $checks.Source}}
 import (
  "net/http"
+ {{- range $checks.Imports}}
+ {{printf "%q" .}}
+ {{- end}}
+ {{- if or .HasRPC .HasReadiness}}
  "sync/atomic"
  "github.com/forgeplex/appkit/apperr"
  {{if .HasReadiness}}domain "{{.Module}}/internal/{{.Domain}}"{{end}}
@@ -11,8 +16,9 @@ import (
  "github.com/forgeplex/appkit"
  "github.com/forgeplex/appkit/callctx"
  {{end}}
+ {{- end}}
 )
-
+{{if or .HasRPC .HasReadiness}}
 // ServiceHandler publishes a fully resolved handler once, during Setup.
 type ServiceHandler struct{ target atomic.Pointer[http.Handler] }
 func(h *ServiceHandler)Bind(next http.Handler){
@@ -23,11 +29,12 @@ func(h *ServiceHandler)ServeHTTP(w http.ResponseWriter,r *http.Request){
  if target==nil{apperr.WriteProblem(w,apperr.Unavailable(nil));return}
  (*target).ServeHTTP(w,r)
 }
-{{else}}
+{{end}}{{else}}
 import "net/http"
 {{end}}
 
-{{if .Protocols}}
+{{if $checks.Source}}{{$checks.Source}}
+{{end}}{{if .Protocols}}
 // Endpoints is filled by the typed adapters. The generated module fixes
 // every pattern and policy and rejects missing bindings before serving.
 type Endpoints struct {

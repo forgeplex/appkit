@@ -1,36 +1,61 @@
-package main
+{{- $handlers := .HandlerPlans -}}
+{{- $entryGuard := and .Target.RequestGuard (eq .Target.Mode "postgres") -}}
+{{- $checked := or .Checks $entryGuard -}}
+{{- $tasks := ne .Target.Tasks nil -}}
+package {{if .EmbeddedPackage}}{{.EmbeddedPackage}}{{else}}main{{end}}
 
 import (
  {{if .TargetComposition}}composition "{{.Module}}/internal/module"{{end}}
- {{if or .Target.HTTP .Target.Exposure .Target.RequestGuard .Target.ObserveResponse}}"github.com/forgeplex/appkit"{{end}}
- {{if .Target.RequestGuard}}"log/slog"{{end}}{{if or .Target.RequestGuard .Target.ObserveResponse}}
+ {{range $path,$alias := $handlers.Imports}}{{$alias}} {{printf "%q" $path}}
+ {{end}}{{if or .Target.Exposure .Target.RequestGuard .Target.ObserveResponse $handlers.HTTP $tasks}}"github.com/forgeplex/appkit"{{end}}
+ {{if and .Target.RequestGuard (eq .Target.Mode "embedded")}}"log/slog"{{end}}{{if and $checked (eq .Target.Mode "postgres")}}"errors"{{end}}{{if or .Target.RequestGuard .Target.ObserveResponse}}
  "github.com/forgeplex/appkit/httpserver"{{end}}
-    "github.com/forgeplex/appkit/bootstrap/entry"
+    {{if not .EmbeddedPackage}}"github.com/forgeplex/appkit/bootstrap/entry"{{end}}
     {{if eq .Target.Mode "postgres"}}
     "context"
     {{if .Target.ExposurePresets}}"strings"{{end}}
-    {{if .Target.Tasks}}"flag"{{end}}
+    {{if .Target.CommandFlags}}"flag"{{end}}
     "github.com/forgeplex/appkit/bootstrap"
     {{end}}
 )
 
-func main() {
+{{if not .EmbeddedPackage}}func main() {
     {{if eq .Target.Mode "postgres"}}
-    {{if .Target.Tasks}}operation := task(flag.CommandLine){{end}}
+    {{if .Target.CommandFlags}}operation := task(flag.CommandLine){{end}}
     entry.Main(entry.Program(func(ctx context.Context, f entry.Flags) error {
-        {{if .Target.Tasks}}if done, err := operation(ctx, f); done || err != nil { return err }{{end}}
-        opts, err := options(f)
+        {{if .Target.CommandFlags}}if done, err := operation(ctx, f); done || err != nil { return err }{{end}}
+        {{if .Checks}}var checks targetMiddleware
+        {{end}}opts, {{if $entryGuard}}guards, {{end}}err := options(f{{if .Checks}}, &checks{{end}})
         if err != nil { return err }
-        return bootstrap.Postgres(withTargetBindings(opts{{if .Target.ExposurePresets}}, f.Target{{end}}))(ctx, f)
+        {{if $checked}}bound,err:=withTargetBindings(opts,{{if .Checks}} checks,{{end}}{{if $entryGuard}} guards,{{end}} f)
+        if err!=nil {return err}
+        return bootstrap.Postgres(bound)(ctx,f)
+        {{else}}return bootstrap.Postgres(withTargetBindings(opts{{if .Target.ExposurePresets}}, f.Target{{end}}))(ctx, f){{end}}
     }))
     {{else}}
     entry.Main(entry.Command(execute))
     {{end}}
+}{{end}}
+{{if .Checks}}
+// targetMiddleware is filled by the host. Only the declaration controls order.
+type targetMiddleware struct {
+    {{range .Checks}}{{.}} httpserver.Admission
+    {{end}}
 }
-{{if eq .Target.Mode "postgres"}}
+
+{{end}}{{if eq .Target.Mode "postgres"}}
 // withTargetBindings applies this binary's declared HTTP surface and observer.
 // Integration tests that supply their own dependencies use the same bindings.
-func withTargetBindings(opts bootstrap.Options{{if .Target.ExposurePresets}}, target string{{end}}) bootstrap.Options {
+func withTargetBindings(opts bootstrap.Options{{if .Checks}}, checks targetMiddleware{{end}}{{if $entryGuard}}, guards []httpserver.Admission{{end}}{{if $checked}}, f entry.Flags{{else if .Target.ExposurePresets}}, target string{{end}}) {{if $checked}}(bootstrap.Options,error) {
+        if !f.MigrateOnly {
+            {{if $entryGuard}}if opts.Admission!=nil || len(guards)==0 {return bootstrap.Options{},errors.New("application requires exactly one nonempty request guard chain")}
+            for _,guard:=range guards {if guard==nil {return bootstrap.Options{},errors.New("nil application request guard")}}
+            guards=append([]httpserver.Admission(nil),guards...)
+            {{end}}{{range .Checks}}if checks.{{.}}==nil {return bootstrap.Options{},errors.New("missing middleware: {{.}}")}
+            {{end}}
+        }
+        {{if .Target.ExposurePresets}}target:=f.Target{{end}}
+        {{else}}bootstrap.Options { {{end}}
         {{if .Target.ExposurePresets}}
         var exposure appkit.Option
         {{if .TargetComposition}}var includeComposition bool{{end}}
@@ -54,34 +79,96 @@ func withTargetBindings(opts bootstrap.Options{{if .Target.ExposurePresets}}, ta
            }
         }
         {{end}}
-        {{if or .Target.HTTP .Target.Exposure .Target.ObserveResponse}}
+        {{if $handlers.Local}}
+        if base:=opts.Modules;base!=nil {
+            opts.Modules=func(d bootstrap.Deps)([]appkit.Module,error){
+                modules,err:=base(d)
+                if err!=nil||d.IsMinimal(){return modules,err}
+                return withTargetHandlers(modules{{if .Target.ExposurePresets}},target{{end}}),nil
+            }
+        }
+        {{end}}
+        {{if or .Target.Exposure .Target.ObserveResponse $checked $handlers.HTTP $tasks}}
         previous:=opts.AppOptions
         opts.AppOptions=func(d bootstrap.Deps)[]appkit.Option{
            var extra []appkit.Option
-           if previous!=nil{extra=previous(d)}
-           {{if .Target.ObserveResponse}}extra=append(extra, appkit.Middleware(httpserver.ObserveResponse(observeResponse))){{end}}
-           {{if or .Target.HTTP .Target.Exposure}}// Minimal has its own modules and no data plane.
-           if !d.IsMinimal() {
+           {{if $entryGuard}}if !f.MigrateOnly {
+               for _,guard:=range guards {extra=append(extra,appkit.Middleware(httpserver.Admit(d.Log,guard)))}
+           }
+           {{end}}if previous!=nil{extra=append(extra,previous(d)...)}
+           {{if $tasks}}if !d.IsMinimal() {
+               extra=append(extra,appkit.ApplicationTasks({{range .Target.Tasks}}{{printf "%q" .}},{{end}}))
+           }
+           {{end}}{{if .Target.ObserveResponse}}extra=append(extra, appkit.Middleware(httpserver.ObserveResponse(observeResponse))){{end}}
+           {{if .Target.Exposure}}// Minimal has its own modules and no data plane.
+           if !d.IsMinimal(){{if $checked}} && !f.MigrateOnly{{end}} {
            extra=append(extra,{{if .Target.ExposurePresets}}exposure{{else}}{{template "targetExposure" .}}{{end}})
+           }{{end}}{{if $handlers.HTTP}}
+           if !d.IsMinimal(){{if $checked}} && !f.MigrateOnly{{end}} {
+               extra=append(extra,applicationHTTP({{if .Target.ExposurePresets}}target{{end}}))
            }{{end}}
            return extra
         }
         {{end}}
- return opts
+ return opts{{if $checked}},nil{{end}}
 }
 {{end}}
-{{if .Target.RequestGuard}}
-func newHTTPApp(modules []appkit.Module, log *slog.Logger, guard httpserver.RequestGuard, opts ...appkit.Option) *appkit.App {
+{{if and (eq .Target.Mode "embedded") (or .Target.RequestGuard $handlers.HTTP)}}
+func newHTTPApp(modules []appkit.Module, {{if .Target.RequestGuard}}log *slog.Logger, guard httpserver.RequestGuard,{{end}} opts ...appkit.Option) *appkit.App {
     {{if .TargetComposition}}
     modules=append(modules[:len(modules):len(modules)],composition.New(composition.Options{Log:log},nil))
     {{end}}
-    return appkit.New(modules, append([]appkit.Option{appkit.Middleware(httpserver.Guarded(log, guard)...){{if or .Target.HTTP .Target.Exposure}},{{template "targetExposure" .}}{{end}}}, opts...)...)
+    {{if $handlers.Local}}modules=withTargetHandlers(modules)
+    {{end}}{{if $handlers.HTTP}}opts=append([]appkit.Option{applicationHTTP()},opts...)
+    {{end}}{{if .Target.RequestGuard}}return appkit.New(modules, append([]appkit.Option{appkit.Middleware(httpserver.Guarded(log, guard)...){{if .Target.Exposure}},{{template "targetExposure" .}}{{end}}}, opts...)...)
+    {{- else}}return appkit.New(modules,opts...){{end}}
 }
 {{end}}
-{{define "targetExposure"}}{{if .Target.HTTP}}appkit.ExposeContractRoutes([]string{ {{range .Target.Session.Permissions}}{{printf "%q" .}},{{end}} },
- {{range .Routes}}appkit.ContractRoute{
- Binding:appkit.OperationBinding{Operation:{{printf "%q" .Operation}},Audience:"user",Provider:{{printf "%q" $.Target.Session.Provider}},Policy:{{printf "%q" $.Target.Session.Policy}}},
- Method:{{printf "%q" .Method}},Path:{{printf "%q" .Path}},Inputs:map[string]string{ {{range $field,$src:=.Bind}}{{printf "%q" $field}}:{{printf "%q" $src}},{{end}} },
- },{{end}}){{else}}appkit.ExposeOperations(
+{{if $handlers.Local}}
+// Keep module selection, order and ownership. An inactive module does not
+// provide or construct handlers, install middleware or register any routes.
+func withTargetHandlers(input []appkit.Module{{if .Target.ExposurePresets}},target string{{end}}) []appkit.Module {
+ {{if .Target.ExposurePresets}}switch strings.TrimSpace(target) { {{end}}
+ {{range $plan := $handlers.Plans}}
+    {{if $.Target.ExposurePresets}}{{if .Role}}case {{printf "%q" .Role}}:{{else}}default:{{end}}{{end}}
+    {{if .Owners}}
+    return appkit.BindModuleHTTP(input,map[string]func(*appkit.Registry){
+        {{range $name,$list:= .Owners}}
+        {{printf "%q" $name}}:func(reg *appkit.Registry){
+            {{range $list}}{{if .First}}{{.Binder}}:={{.Prefix}}AppKitRegisterHTTP(reg)
+            {{end}}{{.Binder}}({{printf "%q" .Surface}})
+            {{end}}
+        },
+        {{end}}
+    })
+    {{else}}return input{{end}}
+ {{end}}
+ {{if .Target.ExposurePresets}}}{{end}}
+}
+{{end}}
+{{if $handlers.HTTP}}
+func applicationHTTP({{if .Target.ExposurePresets}}target string{{end}}) appkit.Option {
+ {{if .Target.ExposurePresets}}switch strings.TrimSpace(target) { {{end}}
+ {{range $plan := $handlers.Plans}}
+    {{if $.Target.ExposurePresets}}{{if .Role}}case {{printf "%q" .Role}}:{{else}}default:{{end}}{{end}}
+    {{if and $.Target.ExposurePresets (not .Role)}}
+    // A custom module set keeps the original implicit domain routes.
+    if role:=strings.TrimSpace(target); role!="" && role!="all"{
+       return appkit.DeclareHTTP({{range .Bindings}}{{if .Module}}
+          appkit.HTTPBinding{Entry:{{printf "%q" .Surface}}, Service:{{printf "%q" .Adapter}}, Module:{{printf "%q" .Module}}},
+       {{end}}{{end}})
+    }
+    {{end}}
+    return appkit.DeclareHTTP(
+        {{range .Bindings}}appkit.HTTPBinding{Entry:{{printf "%q" .Surface}}, Service:{{printf "%q" .Adapter}}, Module:{{printf "%q" .Module}},
+          {{if .Routes}}Protocols:[]appkit.ProtocolRoute{
+           {{range .Routes}}{Protocol:{{printf "%q" .Expose}},Pattern:{{printf "%q" .Pattern}},Public:{{.Access.Public}},Scheme:{{printf "%q" .Access.Scheme}},Policy:{{printf "%q" .Access.Policy}}},
+           {{end}}},{{end}}},
+        {{end}})
+ {{end}}
+ {{if .Target.ExposurePresets}}}{{end}}
+}
+{{end}}
+{{define "targetExposure"}}appkit.ExposeOperations(
            {{range $name,$b:=.Target.Exposure}}appkit.OperationBinding{Operation:{{printf "%q" $name}},Audience:{{printf "%q" $b.Audience}},{{if $b.Provider}}Provider:{{printf "%q" $b.Provider}},{{end}}Scheme:{{printf "%q" $b.Scheme}},Policy:{{printf "%q" $b.Policy}}},
-           {{end}}){{end}}{{end}}
+           {{end}}){{end}}

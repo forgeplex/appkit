@@ -55,7 +55,8 @@ type WorkspaceSummary struct {
 }
 
 type RepoInfo struct {
-	Declarations *DeclarationReport `json:"declarations,omitempty"`
+	ModulePermissions []PermissionInfo   `json:"modulePermissions,omitempty"`
+	Declarations      *DeclarationReport `json:"declarations,omitempty"`
 
 	Lifecycles       []LifecycleInfo  `json:"lifecycles,omitempty"`
 	Name             string           `json:"name"`
@@ -158,6 +159,16 @@ type SurfaceInfo struct {
 }
 
 type RouteInfo struct {
+	Applications []string `json:"applications,omitempty"`
+	Expose       string   `json:"expose,omitempty"`
+	Input        string   `json:"input,omitempty"`
+	Output       string   `json:"output,omitempty"`
+	Adapter      string   `json:"adapter,omitempty"`
+	Service      string   `json:"service,omitempty"`
+	declaredDoc  string
+
+	declaredBinding *assembly.AdapterBinding
+
 	ID            string          `json:"id"`
 	Repo          string          `json:"repo"`
 	Domain        string          `json:"domain"`
@@ -197,6 +208,8 @@ type RouteDocIssue struct {
 }
 
 type RouteDocLintReport struct {
+	Status           string               `json:"status"`
+	UnresolvedSites  int                  `json:"unresolvedSites,omitempty"`
 	TotalRoutes      int                  `json:"totalRoutes"`
 	DocumentedRoutes int                  `json:"documentedRoutes"`
 	ExemptRoutes     int                  `json:"exemptRoutes"`
@@ -208,27 +221,39 @@ type RouteDocLintReport struct {
 }
 
 type RepoDocLintSummary struct {
-	Repo       string `json:"repo"`
-	Domain     string `json:"domain"`
-	Total      int    `json:"total"`
-	Documented int    `json:"documented"`
-	Exempt     int    `json:"exempt"`
-	Missing    int    `json:"missing"`
-	Errors     int    `json:"errors"`
-	Advisories int    `json:"advisories"`
+	UnresolvedSites int    `json:"unresolvedSites,omitempty"`
+	Repo            string `json:"repo"`
+	Domain          string `json:"domain"`
+	Total           int    `json:"total"`
+	Documented      int    `json:"documented"`
+	Exempt          int    `json:"exempt"`
+	Missing         int    `json:"missing"`
+	Errors          int    `json:"errors"`
+	Advisories      int    `json:"advisories"`
 }
 
+type RouteResponse struct {
+	Array   bool              `json:"array,omitempty"`
+	Status  int               `json:"status"`
+	Kind    string            `json:"kind"`
+	Media   string            `json:"media,omitempty"`
+	Type    string            `json:"type,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Open    bool              `json:"open,omitempty"`
+	Fields  []RouteField      `json:"fields,omitempty"`
+}
 type RouteSpec struct {
-	PathParams     []RouteField `json:"pathParams,omitempty"`
-	QueryParams    []RouteField `json:"queryParams,omitempty"`
-	RequestType    string       `json:"requestType,omitempty"`
-	RequestOptBody bool         `json:"requestOptionalBody,omitempty"`
-	RequestBody    []RouteField `json:"requestBody,omitempty"`
-	ResponseStatus int          `json:"responseStatus,omitempty"`
-	ResponseType   string       `json:"responseType,omitempty"`
-	ResponseBody   []RouteField `json:"responseBody,omitempty"`
-	ContractPkg    string       `json:"contractPkg,omitempty"`
-	Notes          []string     `json:"notes,omitempty"`
+	Responses      []RouteResponse `json:"responses,omitempty"`
+	PathParams     []RouteField    `json:"pathParams,omitempty"`
+	QueryParams    []RouteField    `json:"queryParams,omitempty"`
+	RequestType    string          `json:"requestType,omitempty"`
+	RequestOptBody bool            `json:"requestOptionalBody,omitempty"`
+	RequestBody    []RouteField    `json:"requestBody,omitempty"`
+	ResponseStatus int             `json:"responseStatus,omitempty"`
+	ResponseType   string          `json:"responseType,omitempty"`
+	ResponseBody   []RouteField    `json:"responseBody,omitempty"`
+	ContractPkg    string          `json:"contractPkg,omitempty"`
+	Notes          []string        `json:"notes,omitempty"`
 }
 
 type RouteField struct {
@@ -328,6 +353,7 @@ type UnifiedLintSummary struct {
 }
 
 type DeclarationReport struct {
+	UnresolvedSites int                       `json:"unresolvedSites,omitempty"`
 	MountCandidates []assembly.MountCandidate `json:"mountCandidates,omitempty"`
 	Adapters        []assembly.AdapterBinding `json:"adapters,omitempty"`
 	Repo            string                    `json:"repo"`

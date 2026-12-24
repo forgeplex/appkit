@@ -416,7 +416,7 @@ func (a *App) mountRoutesIntoMux(mux *http.ServeMux, surface string, dry bool) (
 				h = verifiedBody(h)
 			}
 			h = wrap(m.authPolicy, h)
-			if h == nil {
+			if IsNilHTTPHandler(h) {
 				return false, fmt.Errorf("appkit: 模块 %q 的 AuthScheme %q 包装路由 %q 时返回了 nil handler", m.module, m.authScheme, m.pattern)
 			}
 		}
