@@ -404,7 +404,12 @@ func BuildUnifiedLintReport(snap *WorkspaceSnapshot, opts LintOptions) UnifiedLi
 						sev = "advisory"
 						fix = fmt.Sprintf("Add // @route res: 200 <ResponseStruct> above %s %s, or return a named struct in writeJSON.", rt.Method, rt.Pattern)
 					}
-					if rt.Adapter != "" {
+					if b := rt.declaredBinding; di.Rule == "route-doc-untyped-response" && b != nil {
+						fix = "Declare returns in the HTTP DSL when the response can be described."
+						if b.VerifiedModule != "" {
+							fix = fmt.Sprintf("Declare returns in @protocol %s when applicable. Leave generated Go unchanged.", b.Group)
+						}
+					} else if rt.Adapter != "" {
 						fix = "Review @doc in the HTTP declaration.\n" + rt.DocStub
 					}
 					if !matchesScope(r.Name, rt.Domain, di.File, di.Line, sev, false) {

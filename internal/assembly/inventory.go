@@ -27,6 +27,10 @@ type Inventory struct {
 // AdapterBinding identifies a single user-supplied handler binding before
 // target selection. Generated probes and RPCs never require an adapter.
 type AdapterBinding struct {
+	// VerifiedModule identifies a domain registration whose generated
+	// mount and response checker both match this declaration.
+	VerifiedModule string `json:"-"`
+
 	Middleware  []string             `json:"middleware,omitempty"`
 	Bind        map[string]string    `json:"-"`
 	InputFields map[string]wire.Rule `json:"-"`
@@ -114,9 +118,18 @@ func InspectDeclarations(dir string, p *manifest.Project) (Inventory, []AdapterB
 	if err != nil {
 		return Inventory{}, nil, nil, err
 	}
+	const module, checker = "internal/module/module.go", "internal/http/handler.go"
+	verify := p.Kind == "domain" && len(generated[module]) > 0 && len(generated[checker]) > 0
 	sites, err := mountCandidates(dir, generated)
 	if err != nil {
 		return Inventory{}, nil, nil, err
+	}
+	if verify && generated[module] == nil && generated[checker] == nil {
+		for i, b := range adapters {
+			if b.Adapter == "" {
+				adapters[i].VerifiedModule = module
+			}
+		}
 	}
 	return counts, adapters, sites, nil
 }

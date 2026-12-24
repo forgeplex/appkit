@@ -9,6 +9,7 @@ import (
 
 	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/assembly"
+	"github.com/forgeplex/appkit/internal/gen"
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
@@ -106,9 +107,57 @@ func (r *RouteInfo) handlerDir() string {
 	return filepath.ToSlash(filepath.Dir(r.File))
 }
 
+// Domain mounts remain AST routes. Never use a matching path on its own
+// to infer a response on a handwritten, stale or differently guarded route.
+type protocolResponses map[string]*assembly.AdapterBinding
+
+func indexProtocolResponses(repo *RepoInfo) protocolResponses {
+	if repo.Declarations == nil || repo.Kind != "domain" {
+		return nil
+	}
+	matches := make(protocolResponses)
+	for i, b := range repo.Declarations.Adapters {
+		if b.VerifiedModule == "" || b.Adapter != "" {
+			continue
+		}
+		if _, duplicate := matches[b.Pattern]; duplicate {
+			matches[b.Pattern] = nil
+			continue
+		}
+		matches[b.Pattern] = &repo.Declarations.Adapters[i]
+	}
+	return matches
+}
+
+func (r *RouteInfo) protocolResponse() bool {
+	b := r.declaredBinding
+	return b != nil && b.VerifiedModule != "" && len(b.Responses) > 0
+}
+
+func (p protocolResponses) match(r *RouteInfo) *assembly.AdapterBinding {
+	b := p[r.Method+" "+r.Pattern]
+	if b == nil || b.Authenticated || r.File != b.VerifiedModule ||
+		r.Surface != "" || r.Adapter != "" || r.Permission != b.Permission || r.AuthScheme != b.Scheme || r.AuthPolicy != b.Policy {
+		return nil
+	}
+	// Only domain access modes are eligible. MountAuthenticated is local to
+	// system adapters, and an unknown AST mount must never inherit returns.
+	switch r.Security {
+	case "public", "internal-service", "permission", "api-auth":
+	default:
+		return nil
+	}
+	if b.Public != (r.Security == "public") || b.Internal != (r.Security == "internal-service") ||
+		(b.Permission != "") != (r.Security == "permission") ||
+		(b.Scheme != "") != (r.Security == "api-auth") || (b.Policy != "") != (r.Security == "api-auth") {
+		return nil
+	}
+	return b
+}
+
 // Do not ask for req/res annotations to repeat the resolved wire schema.
 func adapterSpec(b *assembly.AdapterBinding) *RouteSpec {
-	s := &RouteSpec{RequestType: b.Input, ResponseType: b.Output}
+	s := &RouteSpec{RequestType: b.Input}
 	for _, key := range slices.Sorted(maps.Keys(b.InputFields)) {
 		location, name, _ := strings.Cut(b.Bind[key], ".")
 		field := adapterField(name, b.InputFields[key])
@@ -121,8 +170,15 @@ func adapterSpec(b *assembly.AdapterBinding) *RouteSpec {
 			s.QueryParams = append(s.QueryParams, field)
 		}
 	}
+	setResponses(s, b)
+	return s
+}
+
+func setResponses(s *RouteSpec, b *assembly.AdapterBinding) {
+	s.Responses, s.ResponseStatus, s.ResponseBody = nil, 0, nil
+	s.ResponseType = gen.Binding{Responses: b.Responses}.OutputType()
 	for _, c := range b.Responses {
-		item := RouteResponse{Status: c.Status, Kind: c.Kind, Type: c.Type, Open: c.Open, Headers: c.Headers}
+		item := RouteResponse{Status: c.Status, Kind: c.Kind, Type: c.Type, Array: c.Array, Open: c.Open, Headers: c.Headers}
 		for _, name := range slices.Sorted(maps.Keys(c.Fields)) {
 			item.Fields = append(item.Fields, adapterField(name, c.Fields[name]))
 		}
@@ -132,7 +188,6 @@ func adapterSpec(b *assembly.AdapterBinding) *RouteSpec {
 		s.ResponseStatus = s.Responses[0].Status
 		s.ResponseBody = s.Responses[0].Fields
 	}
-	return s
 }
 
 func adapterField(name string, r wire.Rule) RouteField {

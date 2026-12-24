@@ -233,6 +233,7 @@ type RepoDocLintSummary struct {
 }
 
 type RouteResponse struct {
+	Array   bool              `json:"array,omitempty"`
 	Status  int               `json:"status"`
 	Kind    string            `json:"kind"`
 	Type    string            `json:"type,omitempty"`

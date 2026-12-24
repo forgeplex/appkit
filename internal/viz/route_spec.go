@@ -135,6 +135,7 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 	// Index all structs and functions in internal/http (and fallback internal/ for system repos like gatewayauth/bff)
 	httpIndex := buildHTTPCodeIndex(repoDir, repo.Kind == "system")
 	fileCache := map[string][]string{}
+	protocols := indexProtocolResponses(repo)
 
 	for i := range repo.Routes {
 		r := &repo.Routes[i]
@@ -146,6 +147,9 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 		}
 		if fd == nil && r.Adapter == "" {
 			fd = httpIndex.funcs[fnName]
+		}
+		if b := protocols.match(r); b != nil {
+			r.declaredBinding = b
 		}
 		spec := buildRouteSpec(r, httpIndex, enums, contracts)
 		if spec != nil {
@@ -545,8 +549,12 @@ func cleanComment(cg *ast.CommentGroup) string {
 	return s
 }
 
+func (r *RouteInfo) looksLikeProbe() bool {
+	return strings.Contains(r.Handler, "ProbeHandler") || strings.HasSuffix(r.Pattern, "/ping")
+}
+
 func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contracts map[string]*ContractSpec) *RouteSpec {
-	if b := r.declaredBinding; b != nil && len(b.Responses) > 0 {
+	if b := r.declaredBinding; b != nil && b.Adapter != "" && len(b.Responses) > 0 {
 		return adapterSpec(b)
 	}
 	spec := &RouteSpec{}
@@ -566,6 +574,13 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 		}
 	}
 
+	// Preserve path parameters on declared protocols. Do not guess an RPC
+	// package from the access mode or a probe response from the URL suffix.
+	probe := r.looksLikeProbe()
+	if (r.Security == "internal-service" || probe) && r.protocolResponse() {
+		return spec
+	}
+
 	// 2. Internal service contract mount (e.g. /internal/v1/checkout/)
 	if r.Security == "internal-service" {
 		for pkg, c := range contracts {
@@ -580,7 +595,7 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 	}
 
 	// 3. Probe / ping route
-	if strings.Contains(r.Handler, "ProbeHandler") || strings.HasSuffix(r.Pattern, "/ping") {
+	if probe {
 		spec.ResponseStatus = 200
 		spec.ResponseType = "ProbeResponse"
 		spec.ResponseBody = []RouteField{

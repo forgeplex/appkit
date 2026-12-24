@@ -2016,13 +2016,13 @@ function renderRouteSpecPanel(r) {
   const declared = sp.responses?.length > 0;
   if (declared) {
     resBodyHTML = sp.responses.map(res => {
-      const shape = res.kind === 'data' ? 'data' : res.kind;
+      const type = (res.array ? '[]' : '') + (res.type || '');
       const headers = Object.entries(res.headers || {}).map(([k, v]) =>
         `<div class="muted-note">${esc(k)}: ${esc(v || 'string')}</div>`).join('');
       const fields = res.fields?.length ? renderParamFieldList(res.fields, false) : '';
       return `<div><div class="spec-subhead">
         <span>HTTP ${esc(res.status)}</span>
-        <span>${esc(shape)} ${esc(res.type || '')}${res.open ? ', …' : ''}</span>
+        <span>${esc(res.kind)} ${esc(type)}${res.open ? ', …' : ''}</span>
       </div>${headers}${fields}</div>`;
     }).join('');
   } else if (sp.contractPkg) {
@@ -2046,8 +2046,11 @@ function renderRouteSpecPanel(r) {
   }
 
   const reqSampleAttr = bodyCount > 0 ? esc(JSON.stringify(buildSampleJSON(sp.requestBody), null, 2)) : '';
-  const sample = resCount > 0 ? buildSampleJSON(sp.responseBody) : null;
-  const resSampleAttr = sample ? esc(JSON.stringify(sp.responses?.[0]?.kind === 'data' ? {data: sample} : sample, null, 2)) : '';
+  const branch = sp.responses?.[0];
+  let sample = resCount > 0 ? buildSampleJSON(sp.responseBody) : null;
+  if (sample && branch?.array) sample = [sample];
+  if (sample && branch?.kind === 'data') sample = {data: sample};
+  const resSampleAttr = sample ? esc(JSON.stringify(sample, null, 2)) : '';
 
   return `
     <div class="route-expand-panel">
