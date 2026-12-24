@@ -57,3 +57,25 @@ func TestGenContractCheckArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestExportCannotFallThroughToWrites(t *testing.T) {
+	d := t.TempDir()
+	const p = "version: 2\nkind: domain\ndomain: docs\nmodule: example.org/domain-docs\n"
+	if err := os.WriteFile(filepath.Join(d, ".appkit.yml"), []byte(p), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(d, "contract"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "contract/docs.appkit"), []byte(`syntax="v2" domain docs`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-target="}, {"-domain="}, {"-surface="}, {"-export="}, {"-role="}, {"-export", "openapi", "-fmt=false"}, {"-export", "openapi", "-check=false"}, {"-export", "openapi", "-surface", "web"}, {"-export", "go", "-role", "all"}} {
+		if err := runGen(append([]string{"app", "-dir", d}, args...)); err == nil {
+			t.Fatal("accepted", args)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(d, "internal/module/module.go")); !os.IsNotExist(err) {
+		t.Fatal("export must never regenerate application files")
+	}
+}

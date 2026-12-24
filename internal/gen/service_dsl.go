@@ -149,11 +149,19 @@ func (p *syntaxParser) domainService() *domainService {
 	p.want("{")
 	for !p.take("}") {
 		p.want("@")
+		doc := ""
+		if p.take("doc") {
+			doc = p.str()
+			p.want("@")
+		}
 		if p.take("handler") {
-			h := HTTPRoute{Operation: p.name("handlers"), Method: strings.ToUpper(p.ident()), Path: p.routePath()}
+			h := HTTPRoute{Doc: doc, Operation: p.name("handlers"), Method: strings.ToUpper(p.ident()), Path: p.routePath()}
 			p.bindings(&h)
 			s.Handlers = append(s.Handlers, h)
 			continue
+		}
+		if doc != "" {
+			p.fail("use @doc before an individual protocol route")
 		}
 		p.want("protocol")
 		proto := Protocol{Name: p.name("protocols")}
@@ -173,8 +181,19 @@ func (p *syntaxParser) domainService() *domainService {
 		for !p.take("}") {
 			var r Binding
 			p.want("@")
+			if p.take("doc") {
+				r.Doc = p.str()
+				p.want("@")
+			}
 			p.access(&r, false)
-			r.Pattern = strings.ToUpper(p.ident()) + " " + p.str()
+			method := strings.ToUpper(p.ident())
+			r.Pattern = method + " " + p.str()
+			if p.tok == "returns" {
+				r.Responses = p.responses(method)
+				if !r.Responses[0].native() || proto.Probe() {
+					p.fail("protocols require a native response on a user handler")
+				}
+			}
 			if err := r.validate(); err != nil {
 				p.fail("%v", err)
 			}
@@ -188,6 +207,9 @@ func (p *syntaxParser) domainService() *domainService {
 func (s domainService) render(b *strings.Builder, domain string) {
 	fmt.Fprintf(b, "\nservice %s {\n", domain)
 	for _, h := range s.Handlers {
+		if h.Doc != "" {
+			fmt.Fprintf(b, "    @doc %q\n", h.Doc)
+		}
 		fmt.Fprintf(b, "    @handler %s\n    %s %s", h.Operation, strings.ToLower(h.Method), h.Path)
 		h.renderBindings(b)
 	}
@@ -201,6 +223,9 @@ func (s domainService) render(b *strings.Builder, domain string) {
 		}
 		b.WriteString(" {\n")
 		for _, r := range proto.Routes {
+			if r.Doc != "" {
+				fmt.Fprintf(b, "        @doc %q\n", r.Doc)
+			}
 			b.WriteString("        @")
 			switch {
 			case r.Public:
@@ -213,7 +238,9 @@ func (s domainService) render(b *strings.Builder, domain string) {
 				fmt.Fprintf(b, "scheme(%q, %q)", r.Scheme, r.Policy)
 			}
 			method, path, _ := strings.Cut(r.Pattern, " ")
-			fmt.Fprintf(b, " %s %q\n", strings.ToLower(method), path)
+			fmt.Fprintf(b, " %s %q", strings.ToLower(method), path)
+			renderResponses(b, r.Responses, "        ")
+			b.WriteByte('\n')
 		}
 		b.WriteString("    }\n")
 	}

@@ -36,7 +36,9 @@ type BatchSelector struct {
 }
 
 type Operation struct {
-	Declaration *Definition `yaml:"-"`
+	inputDocs, outputDocs, summaryDocs fieldDocs
+	doc                                string
+	Declaration                        *Definition `yaml:"-"`
 
 	// AwaitJob binds a synchronous result to an admitted durable job.
 	AwaitJob string `yaml:"awaitJob,omitempty"`

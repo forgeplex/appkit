@@ -61,7 +61,7 @@ func bind() {
 		t.Fatalf("generated %v %v", got, err)
 	}
 	got, err = mountCandidates(dir, nil)
-	if err != nil || len(got) != 1 || got[0] != (MountCandidate{File: path, Line: 4, Column: 5, Call: "wrapper", Method: "GET"}) {
+	if err != nil || len(got) != 1 || got[0] != (MountCandidate{File: path, Line: 4, Column: 5, Call: "wrapper", Method: "GET", Next: "核对调用方和监听面。独立服务需单独验证，受管入口请在 DSL 声明"}) {
 		t.Fatalf("local %v %v", got, err)
 	}
 	write(t, dir, "z.go", []byte("package routes\nfunc broken(){ bindLocal("))

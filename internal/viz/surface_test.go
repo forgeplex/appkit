@@ -179,7 +179,7 @@ func handleSync(w http.ResponseWriter, r *http.Request)    {}
 		}
 		if iss.Rule == "route-public-api-path" && iss.Target == "[authd] GET /v1/legacy" {
 			sawPublicAPI = true
-			if !strings.Contains(iss.Fix, `reg.Surface("authd").MountAuthScheme`) {
+			if !strings.Contains(iss.Fix, `surface "authd"`) || !strings.Contains(iss.Fix, "@scheme") || strings.Contains(iss.Fix, "MountAuthScheme") {
 				t.Fatalf("expected surface-aware fix suggestion, got %q", iss.Fix)
 			}
 		}

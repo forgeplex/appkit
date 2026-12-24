@@ -110,8 +110,9 @@ func TestSystemHTTPDocumentation(t *testing.T) {
 		t.Fatal(set.Routes)
 	}
 	set.Package = "web"
+	set.Constructor = &HandlerConstructor{}
 	out, err := RenderAdapterGo(set)
-	if err != nil || !bytes.Contains(out, []byte("checks.CheckWorkspace")) {
+	if err != nil || !bytes.Contains(out, []byte("h.CheckWorkspace")) {
 		t.Fatal(err, string(out))
 	}
 }
@@ -138,12 +139,13 @@ type Result struct { Title string }
 			}
 		}
 		set.Package = "web"
+		set.Constructor = &HandlerConstructor{}
 		body, err := RenderAdapterGo(set)
 		if err != nil {
 			t.Fatal(err)
 		}
 		src := string(body)
-		for _, fragment := range []string{"checks mountShopMiddleware", "checkConfirm := httpserver.Admit(nil, checks.Confirm)", "checkLimit := httpserver.Admit(nil, checks.Limit)", `"POST /item", checkConfirm(`, `"GET /item/{type}", checkLimit(`} {
+		for _, fragment := range []string{"AppKitRegisterHTTP", "checkConfirm := httpserver.Admit(nil, h.Confirm)", "checkLimit := httpserver.Admit(nil, h.Limit)", `"POST /item", checkConfirm(`, `"GET /item/{type}", checkLimit(`} {
 			if !strings.Contains(src, fragment) {
 				t.Fatalf("missing %s in %s", fragment, src)
 			}

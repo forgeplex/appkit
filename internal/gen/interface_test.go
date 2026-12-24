@@ -141,7 +141,7 @@ service portal {
 	}
 }
 
-func TestV1IntoInterfaces(t *testing.T) {
+func TestV1BaselineOnly(t *testing.T) {
 	for path, old := range map[string]string{
 		"contract/shop.appkit": `syntax="v1" domain shop permission read "Read"
  type Key {id uuid} type Service {title string}
@@ -151,24 +151,28 @@ func TestV1IntoInterfaces(t *testing.T) {
 		if _, err := FormatDSL(path, []byte(old)); err == nil {
 			t.Fatal("accepted old source")
 		}
-		data, err := MigrateSyntax(path, []byte(old))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if twice, e := MigrateSyntax(path, data); e != nil || !bytes.Equal(data, twice) {
-			t.Fatal(string(twice), e)
-		}
 		if strings.HasPrefix(path, "http/") {
-			h, e := ParseHTTP(path, data)
-			if e != nil || h.Auth != "ops-session" || h.Routes[0].Path != "/v1/x-080" || h.Routes[0].Infer {
-				t.Fatal(h, e)
+			if _, err := ParseHTTP(path, []byte(old)); err == nil {
+				t.Fatal("v1 HTTP accepted by generator")
+			}
+			h, err := HistoricalBaseline.ParseHTTP(path, []byte(old))
+			if err != nil || h.Auth != "ops-session" || len(h.Routes) != 1 || h.Routes[0].Path != "/v1/x-080" || h.Routes[0].Infer || h.Routes[0].Bind["id"] != "principal.user_id" {
+				t.Fatal(h, err)
 			}
 		} else {
-			if _, err = ParseDomain(&manifest.Project{Domain: "shop", Kind: "domain"}, map[string][]byte{path: data}); err != nil {
-				t.Fatal(err)
+			p := &manifest.Project{Domain: "shop", Kind: "domain"}
+			files := map[string][]byte{path: []byte(old)}
+			if _, err := ParseDomain(p, files); err == nil {
+				t.Fatal("v1 domain accepted by generator")
+			}
+			d, err := HistoricalBaseline.ParseDomainImports(p, files, nil)
+			if err != nil || len(d.Operations) != 1 || d.Operations[0].Resource != "shop/v1/items" || d.Operations[0].Declaration.Output != "Service" {
+				t.Fatal(d, err)
 			}
 		}
 	}
+}
+func TestFormattingRetainsConstraints(t *testing.T) {
 	for _, field := range []string{"Name string `validate:\"max_items=3\"`", "Names []string `validate:\"max_items=2,min_length=3,dive,uuid\"`"} {
 		if _, err := FormatDSL("bad.appkit", []byte(`syntax="v2" domain shop type Input struct { `+field+" }")); err == nil {
 			t.Error("formatter dropped constraints", field)

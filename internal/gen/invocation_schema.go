@@ -191,3 +191,54 @@ func (d *contractDocV2) renderPayloadSchemas(b *bytes.Buffer) {
 		}
 	}
 }
+
+// Reuse the checked V2 graph. A user-facing document may include only
+// the reachable request and response DTOs, never unrelated service methods.
+func (p PublishedPackage) renderInvocationSchemas(b *bytes.Buffer, names []string) error {
+	if p.invocations == nil {
+		return fmt.Errorf("missing V2 invocation declarations")
+	}
+	d := *p.invocations
+	all := map[string]typeDef{}
+	for _, list := range [][]typeDef{d.Types, d.payloads} {
+		for _, t := range list {
+			all[t.Name] = t
+		}
+	}
+	named := map[string]bool{}
+	var include func(string)
+	include = func(name string) {
+		t, ok := all[name]
+		if !ok || named[name+"V2"] {
+			return
+		}
+		named[name+"V2"] = true
+		include(t.Alias)
+		for _, f := range t.Fields {
+			_, base := payloadType(f.Type)
+			include(base)
+		}
+	}
+	for _, name := range names {
+		if p.InvocationLimits[name] == 0 {
+			return fmt.Errorf("unknown V2 invocation %s", name)
+		}
+		include(name + "Request")
+		include(name + "Response")
+	}
+	b.WriteString("  schemas:\n")
+	for _, t := range d.legacyDoc().Types {
+		if named[t.Name] {
+			renderOpenAPISchema(b, t.Name, t.Doc, t.Fields, named, false)
+		}
+	}
+	payloads := d.payloads
+	d.payloads = nil
+	for _, t := range payloads {
+		if named[t.Name+"V2"] {
+			d.payloads = append(d.payloads, t)
+		}
+	}
+	d.renderPayloadSchemas(b)
+	return nil
+}

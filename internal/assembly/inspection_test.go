@@ -55,9 +55,6 @@ func TestMigrationInspectionDomain(t *testing.T) {
 	if err != nil || !slices.Contains(reopened.Changes, MigrationDifference{Target: "catalogd", Operation: "catalog.GetItem", Change: "mounted"}) {
 		t.Fatalf("newly exposed operation missing: %+v %v", reopened.Changes, err)
 	}
-	if _, err := PlanDomainMigration(t.Context(), old, nil); err == nil || !strings.Contains(err.Error(), "without exposure") {
-		t.Fatalf("migration gate changed: %v", err)
-	}
 	for _, dir := range []string{old, next} {
 		if _, err := os.Stat(filepath.Join(dir, "internal")); !os.IsNotExist(err) {
 			t.Fatal("inspection generated files")
@@ -233,7 +230,7 @@ func TestMigrationInspectionNestedAndRPC(t *testing.T) {
 	dir := packageProject(t)
 	write(t, dir, APIFile, []byte(ops+readOp))
 	ordinary, err := InspectMigration(t.Context(), dir, "", "", "")
-	if err != nil || ordinary.Baseline.Entries[0].Next != "preview" {
+	if err != nil || ordinary.Baseline.Entries[0].Next != "review" {
 		t.Fatal(err, ordinary)
 	}
 	write(t, dir, declaration, []byte(rpcProject))

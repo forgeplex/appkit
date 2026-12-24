@@ -193,6 +193,9 @@ func mount(){
 	if len(sites) != 8 || sites[0].File != "cmd/shop/entry.go" || sites[0].Line != 7 || sites[0].Column != 6 || sites[0].Method != "GET" || sites[1].Method != "" || sites[2].Call != "Handle" || sites[2].Method != "" || sites[3].Method != "POST" || sites[4].File != "web/entry.go" || row.Counts.Reads != 0 || row.Counts.AdapterBindings != 0 {
 		t.Fatalf("%+v", row)
 	}
+	if sites[1].Next == "" || !strings.Contains(sites[3].Next, "http/*.appkit") || !strings.Contains(FormatUnifiedLintText(report, true), "cmd/shop/entry.go:10:6 [MountPublic]") {
+		t.Fatal("missing location or advice", sites)
+	}
 	if !strings.Contains(FormatUnifiedLintText(report, false), "mount-candidates=8") {
 		t.Fatal("missing call count")
 	}

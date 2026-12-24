@@ -9,8 +9,6 @@ import (
 
 	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/internal/httpbinding"
-	"github.com/forgeplex/appkit/internal/manifest"
-	yaml "go.yaml.in/yaml/v3"
 )
 
 func (s domainService) document(path string, f sourceFile, types map[string]map[string]wire.Rule) (*contractDoc, error) {
@@ -18,6 +16,16 @@ func (s domainService) document(path string, f sourceFile, types map[string]map[
 		return nil, fmt.Errorf("%s: bind each Service method exactly once", path)
 	}
 	d := contractDoc{Version: 1, localService: true, Operations: []Operation{}, Protocols: s.Protocols, Events: f.Events, Errors: f.Errors}
+	for _, group := range d.Protocols {
+		for _, route := range group.Routes {
+			for i, c := range route.Responses {
+				route.Responses[i].docs = f.docs[c.Type]
+			}
+			if err := route.resolveResponses(types); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", path, route.Pattern, err)
+			}
+		}
+	}
 	for i := range d.Events {
 		d.Events[i].file = path
 	}
@@ -32,6 +40,10 @@ func (s domainService) document(path string, f sourceFile, types map[string]map[
 		o, err := h.localOperation(f.Domain, def, types)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", f.locations["handlers."+h.Operation], h.Operation, err)
+		}
+		o.inputDocs, o.outputDocs, o.doc = f.docs[def.Input], f.docs[def.Output], h.Doc
+		if def.policy != nil {
+			o.summaryDocs = f.docs[def.policy.Summary]
 		}
 		d.Operations = append(d.Operations, o)
 	}
@@ -125,94 +137,4 @@ func nonzeroRules(r map[string]wire.Rule) map[string]wire.Rule {
 		return nil
 	}
 	return r
-}
-
-// EquivalentProtocols treats an omitted optional protocol list as an empty
-// list. Every declared protocol including route order must still match.
-func EquivalentProtocols(a, b []Protocol) bool {
-	return slices.EqualFunc(a, b, func(x, y Protocol) bool { return reflect.DeepEqual(x, y) })
-}
-
-func EquivalentOperations(a, b []Operation) bool {
-	canonical := func(ops []Operation) []Operation {
-		out := slices.Clone(ops)
-		for i := range out {
-			out[i].Rules = nonzeroRules(maps.Clone(out[i].Rules))
-		}
-		return out
-	}
-	return reflect.DeepEqual(canonical(a), canonical(b))
-}
-
-// MigrateDomainSource reads the unexpanded field sets (before pagination)
-// and checks the printed source against the existing operation renderer.
-func MigrateDomainSource(p *manifest.Project, data []byte) ([]byte, error) {
-	old, err := ParseOperationContract(p, data)
-	if err != nil {
-		return nil, err
-	}
-	var raw contractDoc
-	if err := manifest.Strict(data, &raw); err != nil {
-		return nil, err
-	}
-	if len(raw.Types) > 0 || raw.Package != "" && raw.Package != "api" {
-		return nil, fmt.Errorf("cannot migrate custom contract package or named YAML types")
-	}
-	f := sourceFile{domainSource: domainSource{Domain: p.Domain, Types: map[string]map[string]wire.Rule{}, Operations: map[string]Definition{}, Events: raw.Events, Errors: raw.Errors}, service: &domainService{Protocols: raw.Protocols}}
-	var tree yaml.Node
-	if err := yaml.Unmarshal(data, &tree); err != nil {
-		return nil, err
-	}
-	f.collectComments(&tree)
-	for _, o := range raw.Operations {
-		if err := o.route(p.Domain); err != nil {
-			return nil, err
-		}
-		h := HTTPRoute{Operation: o.Name, Method: o.Method, Path: o.Path, Bind: o.Input, Infer: len(o.Input) == 0}
-		in, out := map[string]wire.Rule{}, map[string]wire.Rule{}
-		for key := range o.Input {
-			in[key] = o.Rules[key]
-		}
-		for _, key := range o.Output {
-			out[key] = o.Rules[key]
-		}
-		m := &methodPolicy{Public: o.Public, Platform: o.Platform(), Guarded: o.Guarded, Challenge: o.Challenge, InvalidateLocal: o.InvalidateLocal, TenantFrom: o.TenantFrom, TenantBatch: o.TenantBatch, SharedWhen: o.SharedWhen, Snapshot: o.Snapshot, Validate: o.Validate}
-		def := Definition{policy: m, Permission: strings.TrimPrefix(o.Permission, p.Domain+":"), Confirmation: o.Confirmation, Inbox: o.Inbox, AwaitJob: o.AwaitJob, Input: f.intern(o.Name+"Request", in), Output: f.intern(o.Name+"Response", out)}
-		if o.Summary != nil {
-			m.Summary = f.intern(o.Name+"Summary", o.Summary)
-		}
-		if o.Kind == "query" {
-			def.Query = o.Action
-		} else {
-			def.Command = o.Action
-		}
-		f.Operations[o.Name] = def
-		f.service.Handlers = append(f.service.Handlers, h)
-	}
-	path := "contract/" + p.Domain + ".appkit"
-	b, err := FormatDSL(path, f.render())
-	if err != nil {
-		return nil, err
-	}
-	next, err := ParseDomain(p, map[string][]byte{path: b})
-	if err != nil {
-		return nil, err
-	}
-	if !EquivalentOperations(old.Operations, next.Operations) || !EquivalentProtocols(old.Protocols, next.Protocols) || !reflect.DeepEqual(old.SDK, next.SDK) {
-		return nil, fmt.Errorf("%s: operations, protocols or SDK changed", path)
-	}
-	return b, nil
-}
-
-func (f *sourceFile) intern(name string, fields map[string]wire.Rule) string {
-	if len(fields) == 0 {
-		name = "Empty"
-	}
-	for k, t := range f.Types {
-		if reflect.DeepEqual(t, fields) {
-			return k
-		}
-	}
-	f.Types[name] = fields
-	return name
 }

@@ -572,10 +572,17 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 	fmt.Fprintf(&b, "  title: %s\n", strconv.Quote(doc.System+" V2 契约"))
 	b.WriteString("  version: \"2\"\npaths:\n")
 	for _, method := range doc.Methods {
-		fmt.Fprintf(&b, "  %s:\n    post:\n", strconv.Quote(method.Path))
+		verb := "post"
+		if method.Kind == "bidi_stream" {
+			verb = "get"
+		}
+		fmt.Fprintf(&b, "  %s:\n    %s:\n", strconv.Quote(method.Path), verb)
 		fmt.Fprintf(&b, "      operationId: %s\n", strconv.Quote(method.Name))
 		fmt.Fprintf(&b, "      description: %s\n", strconv.Quote(method.Doc))
 		fmt.Fprintf(&b, "      x-appkit-call-shape: %s\n", strconv.Quote(method.Kind))
+		if method.Permission != "" {
+			fmt.Fprintf(&b, "      x-appkit-permission: %q\n", method.Permission)
+		}
 		if method.Idempotent {
 			b.WriteString("      x-idempotent: true\n")
 		}
@@ -599,9 +606,9 @@ func renderOpenAPIV2(doc *contractDocV2) []byte {
 				fmt.Fprintf(&b, "                $ref: %s\n", strconv.Quote("#/components/schemas/"+method.Name+"ResponseV2"))
 			}
 		case "server_stream":
-			b.WriteString("        \"200\":\n          description: SSE response messages; stream errors after response commit are in-band.\n          content:\n            text/event-stream:\n              schema:\n                type: string\n")
+			streamResponse("sse").writeOpenAPI(&b)
 		case "bidi_stream":
-			b.WriteString("        \"200\":\n          description: Transport-neutral bidirectional stream; wire transport is defined separately.\n")
+			streamResponse("websocket").writeOpenAPI(&b)
 		}
 		b.WriteString("        default:\n          description: 错误（错误身份 = code 扩展成员）\n          content:\n            application/problem+json:\n              schema:\n                $ref: '#/components/schemas/Problem'\n")
 		if method.Kind != "unary" {

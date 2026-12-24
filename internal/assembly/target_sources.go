@@ -10,7 +10,7 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
-func targetSources(dir string, p *manifest.Project, transform sourceTransform) (packageInputs, error) {
+func targetSources(dir string, p *manifest.Project, syntax gen.DSLInput) (packageInputs, error) {
 	var inputs packageInputs
 	tree, err := workspace.CaptureDirectory(dir, "http")
 	if err != nil {
@@ -27,13 +27,7 @@ func targetSources(dir string, p *manifest.Project, transform sourceTransform) (
 		if err != nil {
 			return inputs, err
 		}
-		if transform != nil {
-			data, err = transform(state.Path, data)
-			if err != nil {
-				return inputs, err
-			}
-		}
-		set, err := gen.ParseHTTP(path, data)
+		set, err := syntax.ParseHTTP(path, data)
 		if err != nil {
 			return inputs, err
 		}

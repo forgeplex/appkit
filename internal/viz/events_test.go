@@ -12,7 +12,6 @@ import (
 
 	"github.com/forgeplex/appkit/internal/assembly"
 	"github.com/forgeplex/appkit/internal/contracttest"
-	"github.com/forgeplex/appkit/internal/workspace"
 )
 
 func eventFile(t *testing.T, dir, name, content string) {
@@ -426,15 +425,30 @@ event ItemCreated "catalog.item.created.v1" {id "string" required}
 
 func TestLocalServiceEventSources(t *testing.T) {
 	host, producer, consumer := eventFixture(t)
-	for _, dir := range []string{producer, consumer} {
+	for dir, src := range map[string]string{
+		producer: `syntax="v2"
+ domain catalog
+ type Key struct { ID string }
+ type Service interface { @permission(create) @command CreateItem(Key) (Key,error) }
+ service catalog { @handler CreateItem post /catalog/v1/items }
+ event ItemCreated "catalog.item.created.v1" { id "string" required }
+`,
+		consumer: `syntax="v2"
+ domain billing
+ type Key struct { ID string }
+ type Service interface { @permission(create) @inbox("catalog.item.created.v1") @command CreateInvoice(Key) (Key,error) }
+ service billing { @handler CreateInvoice post /billing/v1/invoices }
+`,
+	} {
+		domain := "catalog"
+		if dir == consumer {
+			domain = "billing"
+		}
+		if err := os.Remove(filepath.Join(dir, assembly.APIFile)); err != nil {
+			t.Fatal(err)
+		}
+		eventFile(t, dir, "contract/"+domain+".appkit", src)
 		if err := assembly.Generate(t.Context(), dir, false); err != nil {
-			t.Fatal(err)
-		}
-		m, err := assembly.PlanSyntaxMigration(t.Context(), dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := workspace.Apply(t.Context(), dir, m.Plan); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -353,7 +353,15 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle, portable bool) [
 			if roles.ports && p.ContractModule(imp) != "" && strings.HasPrefix(x.Sel.Name, "WrapService") {
 				report(x.Sel, "契约包装一律由 provides 生成")
 			}
-			if routeSelector(x.Sel.Name) || roles.typed && (imp == manifest.Framework+"/idem" && roles.codec && x.Sel.Name != "HeaderKey" || roles.settings && (imp == manifest.Framework+"/bootstrap" && x.Sel.Name != "Deps" || imp == manifest.Framework || x.Sel.Name == "Pool" || x.Sel.Name == "Bus" || x.Sel.Name == "Exec" || x.Sel.Name == "Query" || x.Sel.Name == "QueryRow") || imp == "github.com/redis/go-redis/v9" && x.Sel.Name != "Client" ||
+			if routeSelector(x.Sel.Name) {
+				fix := domainMountFix
+				if p.Kind == "system" {
+					fix = systemMountFix
+				}
+				report(x.Sel, "禁止手写 "+x.Sel.Name+"。"+fix)
+				return true
+			}
+			if roles.typed && (imp == manifest.Framework+"/idem" && roles.codec && x.Sel.Name != "HeaderKey" || roles.settings && (imp == manifest.Framework+"/bootstrap" && x.Sel.Name != "Deps" || imp == manifest.Framework || x.Sel.Name == "Pool" || x.Sel.Name == "Bus" || x.Sel.Name == "Exec" || x.Sel.Name == "Query" || x.Sel.Name == "QueryRow") || imp == "github.com/redis/go-redis/v9" && x.Sel.Name != "Client" ||
 				imp == manifest.Framework+"/httpserver" && x.Sel.Name == "OpenLoopback" && !roles.builtin ||
 				imp == p.Module && x.Sel.Name == "Module" ||
 				imp == "net/http" && roles.exports && x.Sel.Name != "Client" ||

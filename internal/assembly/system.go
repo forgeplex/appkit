@@ -35,6 +35,9 @@ func retireTargets(dir string, p *manifest.Project, out map[string][]byte, reads
 		return nil
 	}
 	for _, pkg := range p.Adapters.Transport {
+		if err := candidate(pkg + "/" + embeddedTargetFile); err != nil {
+			return err
+		}
 		if err := candidate(pkg + "/" + adapterFile); err != nil {
 			return err
 		}
@@ -70,12 +73,20 @@ func systemBindings(p *manifest.Project, rel string, f *ast.File, report func(as
 	}
 	// This cross-file identifier belongs to generated main.go. Reject
 	// references (including aliases) that could install the same chain twice.
-	if len(t.Middleware) > 0 || t.HTTP != "" {
+	if len(t.Middleware) > 0 || t.HTTP != "" || len(t.Handlers) > 0 || p.IsHTTPAssembly(path.Dir(rel)) {
 		for _, id := range f.Unresolved {
-			if id.Name == "withTargetBindings" {
-				report(id, "withTargetBindings 只能由生成入口和测试调用")
+			if id.Name == "withTargetBindings" || id.Name == "withTargetHandlers" || id.Name == "targetProtocols" {
+				report(id, id.Name+" 只能由生成入口和测试调用")
 			}
 		}
+	}
+	if slices.Contains(p.Adapters.Transport, path.Dir(rel)) {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && generatedRegistration(id.Name) {
+				report(id, "路由由 AppKit 自动装配。移除手动注册，在 http/*.appkit 声明接口，在 targets[].handlers 选择适配器并提供 NewHandler，执行 appkit gen app")
+			}
+			return true
+		})
 	}
 	required := map[string]bool{}
 	if program {
@@ -192,6 +203,7 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		}
 		return true
 	})
+	forwards := forwardedMounts(f)
 	var firstSQL, firstHTTP ast.Node
 	ast.Inspect(f, func(n ast.Node) bool {
 		x, ok := n.(*ast.SelectorExpr)
@@ -206,18 +218,25 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 		switch {
 		case imp == "database/sql" && dir == "internal/localstore" && (sel == "OpenDB" || sel == "Open"):
 			report(x.Sel, "本地存储只能通过 localstore.Open 或 localstore.OpenSQLiteReadOnly 装配")
-		case target.RequestGuard && imp == manifest.Framework && sel == "New":
-			report(x.Sel, "声明 requestGuard 的目标必须使用生成的 newHTTPApp")
+		case (target.RequestGuard || len(target.Handlers) > 0 || p.IsHTTPAssembly(dir)) && imp == manifest.Framework && sel == "New":
+			report(x.Sel, "声明 requestGuard 或 handlers 的目标必须使用生成的 newHTTPApp")
+		case sel == "AppKitRegisterHTTP" && !transport:
+			report(x.Sel, "HTTP 注册只能由生成的目标入口调用，请在 targets[].handlers 中声明")
 		case imp == manifest.Framework+"/httpserver" && (sel == "Admit" || sel == "ActionMiddleware" || sel == "ObserveResponse"):
 			report(x.Sel, "请求准入和响应观测只能由受管入口绑定")
 		case imp == manifest.Framework+"/httpserver" && sel == "Guarded":
 			report(x.Sel, "请求守卫只能由生成的嵌入入口绑定")
+		case mountArity(sel) != 0:
+			firstHTTP = x.Sel
+			if !transport || !forwards[x] {
+				report(x.Sel, "禁止手写 "+sel+"。"+systemMountFix)
+			}
 		case sel == "MountInternalService" || p.ContractModule(imp) != "" && (sel == "NewHTTPHandler" || sel == "NewHTTPHandlerV2"):
 			report(x.Sel, "单次调用契约的服务端只能由 internalRPC 生成")
 		case imp == manifest.Framework && sel == "NewEmbeddedRPC" && !compose:
 			report(x.Sel, "嵌入 RPC 目标只能在装配包创建")
-		case sel == "MountHandshake" || sel == "MountContractOperation" || sel == "MountOperation" || sel == "MountUserProtocol" || imp == manifest.Framework && (sel == "ExposeProtocols" || sel == "ProtocolRoute" || sel == "ExposeContractRoutes" || sel == "ContractRoute" || sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
-			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明")
+		case sel == "MountHandshake" || sel == "MountContractOperation" || sel == "MountOperation" || sel == "MountUserProtocol" || imp == manifest.Framework && (sel == "BindModuleHTTP" || sel == "ExposeProtocols" || sel == "ProtocolRoute" || sel == "ExposeContractRoutes" || sel == "ContractRoute" || sel == "ExposeOperations" || sel == "OperationBinding" || sel == "Middleware"):
+			report(x.Sel, "HTTP 暴露与中间件只能由受管入口声明，请核对 .appkit.yml 和 http/*.appkit 后运行 appkit gen app")
 		case imp == manifest.Framework+"/bootstrap/entry" && sel != "Flags":
 			report(x.Sel, "entry 入口由生成器独占")
 		case imp == manifest.Framework+"/bootstrap" && (sel == "Postgres" || strings.HasPrefix(sel, "Run") || strings.HasPrefix(sel, "Main")):
@@ -260,6 +279,55 @@ func inspectSystem(p *manifest.Project, rel string, f *ast.File, report func(ast
 	if firstSQL != nil && firstHTTP != nil {
 		report(firstSQL, "HTTP 适配器不能直接执行 SQL，请通过服务调用存储包")
 	}
+}
+
+// A pass-through method may decorate the generated handler. It cannot
+// choose a new pattern, permission, scheme or policy. Check the parameter
+// objects, not their spelling. Keep the call in the static review inventory.
+func forwardedMounts(f *ast.File) map[*ast.SelectorExpr]bool {
+	result := map[*ast.SelectorExpr]bool{}
+declaration:
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || fn.Body == nil || len(fn.Body.List) != 1 {
+			continue
+		}
+		arity := mountArity(fn.Name.Name)
+		stmt, ok := fn.Body.List[0].(*ast.ExprStmt)
+		if !ok || arity == 0 || fn.Type.Params.NumFields() != arity {
+			continue
+		}
+		call, ok := stmt.X.(*ast.CallExpr)
+		if !ok || len(call.Args) != arity {
+			continue
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != fn.Name.Name {
+			continue
+		}
+		var params []*ast.Ident
+		for _, field := range fn.Type.Params.List {
+			params = append(params, field.Names...)
+		}
+		if len(params) != arity {
+			continue
+		}
+		for i, expr := range call.Args[:arity-1] {
+			arg, ok := ast.Unparen(expr).(*ast.Ident)
+			if !ok || arg.Obj == nil || arg.Obj != params[i].Obj {
+				continue declaration
+			}
+		}
+		// The last argument may wrap the given handler, but a standalone
+		// replacement that ignores it is an independent registration.
+		ast.Inspect(call.Args[arity-1], func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Obj != nil && id.Obj == params[arity-1].Obj {
+				result[sel] = true
+			}
+			return !result[sel]
+		})
+	}
+	return result
 }
 
 func systemSQL(name string) bool {

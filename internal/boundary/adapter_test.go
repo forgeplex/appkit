@@ -11,8 +11,9 @@ func TestAdapterAccessAndSchemaReview(t *testing.T) {
 	fixture := func(access, extra string) string {
 		t.Helper()
 		dir := t.TempDir()
-		write(t, dir, ".appkit.yml", strings.Replace(decl, "kind: domain\ndomain:", "kind: system\nsystem:", 1)+"targets:\n- name: alpha\n  mode: postgres\nadapters:\n  transport: [internal/web]\n")
+		write(t, dir, ".appkit.yml", strings.Replace(decl, "kind: domain\ndomain:", "kind: system\nsystem:", 1)+"targets:\n- name: alpha\n  mode: postgres\n  handlers: [{adapter: internal/web, module: web}]\nadapters:\n  transport: [internal/web]\n")
 		write(t, dir, "go.mod", mod)
+		write(t, dir, "internal/web/web.go", "package web\ntype Handler struct{}\nfunc NewHandler()*Handler{return &Handler{}}")
 		write(t, dir, "cmd/alpha/program.go", `package main
 import ("github.com/forgeplex/appkit/bootstrap";"github.com/forgeplex/appkit/bootstrap/entry")
 func options(entry.Flags)(bootstrap.Options,error){return bootstrap.Options{},nil}

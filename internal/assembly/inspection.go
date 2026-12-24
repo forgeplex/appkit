@@ -28,6 +28,7 @@ type MigrationInspection struct {
 }
 
 type MigrationInventory struct {
+	Adapters []AdapterBinding `json:"adapters,omitempty"`
 	// Only present for a historical HTTP baseline with a separate, unverified
 	// contract. This fingerprint is evidence for review, not an approval token.
 	ParallelContractSHA256 string            `json:"parallelContractSHA256,omitempty"`
@@ -43,13 +44,15 @@ type MigrationInventory struct {
 }
 
 type MigrationTarget struct {
-	Target       string            `json:"target"`
-	Mode         string            `json:"mode"`
-	Roles        map[string]string `json:"roles,omitempty"`
-	Presets      map[string]string `json:"presets,omitempty"`
-	Ceiling      []string          `json:"ceiling,omitempty"`
-	Middleware   []string          `json:"middleware,omitempty"`
-	RequestGuard bool              `json:"requestGuard,omitempty"`
+	Assembly     string             `json:"assembly,omitempty"`
+	Handlers     []manifest.Handler `json:"handlers,omitempty"`
+	Target       string             `json:"target"`
+	Mode         string             `json:"mode"`
+	Roles        map[string]string  `json:"roles,omitempty"`
+	Presets      map[string]string  `json:"presets,omitempty"`
+	Ceiling      []string           `json:"ceiling,omitempty"`
+	Middleware   []string           `json:"middleware,omitempty"`
+	RequestGuard bool               `json:"requestGuard,omitempty"`
 }
 
 type MigrationEntry struct {
@@ -175,11 +178,11 @@ func readInspection(ctx context.Context, dir, role string, historical bool) (ins
 			return err
 		}
 		stage = "project declarations"
-		var transform sourceTransform
+		syntax := gen.CurrentDSL
 		if historical {
-			transform = gen.MigrateSyntax
+			syntax = gen.HistoricalBaseline
 		}
-		src.model, _, err = readTransformed(dir, transform)
+		src.model, _, err = readDeclarations(dir, syntax)
 		if err != nil || src.Kind != "system" {
 			return err
 		}
@@ -304,6 +307,9 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 		inv.Domain = dep.Domain
 	}
 	if s.Kind == "system" {
+		// Report local and exposed routes even on the old side, where the
+		// declaring package may still be called by handwritten code.
+		_, inv.Adapters = s.adapterBindings()
 		inv.Review = append(inv.Review, "runtime_modules", "resolution_unverified")
 		inv.Requires = map[string]string{}
 		for _, m := range s.Project.Modules {
@@ -342,7 +348,7 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 		}
 	}
 	for _, target := range targets {
-		t := MigrationTarget{Target: target.Name, Mode: target.Mode, Presets: target.ExposurePresets, RequestGuard: target.RequestGuard, Middleware: target.Middleware}
+		t := MigrationTarget{Target: target.Name, Mode: target.Mode, Handlers: target.Handlers, Assembly: target.Assembly, Presets: target.ExposurePresets, RequestGuard: target.RequestGuard, Middleware: target.Middleware}
 		if s.Deployment != nil && s.Deployment.Target == target.Name {
 			t.Roles = map[string]string{}
 			for _, m := range s.Deployment.Modules {
@@ -367,8 +373,6 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 			inv.Entries = append(inv.Entries, row)
 		}
 	}
-	// Suggestions refer to host binding migration. Keeping local routes
-	// with -migrate-syntax never authorizes a change to those bindings.
 	for i := range inv.Entries {
 		row := &inv.Entries[i]
 		switch {
@@ -378,8 +382,6 @@ func (s inspectionSource) inventory(dep *inspectionSource) (MigrationInventory, 
 			row.Next = "review"
 		case row.InputType != "" || strings.HasSuffix(row.Source, ".appkit"):
 			row.Next = "check_dsl"
-		case s.Kind == "domain" && s.Exposure == nil && len(s.Protocols) == 0:
-			row.Next = "preview"
 		default:
 			row.Next = "review"
 		}
@@ -562,6 +564,7 @@ func (s inspectionSource) appendProtocols(inv *MigrationInventory, t MigrationTa
 // One protocol may have several routes. Compare whole sorted groups rather
 // than pairing individual routes by index or dropping duplicate operation IDs.
 type MigrationDifference struct {
+	Adapter   string `json:"adapter,omitempty"`
 	Target    string `json:"target,omitempty"`
 	Operation string `json:"operation,omitempty"`
 	Change    string `json:"change"`
@@ -569,6 +572,22 @@ type MigrationDifference struct {
 
 func inspectionDiff(before, after MigrationInventory) []MigrationDifference {
 	changes := []MigrationDifference{}
+	// Keep declaration order inside each adapter. Reordering routes is
+	// observable in the host even when all method/path pairs are unchanged.
+	adapters := map[string][2][]AdapterBinding{}
+	for side, inv := range []MigrationInventory{before, after} {
+		for _, a := range inv.Adapters {
+			pair := adapters[a.Adapter]
+			pair[side] = append(pair[side], a)
+			adapters[a.Adapter] = pair
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(adapters)) {
+		pair := adapters[name]
+		if !reflect.DeepEqual(pair[0], pair[1]) {
+			changes = append(changes, MigrationDifference{Adapter: name, Change: "adapter_changed"})
+		}
+	}
 	if !maps.Equal(before.Requires, after.Requires) {
 		changes = append(changes, MigrationDifference{Change: "requirements_changed"})
 	}

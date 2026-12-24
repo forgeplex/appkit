@@ -14,8 +14,8 @@ import (
 	"github.com/forgeplex/appkit/internal/workspace"
 )
 
-// AdapterMount marks the four direct registration forms shared by the
-// HTTP migration and route inventory. A dynamic site is still a candidate.
+// AdapterMount marks the four direct registration forms recognized by the
+// source policy and route inventory. A dynamic site is still a candidate.
 func (c MountCandidate) AdapterMount() bool { return mountArity(c.Call) != 0 }
 
 // MountCandidate is a call site, not a route. Do not copy argument expressions,
@@ -26,6 +26,21 @@ type MountCandidate struct {
 	Column int    `json:"column"`
 	Call   string `json:"call"`
 	Method string `json:"method,omitempty"`
+	Next   string `json:"next"`
+}
+
+const systemMountFix = "在 http/*.appkit 声明 @handler 或 @expose，移除手写注册并运行 appkit gen app"
+const domainMountFix = "在 contract/*.appkit 声明域服务或协议，移除手写注册并运行 appkit gen app"
+
+func (c MountCandidate) advice() string {
+	switch {
+	case c.AdapterMount():
+		return "核对是否原样转交生成的路径与访问策略。宿主自有注册请改用 http/*.appkit"
+	case c.Call == "Handle" || c.Call == "HandleFunc" || c.Call == "wrapper" || c.Call == "Mount":
+		return "核对调用方和监听面。独立服务需单独验证，受管入口请在 DSL 声明"
+	default:
+		return "核对域契约及目标的显式暴露范围，使用生成的入口"
+	}
 }
 
 func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate, error) {
@@ -81,6 +96,7 @@ func mountCandidates(dir string, generated map[string][]byte) ([]MountCandidate,
 			}
 			pos := set.PositionFor(id.Pos(), false)
 			site := MountCandidate{File: rel, Line: pos.Line, Column: pos.Column, Call: call, Method: method}
+			site.Next = site.advice()
 			sites = append(sites, site)
 			return true
 		})

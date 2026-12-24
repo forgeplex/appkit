@@ -544,7 +544,7 @@ func cleanComment(cg *ast.CommentGroup) string {
 }
 
 func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contracts map[string]*ContractSpec) *RouteSpec {
-	if b := r.declaredBinding; b != nil && b.Output != "" {
+	if b := r.declaredBinding; b != nil && len(b.Responses) > 0 {
 		return adapterSpec(b)
 	}
 	spec := &RouteSpec{}

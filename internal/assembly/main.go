@@ -64,6 +64,7 @@ type model struct {
 	SDK                map[string][]byte
 	Composition        bool
 	Target             manifest.Target
+	EmbeddedPackage    string
 	Providers          []providerSlot
 	OperationProviders []providerSlot
 	*manifest.Project
@@ -171,7 +172,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 		var domain gen.DomainContract
 		var err error
 		if len(packages.domain) > 0 {
-			domain, err = gen.ParseDomainImports(m.Project, packages.domain, packages.loadTypes)
+			domain, err = packages.syntax.ParseDomainImports(m.Project, packages.domain, packages.loadTypes)
 			if err != nil {
 				return model{}, err
 			}
@@ -213,7 +214,7 @@ func resolveWithPackages(p *manifest.Project, api []byte, packages packageInputs
 			if !op.Invocation() {
 				continue
 			}
-			limit, ok := packages.invocationLimits[op.Capability()]
+			limit, ok := packages.invocations.InvocationLimits[op.Capability()]
 			if !ok {
 				return model{}, fmt.Errorf("%s 需要本域 contract/%sv2/contract.yaml 声明同名的 V2 单次能力和 invokeMiB", op.Name, p.Domain)
 			}
@@ -325,6 +326,10 @@ func (m model) HasTenantRPC() bool {
 	return false
 }
 
+func (m model) ProtocolChecks() (gen.ProtocolChecks, error) {
+	return gen.RenderProtocolChecks(m.Protocols)
+}
+
 func (m model) DefaultProbe() bool { return m.Kind == "domain" && len(m.Protocols) == 0 }
 func (m model) HasLiveness() bool {
 	return m.DefaultProbe() && !m.Postgres || slices.ContainsFunc(m.Protocols, protocol.Liveness)
@@ -382,11 +387,15 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	maps.Copy(out, m.packages.files)
 	for _, adapter := range slices.Sorted(maps.Keys(m.packages.adapters)) {
 		set := m.packages.adapters[adapter]
+		name := adapter + "/" + adapterFile
+		if !set.LocalHandlers() || set.Constructor == nil {
+			out[name] = nil
+			continue
+		}
 		data, err := gen.RenderAdapterGo(set)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", adapter, err)
 		}
-		name := adapter + "/" + adapterFile
 		out[name] = mark(name, data)
 	}
 	if len(m.packages.typeImports) > 0 {
@@ -416,6 +425,20 @@ func (m model) renderFiles() (map[string][]byte, error) {
 			m.Target = v
 			if v.HTTP != "" && len(m.Routes()) == 0 {
 				return nil, fmt.Errorf("http/%s.appkit: resolve HTTP sources from the workspace", v.HTTP)
+			}
+			if v.Assembly != "" {
+				set := m.packages.adapters[v.Assembly]
+				if set.Package == "" || set.Package == "main" {
+					return nil, fmt.Errorf("%s: missing embedded handler package %q", v.Name, v.Assembly)
+				}
+				m.EmbeddedPackage = set.Package
+				if err := add("target", v.Assembly+"/"+embeddedTargetFile); err != nil {
+					return nil, err
+				}
+				m.EmbeddedPackage = ""
+				// The command stays a thin entrypoint. There must not be
+				// a second copy of the same assembly in package main.
+				m.Target = manifest.Target{Name: v.Name, Mode: v.Mode}
 			}
 			if err := add("target", "cmd/"+v.Name+"/main.go"); err != nil {
 				return nil, err

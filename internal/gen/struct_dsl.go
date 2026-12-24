@@ -76,16 +76,25 @@ func (p *syntaxParser) structDecl() {
 		p.fail("expected an exported struct name")
 	}
 	p.want("struct")
-	p.file.Types[name] = p.members(0)
+	fields, docs := p.members(0)
+	p.file.Types[name] = fields
+	if docs != nil {
+		if p.file.docs == nil {
+			p.file.docs = map[string]fieldDocs{}
+		}
+		p.file.docs[name] = docs
+	}
 }
 
-func (p *syntaxParser) members(depth int) map[string]wire.Rule {
+func (p *syntaxParser) members(depth int) (map[string]wire.Rule, fieldDocs) {
+	var docs fieldDocs
 	p.want("{")
 	fields := map[string]wire.Rule{}
 	names := map[string]bool{}
 	for !p.take("}") {
+		doc := fieldDoc{text: p.fieldComment(false)}
 		name := p.ident()
-		r := p.goShape(depth)
+		r := p.goShape(depth, &doc)
 		tags := map[string]string{}
 		if p.kind == scanner.RawString {
 			s := strings.Trim(p.next(), "`")
@@ -137,9 +146,21 @@ func (p *syntaxParser) members(depth int) map[string]wire.Rule {
 				p.fail("slice needs max_items")
 			}
 		}
+		if after := p.fieldComment(true); after != "" {
+			if doc.text != "" {
+				doc.text += "\n"
+			}
+			doc.text += after
+		}
+		if doc.text != "" || len(doc.fields) > 0 {
+			if docs == nil {
+				docs = fieldDocs{}
+			}
+			docs[key] = doc
+		}
 		fields[key] = r
 	}
-	return fields
+	return fields, docs
 }
 
 func snakeField(name string) string {
@@ -153,7 +174,7 @@ func snakeField(name string) string {
 	return strings.ToLower(out.String())
 }
 
-func (p *syntaxParser) goShape(depth int) wire.Rule {
+func (p *syntaxParser) goShape(depth int, doc *fieldDoc) wire.Rule {
 	if depth > 8 {
 		p.fail("type nesting too deep")
 	}
@@ -161,7 +182,7 @@ func (p *syntaxParser) goShape(depth int) wire.Rule {
 	switch {
 	case p.take("["):
 		p.want("]")
-		item := p.goShape(depth + 1)
+		item := p.goShape(depth+1, doc)
 		r.Items = &item
 	case p.take("map"):
 		p.want("[")
@@ -170,7 +191,7 @@ func (p *syntaxParser) goShape(depth int) wire.Rule {
 		p.want("string")
 		r.StringMapBytes = -1
 	case p.take("struct"):
-		r.Fields = p.members(depth + 1)
+		r.Fields, doc.fields = p.members(depth + 1)
 	case p.take("string"):
 	default:
 		name := p.typeName()
@@ -252,8 +273,8 @@ func (p *syntaxParser) constraints(r *wire.Rule, v string) {
 	}
 }
 
-func writeMember(key string, r wire.Rule, indent string) string {
-	name, attrs := goRule(r, indent)
+func writeMember(key string, r wire.Rule, indent string, doc fieldDoc) string {
+	name, attrs := goRule(r, indent, doc)
 	jsonName := key
 	if r.Optional {
 		jsonName += ",omitempty"
@@ -265,14 +286,14 @@ func writeMember(key string, r wire.Rule, indent string) string {
 	if r.Sensitive {
 		tags += " sensitive:\"true\""
 	}
-	return fmt.Sprintf("%s%s %s `%s`\n", indent, camel(key), name, tags)
+	return doc.format(indent) + fmt.Sprintf("%s%s %s `%s`\n", indent, camel(key), name, tags)
 }
-func goRule(r wire.Rule, indent string) (string, []string) {
+func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
 	name := "string"
 	var attrs []string
 	switch {
 	case r.Items != nil:
-		t, inner := goRule(*r.Items, indent)
+		t, inner := goRule(*r.Items, indent, doc)
 		name = "[]" + t
 		if r.MinItems != 0 {
 			attrs = append(attrs, fmt.Sprintf("min_items=%d", r.MinItems))
@@ -283,7 +304,7 @@ func goRule(r wire.Rule, indent string) (string, []string) {
 			attrs = append(attrs, inner...)
 		}
 	case r.Fields != nil:
-		name = "struct " + renderFields(r.Fields, indent)
+		name = "struct " + renderFields(r.Fields, indent, doc.fields)
 	case r.StringMapBytes != 0:
 		name = "map[string]string"
 		attrs = append(attrs, fmt.Sprintf("max_bytes=%d", r.StringMapBytes))

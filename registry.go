@@ -115,8 +115,9 @@ type mountReg struct {
 }
 
 type namedHook struct {
-	fn     HookFunc
-	module string
+	httpSlot int // one-based insertion point in the Register phase, zero for an ordinary Setup
+	fn       HookFunc
+	module   string
 }
 
 type startHook struct {
@@ -547,10 +548,24 @@ func (r *Registry) resolveContribution(key bindingKey) error {
 func (r *Registry) runSetups(ctx context.Context) (err error) {
 	r.settingUp = true
 	defer func() { r.settingUp = false; r.current = "" }()
+	// Merge the deferred HTTP groups in one pass. Preserve the relative
+	// order of both earlier and later Register calls and ordinary Setups.
+	var ordered []mountReg
+	next := 0
 	for _, s := range r.setups {
+		before := len(r.mounts)
 		if e := r.runSetup(ctx, s); e != nil {
 			return e
 		}
+		if s.httpSlot > 0 && len(r.mounts) > before {
+			ordered = append(ordered, r.mounts[next:s.httpSlot-1]...)
+			ordered = append(ordered, r.mounts[before:]...)
+			r.mounts = r.mounts[:before]
+			next = s.httpSlot - 1
+		}
+	}
+	if ordered != nil {
+		r.mounts = append(ordered, r.mounts[next:]...)
 	}
 	return nil
 }

@@ -28,7 +28,12 @@ func (p Protocol) Liveness() bool { return p.Name == "Liveness" }
 
 // Readiness checks the domain service before reporting a healthy probe.
 func (p Protocol) Readiness() bool { return p.Name == "Readiness" }
-func (p Protocol) Probe() bool     { return p.Liveness() || p.Readiness() }
+func (p Protocol) httpRoute(b Binding) HTTPRoute {
+	method, path, _ := strings.Cut(b.Pattern, " ")
+	return HTTPRoute{Service: p.Name, Method: method, Path: path, Doc: b.Doc, Access: b, When: p.When}
+}
+
+func (p Protocol) Probe() bool { return p.Liveness() || p.Readiness() }
 
 // UserBound protocols have exactly one route and one target selection.
 func (p Protocol) UserBound() bool {
@@ -36,15 +41,17 @@ func (p Protocol) UserBound() bool {
 }
 
 type Binding struct {
-	Authenticated bool   `yaml:"-"`
-	RPCPermission string `yaml:"-"`
-	TenantRPC     bool   `yaml:"-"`
-	Pattern       string `yaml:"pattern"`
-	Public        bool   `yaml:"public"`
-	Permission    string `yaml:"permission"`
-	Internal      bool   `yaml:"internal"`
-	Scheme        string `yaml:"scheme"`
-	Policy        string `yaml:"policy"`
+	Responses     []HTTPResponse `yaml:"-"`
+	Doc           string         `yaml:"-"`
+	Authenticated bool           `yaml:"-"`
+	RPCPermission string         `yaml:"-"`
+	TenantRPC     bool           `yaml:"-"`
+	Pattern       string         `yaml:"pattern"`
+	Public        bool           `yaml:"public"`
+	Permission    string         `yaml:"permission"`
+	Internal      bool           `yaml:"internal"`
+	Scheme        string         `yaml:"scheme"`
+	Policy        string         `yaml:"policy"`
 }
 
 func (b Binding) Access() string {

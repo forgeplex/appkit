@@ -19,10 +19,10 @@ type ConsumerContract struct {
 	Methods      []gen.ConsumerMethod
 }
 
-func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) error {
+func (in *packageInputs) moduleLoader(dir string) func(string) (*contractpin.Archive, error) {
 	var mod, sums []byte
 	archives := map[string]*contractpin.Archive{}
-	pinned := func(module string) (*contractpin.Archive, error) {
+	return func(module string) (*contractpin.Archive, error) {
 		if mod == nil {
 			for _, lock := range []struct {
 				name string
@@ -47,6 +47,9 @@ func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) 
 		}
 		return a, nil
 	}
+}
+func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) error {
+	pinned := in.moduleLoader(dir)
 	if err := in.resolveProtocols(p, pinned); err != nil {
 		return err
 	}
@@ -104,7 +107,10 @@ func (in *packageInputs) loadConsumerContracts(dir string, p *manifest.Project) 
 			if err != nil {
 				return fmt.Errorf("%s 未核验：%w", at, err)
 			}
-			a := archives[p.ContractModule(pkg.Path)]
+			a, err := pinned(p.ContractModule(pkg.Path))
+			if err != nil {
+				return fmt.Errorf("%s 未核验：%w", at, err)
+			}
 			methods, err := gen.SelectConsumerMethods(sources, use.Type, use.Methods)
 			if err != nil {
 				return fmt.Errorf("%s (%s): %w", at, a.Version, err)

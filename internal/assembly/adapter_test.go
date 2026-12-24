@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,21 @@ import (
 	"github.com/forgeplex/appkit/internal/manifest"
 )
 
+func webFixture(t *testing.T) string {
+	t.Helper()
+	dir := systemFixture(t)
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "go.mod", []byte(fmt.Sprintf("module example.org/shop\n\ngo 1.27.4\n\nrequire github.com/forgeplex/appkit v0.0.0\nreplace github.com/forgeplex/appkit => %q\n", repo)))
+	return dir
+}
+
 func TestSystemAdapter(t *testing.T) {
 	dir := webFixture(t)
+	config := strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web, module: host}]", 1)
+	write(t, dir, declaration, []byte(config))
 	const src = "http/overview.appkit"
 	write(t, dir, src, []byte(`syntax = "v2"
 type Request struct { Account string Item string Limit *string }
@@ -34,6 +48,45 @@ service Overview {
  @public @handler Invalid get /invalid returns (Result)
 }
 `))
+	write(t, dir, "internal/web/handler.go", []byte(`package web
+import(
+"context";"net/http"
+"github.com/coder/websocket"
+"github.com/forgeplex/appkit/httpserver"
+)
+type Handler struct{}
+func NewHandler()*Handler{return &Handler{}}
+func (h *Handler) Limit(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
+     if r.Header("X-Deny")=="yes"{return httpserver.Permit{},httpserver.RejectJSON(429,[]byte("{}"))}
+     return httpserver.Permit{},nil
+}
+func (h *Handler) Check(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
+     if r.Header("X-Deny")=="yes"{return httpserver.Permit{},httpserver.RejectJSON(403,[]byte("{}"))}
+     return httpserver.Permit{},nil
+}
+func(Handler)Show(ctx context.Context,in Request)(Result,error){
+ return Result{Title:in.Account+in.Item},nil
+}
+func(Handler)Status(context.Context)(Result,error){return Result{Title:"ok"},nil}
+func(Handler)raw(w http.ResponseWriter,r *http.Request){panic("no identity")}
+func(Handler)Stream(w http.ResponseWriter,r *http.Request){
+ w.Header().Set("Content-Type","text/event-stream")
+ w.Write([]byte("data: event\n\n"))
+ if http.NewResponseController(w).Flush()==nil && r.Header.Get("X-Wait")!="" {<-r.Context().Done()}
+}
+func(Handler)Socket(w http.ResponseWriter,r *http.Request){
+ conn,err:=websocket.Accept(w,r,nil)
+ if err!=nil{return}
+ defer conn.CloseNow()
+ conn.Write(r.Context(),websocket.MessageText,[]byte("ready"))
+}
+func(Handler)Change(_ context.Context,in Request)(Result,error){
+ title:=in.Account+in.Item
+ if in.Limit!=nil{title+=*in.Limit}
+ return Result{Title:title},nil
+}
+func(Handler)Invalid(context.Context)(Result,error){return Result{},nil}
+`))
 	if err := FormatSources(t.Context(), dir, false); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +99,7 @@ service Overview {
 	if err := Generate(t.Context(), dir, true); err != nil {
 		t.Fatal(err)
 	}
-	p, err := manifest.ParseV2([]byte(fleet))
+	p, err := manifest.ParseV2([]byte(config))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,59 +107,20 @@ service Overview {
 	if err != nil || inv.AdapterBindings != 7 || len(bindings) != 7 || len(sites) != 0 || !bindings[1].Authenticated {
 		t.Fatal(inv, bindings, sites, err)
 	}
-	write(t, dir, "internal/web/app_test.go", []byte(`package web
+	write(t, dir, "cmd/shop/app_test.go", []byte(`package main
 import(
 "context";"testing";"strings";"net/http";"net/http/httptest";"time";"bufio"
 "github.com/coder/websocket"
-"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/httpserver"
+"github.com/forgeplex/appkit";"github.com/forgeplex/appkit/bootstrap";"github.com/jackc/pgx/v5/pgxpool"
 )
-type handler struct{}
-func(handler)Show(ctx context.Context,in Request)(Result,error){
- return Result{Title:in.Account+in.Item},nil
-}
-func(handler)Status(context.Context)(Result,error){return Result{Title:"ok"},nil}
-func(handler)raw(w http.ResponseWriter,r *http.Request){panic("no identity")}
-func(handler)Stream(w http.ResponseWriter,r *http.Request){
- w.Header().Set("Content-Type","text/event-stream")
- w.Write([]byte("data: event\n\n"))
- if http.NewResponseController(w).Flush()==nil && r.Header.Get("X-Wait")!="" {<-r.Context().Done()}
-}
-func(handler)Socket(w http.ResponseWriter,r *http.Request){
- conn,err:=websocket.Accept(w,r,nil)
- if err!=nil{return}
- defer conn.CloseNow()
- conn.Write(r.Context(),websocket.MessageText,[]byte("ready"))
-}
-func(handler)Change(_ context.Context,in Request)(Result,error){
- title:=in.Account+in.Item
- if in.Limit!=nil{title+=*in.Limit}
- return Result{Title:title},nil
-}
-func(handler)Invalid(context.Context)(Result,error){return Result{},nil}
-func TestMissingMiddleware(t *testing.T){
- allow:=func(context.Context,httpserver.AdmissionRequest)(httpserver.Permit,error){return httpserver.Permit{},nil}
- // The nil router would panic on any partial registration.
- for missing,checks:=range map[string]mountOverviewMiddleware{"Limit":{Check:allow},"Check":{Limit:allow}}{
-   if err:=mountOverviewHTTP(nil,handler{},checks);err==nil||err.Error()!="missing middleware: "+missing{t.Fatal(missing,err)}
-   m:=appkit.ModuleFunc("host",func(r *appkit.Registry)error{return mountOverviewHTTP(r,handler{},checks)})
-   a:=appkit.New([]appkit.Module{m},appkit.Security(appkit.SecurityMixed))
-   if err:=a.BuildHandlers(t.Context());err==nil||!strings.Contains(err.Error(),"missing middleware: "+missing){t.Fatal(missing,err)}
- }
-}
 func TestLive(t *testing.T){
- m:=appkit.ModuleFunc("host",func(r *appkit.Registry)error{
-   return mountOverviewHTTP(r,handler{},mountOverviewMiddleware{
-    Limit:func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
-     if r.Header("X-Deny")=="yes"{return httpserver.Permit{},httpserver.RejectJSON(429,[]byte("{}"))}
-     return httpserver.Permit{},nil
-    },
-    Check:func(ctx context.Context,r httpserver.AdmissionRequest)(httpserver.Permit,error){
-     if r.Header("X-Deny")=="yes"{return httpserver.Permit{},httpserver.RejectJSON(403,[]byte("{}"))}
-     return httpserver.Permit{},nil
-    },
-   })
- })
- a:=appkit.New([]appkit.Module{m},appkit.Security(appkit.SecurityMixed))
+ m:=appkit.ModuleFunc("host",func(r *appkit.Registry)error{return nil})
+ opts:=withTargetBindings(bootstrap.Options{Modules:func(bootstrap.Deps)([]appkit.Module,error){
+    return []appkit.Module{m},nil
+ }})
+ modules,err:=opts.Modules(bootstrap.Deps{Pool:&pgxpool.Pool{}})
+ if err!=nil {t.Fatal(err)}
+ a:=appkit.New(modules,appkit.Security(appkit.SecurityMixed))
  if err:=a.BuildHandlers(t.Context());err!=nil{t.Fatal(err)}
  for _,c:=range []struct{method,path,deny string; code int; want string}{
    {"GET","/api/accounts/a/items/b","",200,"\"title\":\"ab\""},
@@ -151,7 +165,8 @@ func TestLive(t *testing.T){
 }
 `))
 	run(t, dir, "mod", "tidy")
-	run(t, dir, "test", "-mod=readonly", "./internal/web")
+	run(t, dir, "test", "-mod=readonly", "./cmd/shop")
+	write(t, dir, declaration, []byte(fleet))
 	if err := os.Remove(filepath.Join(dir, src)); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +211,7 @@ func TestSystemExposesPinnedProtocols(t *testing.T) {
 	dir := systemFixture(t)
 	const module = "example.org/domain-docs"
 	const file = "internal/module/module.go"
-	const config = fleet + "modules:\n- path: " + module + "\n"
+	config := strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web}]", 1) + "modules:\n- path: " + module + "\n"
 	const sig = `syntax = "v2"
 import docs "example.org/domain-docs"
 @server(adapter:"internal/web")
@@ -227,8 +242,8 @@ func install(){
 	if err := Generate(t.Context(), dir, true); err != nil {
 		t.Fatal(err)
 	}
-	source, err := os.ReadFile(filepath.Join(dir, "internal/web", adapterFile))
-	if err != nil || !bytes.Contains(source, []byte("NotificationsHTTP")) || !bytes.Contains(source, []byte(`"POST /inbox"`)) || bytes.Contains(source, []byte("GET /extra")) || bytes.Contains(source, []byte("/internal")) {
+	source, err := os.ReadFile(filepath.Join(dir, "cmd/shop/main.go"))
+	if err != nil || !bytes.Contains(source, []byte("appkit.ExposeProtocols")) || !bytes.Contains(source, []byte(`"POST /inbox"`)) || bytes.Contains(source, []byte("GET /extra")) || bytes.Contains(source, []byte("/internal")) {
 		t.Fatalf("%s %v", source, err)
 	}
 	p, err := manifest.ParseV2([]byte(config))
@@ -276,6 +291,8 @@ func TestAdapterPathAndOwnership(t *testing.T) {
 			t.Fatalf("unexpected adapter %q", key)
 		}
 	}
+	write(t, dir, declaration, []byte(strings.Replace(fleet, "tasks: true", "tasks: true, handlers: [{adapter: internal/web, module: host}]", 1)))
+	write(t, dir, "internal/web/h.go", []byte("package web\ntype Handler struct{}\nfunc NewHandler()*Handler{return &Handler{}}"))
 	write(t, dir, file, []byte(src))
 	write(t, dir, "http/again.appkit", []byte(src))
 	if err := Generate(t.Context(), dir, false); err == nil {

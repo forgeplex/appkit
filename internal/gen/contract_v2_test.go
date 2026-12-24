@@ -87,6 +87,11 @@ func TestContractV2RenderAndOpenAPI(t *testing.T) {
 	if err := yaml.Unmarshal(files["openapi_v2.yaml"], &openapi); err != nil {
 		t.Fatalf("V2 OpenAPI is invalid YAML: %v\n%s", err, files["openapi_v2.yaml"])
 	}
+	var schema specMap
+	if err := yaml.Unmarshal(files["openapi_v2.yaml"], &schema); err != nil {
+		t.Fatal(err)
+	}
+	checkStreamDocs(t, schema, "/v2/watch", "post", "/v2/chat")
 	watch := openapi.Paths["/v2/watch"].Post
 	if openapi.OpenAPI != "3.1.0" || watch.CallShape != "server_stream" || watch.Stream.CursorField != "event_id" || watch.Stream.TerminalEvent != "feed.completed" {
 		t.Fatalf("OpenAPI V2 stream extension = %+v, document version %q", watch, openapi.OpenAPI)

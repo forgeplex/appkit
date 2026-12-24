@@ -63,13 +63,10 @@ func runGen(args []string) error {
 		compare := fs.String("compare", "", "配合 -inspect-migration 指定候选应用目录")
 		compareDomain := fs.String("compare-domain", "", "配合 -inspect-migration 指定候选宿主对应的域目录")
 		target := fs.String("target", "", "配合 -export 指定独立目标名")
-		domain := fs.String("domain", "", "配合 -export 指定域工作副本，配合宿主迁移或盘点指定旧域工作副本")
-		export := fs.String("export", "", "输出本目标完整 HTTP 绑定的 openapi 或 go 契约")
-		migrateHTTP := fs.Bool("migrate-http", false, "预览 System 手写 HTTP 注册迁移，配合 -apply DIGEST 写入")
-		tags := fs.String("tags", "", "-migrate-http 的额外 Go 构建标签，逗号分隔")
-		syntax := fs.Bool("migrate-syntax", false, "预览域根 contract/contract.yaml 或旧 .appkit 的语法迁移，配合 -apply DIGEST 写入")
-		candidate := fs.String("migrate", "", "预览独立域的候选文件，或配合 -domain 预览宿主候选目录")
-		apply := fs.String("apply", "", "指定迁移预览返回的计划摘要")
+		domain := fs.String("domain", "", "配合 -export 指定域工作副本，配合只读盘点指定基准域工作副本")
+		export := fs.String("export", "", "导出 HTTP DSL 的 openapi 或 go 契约")
+		surface := fs.String("surface", "", "配合 -target 和 -export openapi 选择具名监听面")
+		role := fs.String("role", "", "配合 -target 和 -export openapi 选择 exposurePresets 角色")
 		format := fs.Bool("fmt", false, "只格式化受管 DSL 声明，可配合 -check")
 		check := fs.Bool("check", false, "只比对应用受管文件，不写文件")
 		var report *string
@@ -83,13 +80,9 @@ func runGen(args []string) error {
 		}
 		// Presence matters. Even -compare="" or -inspect-migration=false
 		// must never fall through to the default (writing) generator.
-		inspection, invalid, syntaxMode, httpMode := false, false, false, false
+		inspection, invalid := false, false
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "migrate-http", "tags":
-				httpMode = true
-			case "migrate-syntax":
-				syntaxMode = true
 			case "inspect-migration", "compare", "compare-domain":
 				inspection = true
 			case "dir", "domain":
@@ -100,49 +93,15 @@ func runGen(args []string) error {
 				invalid = true
 			}
 		})
-		if httpMode {
-			valid := *migrateHTTP && fs.NArg() == 0
-			fs.Visit(func(f *flag.Flag) {
-				if (f.Name != "migrate-http" && f.Name != "dir" && f.Name != "tags" && f.Name != "apply") || f.Value.String() == "" {
-					valid = false
-				}
-			})
-			if !valid {
-				return fmt.Errorf("gen app -migrate-http [-dir DIR] [-tags TAGS] [-apply DIGEST]")
-			}
-			ctx := context.Background()
-			plan, err := assembly.PlanHTTPMigration(ctx, *dir, *tags)
-			if err != nil {
-				return err
-			}
-			return applyMigration(ctx, *dir, plan, *apply, os.Stdout)
-		}
-		if syntaxMode {
-			valid := *syntax && fs.NArg() == 0
-			fs.Visit(func(f *flag.Flag) {
-				if (f.Name != "migrate-syntax" && f.Name != "dir" && f.Name != "apply") || f.Value.String() == "" {
-					valid = false
-				}
-			})
-			if !valid {
-				return fmt.Errorf("gen app -migrate-syntax [-dir DIR] [-apply DIGEST]")
-			}
-			ctx := context.Background()
-			m, err := assembly.PlanSyntaxMigration(ctx, *dir)
-			if err != nil {
-				return err
-			}
-			return applyMigration(ctx, *dir, m, *apply, os.Stdout)
-		}
 		if inspection {
 			if !*inspect || invalid || fs.NArg() != 0 || (*compareDomain != "" && (*domain == "" || *compare == "")) {
 				return errors.New("用法: gen app -inspect-migration -dir BASE [-domain DOMAIN] [-compare NEXT [-compare-domain NEXT_DOMAIN]]")
 			}
-			preview, err := assembly.InspectMigration(context.Background(), *dir, *domain, *compare, *compareDomain)
+			inventory, err := assembly.InspectMigration(context.Background(), *dir, *domain, *compare, *compareDomain)
 			if err != nil {
 				return err
 			}
-			return json.NewEncoder(os.Stdout).Encode(preview)
+			return json.NewEncoder(os.Stdout).Encode(inventory)
 		}
 		if report != nil && (!*check || *format || (*report != "text" && *report != "json")) {
 			return fmt.Errorf("用法: gen app -check -report text|json")
@@ -150,30 +109,29 @@ func runGen(args []string) error {
 		if fs.NArg() != 0 {
 			return errors.New("gen app 不接受位置参数")
 		}
-		if *candidate != "" && *domain != "" && *target == "" && *export == "" && !*format && !*check {
-			ctx := context.Background()
-			m, err := assembly.PlanHostMigration(ctx, *dir, *domain, *candidate)
-			if err != nil {
-				return err
+		exporting, valid := false, true
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "export", "target", "domain", "surface", "role":
+				exporting = true
+			case "dir":
+			default:
+				valid = false
 			}
-			return applyMigration(ctx, *dir, m, *apply, os.Stdout)
-		}
-		if *target != "" || *domain != "" || *export != "" {
-			if *target == "" || *domain == "" || *export == "" || *candidate != "" || *apply != "" || *format || *check {
-				return fmt.Errorf("gen app -dir SYSTEM -domain DOMAIN -target NAME -export go|openapi")
+			if f.Value.String() == "" {
+				valid = false
 			}
-			data, err := assembly.ExportTarget(context.Background(), *dir, *domain, *target, *export)
+		})
+		if exporting {
+			if !valid || (*export != "openapi" && *export != "go") || (*export == "go" && (*domain == "" || *target == "" || *surface != "" || *role != "")) || ((*surface != "" || *role != "") && *target == "") {
+				return fmt.Errorf("gen app -dir DOMAIN -export openapi | gen app -dir SYSTEM -target NAME [-domain DOMAIN] [-surface NAME] [-role NAME] -export openapi|go")
+			}
+			data, err := assembly.ExportTarget(context.Background(), *dir, assembly.ExportOptions{Domain: *domain, Target: *target, Surface: *surface, Role: *role, Kind: *export})
 			if err != nil {
 				return err
 			}
 			_, err = os.Stdout.Write(data)
 			return err
-		}
-		if *candidate != "" || *apply != "" {
-			if *candidate == "" || *format || *check {
-				return fmt.Errorf("gen app -migrate FILE [-apply DIGEST]")
-			}
-			return migrateDomain(context.Background(), *dir, *candidate, *apply, os.Stdout)
 		}
 		if *format {
 			return assembly.FormatSources(context.Background(), *dir, *check)

@@ -1,12 +1,11 @@
 package gen
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 )
 
-func TestOneWaySyntax(t *testing.T) {
+func TestHistoricalInputDiagnostics(t *testing.T) {
 	const old = `# retained
 version: 1
 domain: catalog
@@ -30,25 +29,18 @@ operations:
 # final note
 `
 	const path = "contract/item.appkit"
-	if _, err := FormatDSL(path, []byte(old)); err == nil || !strings.Contains(err.Error(), "-migrate-syntax") {
+	if _, err := FormatDSL(path, []byte(old)); err == nil || !strings.Contains(err.Error(), "docs/DSL.md") {
 		t.Fatal(err)
 	}
-	got, err := MigrateSyntax(path, []byte(old))
+	got, err := HistoricalBaseline.read(path, []byte(old))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"// retained", "// final note", "[]struct", `oneof=one two`, "@confirmation(submit)", "action.submit", `event Updated "catalog.updated"`, `400 "invalid \"entry\""`} {
-		if !strings.Contains(string(got), fragment) {
-			t.Fatal(fragment, string(got))
-		}
-	}
-	for _, fn := range []func(string, []byte) ([]byte, error){FormatDSL, MigrateSyntax} {
-		if again, err := fn(path, got); err != nil || !bytes.Equal(again, got) {
-			t.Fatal(string(again), err)
-		}
+	if got.Types["Input"]["rows"].MaxItems != 5 || !got.Types["Input"]["rows"].Items.Fields["label"].Sensitive || got.Operations["Submit"].Confirmation != "submit" || len(got.Events) != 2 || len(got.Errors) != 1 {
+		t.Fatal("incomplete baseline")
 	}
 	for _, s := range []string{old + "---\nversion: 1\n", old + "extra: true\n", strings.Replace(old, "catalog\n", "null\n", 1), strings.Replace(old, "Input:", "Input: &anchor", 1), strings.Replace(old, "required:", "typo:", 1), strings.Replace(old, "status:", "typo:", 1)} {
-		if _, err := MigrateSyntax(path, []byte(s)); err == nil {
+		if _, err := HistoricalBaseline.read(path, []byte(s)); err == nil {
 			t.Fatal("accepted invalid input", s)
 		}
 	}

@@ -13,6 +13,7 @@ import (
 )
 
 type packageInputs struct {
+	syntax      gen.DSLInput
 	events      []gen.EventDeclaration
 	consumers   map[string]ConsumerContract
 	errors      []gen.ErrorDeclaration
@@ -22,17 +23,17 @@ type packageInputs struct {
 	httpSets    map[string]gen.HTTPSet
 	adapters    map[string]gen.HTTPSet
 
-	invocationLimits map[string]int
-	files            map[string][]byte
-	rpc              []protocol
-	tree             workspace.DirectorySnapshot
-	sources          []workspace.File
-	retired          []string
+	invocations gen.PublishedPackage
+	files       map[string][]byte
+	rpc         []protocol
+	tree        workspace.DirectorySnapshot
+	sources     []workspace.File
+	retired     []string
 }
 
 // Discover the published packages once. Bind directory membership as well as
 // the declaration bytes so an added or removed package invalidates a saved plan.
-func publishedPackages(dir string, p *manifest.Project, transform sourceTransform) (packageInputs, error) {
+func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 	tree, err := workspace.CaptureDirectory(dir, "contract")
 	if err != nil {
 		return packageInputs{}, err
@@ -58,12 +59,6 @@ func publishedPackages(dir string, p *manifest.Project, transform sourceTransfor
 			data, state, err := required(dir, "contract/"+e.Path)
 			if err != nil {
 				return packageInputs{}, err
-			}
-			if transform != nil {
-				data, err = transform(state.Path, data)
-				if err != nil {
-					return inputs, err
-				}
 			}
 			if inputs.domain == nil {
 				inputs.domain = map[string][]byte{}
@@ -96,7 +91,7 @@ func publishedPackages(dir string, p *manifest.Project, transform sourceTransfor
 			inputs.errors = append(inputs.errors, files.Errors...)
 			inputs.events = append(inputs.events, files.Events...)
 			if pkg == p.Domain+"v2" {
-				inputs.invocationLimits = files.InvocationLimits
+				inputs.invocations = *files
 			}
 			if len(files.Internal) > 0 {
 				suffix := ""

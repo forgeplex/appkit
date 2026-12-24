@@ -110,12 +110,7 @@ func renderOpenAPISchema(b *bytes.Buffer, name, doc string, fields []fieldDef, n
 	for _, f := range fields {
 		fmt.Fprintf(b, "        %s:\n", strconv.Quote(f.Name))
 		if f.rule != nil {
-			r := *f.rule
-			if response && r.Sensitive {
-				b.WriteString("          readOnly: true\n          x-appkit-sensitive: true\n")
-				r.Sensitive = false
-			}
-			renderRule(b, "          ", r)
+			renderRule(b, "          ", *f.rule, fieldDoc{}, false, response)
 		} else {
 			writeOpenAPIType(b, "          ", f.Type, named)
 		}
@@ -161,7 +156,14 @@ func writeOpenAPIType(b *bytes.Buffer, indent, typeStr string, named map[string]
 	}
 }
 
-func renderRule(b *bytes.Buffer, indent string, r wire.Rule) {
+func renderRule(b *bytes.Buffer, indent string, r wire.Rule, doc fieldDoc, open, response bool) {
+	if response && r.Sensitive {
+		b.WriteString(indent + "readOnly: true\n" + indent + "x-appkit-sensitive: true\n")
+		r.Sensitive = false
+	}
+	if desc := doc.description(); desc != "" {
+		fmt.Fprintf(b, "%sdescription: %q\n", indent, desc)
+	}
 	if r.Sensitive && r.Composite() {
 		b.WriteString(indent + "writeOnly: true\n")
 	}
@@ -171,15 +173,19 @@ func renderRule(b *bytes.Buffer, indent string, r wire.Rule) {
 	}
 	if r.Items != nil {
 		fmt.Fprintf(b, "%stype: array\n%sminItems: %d\n%smaxItems: %d\n%sitems:\n", indent, indent, r.MinItems, indent, r.MaxItems, indent)
-		renderRule(b, indent+"  ", *r.Items)
+		renderRule(b, indent+"  ", *r.Items, fieldDoc{fields: doc.fields}, false, response)
 		return
 	}
 	if r.Fields != nil {
-		fmt.Fprintf(b, "%stype: object\n%sadditionalProperties: false\n%sproperties:\n", indent, indent, indent)
+		fmt.Fprintf(b, "%stype: object\n%sadditionalProperties: %t\n", indent, indent, open)
+		if len(r.Fields) == 0 {
+			return
+		}
+		b.WriteString(indent + "properties:\n")
 		keys := slices.Sorted(maps.Keys(r.Fields))
 		for _, k := range keys {
 			fmt.Fprintf(b, "%s  %q:\n", indent, k)
-			renderRule(b, indent+"    ", r.Fields[k])
+			renderRule(b, indent+"    ", r.Fields[k], doc.fields[k], false, response)
 		}
 		keys = slices.DeleteFunc(keys, func(k string) bool { return r.Fields[k].Optional })
 		if len(keys) == 0 {
