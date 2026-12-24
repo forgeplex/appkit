@@ -2,6 +2,32 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.1（2026-12-25）
+
+升级 .appkit 类型系统、显式响应边界与 contract.appkit，移除废弃 http.contract 链路
+
+本版完善 .appkit 声明表达力、消除非 JSON 路由的误报告警、支持发布型契约包使用 .appkit，并清理零使用的旧版链路与解析器。
+
+主要变更：
+1. .appkit 类型系统与 Wire Codec 升级
+   - 支持原生 Go 标量 int、int64、float64、bool，支持显式 json tag（camelCase / PascalCase / snake_case），放开嵌套可选复合结构，新增 validate:"allow_empty" 与 validate:"nullable"，支持有界 json.RawMessage（强制 validate:"max_bytes=..."）。
+   - 支持顶层 typed []T 数组响应（returns ([]T) / returns (json []T)）及同状态码联合分支 |（OpenAPI 3.1 导出 oneOf）；生成适配器保留局部具名结构体类型，不再退化为匿名 struct。
+   - 保留存量 string 字段上的 validate:"decimal" 与 validate:"integer" 兼容，避免对存量金额与整数字符串契约造成破坏性变更。
+2. 显式原生响应边界与 viz 路由检查
+   - 新增 returns (binary) / returns (binary "mime") / returns (media "mime")、returns (redirect)、returns (passthrough)，与 sse / websocket 并列。
+   - 生成的 CheckHTTPResponse 按声明校验媒体类型与 3xx Location 头，OpenAPI 导出 x-appkit-boundary，appkit viz -lint-routes 不再对显式边界误报 route-doc-untyped-response。
+3. gen contract 与 gen app 原生支持 .appkit
+   - 支持 contract/<pkg>/contract.appkit（v1 与 v2 streaming），通过 appkit gen contract、appkit gen app、appkit contract-check 及双向兼容检查，与 contract.yaml 生成逐字节一致的契约包代码与 OpenAPI。
+4. 架构减法与不兼容清理（相对 v0.26.0）
+   - 移除零使用的 http.default.contract / session 绑定链、-export go / -domain 导出以及旧版 YAML / syntax = "v1" .appkit 解析器。
+   - 根模块公开 API 移除 5 个废弃符号：(*Registry).MountContractOperation、ActionChain、ContractRoute、ExposeContractRoutes、httpserver.ActionMiddleware；lint 与 cache/redis 两个嵌套模块无不兼容 API 变更。
+
+升级指引：
+1. 同步升级主模块、lint（lint/v0.26.1）、cache/redis（cache/redis/v0.26.1）及 CLI / CI 引用到 v0.26.1。
+2. 如项目曾引用已移除的 http.default.contract 或 session，改用 applications.<程序>.http.<入口>.services 引用 adapter 服务，域操作使用 exposure。
+3. 运行 appkit sync、appkit gen app、appkit gen app -check 与 appkit check；原有使用匿名内联结构体的适配器生成文件会自动收敛为具名结构体，直接重新生成并复核单测即可。
+4. 可按需为非 JSON 路由补充 returns (binary / media / redirect / passthrough)，为 camelCase/PascalCase/数值字段补充原生类型，并将 contract/<pkg>/contract.yaml 迁移为 contract.appkit。
+
 ## v0.26.0（2026-12-24）
 
 用一份 applications 声明装配程序、HTTP 入口和后台任务
