@@ -602,8 +602,14 @@ func TestApplicationHasOneRootDeclaration(t *testing.T) {
 	dir := systemFixture(t)
 	name := "cmd/shop/" + declaration
 	write(t, dir, name, []byte(fleet))
-	if err := Generate(t.Context(), dir, false); err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "applications") {
-		t.Fatalf("expected nested application location and guidance, got %v", err)
+	for _, check := range []bool{true, false} {
+		if err := Generate(t.Context(), dir, check); err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "applications") {
+			t.Fatalf("expected nested application location and guidance (check=%t), got %v", check, err)
+		}
+	}
+	issues := driftIssues(t, dir)
+	if len(issues) != 1 || issues[name].Kind != "rule" || issues[name].Line != 1 || !strings.Contains(issues[name].Message, "applications") {
+		t.Fatalf("missing guidance in drift report: %#v", issues)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != fleet {
 		t.Fatal(err, string(b))

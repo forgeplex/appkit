@@ -16,6 +16,15 @@ import (
 
 const deploymentFile = "internal/assembly/deployment.gen.go"
 
+// Both the generation plan and the read-only source scan use this rule.
+// Ignore standalone deliverables outside the managed module.
+func nestedDeclaration(name string) bool {
+	return name != declaration && path.Base(name) == declaration &&
+		!strings.HasPrefix(name, "docs/") && !strings.HasPrefix(name, "sdk/") && !manifest.InNodeModules(name)
+}
+
+const rootDeclarationHint = "System 只使用根目录的 .appkit.yml，请将程序合并到根清单的 applications 并移除嵌套清单"
+
 // retireTargets removes only intact, path-bound generated target and adapter
 // files. A handwritten file is never a deletion request.
 func retireTargets(dir string, p *manifest.Project, out map[string][]byte, reads *driftReads) error {
@@ -61,8 +70,10 @@ func retireTargets(dir string, p *manifest.Project, out map[string][]byte, reads
 			}
 			return nil
 		}
-		if d.Name() == declaration && name != declaration {
-			return fmt.Errorf("%s:1: System 只使用根目录的 .appkit.yml，请将程序合并到根清单的 applications 并移除嵌套清单", name)
+		// Read-only reports collect all locations in scan instead of
+		// stopping on a single issue in this retirement pass.
+		if reads == nil && nestedDeclaration(name) {
+			return fmt.Errorf("%s:1: %s", name, rootDeclarationHint)
 		}
 		if d.Type().IsRegular() && path.Dir(name) != "." && (d.Name() == embeddedTargetFile || d.Name() == adapterFile) {
 			return candidate(name)

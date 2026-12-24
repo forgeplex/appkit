@@ -46,6 +46,9 @@ func scan(dir string, m model, out map[string][]byte, portable bool) ([]Problem,
 		if _, owned := out[rel]; owned {
 			return nil
 		}
+		if p.Kind == "system" && nestedDeclaration(rel) {
+			issues = append(issues, Problem{rel, 1, rootDeclarationHint})
+		}
 		if p.Kind == "system" && manifest.InNodeModules(rel) {
 			if strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql") || d.Name() == "go.mod" || d.Name() == "go.work" || d.Name() == "sqlc.yaml" {
 				return fmt.Errorf("%s: 前端依赖目录不能包含应用源码、Go 模块或 SQL", rel)
