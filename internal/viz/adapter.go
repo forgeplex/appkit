@@ -129,6 +129,11 @@ func indexProtocolResponses(repo *RepoInfo) protocolResponses {
 	return matches
 }
 
+func (r *RouteInfo) protocolResponse() bool {
+	b := r.declaredBinding
+	return b != nil && b.VerifiedModule != "" && len(b.Responses) > 0
+}
+
 func (p protocolResponses) match(r *RouteInfo) *assembly.AdapterBinding {
 	b := p[r.Method+" "+r.Pattern]
 	if b == nil || b.Authenticated || r.File != b.VerifiedModule ||

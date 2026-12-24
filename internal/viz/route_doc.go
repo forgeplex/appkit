@@ -227,10 +227,10 @@ func isRouteDocExempt(r *RouteInfo) bool {
 	if r.Security == "internal-service" {
 		return true
 	}
-	if strings.HasSuffix(r.Pattern, "/ping") || strings.Contains(r.Handler, "ProbeHandler") || strings.Contains(r.Handler, "NewPingHandler") {
-		return true
+	if r.protocolResponse() {
+		return false
 	}
-	return false
+	return r.looksLikeProbe() || strings.Contains(r.Handler, "NewPingHandler")
 }
 
 // applyRouteDocAndLint parses @route annotations for a route, merges overrides into RouteSpec,
@@ -331,7 +331,7 @@ func applyRouteDocAndLint(
 	// domain mount. Only the response comes from the verified contract.
 	binding := r.declaredBinding
 	protocol := binding != nil && binding.VerifiedModule != ""
-	if protocol && len(binding.Responses) > 0 {
+	if r.protocolResponse() {
 		if r.Spec == nil {
 			r.Spec = &RouteSpec{}
 		}

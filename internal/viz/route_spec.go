@@ -549,6 +549,10 @@ func cleanComment(cg *ast.CommentGroup) string {
 	return s
 }
 
+func (r *RouteInfo) looksLikeProbe() bool {
+	return strings.Contains(r.Handler, "ProbeHandler") || strings.HasSuffix(r.Pattern, "/ping")
+}
+
 func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contracts map[string]*ContractSpec) *RouteSpec {
 	if b := r.declaredBinding; b != nil && b.Adapter != "" && len(b.Responses) > 0 {
 		return adapterSpec(b)
@@ -570,13 +574,15 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 		}
 	}
 
+	// Preserve path parameters on declared protocols. Do not guess an RPC
+	// package from the access mode or a probe response from the URL suffix.
+	probe := r.looksLikeProbe()
+	if (r.Security == "internal-service" || probe) && r.protocolResponse() {
+		return spec
+	}
+
 	// 2. Internal service contract mount (e.g. /internal/v1/checkout/)
 	if r.Security == "internal-service" {
-		// A declared internal protocol is not an RPC mount. Keep the path
-		// parameters and let its verified response replace any inference.
-		if b := r.declaredBinding; b != nil && b.VerifiedModule != "" && len(b.Responses) > 0 {
-			return spec
-		}
 		for pkg, c := range contracts {
 			if c.System == r.Domain || strings.Contains(r.Pattern, "/"+c.System+"/") {
 				spec.ContractPkg = pkg
@@ -589,7 +595,7 @@ func buildRouteSpec(r *RouteInfo, idx *httpCodeIndex, enums *enumIndex, contract
 	}
 
 	// 3. Probe / ping route
-	if strings.Contains(r.Handler, "ProbeHandler") || strings.HasSuffix(r.Pattern, "/ping") {
+	if probe {
 		spec.ResponseStatus = 200
 		spec.ResponseType = "ProbeResponse"
 		spec.ResponseBody = []RouteField{

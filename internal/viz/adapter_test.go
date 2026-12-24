@@ -364,6 +364,7 @@ service jobs {
     @protocol Ready {
         @public get "/jobs/tracker" returns { 200 (native View) 202 (native) }
         @public get "/jobs/list" returns { 200 (native []View) 202 (native) }
+        @public get "/jobs/runs/{id}/ping" returns (native View)
         @public get "/jobs/archive"
     }
     @protocol Events {
@@ -423,7 +424,7 @@ service jobs {
 	if len(lint.Issues) != 1 || !strings.Contains(lint.Issues[0].Fix, "returns in @protocol Ready") {
 		t.Fatalf("generated source advice: %+v", lint.Issues)
 	}
-	if len(routes) != 6 {
+	if len(routes) != 7 {
 		t.Fatal(len(routes))
 	}
 	for _, route := range routes {
@@ -456,6 +457,10 @@ service jobs {
 	}
 	if r := routes["/jobs/events/{id}"]; r.Security != "internal-service" || r.Spec == nil || len(r.Spec.Responses) != 1 || r.Spec.Responses[0].Kind != "sse" {
 		t.Fatal(r)
+	}
+	ping := routes["/jobs/runs/{id}/ping"]
+	if ping.DocStatus != "ok" || ping.Spec == nil || len(ping.Spec.PathParams) != 1 || ping.Spec.ResponseType != "View" || len(ping.Spec.Notes) != 0 {
+		t.Fatalf("business route mistaken for a probe: %+v", ping)
 	}
 	internal := routes["/jobs/events/{id}"]
 	contracts := map[string]*ContractSpec{"first": {System: "jobs"}, "second": {System: "jobs"}}
@@ -507,7 +512,7 @@ func Extra(reg *appkit.Registry) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if dup.RouteDocLint.TotalRoutes != 7 {
+		if dup.RouteDocLint.TotalRoutes != 8 {
 			t.Fatalf("lost registration in %s: %+v", file, dup.RouteDocLint)
 		}
 		missing := false
