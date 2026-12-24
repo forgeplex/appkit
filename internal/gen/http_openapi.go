@@ -386,15 +386,92 @@ func writeOpenAPIUnion(b *bytes.Buffer, g []HTTPResponse) {
 	}
 	fmt.Fprintf(b, "        \"%d\":\n          description: %q\n", c0.Status, desc)
 	problem := !c0.native() && c0.Status >= 400
-	writeOpenAPIHeaders(b, c0.Headers, problem)
+	var jsonBranches []HTTPResponse
+	binaryMedia := map[string]bool{}
+	boundaries := map[string]bool{}
+	var hasSSE, hasWS, hasRedirect, hasPassthrough, hasEmpty bool
+	for _, c := range g {
+		switch c.Kind {
+		case "binary":
+			boundaries["binary"] = true
+			media := c.Media
+			if media == "" {
+				media = "application/octet-stream"
+			}
+			binaryMedia[media] = true
+		case "redirect":
+			boundaries["redirect"] = true
+			hasRedirect = true
+		case "passthrough":
+			boundaries["passthrough"] = true
+			hasPassthrough = true
+		case "sse":
+			hasSSE = true
+		case "websocket":
+			hasWS = true
+		case "empty":
+			hasEmpty = true
+		case "native":
+			if c.Fields != nil {
+				jsonBranches = append(jsonBranches, c)
+			} else {
+				hasEmpty = true
+			}
+		default:
+			jsonBranches = append(jsonBranches, c)
+		}
+	}
+	headers := c0.Headers
+	if hasRedirect {
+		headers = maps.Clone(c0.Headers)
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		if _, ok := headers["Location"]; !ok {
+			headers["Location"] = ""
+		}
+	}
+	writeOpenAPIHeaders(b, headers, problem)
+	if hasWS {
+		b.WriteString("          x-appkit-upgrade: websocket\n          x-appkit-coverage: handshake-only\n")
+	}
+	if hasSSE {
+		b.WriteString("          x-appkit-coverage: stream-headers-only\n")
+	}
+	sortedBoundaries := slices.Sorted(maps.Keys(boundaries))
+	if len(sortedBoundaries) == 1 {
+		fmt.Fprintf(b, "          x-appkit-boundary: %s\n", sortedBoundaries[0])
+	} else if len(sortedBoundaries) > 1 {
+		fmt.Fprintf(b, "          x-appkit-boundaries: [%s]\n", strings.Join(sortedBoundaries, ", "))
+	}
+	if hasPassthrough {
+		b.WriteString("          x-appkit-schema: passthrough\n")
+	}
+	if hasEmpty {
+		b.WriteString("          x-appkit-declared-empty: true\n")
+	}
+	if !problem && len(jsonBranches) == 0 && len(binaryMedia) == 0 && !hasSSE {
+		return
+	}
 	b.WriteString("          content:\n")
 	if problem {
 		b.WriteString("            application/problem+json: {schema: {type: object}}\n")
 	}
-	b.WriteString("            application/json:\n              schema:\n                oneOf:\n")
-	for _, c := range g {
-		b.WriteString("                  -\n")
-		c.writeJSONSchema(b, "                    ")
+	if len(jsonBranches) == 1 {
+		b.WriteString("            application/json:\n              schema:\n")
+		jsonBranches[0].writeJSONSchema(b, "                ")
+	} else if len(jsonBranches) > 1 {
+		b.WriteString("            application/json:\n              schema:\n                oneOf:\n")
+		for _, c := range jsonBranches {
+			b.WriteString("                  -\n")
+			c.writeJSONSchema(b, "                    ")
+		}
+	}
+	for _, media := range slices.Sorted(maps.Keys(binaryMedia)) {
+		fmt.Fprintf(b, "            %q:\n              schema: {type: string, format: binary}\n", media)
+	}
+	if hasSSE {
+		b.WriteString("            text/event-stream:\n              schema: {type: string}\n")
 	}
 }
 

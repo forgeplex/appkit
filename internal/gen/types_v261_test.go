@@ -151,3 +151,64 @@ service Orders {
 		}
 	}
 }
+
+func TestNativeBoundaryUnionOpenAPI(t *testing.T) {
+	const src = `syntax = "v2"
+
+type Summary struct {
+    ID string ` + "`json:\"id\"`" + `
+}
+
+@server (adapter: "internal/export" prefix: /v1)
+service Export {
+    @authenticated
+    @handler Download
+    get /download returns {
+        200 (binary "text/csv" | binary "application/pdf")
+    }
+
+    @authenticated
+    @handler Negotiate
+    get /negotiate returns {
+        200 (native Summary | binary "text/csv")
+    }
+
+    @public
+    @handler Bounce
+    get /bounce returns {
+        303 (redirect | binary "text/html")
+    }
+}
+`
+	set, err := ParseHTTP("http/export.appkit", []byte(src))
+	if err != nil {
+		t.Fatalf("ParseHTTP failed: %v", err)
+	}
+	oa, err := (HTTPDocument{Name: "export", Adapters: []HTTPSet{set}}).Render()
+	if err != nil {
+		t.Fatalf("OpenAPI Render failed: %v", err)
+	}
+	oaText := string(oa)
+	for _, want := range []string{
+		`x-appkit-boundary: binary`,
+		`"text/csv":`,
+		`"application/pdf":`,
+		`format: binary`,
+		`x-appkit-boundaries: [binary, redirect]`,
+		`"Location":`,
+		`"text/html":`,
+	} {
+		if !strings.Contains(oaText, want) {
+			t.Fatalf("OpenAPI missing %q:\n%s", want, oaText)
+		}
+	}
+	// Download has only binary branches and must not emit application/json.
+	_, afterDownload, ok := strings.Cut(oaText, `"/v1/download":`)
+	if !ok {
+		t.Fatalf("missing /v1/download in OpenAPI:\n%s", oaText)
+	}
+	downloadSec, _, _ := strings.Cut(afterDownload, "\n  \"/v1/")
+	if strings.Contains(downloadSec, "application/json") || strings.Contains(downloadSec, "oneOf") {
+		t.Fatalf("binary-only union erroneously emitted JSON/oneOf:\n%s", downloadSec)
+	}
+}
