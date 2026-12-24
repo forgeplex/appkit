@@ -197,7 +197,11 @@ func renderGoShape(r wire.Rule, named bool) string {
 	b.WriteString("struct{")
 	for _, key := range slices.Sorted(maps.Keys(r.Fields)) {
 		child := r.Fields[key]
-		fmt.Fprintf(&b, "%s %s `%s`;", goFieldName(key, child), renderGoShape(child, named), shapeStructTag(key, child))
+		tag := fmt.Sprintf("json:%q", jsonField(key, &child))
+		if named {
+			tag = shapeStructTag(key, child)
+		}
+		fmt.Fprintf(&b, "%s %s `%s`;", goFieldName(key, child), renderGoShape(child, named), tag)
 	}
 	b.WriteString("}")
 	return b.String()
