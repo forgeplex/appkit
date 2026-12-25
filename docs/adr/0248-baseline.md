@@ -71,11 +71,11 @@ TestManagedDomainAndSystem 还验证普通读接口修改路由、重命名和�
 | 35 | 框架生成基础契约测试，业务开发者补充真实业务规则测试，禁止空测试通过 | 空测试 | [#258](https://github.com/forgeplex/appkit/issues/258) 验收 | `internal/acceptance` | 待验 |
 | 36 | 以 Contract 为唯一事实源，自动生成 Go Client、OpenAPI、接口文档及其他支持的语言 SDK | 手写SDK | [#250](https://github.com/forgeplex/appkit/issues/250) 契约 | `internal/gen` | 待验 |
 | 37 | 集成到 AppKit CLI 和 Viz，检查所有项目的版本、规则覆盖、架构违规和技术债 | 文档与检查漂移 | [#258](https://github.com/forgeplex/appkit/issues/258) 验收 | `internal/acceptance` | 待验 |
-| 38 | 完成真实项目验证后，全部强制迁移并删除旧实现，不长期保留兼容层 | 并存旧入口 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgrade` | 待验 |
+| 38 | 完成真实项目验证后，全部强制迁移并删除旧实现，不长期保留兼容层 | 并存旧入口 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgradeplan` | 待验 |
 | 39 | 自有商户接口整体切换，第三方强制协议由适配器保持 | 自有协议豁免 | [#252](https://github.com/forgeplex/appkit/issues/252) 入口 | `httpserver` | 待验 |
 | 40 | 新增能力必须融入已有开发路径，需要替换技术方案时统一迁移 | 多技术路线 | [#249](https://github.com/forgeplex/appkit/issues/249) 工具链 | `internal/archcheck` | 待验 |
-| 41 | 建立真实 Domain、Gateway 和 System 验证矩阵，发布前验证受影响消费者，破坏性版本进行全量验证 | 仅跑样例 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgrade` | 待验 |
-| 42 | 所有项目使用统一的架构基线。破坏性升级强制全量迁移，普通补丁按影响范围升级 | 混用基线 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgrade` | 待验 |
+| 41 | 建立真实 Domain、Gateway 和 System 验证矩阵，发布前验证受影响消费者，破坏性版本进行全量验证 | 仅跑样例 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgradeplan` | 待验 |
+| 42 | 所有项目使用统一的架构基线。破坏性升级强制全量迁移，普通补丁按影响范围升级 | 混用基线 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgradeplan` | 待验 |
 | 43 | 强制领域状态变更通过聚合或领域对象的方法执行，关键字段私有化 | 外部改状态 | [#253](https://github.com/forgeplex/appkit/issues/253) 领域 | `internal/assembly` | 待验 |
 | 44 | 固定使用 New 和 Restore 两种受控构造入口，禁止外层随意构造非法领域对象 | 字面量恢复 | [#253](https://github.com/forgeplex/appkit/issues/253) 领域 | `internal/assembly` | 待验 |
 | 45 | 禁止共享领域实体。跨域只共享 Contract 类型，领域内部拥有各自的业务模型 | 共享实体 | [#253](https://github.com/forgeplex/appkit/issues/253) 领域 | `internal/assembly` | 待验 |
@@ -95,7 +95,7 @@ TestManagedDomainAndSystem 还验证普通读接口修改路由、重命名和�
 | 59 | 框架自动管理访问日志、Trace、Metrics 和通用错误日志，Domain 只声明业务审计事件及必要的业务指标 | 日志泄漏 | [#257](https://github.com/forgeplex/appkit/issues/257) 运行时 | `job` | 待验 |
 | 60 | AppKit 固定一套传输规范，包括 UUID、UTC 时间、精确十进制字符串和超出 JavaScript 安全范围的整数表示 | 时间无时区 | [#251](https://github.com/forgeplex/appkit/issues/251) 校验 | `apperr` | 待验 |
 | 61 | Contract 声明业务错误，框架生成强类型错误及 HTTP、RPC 映射，业务代码禁止自行构造外部错误结构 | 未声明错误 | [#251](https://github.com/forgeplex/appkit/issues/251) 校验 | `apperr` | 待验 |
-| 62 | 允许破坏性迁移，保留 apidiff 报告、迁移说明和消费方验证 | 旧版阻断升级 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgrade` | 待验 |
+| 62 | 允许破坏性迁移，保留 apidiff 报告、迁移说明和消费方验证 | 旧版阻断升级 | [#259](https://github.com/forgeplex/appkit/issues/259) 迁移 | `internal/upgradeplan` | 待验 |
 | 63 | 从 Contract、Migration 和应用声明生成 API 文档、ER 图、事件目录、权限目录和依赖关系图，禁止重复手写技术事实 | 手填关系图 | [#258](https://github.com/forgeplex/appkit/issues/258) 验收 | `internal/acceptance` | 待验 |
 | 64 | 将架构规范、正确示例、错误解释集成到 AppKit CLI，支持结构化 JSON 输出 | 规则无法定位 | [#249](https://github.com/forgeplex/appkit/issues/249) 工具链 | `internal/archcheck` | 待验 |
 | 65 | 支持 `appkit fix`，自动修复确定性的结构、格式、生成物和规则漂移问题，禁止自行修改业务语义、权限及数据 | 自动猜业务意图 | [#249](https://github.com/forgeplex/appkit/issues/249) 工具链 | `internal/archcheck` | 待验 |
