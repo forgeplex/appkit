@@ -259,7 +259,7 @@ func newClientWithPolicy(p clientPolicy) (*Client, error) {
 				(!strings.EqualFold(via[0].URL.Scheme, request.URL.Scheme) || !strings.EqualFold(via[0].URL.Host, request.URL.Host)) {
 				for name := range request.Header {
 					switch strings.ToLower(name) {
-					case "x-service-authorization", "x-api-key", "x-auth-token":
+					case "authorization", "cookie", "proxy-authorization", "x-service-authorization", "x-api-key", "x-auth-token":
 						delete(request.Header, name)
 					}
 				}

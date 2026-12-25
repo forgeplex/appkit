@@ -3,16 +3,16 @@
 // operationService is the local implementation of the declared SDK.
 // HTTP and contract calls both enter the same application service.
 type operationService struct{ svc *domain.Service }
-{{range .Operations}}{{if .Invocation}}{{continue}}{{end}}
+{{range .Operations}}{{if .Invocation}}{{continue}}{{end}}{{$op:=.}}
 func (a operationService) {{.Name}}(ctx context.Context{{if .Input}},req c{{$i}}.{{.Name}}Request{{end}})(c{{$i}}.{{.Name}}Reply,error){
  {{if .CompositeInput}}in,err:=wire.Convert[domain.{{.Name}}Input](req)
  if err!=nil{return c{{$i}}.{{.Name}}Reply{},err}
  out,err:=a.svc.{{.Name}}(ctx,in){{else}}out,err:=a.svc.{{.Name}}(ctx,domain.{{.Name}}Input{
- {{range $key,$source:=.Input}}{{field $key}}:req.{{field $key}},
+ {{range $key,$source:=.Input}}{{$op.FieldName $key}}:req.{{$op.FieldName $key}},
  {{end}}}){{end}}
  if err!=nil{return c{{$i}}.{{.Name}}Reply{},err}
  {{if .CompositeOutput}}return wire.Convert[c{{$i}}.{{.Name}}Reply](out){{else}}return c{{$i}}.{{.Name}}Reply{
- {{range .Output}}{{field .}}:out.{{field .}},
+ {{range .Output}}{{$op.FieldName .}}:out.{{$op.FieldName .}},
  {{end}}},nil{{end}}
 }
 {{end}}

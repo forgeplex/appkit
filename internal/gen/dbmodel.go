@@ -10,8 +10,8 @@ import (
 
 // DBColumn records a migrated column and its model field.
 type DBColumn struct {
-	Name, SQLType, GoName, GoType   string
-	NotNull, PrimaryKey, HasDefault bool
+	Name, SQLType, GoName, GoType            string
+	NotNull, PrimaryKey, HasDefault, IsArray bool
 }
 
 // DBTable describes a domain table in migration column order.
@@ -181,6 +181,47 @@ func ParseMigrationTables(domain string, migrations map[string][]byte) ([]DBTabl
 						words = rest
 						continue
 					}
+					if take("rename", "column") {
+						if len(words) >= 3 && words[1] == "to" {
+							oldName, newName := unquote(words[0]), unquote(words[2])
+							for i := range t.Columns {
+								if t.Columns[i].Name == oldName {
+									t.Columns[i].Name = newName
+									t.Columns[i].GoName = camel(newName)
+									break
+								}
+							}
+						}
+						words = rest
+						continue
+					}
+					if take("alter", "column") || take("alter") {
+						if len(words) >= 2 {
+							colName := unquote(words[0])
+							words = words[1:]
+							idx := slices.IndexFunc(t.Columns, func(c DBColumn) bool { return c.Name == colName })
+							if idx >= 0 {
+								switch {
+								case take("set", "data", "type") || take("type"):
+									if len(words) > 0 {
+										sqlType, isArr, _ := parseSQLColumnType(words)
+										t.Columns[idx].SQLType = sqlType
+										t.Columns[idx].IsArray = isArr
+									}
+								case take("set", "not", "null"):
+									t.Columns[idx].NotNull = true
+								case take("drop", "not", "null"):
+									t.Columns[idx].NotNull = false
+								case take("set", "default"):
+									t.Columns[idx].HasDefault = true
+								case take("drop", "default"):
+									t.Columns[idx].HasDefault = false
+								}
+							}
+						}
+						words = rest
+						continue
+					}
 					if !take("add", "column") {
 						words = rest
 						continue
@@ -204,21 +245,9 @@ func ParseMigrationTables(domain string, migrations map[string][]byte) ([]DBTabl
 						return nil, fmt.Errorf("%s: invalid column in %s", file, name)
 					}
 					col := unquote(words[0])
-					c := DBColumn{Name: col, GoName: camel(col), SQLType: words[1]}
-					words = words[2:]
-					switch {
-					case c.SQLType == "character" && take("varying"):
-						c.SQLType = "character varying"
-					case c.SQLType == "double" && take("precision"):
-						c.SQLType = "double precision"
-					case c.SQLType == "timestamp":
-						if take("(") {
-							words = words[slices.Index(words, ")")+1:]
-						}
-						if take("with", "time", "zone") {
-							c.SQLType = "timestamp with time zone"
-						}
-					}
+					sqlType, isArr, remaining := parseSQLColumnType(words[1:])
+					c := DBColumn{Name: col, GoName: camel(col), SQLType: sqlType, IsArray: isArr}
+					words = remaining
 					for len(words) > 0 {
 						switch {
 						case take("("):
@@ -258,17 +287,90 @@ func ParseMigrationTables(domain string, migrations map[string][]byte) ([]DBTabl
 			c := &t.Columns[i]
 			t.HasTenantID = t.HasTenantID || c.Name == "tenant_id"
 			c.NotNull = c.NotNull || c.PrimaryKey
-			c.GoType = dbTypes[c.SQLType]
-			if c.GoType == "" {
-				c.GoType = "string"
+			baseGoType := dbTypes[c.SQLType]
+			if c.IsArray {
+				if baseGoType == "" {
+					return nil, fmt.Errorf("unsupported array element type %q on %s.%s", c.SQLType, t.Name, c.Name)
+				}
+				c.GoType = "[]" + baseGoType
+			} else {
+				if baseGoType == "" {
+					baseGoType = "string"
+				}
+				c.GoType = baseGoType
 			}
-			if !c.NotNull && c.GoType != "json.RawMessage" && c.GoType != "[]byte" {
+			if !c.NotNull && !strings.HasPrefix(c.GoType, "[]") && c.GoType != "json.RawMessage" {
 				c.GoType = "*" + c.GoType
 			}
 		}
 		result = append(result, *t)
 	}
 	return result, nil
+}
+
+// parseSQLColumnType parses a SQL column type (including multi-word types,
+// optional type modifiers like varchar(64), and [] / ARRAY suffixes) and returns
+// the normalized base SQL type, whether it is an array, and remaining tokens.
+func parseSQLColumnType(words []string) (sqlType string, isArray bool, rest []string) {
+	if len(words) == 0 {
+		return "", false, nil
+	}
+	sqlType = words[0]
+	words = words[1:]
+	take := func(prefix ...string) bool {
+		if len(words) < len(prefix) || !slices.Equal(words[:len(prefix)], prefix) {
+			return false
+		}
+		words = words[len(prefix):]
+		return true
+	}
+	skipParens := func() {
+		if !take("(") {
+			return
+		}
+		depth := 1
+		for len(words) > 0 && depth > 0 {
+			switch words[0] {
+			case "(":
+				depth++
+			case ")":
+				depth--
+			}
+			words = words[1:]
+		}
+	}
+	switch {
+	case sqlType == "character" && take("varying"):
+		sqlType = "character varying"
+		skipParens()
+	case sqlType == "double" && take("precision"):
+		sqlType = "double precision"
+	case sqlType == "timestamp":
+		skipParens()
+		if take("with", "time", "zone") {
+			sqlType = "timestamp with time zone"
+		} else if take("without", "time", "zone") {
+			sqlType = "timestamp"
+		}
+	default:
+		skipParens()
+	}
+	for {
+		if take("[") {
+			for len(words) > 0 && words[0] != "]" {
+				words = words[1:]
+			}
+			take("]")
+			isArray = true
+			continue
+		}
+		if take("array") {
+			isArray = true
+			continue
+		}
+		break
+	}
+	return sqlType, isArray, words
 }
 
 // RenderDBModelAndInfra renders domain entities, transaction dependencies and sqlc queries.
@@ -282,8 +384,9 @@ func RenderDBModelAndInfra(modulePath, domain string, tenant bool, tables []DBTa
 	var usesJSON, usesTime bool
 	for _, t := range tables {
 		for _, c := range t.Columns {
-			usesJSON = usesJSON || c.GoType == "json.RawMessage"
-			usesTime = usesTime || strings.TrimPrefix(c.GoType, "*") == "time.Time"
+			base := strings.TrimPrefix(strings.TrimPrefix(c.GoType, "*"), "[]")
+			usesJSON = usesJSON || base == "json.RawMessage"
+			usesTime = usesTime || base == "time.Time"
 		}
 	}
 	if usesJSON {

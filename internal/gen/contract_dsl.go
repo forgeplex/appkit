@@ -257,7 +257,11 @@ func (p *contractDSLParser) parseMethod() contractMethodDSL {
 			p.want(")")
 		case "invokeMiB":
 			p.want("(")
-			m.invokeMiB = p.number()
+			n := p.number()
+			if n < 1 || n > 64 {
+				p.fail("invokeMiB must be an integer from 1 to 64")
+			}
+			m.invokeMiB = n
 			p.want(")")
 		case "cursor":
 			p.want("(")

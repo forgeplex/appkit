@@ -99,7 +99,7 @@ func JSONFields(r *http.Request, binding map[string]string, rules map[string]wir
 	for _, field := range slices.Sorted(maps.Keys(result)) {
 		rule := rules[field]
 		val := result[field]
-		if rule.Nullable && val == "null" && strings.HasPrefix(binding[field], "body.") {
+		if rule.Nullable && (val == wire.NullValue || (val == "null" && (rule.Composite() || rule.IsTypedScalar() || rule.IsRaw()))) && strings.HasPrefix(binding[field], "body.") {
 			continue
 		}
 		if rule.IsRaw() || rule.Composite() {

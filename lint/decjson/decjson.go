@@ -27,7 +27,7 @@ import (
 	"go/ast"
 	"go/types"
 	"reflect"
-	"strings"
+	"strconv"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -83,18 +83,21 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// jsonTagged 判定字段是否带有效的 json tag。json:"-" 表示明确不参与
-// 序列化，不报告；tag 名为空（仅选项，如 json:",omitempty"）仍算参与。
+// jsonTagged 判定字段是否带有效的 json tag。仅当完整 tag 值为 "-" 时
+// encoding/json 忽略该字段（"json:\"-,\" 会序列化为字面键名 \"-\"）。
 func jsonTagged(f *ast.Field) bool {
 	if f.Tag == nil {
 		return false
 	}
-	tag := reflect.StructTag(strings.Trim(f.Tag.Value, "`"))
-	name, ok := tag.Lookup("json")
+	raw, err := strconv.Unquote(f.Tag.Value)
+	if err != nil {
+		return false
+	}
+	name, ok := reflect.StructTag(raw).Lookup("json")
 	if !ok {
 		return false
 	}
-	return strings.Split(name, ",")[0] != "-"
+	return name != "-"
 }
 
 // decimalIdents 收集类型表达式里解析到 decimal 包的标识符，

@@ -346,6 +346,9 @@ func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
 	case r.Items != nil:
 		t, inner := goRule(*r.Items, indent, doc)
 		name = "[]" + t
+		if r.Nullable {
+			attrs = append(attrs, "nullable")
+		}
 		if r.MinItems != 0 {
 			attrs = append(attrs, fmt.Sprintf("min_items=%d", r.MinItems))
 		}
@@ -375,7 +378,7 @@ func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
 	if r.Cursor {
 		attrs = append(attrs, "omitempty")
 	}
-	if r.Nullable {
+	if r.Nullable && r.Items == nil {
 		attrs = append(attrs, "nullable")
 	}
 	if r.AllowEmpty {
