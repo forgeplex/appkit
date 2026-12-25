@@ -126,13 +126,34 @@ func mcpSchema(r wire.Rule) map[string]any {
 
 // NewMCPHandler serves the POST request/response subset of MCP over HTTP.
 // URI template variables match one nonempty segment.
-func NewMCPHandler(log *slog.Logger, serverName, version string, tools []MCPTool, resources []MCPResource) http.Handler {
-	tools = append([]MCPTool{}, tools...)
-	resources = append([]MCPResource{}, resources...)
+func NewMCPHandler(log *slog.Logger, serverName, version string, inTools []MCPTool, inResources []MCPResource) http.Handler {
+	tools := make([]MCPTool, len(inTools))
+	copy(tools, inTools)
+	resources := make([]MCPResource, len(inResources))
+	copy(resources, inResources)
 	variable := regexp.MustCompile(`\\\{[a-zA-Z0-9_]+\\\}`)
 	patterns := make([]*regexp.Regexp, len(resources))
+	staticResources := make([]MCPResource, 0, len(resources))
+	type mcpResourceTemplate struct {
+		URITemplate string `json:"uriTemplate"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		MimeType    string `json:"mimeType"`
+	}
+	templateResources := make([]mcpResourceTemplate, 0)
 	for i, res := range resources {
-		patterns[i] = regexp.MustCompile("^" + variable.ReplaceAllString(regexp.QuoteMeta(res.URITemplate), `[^/?#]+`) + "$")
+		quoted := regexp.QuoteMeta(res.URITemplate)
+		if variable.MatchString(quoted) {
+			templateResources = append(templateResources, mcpResourceTemplate{
+				URITemplate: res.URITemplate,
+				Name:        res.Name,
+				Description: res.Description,
+				MimeType:    res.MimeType,
+			})
+		} else {
+			staticResources = append(staticResources, res)
+		}
+		patterns[i] = regexp.MustCompile("^" + variable.ReplaceAllString(quoted, `[^/?#]+`) + "$")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -180,7 +201,9 @@ func NewMCPHandler(log *slog.Logger, serverName, version string, tools []MCPTool
 		case "tools/list":
 			reply["result"] = map[string]any{"tools": tools}
 		case "resources/list":
-			reply["result"] = map[string]any{"resources": resources}
+			reply["result"] = map[string]any{"resources": staticResources}
+		case "resources/templates/list":
+			reply["result"] = map[string]any{"resourceTemplates": templateResources}
 		case "tools/call":
 			var p struct {
 				Name      string

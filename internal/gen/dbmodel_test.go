@@ -162,3 +162,35 @@ CREATE TABLE "transfer".transfer_merchant_order_refs_p0
 		t.Fatalf("unexpected tables: %+v", tables)
 	}
 }
+
+func TestRenderDBModelTenantCompositePK(t *testing.T) {
+	tables, err := ParseMigrationTables("issue", map[string][]byte{
+		"0002_issues.sql": []byte(`
+CREATE TABLE "issue".milestones (
+	tenant_id text NOT NULL,
+	id        text NOT NULL,
+	title     text NOT NULL,
+	PRIMARY KEY (tenant_id, id)
+);
+`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := RenderDBModelAndInfra("example.com/issue", "issue", true, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(files["gen/infra/crud.gen.sql"])
+	for _, want := range []string{"AutoGetMilestoneByID", "AutoCreateMilestone", "AutoDeleteMilestone", "WHERE id = $1 AND tenant_id = $2"} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("missing %q in %s", want, sql)
+		}
+	}
+	deps := string(files["gen/infra/deps.gen.go"])
+	for _, want := range []string{"type MilestoneRepo interface", "GetByID(ctx context.Context, id string, tenantID string) (model.Milestone, error)", "Milestone MilestoneRepo"} {
+		if !strings.Contains(deps, want) {
+			t.Fatalf("missing %q in %s", want, deps)
+		}
+	}
+}
