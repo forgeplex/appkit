@@ -2,6 +2,19 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.5（2026-12-25）
+
+Release v0.26.5
+
+- Add `appkit.RequireVerifiedTenant(ctx)` to replace repetitive inline tenant-check boilerplate in generated HTTP handlers.
+- Add generic deep-copy `wire.Clone[T](v T) T` to replace expanded `CopyInput` struct/slice/map clone boilerplate in generated HTTP and operation files.
+- Add `httpserver.WriteOutput`, `httpserver.CheckNoReplayOrQuery`, and `httpserver.CaptureBody` to replace inline response projection, replay/query validation, and confirmation body-teeing blocks in `internal/assembly/templates/http.tmpl`.
+- Slim `internal/assembly/templates/http.tmpl` and `internal/assembly/templates/operation.tmpl` to delegate to these runtime helpers.
+
+- Add `Authorize func(ctx context.Context) error` to `httpserver.MCPTool` and `httpserver.MCPResource`, plus `MCPTool.WithAuthorize(...)`.
+- Enforce per-tool authorization before `tool.Call` (returning MCP tool error `isError: true` with `PERMISSION_DENIED`) and per-resource authorization before `res.Read` (returning JSON-RPC `-32003` with `PERMISSION_DENIED`).
+- Allow a single `/mcp` endpoint in DSL (`internal/gen`) to host tools/resources with distinct `@permission(...)` / `@authenticated` annotations: the HTTP route mounts with `MountAuthenticated` when permissions differ, and each generated tool/resource enforces its own `(appkit.PermissionDecl{Code: ...}).Authorize(ctx)` check.
+
 ## v0.26.4（2026-12-25）
 
 修复 MCP 协议细节、WebSocket 严格解码、DistinctFrom 空指针校验，并闭环租户表 CRUD 与 Repo 生成
