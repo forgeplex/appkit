@@ -31,6 +31,21 @@ func Convert[T any](v any) (T, error) {
 	return out, err
 }
 
+// ValidatePageBounds validates paginated list/report item counts against the requested limit.
+func ValidatePageBounds(limitRaw string, itemCount int, reportTotalRaw string, isReport bool) error {
+	limit, _ := strconv.Atoi(limitRaw)
+	if isReport {
+		total, err := strconv.ParseInt(reportTotalRaw, 10, 64)
+		if err != nil || total < int64(itemCount) {
+			return apperr.New("INVALID_OUTPUT", 500, "报表总数无效")
+		}
+	}
+	if itemCount > limit {
+		return apperr.New("INVALID_OUTPUT", 500, "分页结果超过请求上限")
+	}
+	return nil
+}
+
 // Clone returns a deep copy of a wire DTO so authorization hooks cannot mutate caller input.
 func Clone[T any](v T) T {
 	rv := reflect.ValueOf(v)

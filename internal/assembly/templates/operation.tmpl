@@ -2,28 +2,20 @@
     "{{.Module}}/gen/dto"
     "context"{{if .Op.AwaitJob}}
     "time"
-    "github.com/forgeplex/appkit/job"{{end}}{{if .Op.Guarded}}
-    "sync"{{end}}{{if .Op.LookupTenant}}
-    "unicode/utf8"{{end}}
+    "github.com/forgeplex/appkit/job"{{end}}
  {{if .Op.Inbox}}"sync/atomic"
     "reflect"
     "slices"
- {{end}}{{if .Op.Paginated}}"strconv"{{end}}
+ {{end}}
  {{if and .Op.LookupTenant .Op.SensitiveInput}}"log/slog"{{end}}
-    {{if or .Op.Write (and .Op.Declaration .Tenant) .Op.Handshake .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.Predicate .Op.Paginated .Op.Redemption .Op.Intake}}"github.com/forgeplex/appkit/apperr"{{end}}
+    {{if or .Op.Write .Op.Independent .Op.Predicate .Op.Redemption .Op.Intake .Op.Inbox .Op.LookupTenant (and .Op.ScopePermission (not .Op.Platform) .Op.TenantFrom)}}"github.com/forgeplex/appkit/apperr"{{end}}
     "github.com/forgeplex/appkit/contract/wire"
-    {{if or (and .Op.Declaration .Tenant) .Op.Handshake .Op.AwaitJob .Op.Platform .Op.ScopePermission .Op.Dispatch}}"strings"{{end}}{{if or .Op.Declaration .Op.Handshake .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Inbox}}
+    {{if .Op.AwaitJob}}"strings"{{end}}{{if or .Op.Declaration .Op.Handshake .Op.AwaitJob (eq .Op.Action "current") .Op.Confirmation .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.Inbox .Op.Guarded .Op.LookupTenant .Op.TenantFrom}}
     "github.com/forgeplex/appkit"{{end}}
-    {{if or (and .Op.Declaration .Tenant) .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.ScopePermission .Op.Dispatch .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/callctx"{{end}}
+    {{if or .Op.AwaitJob .Op.Independent (and .Op.InvalidateLocal (not .Op.Platform)) .Op.Inbox .Op.TenantFrom}}"github.com/forgeplex/appkit/callctx"{{end}}
     {{if or .Op.Handshake .Op.AwaitJob .Op.Independent .Op.Platform .Op.Snapshot .Op.Dispatch .Op.ScopePermission .Op.InvalidateLocal .Op.Inbox}}"github.com/forgeplex/appkit/tx"{{end}}
 {{end}}
 {{with .Op}}{{$op:=.}}
-{{if and .Declaration $.Tenant}}func check{{.Name}}Actor(ctx context.Context)error{
-    a,ok:=appkit.ActorFrom(ctx)
-    if !ok||strings.TrimSpace(a.TenantID)==""||a.TenantID!=callctx.From(ctx).TenantID{return apperr.PermissionDenied("verified tenant required")}
-    return nil
-}
-{{end}}
 {{if .LookupTenant}}type {{.Name}}Input struct {
     resolvedTenant string
     {{range $key,$source:=.Input}}{{$op.DTOField $key}}
@@ -67,40 +59,18 @@ func Validate{{.Name}}Input(in {{.Name}}Input)error{
 {{if or .Dispatch .Handshake}}
 // Check{{.Name}}Scope rejects inherited authority before object lookup or confirmation.
 func Check{{.Name}}Scope(ctx context.Context)error{
-    if err:=ctx.Err();err!=nil{return err}
-    actor,ok:=appkit.ActorFrom(ctx)
-    tenant:=callctx.From(ctx).TenantID
-    _,api:=appkit.AuthPrincipalFrom(ctx)
-    _,service:=appkit.ServicePrincipalFrom(ctx)
-    if !ok || api || service || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!=tenant ||
-        {{if .Platform}}tenant!=""{{else}}strings.TrimSpace(tenant)==""{{end}} ||
-        tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!appkit.Check(ctx,"{{.Permission}}"){
-        return apperr.PermissionDenied("verified user scope required")
-    }
-    return nil
+    return appkit.CheckUserScope(ctx,{{.Platform}},"{{.Permission}}",tx.HasTx(ctx),tx.ReadsAllTenants(ctx))
 }
 {{else if .Platform}}
 // Check{{.Name}}Scope requires an explicit permission and an unpartitioned actor.
 func Check{{.Name}}Scope(ctx context.Context)error{
-    actor,ok:=appkit.ActorFrom(ctx)
-    if !ok || strings.TrimSpace(actor.UserID)=="" || actor.TenantID!="" || callctx.From(ctx).TenantID!="" ||
-        tx.HasTx(ctx) || tx.ReadsAllTenants(ctx) || !appkit.Check(ctx,"{{.Permission}}"){{if .ScopePermission}} || !appkit.Check(ctx,"{{.ScopePermission}}"){{end}}{
-        return apperr.PermissionDenied("platform scope required")
-    }
-    return nil
+    return appkit.CheckPlatformScope(ctx,"{{.Permission}}","{{.ScopePermission}}",tx.HasTx(ctx),tx.ReadsAllTenants(ctx))
 }
 {{else if .ScopePermission}}
-
 // Check{{.Name}}Scope runs before replay and again at the service boundary.
 func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
-    actor,ok:=appkit.ActorFrom(ctx)
-    tenant:=callctx.From(ctx).TenantID
-    if tx.HasTx(ctx)||tx.ReadsAllTenants(ctx)||!ok||strings.TrimSpace(actor.UserID)==""||strings.TrimSpace(tenant)==""||actor.TenantID!=tenant||
-        !appkit.Check(ctx,"{{.Permission}}")||
-        {{if .TenantFrom}}in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"||in.{{field .TenantFrom.Field}}!=tenant&&{{else if .SharedWhen}}(in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}})&&{{end}}!appkit.Check(ctx,"{{.ScopePermission}}"){
-        return apperr.PermissionDenied("command scope denied")
-    }
-    return nil
+    {{if .TenantFrom}}if in.{{field .TenantFrom.Field}}=="00000000-0000-0000-0000-000000000000"{return apperr.PermissionDenied("command scope denied")}
+    {{end}}return appkit.CheckCommandScope(ctx,"{{.Permission}}","{{.ScopePermission}}",{{if .TenantFrom}}in.{{field .TenantFrom.Field}}!=callctx.From(ctx).TenantID{{else if .SharedWhen}}in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}{{else}}true{{end}},tx.HasTx(ctx),tx.ReadsAllTenants(ctx))
 }
 {{end}}
 {{if .Inbox}}
@@ -130,7 +100,7 @@ func(s *Service) Prepare{{.Name}}Delivery(ctx context.Context,eventID string,in 
 }
 
 func(s *Service) check{{.Name}}Command(ctx context.Context,in {{.Name}}Input)error{
-    {{if and .Declaration $.Tenant}}if err:=check{{.Name}}Actor(ctx);err!=nil{return err}
+    {{if and .Declaration $.Tenant}}if err:=appkit.RequireVerifiedTenant(ctx);err!=nil{return err}
     {{end}}{{if .Declaration}}if err:=(appkit.PermissionDecl{Code:"{{.Permission}}"}).Authorize(ctx);err!=nil{return err}{{end}}
     if err:=Validate{{.Name}}Input(in);err!=nil{return err}
     return s.Authorize{{.Name}}(ctx,wire.Clone(in))
@@ -145,9 +115,7 @@ func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Inpu
  if err:=Validate{{.Name}}Input(in);err!=nil{return "",err}
  owner,err:=s.Authorize{{.Name}}(ctx,wire.Clone(in))
  if err!=nil{return "",err}
- if owner==""||owner=="00000000-0000-0000-0000-000000000000"||strings.TrimSpace(owner)!=owner||!utf8.ValidString(owner)||strings.ContainsRune(owner,0)||in.resolvedTenant!=""&&in.resolvedTenant!=owner{
-  return "",apperr.PermissionDenied("invalid tenant command scope")
- }
+ if err:=appkit.ValidateTenantOwner(owner,in.resolvedTenant);err!=nil{return "",err}
  input.resolvedTenant=owner
  return owner,nil
 }
@@ -155,7 +123,7 @@ func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Inpu
 func(s *Service) {{.Name}}(ctx context.Context,in {{.Name}}Input)(out {{.Name}}Output,err error){
     {{if .Handshake}}if err=appkit.ConsumeHandshake(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
 {{end}}{{if .Confirmation}}if err=appkit.ConsumeConfirmation(ctx,"{{$.Domain}}.{{.Name}}");err!=nil{return}
-    {{end}}{{if and .Declaration $.Tenant (not .Inbox)}}if err=check{{.Name}}Actor(ctx);err!=nil{return}{{end}}{{if or (and .Declaration (not .Inbox)) .Confirmation (eq .Action "current")}}
+    {{end}}{{if and .Declaration $.Tenant (not .Inbox)}}if err=appkit.RequireVerifiedTenant(ctx);err!=nil{return}{{end}}{{if or (and .Declaration (not .Inbox)) .Confirmation (eq .Action "current")}}
     if err=(appkit.PermissionDecl{Code:"{{.Permission}}",Challenge:{{.Challenge}}}).Authorize(ctx);err!=nil{return}
     {{end}}{{if .Inbox}}
     if err=s.check{{.Name}}Command(ctx,in);err!=nil{return}
@@ -174,15 +142,8 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
     {{if and .Declaration (eq .Kind "query")}}if err=s.Authorize{{.Name}}(ctx,wire.Clone(in));err!=nil{return}
     {{end}}validate:=func(out {{.Name}}Output)error{
-        {{if .Paginated}}
-        limit,_:=strconv.Atoi(in.Limit)
-        {{if eq .Action "report"}}
-        total,e:=strconv.ParseInt(out.Total,10,64)
-        if e!=nil||total<int64(len(out.Items)){return apperr.New("INVALID_OUTPUT",500,"报表总数无效")}
-        {{end}}
-        if len(out.Items)>limit{return apperr.New("INVALID_OUTPUT",500,"分页结果超过请求上限")}
-        {{end}}
-        return wire.ValidateOutput(out)
+        {{if .Paginated}}if err:=wire.ValidatePageBounds(in.Limit,len(out.Items),{{if eq .Action "report"}}out.Total,true{{else}}"",false{{end}});err!=nil{return err}
+        {{end}}return wire.ValidateOutput(out)
     }
     {{if .Intake}}
     // The normalizer receives no services, ambient identity or writer.
@@ -255,26 +216,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     })
     {{if .Guarded}}
     }
-    err=func()(guardErr error){
-        var mu sync.Mutex
-        open:=true
-        // A missing call or a recovered writer panic cannot count as success.
-        var result error=apperr.Unavailable(nil)
-        defer func(){
-            mu.Lock()
-            defer mu.Unlock()
-            open=false
-            if guardErr==nil{guardErr=result}
-        }()
-        return s.guard{{.Name}}(caller,guardInput,func()error{
-            if !mu.TryLock(){return apperr.Unavailable(nil)}
-            defer mu.Unlock()
-            if !open{return apperr.Unavailable(nil)}
-            open=false
-            if e:=caller.Err();e!=nil{result=e}else{result=write()}
-            return result
-        })
-    }()
+    err=appkit.RunGuardedWrite(caller,func(fn func()error)error{return s.guard{{.Name}}(caller,guardInput,fn)},write)
     {{end}}
     {{end}}
     {{if .InvalidateLocal}}

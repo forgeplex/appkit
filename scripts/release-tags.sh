@@ -4,8 +4,8 @@
 set -euo pipefail
 version=${1:?missing version}
 message=${2:?missing release notes file}
-if ! [[ $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-  echo 'VERSION 必须形如 vX.Y.Z' >&2
+if ! [[ $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+  echo 'VERSION 必须形如 vX.Y.Z 或 vX.Y.Z-rc.N' >&2
   exit 1
 fi
 
