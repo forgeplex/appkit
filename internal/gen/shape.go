@@ -100,46 +100,6 @@ func ruleUsesRawJSON(r wire.Rule) bool {
 	return false
 }
 
-// CopyInput emits a detached copy for a pre-write hook. Assignment alone aliases
-// optional pointers, slices, maps, and raw JSON storage, including nested elements.
-// Keep the generated code typed and preserve missing versus empty.
-func (o Operation) CopyInput(name string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s:=in\n", name)
-	for _, key := range slices.Sorted(maps.Keys(o.Input)) {
-		copyShape(&b, name+"."+o.FieldName(key), o.Rules[key], 0)
-	}
-	return b.String()
-}
-
-func copyShape(b *strings.Builder, path string, r wire.Rule, depth int) {
-	if r.StringMapBytes != 0 {
-		fmt.Fprintf(b, "if %[1]s!=nil{cloned:=make(map[string]string,len(%[1]s));for k,v:=range %[1]s{cloned[k]=v};%[1]s=cloned}\n", path)
-		return
-	}
-	if r.IsRaw() {
-		fmt.Fprintf(b, "if %[1]s!=nil{%[1]s=append(json.RawMessage(nil),%[1]s...)}\n", path)
-		return
-	}
-	if r.Items != nil {
-		fmt.Fprintf(b, "%[1]s=append(%[1]s[:0:0],%[1]s...)\n", path)
-		var nested strings.Builder
-		index := fmt.Sprintf("i%d", depth)
-		copyShape(&nested, path+"["+index+"]", *r.Items, depth+1)
-		if nested.Len() > 0 {
-			fmt.Fprintf(b, "for %s:=range %s{\n%s}\n", index, path, nested.String())
-		}
-		return
-	}
-	if r.Optional {
-		fmt.Fprintf(b, "if %[1]s!=nil{value:=*%[1]s;%[1]s=&value\n", path)
-		defer b.WriteString("}\n")
-	}
-	for _, k := range slices.Sorted(maps.Keys(r.Fields)) {
-		copyShape(b, path+"."+goFieldName(k, r.Fields[k]), r.Fields[k], depth)
-	}
-}
-
 func hasOptional(r wire.Rule) bool {
 	if r.Optional || r.Items != nil && hasOptional(*r.Items) {
 		return true

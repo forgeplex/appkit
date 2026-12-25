@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/forgeplex/appkit/apperr"
@@ -39,6 +41,7 @@ func NewTypedSSEHandler[Req, Event any](log *slog.Logger, decode func(*http.Requ
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
 		if ctx.Err() != nil || controller.Flush() != nil {
 			return
 		}
@@ -84,9 +87,11 @@ func NewTypedWSHandler[In, Out any](log *slog.Logger, fn func(context.Context, <
 			return
 		}
 		defer conn.CloseNow()
+		conn.SetReadLimit(wire.FieldLimit)
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		recv := make(chan In)
+		var writeMu sync.Mutex
 		go func() {
 			defer close(recv)
 			defer cancel()
@@ -123,7 +128,11 @@ func NewTypedWSHandler[In, Out any](log *slog.Logger, fn func(context.Context, <
 			if err != nil {
 				return err
 			}
-			return conn.Write(ctx, websocket.MessageText, data)
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+			defer wcancel()
+			return conn.Write(wctx, websocket.MessageText, data)
 		}
 		err = fn(ctx, recv, send)
 		if ctx.Err() != nil {
