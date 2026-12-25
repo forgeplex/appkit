@@ -1,6 +1,6 @@
 ---
 name: appkit
-description: 开发、改造、升级或排查基于 forgeplex AppKit（v2）的 Go Domain/System 仓库。当目录包含 .appkit.yml、contract/*.appkit、http/*.appkit、gen/，或用户提到 appkit、受管应用、DSL、MCP 鉴权、appkit sync/check/gen/plan/apply 时激活。不用于修改 appkit 框架本体（见 appkit/AGENTS.md）。
+description: 开发、改造、升级或排查基于 forgeplex AppKit（v2）的 Go Domain/System 仓库。当目录包含 .appkit.yml、contract/*.appkit、http/*.appkit、gen/，或用户提到 appkit、受管应用、DSL、MCP 鉴权、appkit sync/check/gen 时激活。不用于修改 appkit 框架本体（见 appkit/AGENTS.md）。
 ---
 
 # AppKit v2 业务开发规程
@@ -43,13 +43,12 @@ appkit check
 make verify
 ```
 
-需要两阶段审查与防漂移落盘时使用 `plan` / `apply`：
+升级 AppKit 版本（先安装同版本 CLI）：
 
 ```sh
-appkit plan sync -out /tmp/sync.plan.json
-appkit apply -plan /tmp/sync.plan.json
-appkit plan app -out /tmp/app.plan.json
-appkit apply -plan /tmp/app.plan.json
+appkit sync
+appkit gen app
+appkit check
 ```
 
 导出 OpenAPI 3.1 或排查装配拓扑：

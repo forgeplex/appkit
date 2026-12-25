@@ -24,7 +24,7 @@ AppKit 是面向独立 Go 领域仓库的后端框架。业务仓声明 `.appkit
 | [Agent 文档路由表](docs/agent/INDEX.md) | 按任务类型（Domain / System / DSL / 运维 / 排障）精确路由必读文档与红线 |
 | [受管应用完整规范](docs/agent/APPLICATIONS.md) | 全部 v2 清单/操作/契约/生命周期 YAML 机检规范与不变量 |
 | [HTTP 与流式协议契约](docs/agent/HTTP_AND_PROTOCOLS.md) | 响应信封、多状态、原生处理器、WebSocket 限流、MCP 与 OpenAPI 导出 |
-| [Agent Plan/Apply 工作流](docs/agent/WORKFLOW.md) | `plan` / `apply` 安全变更、命名实例与故障恢复边界 |
+| [Agent 工作流与版本升级](docs/agent/WORKFLOW.md) | 命名实例、多实现扩展与 AppKit 安全升级流程 |
 
 ### 🛠️ 专题参考与框架治理
 

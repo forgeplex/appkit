@@ -91,6 +91,5 @@ HTTP Request
 | 后台协程与周期任务 | `job.Every` 使用 Postgres advisory lock；`appkit-lint:nogoroutine` 禁生产代码裸 `go` 语句（有界并发需带理由显式豁免） | ▲ |
 | 流式协议（SSE / WSS） | `contract.ServerStream[T]` 隔离单向流；`NewWebSocketHubWithLimits` 强制显式连接数与双向帧/字节限流，拒绝无界 Hub | ★ / ▲ |
 | 边界变更审批 | `appkit boundary` 对照基线与候选计算规范化边界摘要，新增公开接口/扩权/专有协议需独立维护者批准 | ▲ / ◆ |
-| Agent 安全变更 | `appkit plan` / `appkit apply` 绑定输入输出文件快照，在协作锁内检测漂移并支持故障回滚与幂等重放 | ▲ |
 
 完整静态分析器清单见 [lint/README.md](../lint/README.md#检查器)；规则编号索引可通过 `appkit rules` 查看。

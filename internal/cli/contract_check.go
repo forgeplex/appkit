@@ -9,7 +9,77 @@ import (
 	"os"
 
 	"github.com/forgeplex/appkit/internal/gen"
+	"github.com/forgeplex/appkit/internal/workspace"
 )
+
+const agentResultVersion = "appkit.dev/agent-result/v1alpha1"
+
+type agentResult struct {
+	APIVersion string        `json:"apiVersion"`
+	Kind       string        `json:"kind"`
+	Command    string        `json:"command"`
+	OK         bool          `json:"ok"`
+	Data       any           `json:"data,omitempty"`
+	Error      *agentFailure `json:"error,omitempty"`
+}
+
+type agentFailure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type agentExit struct{ code int }
+
+func (e *agentExit) Error() string { return "command failed" }
+
+var errAgentUsage = errors.New("invalid arguments")
+
+func reportAgentError(command string, err error, out, diagnostics io.Writer) error {
+	code, status := "operation_failed", 1
+	switch {
+	case errors.Is(err, errAgentUsage):
+		code, status = "invalid_arguments", 2
+	case errors.Is(err, workspace.ErrInvalidPlanDocument), errors.Is(err, workspace.ErrSymlink):
+		code, status = "invalid_plan", 2
+	}
+	if reportErr := json.NewEncoder(out).Encode(agentResult{
+		APIVersion: agentResultVersion, Kind: "CommandResult", Command: command,
+		Error: &agentFailure{Code: code, Message: err.Error()},
+	}); reportErr != nil {
+		fmt.Fprintf(diagnostics, "appkit %s: write JSON result: %v\n", command, reportErr)
+	}
+	return &agentExit{code: status}
+}
+
+func readPlanFile(name string) ([]byte, error) {
+	before, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || before.Size() > workspace.MaxPlanDocumentBytes {
+		return nil, fmt.Errorf("%w: expected bounded regular file (no symlinks)", workspace.ErrInvalidPlanDocument)
+	}
+	file, err := openPlanFile(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > workspace.MaxPlanDocumentBytes || !os.SameFile(before, info) {
+		return nil, fmt.Errorf("%w: expected bounded regular file", workspace.ErrInvalidPlanDocument)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, workspace.MaxPlanDocumentBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > workspace.MaxPlanDocumentBytes {
+		return nil, fmt.Errorf("%w: file exceeds size limit", workspace.ErrInvalidPlanDocument)
+	}
+	return data, nil
+}
 
 func init() {
 	register(Command{Name: "contract-check", Summary: "只读比较两个 contract.yaml 的保守兼容规则（JSON）", Run: runContractCheck})

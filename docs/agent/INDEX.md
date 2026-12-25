@@ -11,7 +11,7 @@
 | 编写/修改 `contract/*.appkit` 或 `http/*.appkit`（含 MCP） | [../DSL.md](../DSL.md) | `appkit gen app -fmt -check` · `appkit gen app` |
 | 配置 HTTP 多状态、原生响应、SSE、WebSocket、OpenAPI 导出 | [HTTP_AND_PROTOCOLS.md](HTTP_AND_PROTOCOLS.md) | `appkit gen app -export openapi` · `appkit viz -lint-routes` |
 | 配置 System 多程序、多入口、后台任务、远程绑定 | [../SYSTEM.md](../SYSTEM.md) | `appkit gen app -check` · `appkit viz -root . -json` |
-| 离线安全变更（`plan` / `apply`）、命名实例、升级 AppKit | [WORKFLOW.md](WORKFLOW.md) | `appkit plan ...` · `appkit apply -plan ...` |
+| 命名实例、扩展集合与升级 AppKit 版本 | [WORKFLOW.md](WORKFLOW.md) | `appkit sync` · `appkit gen app` · `appkit check` |
 | 服务认证 JWT、多租户 RLS、独立边界审批 | [../reference/SECURITY.md](../reference/SECURITY.md) | `appkit db-access verify` · `appkit boundary` |
 | 启动预检码、Outbox Relay、Job、恢复、迁移与保留策略 | [../reference/OPERATIONS.md](../reference/OPERATIONS.md) | `appkit retention preview` · `appkit outbox` |
 | 事件清单/策略、契约兼容性、消费方法、`refs` 引用 | [../reference/EVENTS_AND_CONTRACTS.md](../reference/EVENTS_AND_CONTRACTS.md) | `appkit viz -events` · `appkit contract-check` |
