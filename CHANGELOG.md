@@ -2,6 +2,44 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.8-rc.3（2026-12-25）
+
+Prerelease v0.26.8-rc.3
+
+- Remove unused `appkit plan`, `appkit apply`, `appkit fix`, and `appkit tenant-exempts` CLI commands (0 references across all downstream forgeplex repositories).
+- Remove unused `internal/agentplan` and `internal/upgrade` packages (~1,550 non-test lines + tests).
+- Remove unused legacy v1 standalone `appkit gen events`, `appkit gen errors`, and `appkit gen wrap` subcommands and their standalone entrypoints/AST scanner code (`Events`, `Errors`, `Wrap`, `RenderEventsSource`, `RenderErrorsSource`, `RenderWrapSources`), while preserving internal `contract.yaml` / `gen contract` generation.
+- Keep `internal/viz` (including human-facing Web workbench) and `appkit add` intact.
+- Update scaffold templates (`Makefile.tmpl`, `AGENTS.md.tmpl`), docs (`README.md`, `docs/DESIGN.md`, `docs/agent/`), `skills/appkit/SKILL.md`, and tests accordingly.
+
+## v0.26.8-rc.2（2026-12-25）
+
+Prerelease v0.26.8-rc.2
+
+- Add zero-third-party-dep runtime helpers in `security.go`: `CheckUserScope`, `CheckPlatformScope`, `CheckCommandScope`, `ValidateTenantOwner`, and `RunGuardedWrite`.
+- Add `wire.ValidatePageBounds` in `contract/wire/struct_validate.go`.
+- Slim `internal/assembly/templates/operation.tmpl` (318 → 260 lines): remove per-operation `check<Op>Actor` boilerplate in favor of `appkit.RequireVerifiedTenant`, replace inline scope checks, owner validation, pagination checks, and guarded-write mutex blocks with 1-line helper calls, and prune `sync`, `unicode/utf8`, and `strconv` imports from generated operation files.
+
+- Split monolithic `internal/viz/scanner.go` (2,995 lines) into 5 cohesive files (`scanner.go`, `scan_repo.go`, `scan_ast.go`, `scan_wiring.go`, `scan_schema.go`, each 441–700 lines).
+- Replace custom `slicesContains` helper with standard library `slices.Contains`.
+
+- Update `scripts/release-tags.sh` to accept SemVer prerelease tags (`vX.Y.Z-rc.N`).
+
+## v0.26.8-rc.1（2026-12-25）
+
+Prerelease v0.26.8-rc.1 (baseline before operation.tmpl and internal/viz slimming)
+
+## v0.26.8（2026-12-25）
+
+Release v0.26.8
+
+- Add zero-third-party-dep runtime helpers in `security.go` (`CheckUserScope`, `CheckPlatformScope`, `CheckCommandScope`, `ValidateTenantOwner`, `RunGuardedWrite`) and `contract/wire` (`ValidatePageBounds`).
+- Slim `internal/assembly/templates/operation.tmpl` (318 → 260 lines): replace per-operation `check<Op>Actor` with `appkit.RequireVerifiedTenant`, collapse inline scope/owner/page/guarded-write boilerplate into 1-line runtime calls, and drop `sync`, `unicode/utf8`, `strconv` imports from generated operations.
+
+- Remove zero-usage legacy CLI commands (`appkit plan`, `appkit apply`, `appkit fix`, `appkit tenant-exempts`, and v1 standalone `appkit gen events|errors|wrap`) plus unused `internal/agentplan` and `internal/upgrade` packages (net -4,882 lines).
+- Preserve `internal/viz` (including human-facing Web workbench, wiring its sync/new endpoints directly to `appkit sync` / `appkit new`) and split monolithic `internal/viz/scanner.go` (2,995 lines) into 5 cohesive files (`scanner.go`, `scan_repo.go`, `scan_ast.go`, `scan_wiring.go`, `scan_schema.go`).
+- Support SemVer prerelease tags (`vX.Y.Z-rc.N`) in `scripts/release-tags.sh`.
+
 ## v0.26.7（2026-12-25）
 
 Release v0.26.7
