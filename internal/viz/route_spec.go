@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -251,7 +252,7 @@ func collectRepoEnums(repoDir string) *enumIndex {
 					prefix := stripLastCamelWord(n)
 					if prefix != "" {
 						key := strings.ToLower(prefix)
-						if !slicesContains(prefixBuckets[key], val) {
+						if !slices.Contains(prefixBuckets[key], val) {
 							prefixBuckets[key] = append(prefixBuckets[key], val)
 						}
 					}
@@ -277,10 +278,10 @@ func extractCheckEnumsInto(ei *enumIndex, tbl, expr string) {
 		}
 		tc := tbl + "." + col
 		for _, v := range vals {
-			if !slicesContains(ei.byTableCol[tc], v) {
+			if !slices.Contains(ei.byTableCol[tc], v) {
 				ei.byTableCol[tc] = append(ei.byTableCol[tc], v)
 			}
-			if !slicesContains(ei.byCol[col], v) {
+			if !slices.Contains(ei.byCol[col], v) {
 				ei.byCol[col] = append(ei.byCol[col], v)
 			}
 		}
@@ -1318,7 +1319,7 @@ func inferParamType(name string) string {
 }
 
 func appendUnique(list []string, s string) []string {
-	if !slicesContains(list, s) {
+	if !slices.Contains(list, s) {
 		return append(list, s)
 	}
 	return list
