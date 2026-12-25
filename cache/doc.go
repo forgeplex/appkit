@@ -14,5 +14,5 @@
 // [Cache.InvalidatePrefix] 隔开新旧加载，已开始的请求仍可能收到旧值。
 // [Stats] 统计缓存内年龄，无法测量源端变更到失效的完整时延。
 //
-// 公开 API 暂不承诺稳定，范围和待验证项见 docs/STABILITY.md。
+// 公开 API 暂不承诺稳定，范围和待验证项见 docs/internal/STABILITY.md。
 package cache

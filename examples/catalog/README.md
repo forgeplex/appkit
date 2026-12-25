@@ -1,6 +1,6 @@
 # AppKit 官方参考项目 · Catalog
 
-在框架仓根目录运行 `make test-acceptance`，准备条件见[完整验收说明](../../docs/FRAMEWORK_ACCEPTANCE.md#本地执行)。
+在框架仓根目录运行 `make test-acceptance`，准备条件见[完整验收说明](../../docs/internal/FRAMEWORK_ACCEPTANCE.md#本地执行)。
 下方命令只用于复测阶段 0 的目录业务基线。执行入口在 [TestCatalogExample](../../internal/acceptance/catalog_test.go)。运行一条命令即可生成独立契约模块，构建提供方和两个独立消费者，启动临时数据库并回收。
 
 ```sh

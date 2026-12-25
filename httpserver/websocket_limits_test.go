@@ -23,7 +23,7 @@ func testWebSocketHubLimits(maxConnections int) WebSocketHubLimits {
 }
 
 func TestGuideWebSocketExampleUsesConfiguredHubLimits(t *testing.T) {
-	guide, err := os.ReadFile("../docs/GUIDE.md")
+	guide, err := os.ReadFile("../docs/agent/HTTP_AND_PROTOCOLS.md")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -245,7 +245,7 @@ methods:
 }
 
 func TestHTTPResponseDocumentation(t *testing.T) {
-	src := string(mustRead(t, "../../docs/HTTP_RESPONSES.md"))
+	src := string(mustRead(t, "../../docs/agent/HTTP_AND_PROTOCOLS.md"))
 	_, rest, _ := strings.Cut(src, "```text\n")
 	dsl, rest, _ := strings.Cut(rest, "\n```")
 	set, err := ParseHTTP("http/jobs.appkit", []byte(dsl))
