@@ -217,3 +217,13 @@ operations:
 		}
 	}
 }
+
+func wantErrContains(t *testing.T, err error, sub string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("期望包含 %q 的错误，得到 nil", sub)
+	}
+	if !strings.Contains(err.Error(), sub) {
+		t.Fatalf("期望错误包含 %q，实际: %v", sub, err)
+	}
+}

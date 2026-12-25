@@ -2,13 +2,9 @@ package viz
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -232,65 +228,25 @@ func RunPlanSyncPreview(ctx context.Context, repo RepoInfo) PlanPreviewResponse 
 	resp := PlanPreviewResponse{
 		Repo:      repo.Name,
 		RelPath:   repo.RelPath,
-		Command:   fmt.Sprintf("appkit plan sync -dir %s", repo.AbsPath),
-		ApplyHint: fmt.Sprintf("appkit plan sync -dir %s > /tmp/%s-sync-plan.json && appkit apply -dir %s -plan /tmp/%s-sync-plan.json", repo.RelPath, repo.Name, repo.RelPath, repo.Name),
+		Command:   fmt.Sprintf("appkit sync -dir %s -check", repo.AbsPath),
+		ApplyHint: fmt.Sprintf("appkit sync -dir %s", repo.RelPath),
 	}
 
 	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, appkitBin(), "plan", "sync", "-dir", repo.AbsPath)
+	cmd := exec.CommandContext(tctx, appkitBin(), "sync", "-dir", repo.AbsPath, "-check")
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		resp.Error = fmt.Sprintf("appkit plan sync failed: %v\n%s", err, strings.TrimSpace(string(out)))
+	if err == nil {
 		return resp
 	}
-
-	// Extract JSON object (in case stderr/warnings preceded stdout)
-	raw := string(out)
-	if idx := strings.Index(raw, "{"); idx > 0 {
-		raw = raw[idx:]
-	}
-
-	var plan rawWorkspacePlan
-	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
-		resp.Error = fmt.Sprintf("failed to parse WorkspacePlan JSON: %v", err)
-		return resp
-	}
-
-	resp.APIVersion = plan.APIVersion
-	resp.Kind = plan.Kind
-	resp.PlanDigest = plan.PlanDigest
-	resp.SnapshotDigest = plan.SnapshotDigest
-	resp.FinalDigest = plan.FinalDigest
-	resp.RawPlan = raw
-
-	for _, ch := range plan.Changes {
-		fc := PlanFileChange{
-			Path:          ch.Path,
-			Operation:     ch.Operation,
-			ContentDigest: ch.ContentDigest,
-			Mode:          ch.Mode,
-		}
-		if ch.Before != nil {
-			fc.BeforeDigest = ch.Before.Digest
-		}
-
-		if ch.Operation == "update" || ch.Operation == "create" {
-			newBytes, decErr := base64.StdEncoding.DecodeString(ch.ContentBase64)
-			if decErr == nil {
-				var oldText string
-				if existing, rerr := os.ReadFile(filepath.Join(repo.AbsPath, ch.Path)); rerr == nil {
-					oldText = string(existing)
-				}
-				diffLines, added, removed := computeUnifiedDiff(oldText, string(newBytes), 3)
-				fc.DiffLines = diffLines
-				fc.AddedLines = added
-				fc.RemovedLines = removed
-			}
-		}
-		resp.Changes = append(resp.Changes, fc)
-	}
-
+	msg := strings.TrimSpace(string(out))
+	resp.PlanDigest = "sync"
+	resp.RawPlan = msg
+	resp.Changes = []PlanFileChange{{
+		Path:      repo.RelPath,
+		Operation: "update",
+		DiffLines: []DiffLine{{Kind: "add", NewNum: 1, Text: msg}},
+	}}
 	return resp
 }
 

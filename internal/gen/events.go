@@ -3,7 +3,6 @@ package gen
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 
@@ -69,34 +68,6 @@ var (
 	reFieldName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	reTopic     = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 )
-
-// Events 读取事件 schema yaml，生成事件类型文件（struct + Topic 常量 +
-// Event()/Parse* 方法）。见 appkit gen events。
-func Events(inPath, outPath string) error {
-	if inPath == "" || outPath == "" {
-		return fmt.Errorf("gen events 需要 -in <events.yaml> 与 -out <file.go>")
-	}
-	data, err := os.ReadFile(inPath)
-	if err != nil {
-		return fmt.Errorf("读取输入: %w", err)
-	}
-	source, err := RenderEventsSource(inPath, data)
-	if err != nil {
-		return err
-	}
-	return writeGenerated(outPath, source)
-}
-
-// RenderEventsSource renders exactly the supplied events.yaml snapshot. It
-// performs no filesystem access; sourceName is used only for diagnostics. The
-// formatted result belongs to the caller and does not alias data.
-func RenderEventsSource(sourceName string, data []byte) ([]byte, error) {
-	doc, err := parseEventsSource(sourceName, data)
-	if err != nil {
-		return nil, err
-	}
-	return formatGo(sourceName, renderEvents(doc))
-}
 
 func parseEventsSource(inPath string, data []byte) (*eventsDoc, error) {
 	var doc eventsDoc

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +25,6 @@ func TestProjectCommandsRejectUnmanagedInputs(t *testing.T) {
 			"sync":     func() error { return runSync([]string{"-dir", dir, "-workflow-ref", agentWorkflowRef}) },
 			"generate": func() error { return runGen([]string{"app", "-dir", dir}) },
 			"sqlc":     func() error { return runGen([]string{"sqlc", "-dir", dir}) },
-			"plan":     func() error { return executeAgent("plan", []string{"app", "-dir", dir}, io.Discard, io.Discard) },
 		} {
 			err := cmd()
 			if err == nil || !strings.Contains(err.Error(), "version: 2") {
