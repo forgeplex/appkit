@@ -171,7 +171,7 @@ func TestScopeIsDerivedFromTarget(t *testing.T) {
 			var scope, key, inbox bool
 			for file, b := range files {
 				if strings.HasPrefix(file, "gen/http/") {
-					scope = scope || bytes.Contains(b, []byte("verified tenant required"))
+					scope = scope || bytes.Contains(b, []byte("appkit.RequireVerifiedTenant"))
 					key = key || bytes.Contains(b, []byte("idem.CheckOperationKey"))
 				}
 				inbox = inbox || bytes.Contains(b, []byte("verified delivery tenant required"))

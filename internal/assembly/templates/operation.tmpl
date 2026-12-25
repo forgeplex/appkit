@@ -1,7 +1,6 @@
 {{define "operationImports"}}
     "{{.Module}}/gen/dto"
-    "context"{{if and .Op.RawInput (or .Op.Declaration .Op.Write)}}
-    "encoding/json"{{end}}{{if .Op.AwaitJob}}
+    "context"{{if .Op.AwaitJob}}
     "time"
     "github.com/forgeplex/appkit/job"{{end}}{{if .Op.Guarded}}
     "sync"{{end}}{{if .Op.LookupTenant}}
@@ -109,7 +108,7 @@ func Check{{.Name}}Scope(ctx context.Context,in {{.Name}}Input)error{
 // this delivery. The Inbox transaction must start after preparation.
 func(s *Service) Prepare{{.Name}}Delivery(ctx context.Context,eventID string,in {{.Name}}Input)(appkit.EventHandler,error){
     if tx.HasTx(ctx){return nil,apperr.New(apperr.CodeTxBoundary,500,"Inbox 不能继承事务")}
-    {{.CopyInput "commandInput"}}
+    commandInput:=wire.Clone(in)
     if err:=s.check{{.Name}}Command(ctx,commandInput);err!=nil{return nil,err}
     actor,hasActor:=appkit.ActorFrom(ctx)
     actor.Perms=slices.Clone(actor.Perms)
@@ -134,8 +133,7 @@ func(s *Service) check{{.Name}}Command(ctx context.Context,in {{.Name}}Input)err
     {{if and .Declaration $.Tenant}}if err:=check{{.Name}}Actor(ctx);err!=nil{return err}
     {{end}}{{if .Declaration}}if err:=(appkit.PermissionDecl{Code:"{{.Permission}}"}).Authorize(ctx);err!=nil{return err}{{end}}
     if err:=Validate{{.Name}}Input(in);err!=nil{return err}
-    {{.CopyInput "authInput"}}
-    return s.Authorize{{.Name}}(ctx,authInput)
+    return s.Authorize{{.Name}}(ctx,wire.Clone(in))
 }
 {{end}}
 {{if .LookupTenant}}// Resolve{{.Name}}Tenant pins the original owner for the replay fingerprint.
@@ -145,8 +143,7 @@ func(s *Service) Resolve{{.Name}}Tenant(ctx context.Context,input *{{.Name}}Inpu
  if input==nil{return "",apperr.InvalidArgument("missing input")}
  in:=*input
  if err:=Validate{{.Name}}Input(in);err!=nil{return "",err}
- {{.CopyInput "authInput"}}
- owner,err:=s.Authorize{{.Name}}(ctx,authInput)
+ owner,err:=s.Authorize{{.Name}}(ctx,wire.Clone(in))
  if err!=nil{return "",err}
  if owner==""||owner=="00000000-0000-0000-0000-000000000000"||strings.TrimSpace(owner)!=owner||!utf8.ValidString(owner)||strings.ContainsRune(owner,0)||in.resolvedTenant!=""&&in.resolvedTenant!=owner{
   return "",apperr.PermissionDenied("invalid tenant command scope")
@@ -175,8 +172,7 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{else if or .Handshake .Platform .Dispatch}}if err=Check{{.Name}}Scope(ctx);err!=nil{return}
     {{end}}if err=Validate{{.Name}}Input(in);err!=nil{return}
     {{if and .ScopePermission (not .Platform)}}if err=Check{{.Name}}Scope(ctx,in);err!=nil{return}{{end}}{{end}}
-    {{if and .Declaration (eq .Kind "query")}}{{.CopyInput "authInput"}}
-    if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}
+    {{if and .Declaration (eq .Kind "query")}}if err=s.Authorize{{.Name}}(ctx,wire.Clone(in));err!=nil{return}
     {{end}}validate:=func(out {{.Name}}Output)error{
         {{if .Paginated}}
         limit,_:=strconv.Atoi(in.Limit)
@@ -219,12 +215,10 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{if not .Inbox}}
     // Direct callers also need authorization before any managed work.
     {{if .LookupTenant}}if _,err=s.Resolve{{.Name}}Tenant(ctx,&in);err!=nil{return}
-    {{else}}{{.CopyInput "authInput"}}
-    if err=s.Authorize{{.Name}}(ctx,authInput);err!=nil{return}{{end}}
+    {{else}}if err=s.Authorize{{.Name}}(ctx,wire.Clone(in));err!=nil{return}{{end}}
     {{end}}
     {{if .Snapshot}}
-    {{.CopyInput "snapshotInput"}}
-    snapshot,err:=s.load{{.Name}}Snapshot(ctx,snapshotInput)
+    snapshot,err:=s.load{{.Name}}Snapshot(ctx,wire.Clone(in))
     if err!=nil{return out,err}
     {{end}}
     {{if .TenantFrom}}
@@ -245,12 +239,11 @@ func(s *Service) runAuthorized{{.Name}}(ctx context.Context,in {{.Name}}Input)(o
     {{if .Guarded}}
     // Keep the writer private. The guard sees the unmodified platform scope
     // and a copy of the input. One synchronous call includes commit or rollback.
-    {{.CopyInput "guardInput"}}
+    guardInput:=wire.Clone(in)
     write:=func()error{
         return s.write(ctx,{{else}}err=s.write(ctx,{{end}}{{if $.SharedWrites}}{{if .SharedWrite}}true{{else if .SharedWhen}}(in.{{field .SharedWhen.Field}}=={{printf "%q" .SharedWhen.Value}}){{else}}false{{end}},{{end}}func(tc context.Context,w Writes)error{
         {{if .TenantFrom}}return appkit.RunTenantCommand(caller,tc,in.{{if .LookupTenant}}resolvedTenant{{else}}{{field .TenantFrom.Field}}{{end}},"{{.Permission}}","{{.ScopePermission}}",func(tc context.Context)error{
-        {{end}}{{if .Declaration}}{{.CopyInput "txAuthInput"}}
-        if err:=s.Authorize{{.Name}}(tc,txAuthInput);err!=nil{return err}
+        {{end}}{{if .Declaration}}if err:=s.Authorize{{.Name}}(tc,wire.Clone(in));err!=nil{return err}
         {{end}}var e error
         {{if .AwaitJob}}workKey{{else}}out{{end}},e={{.Command}}(tc,CommandScope{Writes:w,Inputs:s.inputs},in{{if .Snapshot}},snapshot{{end}})
         if e!=nil{return e}

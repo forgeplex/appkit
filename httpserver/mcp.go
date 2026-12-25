@@ -19,7 +19,14 @@ type MCPTool struct {
 	Name        string                                                          `json:"name"`
 	Description string                                                          `json:"description"`
 	InputSchema map[string]any                                                  `json:"inputSchema"`
+	Authorize   func(ctx context.Context) error                                 `json:"-"`
 	Call        func(ctx context.Context, rawArgs json.RawMessage) (any, error) `json:"-"`
+}
+
+// WithAuthorize attaches a per-tool authorization check executed before Call.
+func (t MCPTool) WithAuthorize(fn func(context.Context) error) MCPTool {
+	t.Authorize = fn
+	return t
 }
 
 // MCPResource describes a readable URI or URI template.
@@ -28,6 +35,7 @@ type MCPResource struct {
 	Name        string                                                `json:"name"`
 	Description string                                                `json:"description"`
 	MimeType    string                                                `json:"mimeType"`
+	Authorize   func(ctx context.Context) error                       `json:"-"`
 	Read        func(ctx context.Context, uri string) (string, error) `json:"-"`
 }
 
@@ -221,7 +229,14 @@ func NewMCPHandler(log *slog.Logger, serverName, version string, inTools []MCPTo
 			if p.Arguments == nil {
 				p.Arguments = json.RawMessage("{}")
 			}
-			out, err := tools[i].Call(ctx, p.Arguments)
+			var out any
+			var err error
+			if tools[i].Authorize != nil {
+				err = tools[i].Authorize(ctx)
+			}
+			if err == nil {
+				out, err = tools[i].Call(ctx, p.Arguments)
+			}
 			var data []byte
 			if err == nil {
 				data, err = json.Marshal(out)
@@ -252,6 +267,12 @@ func NewMCPHandler(log *slog.Logger, serverName, version string, inTools []MCPTo
 				return
 			}
 			res := resources[i]
+			if res.Authorize != nil {
+				if err := res.Authorize(ctx); err != nil {
+					fail(-32003, apperr.From(err).Code())
+					return
+				}
+			}
 			text, err := res.Read(ctx, p.URI)
 			if err != nil {
 				fail(-32603, apperr.From(err).Code())

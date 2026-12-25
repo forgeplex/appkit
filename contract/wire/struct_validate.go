@@ -31,6 +31,56 @@ func Convert[T any](v any) (T, error) {
 	return out, err
 }
 
+// Clone returns a deep copy of a wire DTO so authorization hooks cannot mutate caller input.
+func Clone[T any](v T) T {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return v
+	}
+	return cloneValue(rv).Interface().(T)
+}
+
+func cloneValue(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.New(v.Type().Elem())
+		cp.Elem().Set(cloneValue(v.Elem()))
+		return cp
+	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			cp.Index(i).Set(cloneValue(v.Index(i)))
+		}
+		return cp
+	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.MakeMapWithSize(v.Type(), v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			cp.SetMapIndex(iter.Key(), cloneValue(iter.Value()))
+		}
+		return cp
+	case reflect.Struct:
+		cp := reflect.New(v.Type()).Elem()
+		for i := 0; i < v.NumField(); i++ {
+			if cp.Field(i).CanSet() {
+				cp.Field(i).Set(cloneValue(v.Field(i)))
+			}
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
 func parseTagRule(t reflect.Type, jsonTag, validateTag, sensitiveTag string, depth int) (Rule, error) {
 	// Allow the root DTO plus the six nested levels supported by Rule.Check.
 	if t == nil || depth > 7 {

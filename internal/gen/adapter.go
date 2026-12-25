@@ -220,10 +220,16 @@ func (f sourceFile) adapterSet(path string) (HTTPSet, error) {
 				}
 				if r.Expose == "" {
 					if endpoint != nil {
-						mount, keys := endpoint.mount()
-						m, k := r.mount()
-						if mount != m || !slices.Equal(keys, k) || !slices.Equal(endpoint.Middleware, r.Middleware) {
-							return HTTPSet{}, fmt.Errorf("%s: MCP items must share access and middleware", r.Location)
+						if !slices.Equal(endpoint.Middleware, r.Middleware) {
+							return HTTPSet{}, fmt.Errorf("%s: MCP items must share middleware", r.Location)
+						}
+						// Allow different @permission / @authenticated items on one /mcp endpoint
+						// (enforced per tool/resource); forbid mixing @public or @scheme with user auth.
+						em, ek := endpoint.mount()
+						rm, rk := r.mount()
+						userAuth := func(m string) bool { return m == "MountAuthenticated" || m == "MountPermission" }
+						if !(em == rm && slices.Equal(ek, rk)) && !(userAuth(em) && userAuth(rm)) {
+							return HTTPSet{}, fmt.Errorf("%s: MCP items cannot mix public/scheme with authenticated/permission access", r.Location)
 						}
 					}
 					endpoint = r
