@@ -40,7 +40,7 @@ const createItem = `  - name: CreateItem
 
 // Keep the published examples on the path the actual processes exercise.
 func TestApplicationGuide(t *testing.T) {
-	data := string(read(t, "../../docs/APPLICATIONS.md"))
+	data := string(read(t, "../../docs/agent/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
 	if len(snippets) != 15 {
 		t.Fatalf("expected API, platform dispatch, handshake, dispatch, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle, capability RPC and deployment YAML examples, got %d", len(snippets))

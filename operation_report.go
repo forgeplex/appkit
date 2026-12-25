@@ -36,7 +36,7 @@ type OperationStatus struct {
 }
 
 // OperationIssue is a stable diagnostic without error text. Target-wide
-// findings have an empty Operation. See docs/OPERATION_PREFLIGHT.md for codes.
+// findings have an empty Operation. See docs/reference/OPERATIONS.md for codes.
 type OperationIssue struct {
 	Operation string `json:"operation,omitempty"`
 	Code      string `json:"code"`

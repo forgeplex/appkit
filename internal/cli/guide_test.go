@@ -23,7 +23,7 @@ func readGuideFixture(t *testing.T, path string) string {
 // can write Git config, start services or require secrets). Keep covered
 // commands as plain appkit/make invocations in fenced shell blocks.
 func TestGuideCommandReferences(t *testing.T) {
-	for _, doc := range []string{"GUIDE.md", "APPLICATIONS.md", "AGENT_WORKFLOW.md"} {
+	for _, doc := range []string{"GUIDE.md", "APPLICATIONS.md", "agent/APPLICATIONS.md", "agent/WORKFLOW.md"} {
 		t.Run(doc, func(t *testing.T) { checkGuide(t, doc) })
 	}
 }
