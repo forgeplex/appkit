@@ -2,6 +2,46 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.3（2026-12-25）
+
+修复 v0.26.2 下游批量升级暴露的 3 个边界问题
+
+主要变更：
+1. 放行手写专有协议目录（internal/assembly/roles.go）：sourceRoles 同时允许 internal/http/ 与 internal/inbox/ 中的手写专有协议及消费适配文件，与 gen/http/ 和 gen/inbox/ 生成目录解耦。
+2. 支持 PostgreSQL 分区表迁移解析（internal/gen/dbmodel.go）：跳过 CREATE TABLE ... PARTITION OF ... 分区子表，并通过括号配对解析带 PARTITION BY / WITH / TABLESPACE 后缀的分区父表。
+3. 桥接复合字段 DTO 与契约类型（contract/wire + operation_bridge.tmpl）：新增 wire.Convert[T]，在 operationService 桥接带 validate tag 的 gen/dto 与仅带 json tag 的 contract/api 匿名复合字段时自动转换，消除编译期类型不匹配。
+
+升级指引：
+1. 同步升级主模块、lint（lint/v0.26.3）、cache/redis（cache/redis/v0.26.3）及 CLI / CI 引用到 v0.26.3。
+2. 运行 appkit sync、appkit gen app、appkit gen app -check 与 go test ./... 验证。
+
+## v0.26.2（2026-12-25）
+
+gen/ 物理隔离、运行时 struct tag 校验、MCP/类型化流 DSL 与自动派生 model/infra
+
+实质变更：
+本版重构受管域的代码生成目录布局与校验方式，并扩展 .appkit 语法以统一对外边界（HTTP / SSE / WebSocket / MCP）。
+
+主要变更：
+1. 运行时 struct tag 校验（contract/wire）
+   - 新增 wire.ParseTagRule、wire.ValidateStruct、wire.ValidateOutput，按 reflect.Type 缓存字段规则。
+   - 生成的操作 DTO 与适配器结构体保留 json / validate / sensitive struct tag，取代每个操作几十行平铺的 wire.Rule 校验代码。
+2. MCP 运行时与类型化流式入口（httpserver + internal/gen）
+   - 新增 httpserver.NewMCPHandler、httpserver.NewTypedMCPTool、httpserver.NewTypedSSEHandler、httpserver.NewTypedWSHandler。
+   - .appkit syntax = "v2" 新增 @server(protocol: "mcp")、@mcp(tool / resource) 以及带类型的 returns (sse EventType) / returns (websocket MsgType)。
+3. gen/ 目录物理隔离与单文件合并（破坏性变更）
+   - 域操作 DTO 收口至 gen/dto/dto.gen.go；HTTP 适配器收口至 gen/http/handler.gen.go 与 gen/http/ops.gen.go；Inbox 收口至 gen/inbox/ops.gen.go。
+   - 域内部几十个 internal/<domain>/op_*.gen.go 合并为单文件 internal/<domain>/ops.gen.go（通过类型别名复用 gen/dto）。
+   - 同步更新 internal/archcheck、ruleset（.go-arch-lint.yml / .golangci.yml）与 internal/scaffold。
+4. 从 db/migrations/*.sql 自动派生 gen/model 与 gen/infra
+   - 新增 internal/gen/dbmodel.go，启用 PostgreSQL 的域自动生成 gen/model/model.gen.go（实体与插入参数）、gen/infra/crud.gen.sql（单表基础 CRUD）与 gen/infra/deps.gen.go（事务/依赖容器）。
+
+升级指引：
+1. 同步升级主模块、lint（lint/v0.26.2）、cache/redis（cache/redis/v0.26.2）及 CLI / CI 引用到 v0.26.2。
+2. 运行 appkit sync 更新 .go-arch-lint.yml / .golangci.yml，再运行 appkit gen app 将生成物切换至 gen/ 目录并回收旧的 internal/http/op_*.gen.go、internal/inbox/op_*.gen.go 与 internal/<domain>/op_*.gen.go。
+3. 将手写测试或装配代码中引用 <module>/internal/http 的受管导入切换为 <module>/gen/http（如有 inbox 则切换为 <module>/gen/inbox）。
+4. 运行 GOWORK=off go mod tidy、appkit gen app -check、appkit check 与 go test ./... 验证。
+
 ## v0.26.1（2026-12-25）
 
 升级 .appkit 类型系统、显式响应边界与 contract.appkit，移除废弃 http.contract 链路
