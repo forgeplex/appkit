@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/forgeplex/appkit"
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/contract/wire"
 	"github.com/forgeplex/appkit/tx"
@@ -87,6 +88,11 @@ func NewTypedWSHandler[In, Out any](log *slog.Logger, fn func(context.Context, <
 			apperr.WriteProblem(w, apperr.InvalidArgument("WebSocket handler must not run inside a database transaction"))
 			return
 		}
+		expiresAt, hasExpiry := appkit.IdentityExpiryFrom(r.Context())
+		if hasExpiry && !expiresAt.After(time.Now()) {
+			apperr.WriteProblem(w, apperr.Unauthenticated("WebSocket credential is expired"))
+			return
+		}
 		conn, err := websocket.Accept(w, r, options)
 		if err != nil {
 			return
@@ -95,6 +101,18 @@ func NewTypedWSHandler[In, Out any](log *slog.Logger, fn func(context.Context, <
 		conn.SetReadLimit(wire.FieldLimit)
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
+		if hasExpiry {
+			go func() {
+				timer := time.NewTimer(time.Until(expiresAt))
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+				case <-timer.C:
+					_ = conn.Close(websocket.StatusPolicyViolation, "credential expired")
+					cancel()
+				}
+			}()
+		}
 		recv := make(chan In)
 		var writeMu sync.Mutex
 		go func() {
