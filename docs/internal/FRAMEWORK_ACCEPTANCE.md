@@ -3,7 +3,7 @@
 本次验收回答：两个独立项目能否复用同一份模块实现，Agent 能否安全生成框架代码，
 以及兼容升级与数据库隔离是否有可重复执行的证据。它不等于业务系统上线验收。
 
-消费方按[升级已发布的 AppKit](AGENT_WORKFLOW.md#升级已发布的-appkit) 生成和应用计划。下述维护工具仅在临时副本中比较新旧版本，使用同一套依赖改写与来源核验逻辑。
+消费方按[升级已发布的 AppKit](../agent/WORKFLOW.md#升级已发布的-appkit) 生成和应用计划。下述维护工具仅在临时副本中比较新旧版本，使用同一套依赖改写与来源核验逻辑。
 
 ## 固定提交的升级对照
 
@@ -51,7 +51,7 @@ go run ./internal/upgrade -repo "$consumer" -commit "$sha" -to "$version" -verif
 
 ## 契约源码与 HTTPS 双向版本验收
 
-框架 CI 使用固定样例，运行 `go test -race -count=1 -v ./internal/acceptance -run 'TestContractVersionMatrix|TestCrossProjectReuseAndUpgrade'` 可复跑。版本号仅代表样例契约。测试输出两份声明的 SHA-256、实际模块选择与每个绑定结果。源码见 [matrix_test.go](../internal/acceptance/matrix_test.go)。
+框架 CI 使用固定样例，运行 `go test -race -count=1 -v ./internal/acceptance -run 'TestContractVersionMatrix|TestCrossProjectReuseAndUpgrade'` 可复跑。版本号仅代表样例契约。测试输出两份声明的 SHA-256、实际模块选择与每个绑定结果。源码见 [matrix_test.go](../../internal/acceptance/matrix_test.go)。
 
 | 客户端源码 | 服务端源码 | 本地同进程的契约选择 | 独立生成的 HTTPS 两端 |
 |---|---|---|---|
@@ -62,7 +62,7 @@ go run ./internal/upgrade -repo "$consumer" -commit "$sha" -to "$version" -verif
 
 本地用真实模块依赖图加载用例和实现，MVS 选择同一路径的单一契约版本。强制新版源码引用旧模型会在 `Tag` 字段处编译失败。HTTPS 使用各自生成的包、严格服务身份验证、签名委托和本机 TLS。请求模型一致时两端复用 `apptest.ConformWithMeta` 断言事务守卫、上下文隔离、时限、取消、错误规范化、当前对象授权及撤权。签发凭据前拒绝委托会让客户端收到 `UNAUTHENTICATED`，尚未进入远程实现。进入用例后的范围拒绝均返回 `PERMISSION_DENIED`。
 
-生成的 HTTPS 客户端仅对声明可幂等的方法在 `UNAVAILABLE` 时重试，最多三次，每次重新获取凭据。本地 wrapper 只调用一次。样例重现效果产生后确认丢失，用同一业务键验证两种绑定各产生一次效果。进程中断和持久化恢复另见[恢复演练](RECOVERY.md)。
+生成的 HTTPS 客户端仅对声明可幂等的方法在 `UNAVAILABLE` 时重试，最多三次，每次重新获取凭据。本地 wrapper 只调用一次。样例重现效果产生后确认丢失，用同一业务键验证两种绑定各产生一次效果。进程中断和持久化恢复另见[恢复演练](../reference/OPERATIONS.md)。
 
 跨版本组合只描述固定样例的行为。验收目标版本时，路由变化先触发生成漂移，再重新生成并实际调用两个消费者。删类型和改签名由实际消费者编译负例验证。外部代理、长连接、真实下游版本线及业务重试安全性另验。日常业务改动只运行受影响项目，契约、生成器或边界变更再扩到相关消费者。
 
@@ -101,7 +101,7 @@ make test-acceptance
 make test-rules
 ```
 
-`make test-acceptance` 是[官方参考项目](../examples/catalog/README.md)的完整本地验收入口。
+`make test-acceptance` 是[官方参考项目](../../examples/catalog/README.md)的完整本地验收入口。
 它要求完整的 PostgreSQL 服务端工具、固定版本 sqlc 缓存和支持 race 的工具链。
 需要时设置 `APPKIT_POSTGRES_BIN`。每次创建并清理一次性数据库，忽略外部数据库 URL
 和 GOFLAGS 中的测试过滤条件。缺少必测场景、跳过测试或依赖缺失均导致失败。
@@ -328,7 +328,7 @@ RBAC/ledger 最终证据在 `/tmp/appkit-downstream.VLb9wr0E`；email/notificati
 `apply` 不执行部署、数据库迁移或发布；`plan schema -allow-temp-db` 是明确授权的
 临时数据库执行入口，不能称为“无外部副作用”。它捕获全部迁移与文档目录成员，
 仅删除带生成头的陈旧文档，apply 不再连接 DB。分区域文档是逻辑模板，未对运行
-中的分区做巡检。SQL 执行权限与信任边界见 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)。
+中的分区做巡检。SQL 执行权限与信任边界见 [AGENT_WORKFLOW.md](../agent/WORKFLOW.md)。
 
 消费方绑定 manifest、完整 catalog/resolver、签名制品、沙箱及状态迁移平台不属于
 当前基线的前置条件。业务数据升级演练、生产发布仍需各项目自己的验收。
