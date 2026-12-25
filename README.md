@@ -20,6 +20,7 @@ AppKit 是面向独立 Go 领域仓库的后端框架。业务仓声明 `.appkit
 
 | 文档 | 内容 |
 |---|---|
+| [Agent Skill（跨仓库自动触发）](skills/appkit/SKILL.md) | 可安装到 `~/.agents/skills/appkit`，在任意下游业务仓自动加载 v2 规程与速查卡 |
 | [Agent 文档路由表](docs/agent/INDEX.md) | 按任务类型（Domain / System / DSL / 运维 / 排障）精确路由必读文档与红线 |
 | [受管应用完整规范](docs/agent/APPLICATIONS.md) | 全部 v2 清单/操作/契约/生命周期 YAML 机检规范与不变量 |
 | [HTTP 与流式协议契约](docs/agent/HTTP_AND_PROTOCOLS.md) | 响应信封、多状态、原生处理器、WebSocket 限流、MCP 与 OpenAPI 导出 |
