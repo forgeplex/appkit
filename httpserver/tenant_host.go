@@ -231,19 +231,11 @@ func trimDomainSuffix(host, baseDomain string) (string, bool) {
 }
 
 // parseValidHost validates an HTTP Host header (hostname or hostname:port)
-// and rejects malformed ports, userinfo (@), paths, queries, fragments, or control characters.
+// and rejects malformed ports, userinfo (@), percent-escapes, paths, queries,
+// fragments, non-ASCII, or control characters.
 func parseValidHost(raw string) (canonicalHost, hostname string, ok bool) {
 	host := strings.ToLower(strings.TrimSpace(raw))
 	if host == "" {
-		return "", "", false
-	}
-	for i := range len(host) {
-		ch := host[i]
-		if ch <= 0x20 || ch == 0x7f {
-			return "", "", false
-		}
-	}
-	if strings.ContainsAny(host, "@/?#\\") {
 		return "", "", false
 	}
 	if strings.ContainsRune(host, ':') {
@@ -251,7 +243,7 @@ func parseValidHost(raw string) (canonicalHost, hostname string, ok bool) {
 		if err != nil {
 			if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 				ip := host[1 : len(host)-1]
-				if net.ParseIP(ip) != nil {
+				if !strings.ContainsRune(ip, '%') && net.ParseIP(ip) != nil {
 					return host, host, true
 				}
 			}
@@ -262,12 +254,31 @@ func parseValidHost(raw string) (canonicalHost, hostname string, ok bool) {
 			return "", "", false
 		}
 		if strings.ContainsRune(h, ':') {
-			if net.ParseIP(h) == nil {
+			if strings.ContainsRune(h, '%') || net.ParseIP(h) == nil {
 				return "", "", false
 			}
 			return host, "[" + h + "]", true
 		}
+		if !isValidHostname(h) {
+			return "", "", false
+		}
 		return host, h, true
 	}
+	if !isValidHostname(host) {
+		return "", "", false
+	}
 	return host, host, true
+}
+
+func isValidHostname(h string) bool {
+	if h == "" {
+		return false
+	}
+	for i := range len(h) {
+		ch := h[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.') {
+			return false
+		}
+	}
+	return true
 }
