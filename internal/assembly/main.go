@@ -51,6 +51,18 @@ func intact(name string, data []byte) bool {
 
 // providerSlot names one contract factory. Registration, wrapping and the
 // exact binding key are generated together and cannot be chosen by the port.
+func (m model) NeedsWireBridge() bool {
+	if len(m.OperationProviders) == 0 {
+		return false
+	}
+	for _, o := range m.Operations {
+		if !o.Invocation() && (o.CompositeInput() || o.CompositeOutput()) {
+			return true
+		}
+	}
+	return false
+}
+
 type providerSlot struct {
 	manifest.Instance
 	Package int

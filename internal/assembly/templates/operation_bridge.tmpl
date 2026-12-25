@@ -5,13 +5,15 @@
 type operationService struct{ svc *domain.Service }
 {{range .Operations}}{{if .Invocation}}{{continue}}{{end}}
 func (a operationService) {{.Name}}(ctx context.Context{{if .Input}},req c{{$i}}.{{.Name}}Request{{end}})(c{{$i}}.{{.Name}}Reply,error){
- out,err:=a.svc.{{.Name}}(ctx,domain.{{.Name}}Input{
- {{range $key,$source:=.Input}}{{field $key}}:req.{{field $key}},
- {{end}}})
+ {{if .CompositeInput}}in,err:=wire.Convert[domain.{{.Name}}Input](req)
  if err!=nil{return c{{$i}}.{{.Name}}Reply{},err}
- return c{{$i}}.{{.Name}}Reply{
+ out,err:=a.svc.{{.Name}}(ctx,in){{else}}out,err:=a.svc.{{.Name}}(ctx,domain.{{.Name}}Input{
+ {{range $key,$source:=.Input}}{{field $key}}:req.{{field $key}},
+ {{end}}}){{end}}
+ if err!=nil{return c{{$i}}.{{.Name}}Reply{},err}
+ {{if .CompositeOutput}}return wire.Convert[c{{$i}}.{{.Name}}Reply](out){{else}}return c{{$i}}.{{.Name}}Reply{
  {{range .Output}}{{field .}}:out.{{field .}},
- {{end}}},nil
+ {{end}}},nil{{end}}
 }
 {{end}}
 {{end}}{{end}}
