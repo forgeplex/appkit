@@ -2,6 +2,31 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.9（2026-12-26）
+
+Release v0.26.9
+
+Security hardening:
+- `httpserver/tenant_host.go`: strictly validate `Host` header (port `1..65535` via `net.SplitHostPort`, reject `@/?#\`, whitespace, control chars) to prevent Host header injection into `HostTenantOrigin.BaseURL()`.
+- `pgpartition/manager.go`: execute child partition creation and `pgtx.TenantPolicySQL` atomically inside one transaction and backfill missing RLS on existing child partitions when `PropagateTenantRLS` is enabled.
+- `outbound/client.go`: strip `Authorization`, `Cookie`, and `Proxy-Authorization` in addition to custom auth headers on scheme/host redirect changes.
+- `httpserver/typed_stream.go`: reject `tx.HasTx(r.Context())` before WebSocket upgrade.
+- `authn/oidc.go`: accept case-insensitive `Bearer ` scheme per RFC 9110 and bound stale JWKS fallback to `max(2*cacheTTL, 15m)`.
+
+Bug fixes:
+- `pgpartition/manager.go`: qualify expiration DDL with each child partition's actual schema namespace; reject sharing `Pool` as `LockPool` when `MaxConns == 1`.
+- `pgmigrate/pgmigrate.go`: replace `fs.Glob` with `fs.ReadDir` so directory I/O errors are never silently swallowed.
+- `idem/idem.go`: default `log` to `slog.Default()` when `nil`.
+- `contract/wire` & codegen templates: introduce `wire.NullValue` sentinel to distinguish JSON `null` from literal `"null"` for nullable `*string` fields across HTTP, RPC, and Inbox.
+- `internal/gen/contract_compat.go`: compare V2 invocation `doc.payloads` (fields, aliases, omit) and `InvokeMiB`, using `hasRequest()`/`hasResponse()`.
+- `internal/gen/contract.go` & templates: resolve custom Go field names consistently across SDK structs, validators, bindings, bridge, and Inbox.
+- `internal/gen/struct_dsl.go`: emit array-level `nullable` before `dive`.
+- `internal/gen/pagination.go`: clear `Nullable` alongside `Optional` during temporary envelope validation for optional nullable object columns.
+- `internal/gen/contract_dsl.go` & `contract_v2.go`: enforce `@invokeMiB` `1..64` in DSL parsing and shared V2 validation.
+- `internal/gen/dbmodel.go`: support `RENAME COLUMN`, `ALTER COLUMN TYPE`, `SET/DROP NOT NULL`, `SET/DROP DEFAULT`, and SQL array columns (`[]T`).
+- `internal/scaffold/sqlc.go`: include `gen/infra/crud.gen.sql` (when containing queries) in SQLC rebuild and drift checks while preserving pristine offline domain checks.
+- `lint/decjson/decjson.go`: use `strconv.Unquote` and `name != "-"` so `json:"-,"` and interpreted string tags are classified accurately.
+
 ## v0.26.8-rc.3（2026-12-25）
 
 Prerelease v0.26.8-rc.3
