@@ -2,6 +2,30 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.7（2026-12-25）
+
+Release v0.26.7
+
+- Filter `tools/list`, `resources/list`, and `resources/templates/list` responses in `httpserver.NewMCPHandler` by each item's `Authorize(ctx)` check so unauthorized tools and resources are not leaked to callers (preserving empty JSON arrays `[]` rather than `null`).
+- Add standard MCP `ping` JSON-RPC method returning `{}`.
+
+- Explicitly set `conn.SetReadLimit(wire.FieldLimit)` in `httpserver.NewTypedWSHandler`.
+- Protect `send` in `NewTypedWSHandler` with a mutex and bounded 10s write timeout to prevent concurrent frame-write races and stalled writes.
+- Explicitly write `http.StatusOK` before flushing headers in `httpserver.NewTypedSSEHandler`.
+
+- Remove unused dead code `Operation.CopyInput` and `copyShape` from `internal/gen/shape.go` (superseded by `wire.Clone` in v0.26.5).
+
+## v0.26.6（2026-12-25）
+
+Release v0.26.6
+
+- Reorganize and slim framework documentation (~63% reduction) into distinct Human quick-read guides (`README.md`, `docs/GUIDE.md`, `docs/APPLICATIONS.md`, `docs/DESIGN.md`, `docs/DSL.md`, `docs/SYSTEM.md`) and structured AI Agent progressive-loading specs (`docs/agent/INDEX.md`, `docs/agent/APPLICATIONS.md`, `docs/agent/HTTP_AND_PROTOCOLS.md`, `docs/agent/WORKFLOW.md`).
+- Consolidate 14 fragmented reference documents into `docs/reference/{SECURITY,OPERATIONS,EVENTS_AND_CONTRACTS}.md` and move maintainer governance docs into `docs/internal/`.
+- Update `docs/DSL.md` with verified `v0.26.5` MCP per-tool/per-resource authorization syntax and add `TestMCPDocumentationExample` parser verification.
+- Update scaffold template (`internal/scaffold/templates/domain/README.md.tmpl`), code comments, and doc-checking tests to the new paths with zero broken markdown links.
+
+- Add `skills/appkit/` (`SKILL.md`, `references/dsl-cheatsheet.md`, `references/troubleshooting.md`) for downstream AppKit v2 repositories, wired into `TestGuideCommandReferences` static command verification.
+
 ## v0.26.5（2026-12-25）
 
 Release v0.26.5
