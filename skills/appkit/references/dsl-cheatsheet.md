@@ -80,21 +80,27 @@ service Storefront {
 ### MCP 单端点多权限（v0.26.5+）
 
 ```text
-@server (adapter: "internal/mcp", mcp: "/mcp")
-service Assistant {
-    @doc "搜索文档"
-    @permission("docs:read")
-    @handler SearchDocs
-    tool search_docs (SearchReq) returns (SearchResp)
+syntax = "v2"
 
-    @doc "删除文档"
+type SearchReq struct { Query string }
+type SearchResp struct { Summary string }
+type DeleteReq struct { ID string `validate:"uuid"` }
+type DeleteResp struct { ID string }
+type ProfileResp struct { Name string }
+
+@server(adapter: "internal/mcp" protocol: "mcp" prefix: /mcp)
+service Assistant {
+    @permission("docs:read")
+    @mcp(tool: "search_docs", desc: "搜索文档")
+    @handler SearchDocs (SearchReq) returns (SearchResp)
+
     @permission("docs:delete")
-    @handler DeleteDoc
-    tool delete_doc (DeleteReq) returns (DeleteResp)
+    @mcp(tool: "delete_doc", desc: "删除文档")
+    @handler DeleteDoc (DeleteReq) returns (DeleteResp)
 
     @authenticated
-    @handler Profile
-    resource "docs://profile"
+    @mcp(resource: "docs://profile")
+    @handler CurrentProfile returns (ProfileResp)
 }
 ```
 

@@ -153,25 +153,44 @@ func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
 
 ### MCP 端点与按 Tool / Resource 独立鉴权（v0.26.5+）
 
-在 `http/*.appkit` 中使用 `@server(adapter: "...", mcp: "/mcp")` 声明 MCP 服务，服务内可用 `@tool`（`tool <name>`）和 `@resource`（`resource "<uri-template>"`）声明工具与资源：
+在 `http/*.appkit` 中使用 `@server(adapter: "..." protocol: "mcp" prefix: /mcp)` 声明 MCP 服务，服务内用 `@mcp(tool: "...", desc: "...")` 和 `@mcp(resource: "<uri-template>")` 声明工具与资源（每个 MCP handler 必须声明强类型返回）：
 
 ```text
-@server (adapter: "internal/mcp", mcp: "/mcp")
+syntax = "v2"
+
+type SearchReq struct {
+    Query string
+}
+
+type SearchResp struct {
+    Summary string
+}
+
+type DeleteReq struct {
+    ID string `validate:"uuid"`
+}
+
+type DeleteResp struct {
+    ID string
+}
+
+type ProfileResp struct {
+    Name string
+}
+
+@server(adapter: "internal/mcp" protocol: "mcp" prefix: /mcp)
 service Assistant {
-    @doc "搜索文档"
     @permission("docs:read")
-    @handler SearchDocs
-    tool search_docs (SearchReq) returns (SearchResp)
+    @mcp(tool: "search_docs", desc: "搜索文档")
+    @handler SearchDocs (SearchReq) returns (SearchResp)
 
-    @doc "删除文档"
     @permission("docs:delete")
-    @handler DeleteDoc
-    tool delete_doc (DeleteReq) returns (DeleteResp)
+    @mcp(tool: "delete_doc", desc: "删除文档")
+    @handler DeleteDoc (DeleteReq) returns (DeleteResp)
 
-    @doc "当前用户摘要"
     @authenticated
-    @handler CurrentProfile
-    resource "docs://profile"
+    @mcp(resource: "docs://profile")
+    @handler CurrentProfile returns (ProfileResp)
 }
 ```
 

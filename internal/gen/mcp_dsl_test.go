@@ -208,3 +208,33 @@ service Tools {
 		}
 	}
 }
+
+func TestMCPDocumentationExample(t *testing.T) {
+	for _, path := range []string{"../../docs/DSL.md", "../../skills/appkit/references/dsl-cheatsheet.md"} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, section, found := strings.Cut(string(raw), "### MCP ")
+		if !found {
+			t.Fatalf("%s missing MCP section", path)
+		}
+		_, block, found := strings.Cut(section, "```text\n")
+		if !found {
+			t.Fatalf("%s missing MCP text example", path)
+		}
+		src, _, found := strings.Cut(block, "\n```")
+		if !found {
+			t.Fatalf("%s unterminated MCP example", path)
+		}
+		set, err := ParseHTTP("http/mcp.appkit", []byte(src))
+		if err != nil {
+			t.Fatalf("%s invalid MCP DSL example: %v", path, err)
+		}
+		set.Package = "mcp"
+		set.Constructor = &HandlerConstructor{}
+		if _, err := RenderAdapterGo(set); err != nil {
+			t.Fatalf("%s failed to render MCP adapter: %v", path, err)
+		}
+	}
+}
