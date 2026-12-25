@@ -162,3 +162,49 @@ service Tools {
 		}
 	}
 }
+
+func TestMCPPerToolPermissions(t *testing.T) {
+	src := []byte(`syntax = "v2"
+type Req struct {
+	ID string ` + "`json:\"id\" validate:\"uuid\"`" + `
+}
+type Out struct {
+	ID string ` + "`json:\"id\" validate:\"uuid\"`" + `
+}
+@server(adapter: "internal/app" protocol: "mcp" prefix: /mcp)
+service Tools {
+	@permission("issue:create")
+	@mcp(tool: "create_issue", desc: "create")
+	@handler Create (Req) returns (Out)
+
+	@permission("issue:read")
+	@mcp(tool: "get_issue", desc: "read")
+	@handler Get (Req) returns (Out)
+
+	@permission("issue:read")
+	@mcp(resource: "issue://{id}")
+	@handler Read (Req) returns (Out)
+}
+`)
+	set, err := ParseHTTP("http/tools.appkit", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.Package = "app"
+	set.Constructor = &HandlerConstructor{}
+	code, err := RenderAdapterGo(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(code)
+	for _, want := range []string{
+		`routes.MountAuthenticated("POST /mcp"`,
+		`.WithAuthorize(func(ctx context.Context) error { return (appkit.PermissionDecl{Code: "issue:create"}).Authorize(ctx) })`,
+		`.WithAuthorize(func(ctx context.Context) error { return (appkit.PermissionDecl{Code: "issue:read"}).Authorize(ctx) })`,
+		`Authorize: func(ctx context.Context) error { return (appkit.PermissionDecl{Code: "issue:read"}).Authorize(ctx) }`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %s in:\n%s", want, text)
+		}
+	}
+}

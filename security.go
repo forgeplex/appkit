@@ -103,6 +103,16 @@ func ServicePrincipalFrom(ctx context.Context) (ServicePrincipal, bool) {
 	return p, ok && p.Subject != ""
 }
 
+// RequireVerifiedTenant 校验当前请求已具备非空用户身份且与 callctx 租户严格一致。
+func RequireVerifiedTenant(ctx context.Context) error {
+	actor, ok := ActorFrom(ctx)
+	tenant := callctx.From(ctx).TenantID
+	if !ok || actor.UserID == "" || strings.TrimSpace(tenant) == "" || tenant != actor.TenantID {
+		return apperr.PermissionDenied("verified tenant required")
+	}
+	return nil
+}
+
 // WithIdentityExpiry records an expiry from a successfully verified user
 // credential without widening Actor's public struct. Only trusted authentication
 // middleware should call it; network headers and request bodies are never sources.

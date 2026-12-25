@@ -83,4 +83,28 @@ func TestMCPHandler(t *testing.T) {
 			t.Fatalf("%s want %s got %s", tc.method, tc.want, w.Body.String())
 		}
 	}
+
+	guarded := NewMCPHandler(nil, "guarded", "1", []MCPTool{
+		NewTypedMCPTool("secret", "guarded tool", func(_ context.Context, in input) (input, error) {
+			return in, nil
+		}).WithAuthorize(func(context.Context) error { return apperr.PermissionDenied("no secret perm") }),
+	}, []MCPResource{
+		{
+			URITemplate: "secret://doc",
+			Name:        "secret",
+			MimeType:    "text/plain",
+			Authorize:   func(context.Context) error { return apperr.PermissionDenied("no resource perm") },
+			Read:        func(context.Context, string) (string, error) { return "leaked", nil },
+		},
+	})
+	w = httptest.NewRecorder()
+	guarded.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secret","arguments":{"name":"ok"}}}`)))
+	if !strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "PERMISSION_DENIED") {
+		t.Fatalf("expected tool permission denial, got %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	guarded.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"secret://doc"}}`)))
+	if !strings.Contains(w.Body.String(), `"code":-32003`) || !strings.Contains(w.Body.String(), "PERMISSION_DENIED") {
+		t.Fatalf("expected resource permission denial, got %s", w.Body.String())
+	}
 }

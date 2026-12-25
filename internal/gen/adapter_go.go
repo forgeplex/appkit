@@ -80,6 +80,24 @@ func (r HTTPRoute) mount() (string, []string) {
 		return "MountAuthScheme", []string{a.Scheme, a.Policy}
 	}
 }
+func (s HTTPSet) mcpMount(service string) (string, []string) {
+	var mount string
+	var keys []string
+	for _, r := range s.Routes {
+		if r.Service != service || r.Expose != "" {
+			continue
+		}
+		m, k := r.mount()
+		if mount == "" {
+			mount, keys = m, k
+			continue
+		}
+		if mount != m || !slices.Equal(keys, k) {
+			return "MountAuthenticated", nil
+		}
+	}
+	return mount, keys
+}
 func (s HTTPSet) writeMounts(b *strings.Builder) {
 	mounts := map[string]int{}
 	checks := map[string]bool{}
@@ -89,6 +107,9 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 			continue
 		}
 		m, keys := r.mount()
+		if r.Protocol == "mcp" {
+			m, keys = s.mcpMount(r.Service)
+		}
 		mounts[m] = len(keys) + 1
 		for _, c := range r.Middleware {
 			checks[c] = true
@@ -136,6 +157,9 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 			fmt.Fprintf(b, "if appkit.IsNilHTTPHandler(h.%s){return errors.New(%q)}\n", r.Handler, s.Adapter+": nil Handler."+r.Handler)
 		}
 		m, keys := r.mount()
+		if r.Protocol == "mcp" {
+			m, keys = s.mcpMount(r.Service)
+		}
 		if r.Doc != "" {
 			for _, line := range strings.Split(r.Doc, "\n") {
 				fmt.Fprintf(b, "// @route %s\n", line)
@@ -158,7 +182,11 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 				if in == "" {
 					in = "struct{}"
 				}
-				fmt.Fprintf(b, "httpserver.NewTypedMCPTool[%s,%s](%q,%q,h.%s),\n", in, item.resultType(), item.MCPTool, item.MCPDesc, item.Handler)
+				fmt.Fprintf(b, "httpserver.NewTypedMCPTool[%s,%s](%q,%q,h.%s)", in, item.resultType(), item.MCPTool, item.MCPDesc, item.Handler)
+				if item.Access.Permission != "" {
+					fmt.Fprintf(b, ".WithAuthorize(func(ctx context.Context)error{return (appkit.PermissionDecl{Code:%q}).Authorize(ctx)})", item.Access.Permission)
+				}
+				b.WriteString(",\n")
 			}
 			b.WriteString("},[]httpserver.MCPResource{\n")
 			for _, item := range s.Routes {
@@ -169,7 +197,11 @@ func (s HTTPSet) writeMounts(b *strings.Builder) {
 				if mime == "" {
 					mime = "application/json"
 				}
-				fmt.Fprintf(b, "{URITemplate:%q,Name:%q,Description:%q,MimeType:%q,Read:func(ctx context.Context,uri string)(string,error){\n", item.MCPResource, item.Handler, item.MCPDesc, mime)
+				authz := ""
+				if item.Access.Permission != "" {
+					authz = fmt.Sprintf("Authorize:func(ctx context.Context)error{return (appkit.PermissionDecl{Code:%q}).Authorize(ctx)},", item.Access.Permission)
+				}
+				fmt.Fprintf(b, "{URITemplate:%q,Name:%q,Description:%q,MimeType:%q,%sRead:func(ctx context.Context,uri string)(string,error){\n", item.MCPResource, item.Handler, item.MCPDesc, mime, authz)
 				arg := ""
 				if item.Input != "" {
 					arg = ",in"
