@@ -2,6 +2,19 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.10（2026-12-26）
+
+Release v0.26.10
+
+Security hardening:
+- `httpserver/tenant_host.go`: tighten `parseValidHost` (discovered by `FuzzParseValidHost` on `"%"`) to require strict DNS hostname bytes `[a-z0-9.-]` or bracketed zone-less IPv6 so `HostTenantOrigin.BaseURL()` always parses as a clean URL with no percent-escapes or userinfo.
+- `httpserver/typed_stream.go`: enforce `appkit.IdentityExpiryFrom(r.Context())` in `NewTypedWSHandler`, rejecting expired credentials pre-upgrade and closing active WebSocket connections when credentials expire mid-session.
+- `lint/authheader/authheader.go`: add `X-Service-Authorization` and `X-Merchant-Id` to `protectedHeaders` to match `identityBoundary` and `authn.HeaderServiceAuthorization`.
+
+Verification & formal testing:
+- Add 6 Go fuzz targets across security boundaries (`FuzzParseValidHost`, `FuzzTenantSlugFromHost`, `FuzzDecodeFields`, `FuzzCheckServiceEncoding`, `FuzzIsPublicAddr`, `FuzzParseMigrationTables`) plus `TestGoRuleParseTagRuleRoundTrip` and `TestEnvelopeTamperResistance`.
+- Add zero-dependency exhaustive BFS state-machine model checkers in `go test` for `idem` (416 states / 1,363 transitions), `outbox.Relay` (771 states / 2,244 transitions), and `httpserver.WebSocketHub` (138 states / 308 transitions).
+
 ## v0.26.9（2026-12-26）
 
 Release v0.26.9
