@@ -264,4 +264,38 @@ func TestResolveHostTenant(t *testing.T) {
 			t.Fatalf("expected empty origin, got (%+v, %v)", o, ok)
 		}
 	})
+
+	t.Run("rejects host header injection and malformed ports", func(t *testing.T) {
+		t.Parallel()
+		mw := ResolveHostTenant(HostTenantConfig{
+			BaseDomain: "sso.example.com",
+			ResolveBySlug: func(_ context.Context, slug string) (HostTenantInfo, error) {
+				return HostTenantInfo{TenantID: "t-" + slug, Slug: slug}, nil
+			},
+			ResolveByDomain: func(_ context.Context, host string) (HostTenantInfo, error) {
+				return HostTenantInfo{TenantID: "t-custom", Host: host}, nil
+			},
+		})
+		for _, badHost := range []string{
+			"acme.sso.example.com:@evil.com",
+			"custom.example.com:@evil.com",
+			"acme.sso.example.com:notaport",
+			"acme.sso.example.com:99999",
+			"acme.sso.example.com:0",
+			"acme.sso.example.com/path",
+		} {
+			req := httptest.NewRequest(http.MethodGet, "https://sso.example.com/", nil)
+			req.Host = badHost
+			rec := httptest.NewRecorder()
+			mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})).ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("Host %q: status = %d, want 404", badHost, rec.Code)
+			}
+			if _, ok := TenantSlugFromHost(badHost, "sso.example.com"); ok {
+				t.Errorf("TenantSlugFromHost(%q) unexpectedly succeeded", badHost)
+			}
+		}
+	})
 }

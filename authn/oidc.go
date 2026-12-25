@@ -263,10 +263,11 @@ func (v *OIDCVerifier) CheckRequest(w http.ResponseWriter, r *http.Request) cont
 		writeInvalid(w, errors.New("multiple user authorization headers"))
 		return nil
 	}
-	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
+	authHeader := r.Header.Get("Authorization")
+	if len(authHeader) < len("Bearer ") || !strings.EqualFold(authHeader[:len("Bearer ")], "Bearer ") {
 		return r.Context()
 	}
+	raw := authHeader[len("Bearer "):]
 	user, err := v.verifyAccess(r.Context(), raw)
 	if err != nil {
 		writeInvalid(w, err)
@@ -455,8 +456,9 @@ func (v *OIDCVerifier) resolveKey(ctx context.Context, rv *realmVerifier, kid st
 	}
 
 	if err := v.refreshJWKS(ctx, rv, !ok); err != nil {
-		// 若缓存仍有该 kid，网络抖动时不立刻中断已验证密钥（直到下次刷新成功）。
-		if ok {
+		// 若缓存仍有该 kid 且未超过最大容忍陈旧窗口，网络抖动时不立刻中断已验证密钥。
+		maxStale := max(v.cacheTTL*2, 15*time.Minute)
+		if ok && !rv.fetchedAt.IsZero() && now.Sub(rv.fetchedAt) <= maxStale {
 			return entry, nil
 		}
 		return jwkEntry{}, err

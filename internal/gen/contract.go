@@ -792,6 +792,7 @@ func renderStruct(b *bytes.Buffer, name, doc string, fields []fieldDef, named ma
 		goType, _ := resolveType(&f, named) // checkFields 已校验，err 不可能非 nil
 		goName := camel(f.Name)
 		if f.rule != nil {
+			goName = goFieldName(f.Name, *f.rule)
 			goType = goShape(*f.rule)
 		}
 		if base := strings.TrimPrefix(f.Type, "[]"); base == "decimal" {
@@ -923,7 +924,11 @@ func renderService(doc *contractDoc) []byte {
 			b.WriteString("*r=v;return nil}\n")
 			fmt.Fprintf(&b, "func checked%s(r %sReply,err error)(%sReply,error){if err!=nil{return %sReply{},err}\n", m.Name, m.Name, m.Name, m.Name)
 			for _, f := range m.Response {
-				fmt.Fprintf(&b, "if (%s).Validate(\"\",r.%s)!=nil{return %sReply{},apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")}\n", f.literal(), camel(f.Name), m.Name)
+				goName := camel(f.Name)
+				if f.rule != nil {
+					goName = goFieldName(f.Name, *f.rule)
+				}
+				fmt.Fprintf(&b, "if (%s).Validate(\"\",r.%s)!=nil{return %sReply{},apperr.New(\"INVALID_OUTPUT\",500,\"操作输出不符合契约\")}\n", f.literal(), goName, m.Name)
 			}
 			b.WriteString("return r,nil}\n")
 			if len(m.Request) == 0 {
@@ -943,16 +948,24 @@ func(%[1]sRequest)GoString()string{return "[REDACTED]"}
 func(%[1]sRequest)LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
 `, m.Name)
 			}
+			reqFieldName := func(jsonName string) string {
+				for _, rf := range m.Request {
+					if rf.Name == jsonName && rf.rule != nil {
+						return goFieldName(rf.Name, *rf.rule)
+					}
+				}
+				return camel(jsonName)
+			}
 			fmt.Fprintf(&b, "\nfunc (r %sRequest) validateInput()error{\n", m.Name)
 			for _, f := range m.Request {
-				fmt.Fprintf(&b, "if err:=(%s).Validate(%q,r.%s);err!=nil{return err}\n", f.literal(), f.Name, camel(f.Name))
+				fmt.Fprintf(&b, "if err:=(%s).Validate(%q,r.%s);err!=nil{return err}\n", f.literal(), f.Name, reqFieldName(f.Name))
 			}
 			for _, f := range m.Request {
 				if f.rule == nil {
 					continue
 				}
 				if other := f.rule.DistinctFrom; other != "" {
-					fmt.Fprintf(&b, "if err:=wire.Distinct(%q,r.%s,r.%s);err!=nil{return err}\n", f.Name, camel(f.Name), camel(other))
+					fmt.Fprintf(&b, "if err:=wire.Distinct(%q,r.%s,r.%s);err!=nil{return err}\n", f.Name, reqFieldName(f.Name), reqFieldName(other))
 				}
 			}
 			if m.predicate != "" {

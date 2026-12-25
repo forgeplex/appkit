@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/contract/wire"
+	"github.com/forgeplex/appkit/tx"
 )
 
 // NewTypedSSEHandler streams validated JSON events. The producer must respect
@@ -82,6 +83,10 @@ func NewTypedWSHandler[In, Out any](log *slog.Logger, fn func(context.Context, <
 		panic("httpserver: invalid WebSocket input contract")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tx.HasTx(r.Context()) {
+			apperr.WriteProblem(w, apperr.InvalidArgument("WebSocket handler must not run inside a database transaction"))
+			return
+		}
 		conn, err := websocket.Accept(w, r, options)
 		if err != nil {
 			return

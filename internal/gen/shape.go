@@ -246,7 +246,7 @@ func bindFields(b *strings.Builder, fields []fieldDef, target, onError string) {
 		if r.Optional && needsBind {
 			fmt.Fprintf(b, "if value,ok:=fields[%q];ok{if err:=wire.Bind(value,&%s.%s);err!=nil{%s}}\n", f.Name, target, member, onError)
 		} else if r.Optional && r.Nullable {
-			fmt.Fprintf(b, "if value,ok:=fields[%q];ok&&value!=\"null\"{%s.%s=&value}\n", f.Name, target, member)
+			fmt.Fprintf(b, "if value,ok:=fields[%q];ok&&value!=wire.NullValue{%s.%s=&value}\n", f.Name, target, member)
 		} else if r.Optional {
 			fmt.Fprintf(b, "if value,ok:=fields[%q];ok{%s.%s=&value}\n", f.Name, target, member)
 		} else if needsBind {

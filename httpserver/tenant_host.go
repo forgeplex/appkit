@@ -3,7 +3,9 @@ package httpserver
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/forgeplex/appkit/apperr"
@@ -108,7 +110,7 @@ func ResolveHostTenant(cfg HostTenantConfig) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host := strings.ToLower(strings.TrimSpace(r.Host))
+			host, hostname, validHost := parseValidHost(r.Host)
 			ctx := r.Context()
 
 			var (
@@ -116,13 +118,15 @@ func ResolveHostTenant(cfg HostTenantConfig) func(http.Handler) http.Handler {
 				custom bool
 				err    error
 			)
-			if slug, ok := TenantSlugFromHost(host, base); ok && cfg.ResolveBySlug != nil {
+			if !validHost {
+				err = ErrHostTenantNotFound
+			} else if slug, ok := TenantSlugFromHost(host, base); ok && cfg.ResolveBySlug != nil {
 				info, err = cfg.ResolveBySlug(ctx, slug)
 				if err == nil && info.Slug == "" {
 					info.Slug = slug
 				}
-			} else if cfg.ResolveByDomain != nil && stripHostPort(host) != "" {
-				info, err = cfg.ResolveByDomain(ctx, stripHostPort(host))
+			} else if cfg.ResolveByDomain != nil && hostname != "" {
+				info, err = cfg.ResolveByDomain(ctx, hostname)
 				custom = err == nil
 			} else {
 				err = ErrHostTenantNotFound
@@ -173,15 +177,18 @@ const (
 // 对 localhost:8081），未命中时再去掉端口重试（兼容反代/配置一侧带端口的情况）。
 // 仅当提取出的前缀满足 ValidTenantSlug 时返回 (slug, true)。
 func TenantSlugFromHost(host, baseDomain string) (string, bool) {
-	host = strings.ToLower(strings.TrimSpace(host))
-	baseDomain = strings.ToLower(strings.TrimSpace(baseDomain))
-	if host == "" || baseDomain == "" {
+	canonicalHost, hostname, ok := parseValidHost(host)
+	if !ok {
+		return "", false
+	}
+	canonicalBase, baseHostname, ok := parseValidHost(baseDomain)
+	if !ok {
 		return "", false
 	}
 
-	slug, ok := trimDomainSuffix(host, baseDomain)
+	slug, ok := trimDomainSuffix(canonicalHost, canonicalBase)
 	if !ok {
-		slug, ok = trimDomainSuffix(stripHostPort(host), stripHostPort(baseDomain))
+		slug, ok = trimDomainSuffix(hostname, baseHostname)
 		if !ok {
 			return "", false
 		}
@@ -223,11 +230,44 @@ func trimDomainSuffix(host, baseDomain string) (string, bool) {
 	return strings.TrimSuffix(host, suffix), true
 }
 
-func stripHostPort(hostport string) string {
-	if i := strings.LastIndexByte(hostport, ':'); i >= 0 {
-		if !strings.Contains(hostport[i:], "]") {
-			return hostport[:i]
+// parseValidHost validates an HTTP Host header (hostname or hostname:port)
+// and rejects malformed ports, userinfo (@), paths, queries, fragments, or control characters.
+func parseValidHost(raw string) (canonicalHost, hostname string, ok bool) {
+	host := strings.ToLower(strings.TrimSpace(raw))
+	if host == "" {
+		return "", "", false
+	}
+	for i := range len(host) {
+		ch := host[i]
+		if ch <= 0x20 || ch == 0x7f {
+			return "", "", false
 		}
 	}
-	return hostport
+	if strings.ContainsAny(host, "@/?#\\") {
+		return "", "", false
+	}
+	if strings.ContainsRune(host, ':') {
+		h, port, err := net.SplitHostPort(host)
+		if err != nil {
+			if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+				ip := host[1 : len(host)-1]
+				if net.ParseIP(ip) != nil {
+					return host, host, true
+				}
+			}
+			return "", "", false
+		}
+		p, err := strconv.Atoi(port)
+		if err != nil || p <= 0 || p > 65535 || strconv.Itoa(p) != port || h == "" {
+			return "", "", false
+		}
+		if strings.ContainsRune(h, ':') {
+			if net.ParseIP(h) == nil {
+				return "", "", false
+			}
+			return host, "[" + h + "]", true
+		}
+		return host, h, true
+	}
+	return host, host, true
 }

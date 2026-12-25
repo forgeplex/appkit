@@ -119,10 +119,32 @@ func DailyPartitionName(table string, day time.Time) string {
 	return strings.TrimSpace(table) + "_p" + day.UTC().Format("20060102")
 }
 
+type childPartition struct {
+	schema string
+	name   string
+	hasRLS bool
+}
+
 // PlanTable generates deterministic SQL DDL statements to:
 // 1. Create missing daily RANGE partitions from today-1 through today+daysAhead.
 // 2. Drop or concurrently detach expired daily partitions strictly older than RetentionDays.
+//
+// Entries in existing may be bare partition names (assumed in spec.Schema) or
+// schema-qualified "schema.name" strings.
 func PlanTable(spec TableSpec, now time.Time, daysAhead int, existing []string) (MaintenancePlan, error) {
+	children := make([]childPartition, 0, len(existing))
+	for _, entry := range existing {
+		s, n, hasSchema := strings.Cut(strings.TrimSpace(entry), ".")
+		if hasSchema {
+			children = append(children, childPartition{schema: s, name: n})
+		} else {
+			children = append(children, childPartition{schema: strings.TrimSpace(spec.Schema), name: s})
+		}
+	}
+	return planTable(spec, now, daysAhead, children)
+}
+
+func planTable(spec TableSpec, now time.Time, daysAhead int, existing []childPartition) (MaintenancePlan, error) {
 	schema := strings.TrimSpace(spec.Schema)
 	table := strings.TrimSpace(spec.Table)
 	if !reSafeIdent.MatchString(schema) || !reSafeIdent.MatchString(table) {
@@ -136,14 +158,19 @@ func PlanTable(spec TableSpec, now time.Time, daysAhead int, existing []string) 
 
 	existingDates := make(map[string]struct{}, len(existing))
 	type parsedPart struct {
-		name string
-		day  time.Time
+		schema string
+		name   string
+		day    time.Time
 	}
 	var dailies []parsedPart
-	for _, name := range existing {
-		if day, ok := ParsePartitionDate(name); ok {
+	for _, child := range existing {
+		if day, ok := ParsePartitionDate(child.name); ok {
 			existingDates[day.Format("20060102")] = struct{}{}
-			dailies = append(dailies, parsedPart{name: name, day: day})
+			childSchema := strings.TrimSpace(child.schema)
+			if childSchema == "" {
+				childSchema = schema
+			}
+			dailies = append(dailies, parsedPart{schema: childSchema, name: child.name, day: day})
 		}
 	}
 
@@ -178,16 +205,19 @@ func PlanTable(spec TableSpec, now time.Time, daysAhead int, existing []string) 
 			if !a.day.Equal(b.day) {
 				return a.day.Compare(b.day)
 			}
+			if a.schema != b.schema {
+				return strings.Compare(a.schema, b.schema)
+			}
 			return strings.Compare(a.name, b.name)
 		})
 		for _, p := range dailies {
 			if !p.day.Before(cutoff) {
 				continue
 			}
-			if !reSafeIdent.MatchString(p.name) {
+			if !reSafeIdent.MatchString(p.schema) || !reSafeIdent.MatchString(p.name) {
 				continue
 			}
-			partRef := pgx.Identifier{schema, p.name}.Sanitize()
+			partRef := pgx.Identifier{p.schema, p.name}.Sanitize()
 			switch spec.Action {
 			case ActionDrop:
 				plan.ExpireSQL = append(plan.ExpireSQL, fmt.Sprintf("DROP TABLE IF EXISTS %s", partRef))
@@ -265,25 +295,35 @@ func EnsurePartitions(ctx context.Context, pool *pgxpool.Pool, opts Options) (Re
 			continue
 		}
 
-		plan, err := PlanTable(spec, now, daysAhead, existing)
+		plan, err := planTable(spec, now, daysAhead, existing)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 
 		for i, stmt := range plan.CreateSQL {
-			if _, execErr := pool.Exec(ctx, stmt); execErr != nil {
+			if spec.PropagateTenantRLS && parentHasRLS {
+				if err := createPartitionWithRLS(ctx, pool, stmt, pgtx.TenantPolicySQL(spec.Schema, plan.CreatedNames[i])); err != nil {
+					errs = append(errs, fmt.Errorf("pgpartition: create partition with RLS on %s.%s: %w", spec.Schema, plan.CreatedNames[i], err))
+					continue
+				}
+			} else if _, execErr := pool.Exec(ctx, stmt); execErr != nil {
 				errs = append(errs, fmt.Errorf("pgpartition: create partition on %s.%s: %w", spec.Schema, spec.Table, execErr))
 				continue
 			}
-			if spec.PropagateTenantRLS && parentHasRLS {
-				policySQL := pgtx.TenantPolicySQL(spec.Schema, plan.CreatedNames[i])
-				if _, rlsErr := pool.Exec(ctx, policySQL); rlsErr != nil {
-					errs = append(errs, fmt.Errorf("pgpartition: propagate RLS on %s.%s: %w", spec.Schema, plan.CreatedNames[i], rlsErr))
+			tr.Created++
+		}
+
+		if spec.PropagateTenantRLS && parentHasRLS {
+			for _, child := range existing {
+				if child.hasRLS || !reSafeIdent.MatchString(child.schema) || !reSafeIdent.MatchString(child.name) {
 					continue
 				}
+				policySQL := pgtx.TenantPolicySQL(child.schema, child.name)
+				if _, rlsErr := pool.Exec(ctx, policySQL); rlsErr != nil {
+					errs = append(errs, fmt.Errorf("pgpartition: backfill RLS on %s.%s: %w", child.schema, child.name, rlsErr))
+				}
 			}
-			tr.Created++
 		}
 
 		for _, stmt := range plan.ExpireSQL {
@@ -300,28 +340,44 @@ func EnsurePartitions(ctx context.Context, pool *pgxpool.Pool, opts Options) (Re
 	return report, errors.Join(errs...)
 }
 
-func listChildPartitions(ctx context.Context, pool *pgxpool.Pool, schema, table string) ([]string, error) {
+func createPartitionWithRLS(ctx context.Context, pool *pgxpool.Pool, createSQL, policySQL string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, createSQL); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, policySQL); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func listChildPartitions(ctx context.Context, pool *pgxpool.Pool, schema, table string) ([]childPartition, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT child.relname
+		SELECT cn.nspname, child.relname, child.relrowsecurity
 		FROM pg_inherits i
 		JOIN pg_class parent ON parent.oid = i.inhparent
 		JOIN pg_namespace pn ON pn.oid = parent.relnamespace
 		JOIN pg_class child ON child.oid = i.inhrelid
+		JOIN pg_namespace cn ON cn.oid = child.relnamespace
 		WHERE pn.nspname = $1 AND parent.relname = $2
-		ORDER BY child.relname
+		ORDER BY cn.nspname, child.relname
 	`, schema, table)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []string
+	var out []childPartition
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var c childPartition
+		if err := rows.Scan(&c.schema, &c.name, &c.hasRLS); err != nil {
 			return nil, err
 		}
-		out = append(out, name)
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }
@@ -339,6 +395,9 @@ func NewModule(opts Options) appkit.Module {
 		}
 		lockPool := opts.LockPool
 		if lockPool == nil {
+			if cfg := opts.Pool.Config(); cfg != nil && cfg.MaxConns == 1 {
+				return fmt.Errorf("pgpartition: Pool with MaxConns=1 cannot be shared as LockPool; pass a separate LockPool or increase MaxConns")
+			}
 			lockPool = opts.Pool
 		}
 		interval := opts.Interval

@@ -399,6 +399,9 @@ var nonReplayableHeader = map[string]bool{
 // （DESIGN §6 的链位）。默认无 Idempotency-Key 头的请求直接放行；
 // 传入 WithRequired() 时缺失该头直接返回 400。
 func Middleware(store *Store, log *slog.Logger, opts ...Option) func(http.Handler) http.Handler {
+	if log == nil {
+		log = slog.Default()
+	}
 	cfg := mwConfig{
 		maxRequestBytes: DefaultMaxRequestBytes,
 		injected:        &injectedOptions{canonicalizer: identityCanonicalizer},

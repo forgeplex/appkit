@@ -185,6 +185,9 @@ func validateContractV2Doc(sourceName string, doc contractDocV2) (*contractDocV2
 		if err := validateRPC(at, m.Name, m.InternalRPC, doc.System, m.Permission, m.Kind); err != nil {
 			return nil, err
 		}
+		if m.InvokeMiB < 0 || m.InvokeMiB > 64 {
+			return nil, fmt.Errorf("%s: invokeMiB must be an integer from 1 to 64", at)
+		}
 		if m.InvokeMiB != 0 && (m.Kind != "unary" || m.InternalRPC != "service" || m.Idempotent || m.Request != nil || m.Response != nil) {
 			return nil, fmt.Errorf("%s: invokeMiB requires a non-retrying service unary method with named request and response types", at)
 		}

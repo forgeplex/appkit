@@ -38,6 +38,7 @@ func (o *Operation) paginate() error {
 		field := o.Rules[key]
 		if field.Fields != nil {
 			field.Optional = false
+			field.Nullable = false
 		}
 		row.Fields[key] = field
 	}

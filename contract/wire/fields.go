@@ -14,7 +14,13 @@ import (
 	"github.com/forgeplex/appkit/apperr"
 )
 
-const FieldLimit = 1 << 20
+const (
+	FieldLimit = 1 << 20
+	// NullValue marks an explicit JSON null decoded for a nullable string field,
+	// keeping it distinct from the literal string "null". ValidText rejects NUL
+	// bytes, so no valid string value can collide with this sentinel.
+	NullValue = "\x00"
+)
 
 // ReadFields decodes a bounded RPC request. Only declared optional top-level fields may be omitted.
 // An operation without a request requires a completely empty body.
@@ -88,7 +94,11 @@ func decode(data []byte, fields map[string]Rule, limit int, kind messageKind) (m
 			return nil, err
 		}
 		if v == nil {
-			out[key] = "null"
+			if rule.Composite() || rule.IsTypedScalar() || rule.IsRaw() {
+				out[key] = "null"
+			} else {
+				out[key] = NullValue
+			}
 		} else if str, ok := v.(string); ok {
 			out[key] = str
 		} else {
