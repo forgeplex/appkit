@@ -143,10 +143,11 @@ func NewMCPHandler(log *slog.Logger, serverName, version string, inTools []MCPTo
 	patterns := make([]*regexp.Regexp, len(resources))
 	staticResources := make([]MCPResource, 0, len(resources))
 	type mcpResourceTemplate struct {
-		URITemplate string `json:"uriTemplate"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		MimeType    string `json:"mimeType"`
+		URITemplate string                          `json:"uriTemplate"`
+		Name        string                          `json:"name"`
+		Description string                          `json:"description"`
+		MimeType    string                          `json:"mimeType"`
+		Authorize   func(ctx context.Context) error `json:"-"`
 	}
 	templateResources := make([]mcpResourceTemplate, 0)
 	for i, res := range resources {
@@ -157,6 +158,7 @@ func NewMCPHandler(log *slog.Logger, serverName, version string, inTools []MCPTo
 				Name:        res.Name,
 				Description: res.Description,
 				MimeType:    res.MimeType,
+				Authorize:   res.Authorize,
 			})
 		} else {
 			staticResources = append(staticResources, res)
@@ -206,12 +208,32 @@ func NewMCPHandler(log *slog.Logger, serverName, version string, inTools []MCPTo
 				"capabilities":    map[string]any{"tools": struct{}{}, "resources": struct{}{}},
 				"serverInfo":      map[string]string{"name": serverName, "version": version},
 			}
+		case "ping":
+			reply["result"] = map[string]any{}
 		case "tools/list":
-			reply["result"] = map[string]any{"tools": tools}
+			visible := make([]MCPTool, 0, len(tools))
+			for _, t := range tools {
+				if t.Authorize == nil || t.Authorize(ctx) == nil {
+					visible = append(visible, t)
+				}
+			}
+			reply["result"] = map[string]any{"tools": visible}
 		case "resources/list":
-			reply["result"] = map[string]any{"resources": staticResources}
+			visible := make([]MCPResource, 0, len(staticResources))
+			for _, res := range staticResources {
+				if res.Authorize == nil || res.Authorize(ctx) == nil {
+					visible = append(visible, res)
+				}
+			}
+			reply["result"] = map[string]any{"resources": visible}
 		case "resources/templates/list":
-			reply["result"] = map[string]any{"resourceTemplates": templateResources}
+			visible := make([]mcpResourceTemplate, 0, len(templateResources))
+			for _, res := range templateResources {
+				if res.Authorize == nil || res.Authorize(ctx) == nil {
+					visible = append(visible, res)
+				}
+			}
+			reply["result"] = map[string]any{"resourceTemplates": visible}
 		case "tools/call":
 			var p struct {
 				Name      string

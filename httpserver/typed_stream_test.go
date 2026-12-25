@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,6 +116,61 @@ func TestTypedWSHandler(t *testing.T) {
 			} else if header[0] != 0x88 || len(payload) < 2 || websocket.StatusCode(binary.BigEndian.Uint16(payload)) != tc.status {
 				t.Fatalf("unexpected close %x %x", header, payload)
 			}
+		}
+	}
+}
+
+func TestTypedWSHandlerConcurrentSend(t *testing.T) {
+	h := NewTypedWSHandler(nil, func(ctx context.Context, recv <-chan typedMessage, send func(typedMessage) error) error {
+		in, ok := <-recv
+		if !ok {
+			return nil
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs <- send(in)
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	server, client := net.Pipe()
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	go h.ServeHTTP(takeoverWriter{httptest.NewRecorder(), server}, req)
+
+	msg := `{"text":"hello"}`
+	if _, err := client.Write(append([]byte{0x81, 0x80 | byte(len(msg)), 0, 0, 0, 0}, msg...)); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		var header [2]byte
+		if _, err := io.ReadFull(client, header[:]); err != nil {
+			t.Fatal(err)
+		}
+		payload := make([]byte, header[1])
+		if _, err := io.ReadFull(client, payload); err != nil {
+			t.Fatal(err)
+		}
+		if header[0] != 0x81 || string(payload) != msg {
+			t.Fatalf("unexpected frame %x %s", header, payload)
 		}
 	}
 }

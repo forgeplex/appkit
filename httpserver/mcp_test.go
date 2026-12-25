@@ -85,10 +85,19 @@ func TestMCPHandler(t *testing.T) {
 	}
 
 	guarded := NewMCPHandler(nil, "guarded", "1", []MCPTool{
+		NewTypedMCPTool("public_echo", "public tool", func(_ context.Context, in input) (input, error) {
+			return in, nil
+		}),
 		NewTypedMCPTool("secret", "guarded tool", func(_ context.Context, in input) (input, error) {
 			return in, nil
 		}).WithAuthorize(func(context.Context) error { return apperr.PermissionDenied("no secret perm") }),
 	}, []MCPResource{
+		{
+			URITemplate: "public://doc",
+			Name:        "public",
+			MimeType:    "text/plain",
+			Read:        func(context.Context, string) (string, error) { return "ok", nil },
+		},
 		{
 			URITemplate: "secret://doc",
 			Name:        "secret",
@@ -96,7 +105,34 @@ func TestMCPHandler(t *testing.T) {
 			Authorize:   func(context.Context) error { return apperr.PermissionDenied("no resource perm") },
 			Read:        func(context.Context, string) (string, error) { return "leaked", nil },
 		},
+		{
+			URITemplate: "secret://{id}",
+			Name:        "secret_tpl",
+			MimeType:    "text/plain",
+			Authorize:   func(context.Context) error { return apperr.PermissionDenied("no template perm") },
+			Read:        func(context.Context, string) (string, error) { return "leaked", nil },
+		},
 	})
+	w = httptest.NewRecorder()
+	guarded.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":10,"method":"ping","params":{}}`)))
+	if !strings.Contains(w.Body.String(), `"result":{}`) {
+		t.Fatalf("expected ping ok, got %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	guarded.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":11,"method":"tools/list","params":{}}`)))
+	if !strings.Contains(w.Body.String(), `"public_echo"`) || strings.Contains(w.Body.String(), `"secret"`) {
+		t.Fatalf("tools/list leaked unauthorized tool: %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	guarded.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":12,"method":"resources/list","params":{}}`)))
+	if !strings.Contains(w.Body.String(), `"public://doc"`) || strings.Contains(w.Body.String(), `"secret://doc"`) {
+		t.Fatalf("resources/list leaked unauthorized resource: %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	guarded.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":13,"method":"resources/templates/list","params":{}}`)))
+	if !strings.Contains(w.Body.String(), `"resourceTemplates":[]`) {
+		t.Fatalf("resources/templates/list leaked unauthorized template: %s", w.Body.String())
+	}
 	w = httptest.NewRecorder()
 	guarded.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secret","arguments":{"name":"ok"}}}`)))
 	if !strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "PERMISSION_DENIED") {
