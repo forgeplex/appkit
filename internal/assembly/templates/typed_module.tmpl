@@ -22,6 +22,7 @@ import (
  "{{.Module}}/gen/inbox"
  {{end}}
  {{if .Retention}}"github.com/forgeplex/appkit/retention"{{end}}
+ {{if .NeedsWireBridge}}"github.com/forgeplex/appkit/contract/wire"{{end}}
  {{range $i,$pkg:=.Packages}}{{if or $pkg.Provides $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
  {{end}}{{end}}
 )

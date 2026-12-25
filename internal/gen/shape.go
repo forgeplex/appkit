@@ -43,6 +43,22 @@ func (o Operation) FieldName(field string) string { return goFieldName(field, o.
 func (o Operation) DTOField(key string) string {
 	return writeMember(key, o.Rules[key], "", fieldDoc{})
 }
+func (o Operation) CompositeInput() bool {
+	for k := range o.Input {
+		if o.Rules[k].Composite() {
+			return true
+		}
+	}
+	return false
+}
+func (o Operation) CompositeOutput() bool {
+	for _, k := range o.Output {
+		if o.Rules[k].Composite() {
+			return true
+		}
+	}
+	return false
+}
 func (o Operation) FieldType(field string) string { return goShape(o.Rules[field]) }
 func (o Operation) Complex(field string) bool {
 	r := o.Rules[field]

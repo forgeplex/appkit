@@ -108,10 +108,31 @@ func ParseMigrationTables(domain string, migrations map[string][]byte) ([]DBTabl
 				if conditional && t != nil {
 					continue
 				}
-				if !take("(") || len(words) == 0 || words[len(words)-1] != ")" {
+				if take("partition", "of") {
+					continue
+				}
+				if !take("(") || len(words) == 0 {
 					return nil, fmt.Errorf("%s: invalid CREATE TABLE %s", file, name)
 				}
-				words = words[:len(words)-1]
+				closeIdx, depth := -1, 1
+				for i, w := range words {
+					switch w {
+					case "(":
+						depth++
+					case ")":
+						depth--
+						if depth == 0 {
+							closeIdx = i
+						}
+					}
+					if closeIdx >= 0 {
+						break
+					}
+				}
+				if closeIdx < 0 {
+					return nil, fmt.Errorf("%s: invalid CREATE TABLE %s", file, name)
+				}
+				words = words[:closeIdx]
 				entity := name
 				switch {
 				case strings.HasSuffix(name, "ies"):

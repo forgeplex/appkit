@@ -19,6 +19,18 @@ func ParseTagRule(ft reflect.Type, jsonTag, validateTag, sensitiveTag string) (R
 	return parseTagRule(ft, jsonTag, validateTag, sensitiveTag, 0)
 }
 
+// Convert bridges structurally equivalent wire DTOs whose struct tags differ
+// (e.g. gen/dto types with validate tags and contract/api types with json-only tags).
+func Convert[T any](v any) (T, error) {
+	var out T
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return out, err
+	}
+	err = json.Unmarshal(raw, &out)
+	return out, err
+}
+
 func parseTagRule(t reflect.Type, jsonTag, validateTag, sensitiveTag string, depth int) (Rule, error) {
 	// Allow the root DTO plus the six nested levels supported by Rule.Check.
 	if t == nil || depth > 7 {

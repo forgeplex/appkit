@@ -139,3 +139,26 @@ func TestRenderDBModelEmpty(t *testing.T) {
 		t.Fatalf("%v %v", files, err)
 	}
 }
+
+func TestParseMigrationPartitionedTables(t *testing.T) {
+	tables, err := ParseMigrationTables("transfer", map[string][]byte{
+		"0002_schema.sql": []byte(`
+CREATE TABLE "transfer".transfer_merchant_order_refs (
+	tenant_id text NOT NULL,
+	order_id  uuid NOT NULL,
+	bucket    int  NOT NULL,
+	PRIMARY KEY (tenant_id, order_id, bucket)
+) PARTITION BY LIST (bucket);
+
+CREATE TABLE "transfer".transfer_merchant_order_refs_p0
+	PARTITION OF "transfer".transfer_merchant_order_refs
+	FOR VALUES IN (0, 1, 2, 3);
+`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tables) != 1 || tables[0].Name != "transfer_merchant_order_refs" || len(tables[0].Columns) != 3 {
+		t.Fatalf("unexpected tables: %+v", tables)
+	}
+}

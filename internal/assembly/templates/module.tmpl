@@ -19,6 +19,7 @@ import (
     "{{.Module}}/internal/postgres"
     {{end}}
     {{if .Writes}}"github.com/forgeplex/appkit/idem"{{end}}
+    {{if .NeedsWireBridge}}"github.com/forgeplex/appkit/contract/wire"{{end}}
     {{if .Inbox}}"{{.Module}}/gen/inbox"{{end}}
     domain "{{.Module}}/internal/{{.Domain}}"
     {{if or (not .Composition) .Operations}}api "{{.Module}}/gen/http"{{end}}
