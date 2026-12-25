@@ -76,9 +76,13 @@ func TestTypedWSHandler(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		text   string
+		raw    string
 		status websocket.StatusCode
-	}{{"a", websocket.StatusPolicyViolation}, {"bad", websocket.StatusInternalError}} {
+	}{
+		{`{"text":"a"}`, websocket.StatusPolicyViolation},
+		{`{"text":"hello","extra":"nope"}`, websocket.StatusPolicyViolation},
+		{`{"text":"bad"}`, websocket.StatusInternalError},
+	} {
 		server, client := net.Pipe()
 		defer client.Close()
 		if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -92,8 +96,7 @@ func TestTypedWSHandler(t *testing.T) {
 		go h.ServeHTTP(takeoverWriter{httptest.NewRecorder(), server}, req)
 
 		// Short masked text frames with an all-zero mask over the in-memory pipe.
-		for _, text := range []string{"hello", tc.text} {
-			msg := `{"text":"` + text + `"}`
+		for _, msg := range []string{`{"text":"hello"}`, tc.raw} {
 			if _, err := client.Write(append([]byte{0x81, 0x80 | byte(len(msg)), 0, 0, 0, 0}, msg...)); err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +108,7 @@ func TestTypedWSHandler(t *testing.T) {
 			if _, err := io.ReadFull(client, payload); err != nil {
 				t.Fatal(err)
 			}
-			if text == "hello" {
+			if msg == `{"text":"hello"}` {
 				if header[0] != 0x81 || string(payload) != msg {
 					t.Fatalf("unexpected echo %x %s", header, payload)
 				}

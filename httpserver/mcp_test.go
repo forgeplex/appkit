@@ -45,7 +45,8 @@ func TestMCPHandler(t *testing.T) {
 		{"tools/call", `{"name":"echo","arguments":{"name":"deny"}}`, `"isError":true`},
 		{"tools/call", `{"name":"echo","arguments":{}}`, `"isError":true`},
 		{"tools/call", `{"name":"missing"}`, `"code":-32602`},
-		{"resources/list", "{}", `"uri":"doc://notes/{id}"`},
+		{"resources/list", "{}", `"uri":"doc://notes/latest"`},
+		{"resources/templates/list", "{}", `"uriTemplate":"doc://notes/{id}"`},
 		{"resources/read", `{"uri":"doc://notes/42"}`, `"text":"read doc://notes/42"`},
 		{"resources/read", `{"uri":"doc://notes/latest"}`, `"text":"latest note"`},
 		{"resources/read", `{"uri":"doc://notes/42/extra"}`, `"code":-32002`},
@@ -68,5 +69,18 @@ func TestMCPHandler(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 	if w.Code != 405 {
 		t.Fatal(w.Code)
+	}
+
+	empty := NewMCPHandler(nil, "empty", "1", nil, nil)
+	for _, tc := range []struct{ method, want string }{
+		{"tools/list", `"tools":[]`},
+		{"resources/list", `"resources":[]`},
+		{"resources/templates/list", `"resourceTemplates":[]`},
+	} {
+		w := httptest.NewRecorder()
+		empty.ServeHTTP(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+tc.method+`","params":{}}`)))
+		if !strings.Contains(w.Body.String(), tc.want) {
+			t.Fatalf("%s want %s got %s", tc.method, tc.want, w.Body.String())
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"github.com/coder/websocket"
 	"github.com/forgeplex/appkit/apperr"
@@ -73,6 +74,10 @@ func NewTypedWSHandler[In, Out any](log *slog.Logger, fn func(context.Context, <
 	if len(opts) == 1 {
 		options = &opts[0]
 	}
+	inRule, err := wire.ParseTagRule(reflect.TypeFor[In](), "", "", "")
+	if err != nil || inRule.Fields == nil {
+		panic("httpserver: invalid WebSocket input contract")
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, options)
 		if err != nil {
@@ -91,7 +96,15 @@ func NewTypedWSHandler[In, Out any](log *slog.Logger, fn func(context.Context, <
 					return
 				}
 				var in *In
-				if kind != websocket.MessageText || json.Unmarshal(data, &in) != nil || in == nil || wire.ValidateStruct(*in) != nil {
+				if kind != websocket.MessageText {
+					_ = conn.Close(websocket.StatusPolicyViolation, "invalid input")
+					return
+				}
+				if _, err := wire.DecodeFields(data, inRule.Fields); err != nil {
+					_ = conn.Close(websocket.StatusPolicyViolation, "invalid input")
+					return
+				}
+				if json.Unmarshal(data, &in) != nil || in == nil || wire.ValidateStruct(*in) != nil {
 					_ = conn.Close(websocket.StatusPolicyViolation, "invalid input")
 					return
 				}

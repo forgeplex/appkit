@@ -238,9 +238,10 @@ func (r Rule) validateTagged(path string, v reflect.Value) error {
 				if !ok || other.Type != "string" {
 					return malformed(name)
 				}
-				y := reflect.Indirect(v.FieldByName(other.GoName))
-				if y.IsValid() {
-					if err := Distinct(name, reflect.Indirect(x).String(), y.String()); err != nil {
+				xv := reflect.Indirect(x)
+				yv := reflect.Indirect(v.FieldByName(other.GoName))
+				if xv.IsValid() && yv.IsValid() {
+					if err := Distinct(name, xv.String(), yv.String()); err != nil {
 						return err
 					}
 				}
