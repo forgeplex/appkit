@@ -71,7 +71,7 @@ func TestMakeTagCreatesOneAnnotatedSet(t *testing.T) {
 				}
 			}
 			create("v0.25.0", "missing migration notes", false)
-			create("v0.25.0-rc1", message, false)
+			create("v0.25.0-bad", message, false)
 			create("v0.25.0", message, !collision)
 			if collision {
 				return
@@ -93,6 +93,7 @@ func TestMakeTagCreatesOneAnnotatedSet(t *testing.T) {
 			if err != nil || strings.Count(string(data), message) != 1 {
 				t.Fatalf("release notes must appear exactly once: %v\n%s", err, data)
 			}
+			create("v0.25.1-rc.1", "rc notes", true)
 		})
 	}
 }
