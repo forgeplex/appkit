@@ -2,6 +2,16 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.4（2026-12-25）
+
+修复 MCP 协议细节、WebSocket 严格解码、DistinctFrom 空指针校验，并闭环租户表 CRUD 与 Repo 生成
+
+主要变更：
+1. contract/wire：修复 ValidateStruct 在 DistinctFrom 指向可选 nil 指针字段时的误判。
+2. httpserver/mcp：确保 tools/list、resources/list、resources/templates/list 始终输出 JSON 数组 []（不再输出 null）；按 MCP 2025-03-26 规范拆分静态资源（resources/list）与带变量 URI 模板（resources/templates/list）。
+3. httpserver/typed_stream：NewTypedWSHandler 接入 wire.DecodeFields 严格白名单解码，拒绝未知字段、重复键与非法 null，与 HTTP/MCP 契约保持一致。
+4. internal/gen/dbmodel：支持租户复合主键 PRIMARY KEY (tenant_id, id) 生成 AutoGet<Entity>ByID / AutoCreate<Entity> / AutoDelete<Entity> SQL；将 gen/infra/deps.gen.go 从占位字段升级为强类型 <Entity>Repo 接口与干净的 Deps / TxScope。
+
 ## v0.26.3（2026-12-25）
 
 修复 v0.26.2 下游批量升级暴露的 3 个边界问题
