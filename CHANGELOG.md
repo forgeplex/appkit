@@ -2,6 +2,26 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.12（2026-12-26）
+
+AppKit v0.26.12 修复七项运行时问题（#451）。
+
+- 本地流处理函数发生 panic 时，`contract.OpenLocal` 结束当前会话并向对端返回 INTERNAL，调用方可以正常关闭流。
+- `audit.Batcher` 在写入失败时保留原批次，优先重试并按入队顺序排空。持续失败时队列有界，关停排空失败会返回错误，可对同一实例再次调用 `Flush`。
+- 共享缓存加载因发起请求取消或超时而失败时，仍有效的等待者可重新合并加载。单个请求的截止时间继续生效，独立的上游错误仍由等待者共享。
+- `page.Parse` 对无法解析的查询串返回 422，避免畸形分页参数被忽略。请对所有查询参数正确编码，包括非分页字段。
+- `page.Trim` 在上限为零或负数时返回空页和空游标。
+- Inbox 将缺少事件 ID 的错误标记为 Permanent，保留 INVALID_ARGUMENT 错误码，便于消息总线直接转交死信处理器。
+- HTTP 访问日志忽略 103 等中间响应，记录首个终态，保留 101 协议切换。
+
+升级说明
+
+主模块、lint 和 cache/redis 相对 v0.26.11 均无公开 API 签名变更。无需数据库迁移或缓存键转换。审计重试仅在内存中保留失败批次。接收端若可能部分写入，应按事件标识去重，调用方应检查关停错误。
+
+## v0.26.11（2026-12-26）
+
+v0.26.11: allow http/inbox components to depend on gen-http/gen-inbox/gen-dto in .go-arch-lint.yml
+
 ## v0.26.10（2026-12-26）
 
 Release v0.26.10
