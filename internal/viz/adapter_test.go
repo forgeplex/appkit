@@ -384,7 +384,7 @@ service jobs {
 	}
 	const dsl = "contract/jobs.appkit"
 	const module = "internal/module/module.go"
-	const checker = "internal/http/handler.go"
+	const checker = "gen/http/handler.gen.go"
 	put(".appkit.yml", config)
 	put(dsl, src)
 	if err := assembly.Generate(t.Context(), dir, false); err != nil {

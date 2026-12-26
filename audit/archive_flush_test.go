@@ -3,123 +3,121 @@ package audit_test
 import (
 	"context"
 	"errors"
-	"sync"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/forgeplex/appkit/audit"
 )
 
-type failingSink struct {
-	mu      sync.Mutex
-	failures int
-	calls   []int
+type retrySink struct {
+	attempts []time.Time
+	stored   []string
 }
 
-func (s *failingSink) WriteBatch(_ context.Context, records []audit.ArchiveRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.calls = append(s.calls, len(records))
-	if s.failures > 0 {
-		s.failures--
-		return errors.New("transient sink failure")
+func (s *retrySink) Close() error { return nil }
+func (s *retrySink) WriteBatch(_ context.Context, rows []audit.ArchiveRecord) error {
+	s.attempts = append(s.attempts, time.Now())
+	if len(s.attempts) == 1 {
+		return errors.New("temporary sink failure")
+	}
+	for _, r := range rows {
+		s.stored = append(s.stored, r.ID)
 	}
 	return nil
 }
 
-func (s *failingSink) Close() error { return nil }
-
-// A failed periodic flush must not drop buffered records: the batch is
-// re-buffered and retried by the next flush.
-func TestBatcherPeriodicFlushFailureRebuffers(t *testing.T) {
-	t.Parallel()
-	sink := &failingSink{failures: 1}
-	b := audit.NewBatcher(sink, 100, 10*time.Millisecond, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- b.Run(ctx) }()
-
-	// Enqueue 3 records; the periodic flush fires with failure on the first attempt.
-	rec := audit.ArchiveRecord{ID: "a-1", Topic: "t.v1", Payload: []byte(`{"x":1}`), OccurredAt: time.Now().UTC()}
-	for range 3 {
-		if err := b.Enqueue(context.Background(), rec); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Wait until the first failing flush happened and the batch is re-buffered.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		sink.mu.Lock()
-		n := len(sink.calls)
-		sink.mu.Unlock()
-		if n >= 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("periodic flush never fired")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// The re-buffered batch must be retried by the next flush and eventually succeed.
-	deadline = time.Now().Add(2 * time.Second)
-	for {
-		sink.mu.Lock()
-		n := len(sink.calls)
-		sink.mu.Unlock()
-		if n >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("re-buffered batch was never retried")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	cancel()
-	if err := <-done; err != nil {
+func TestBatcherManualRetry(t *testing.T) {
+	sink := new(retrySink)
+	b := audit.NewBatcher(sink, 10, time.Hour, nil)
+	if err := b.Enqueue(t.Context(), audit.ArchiveRecord{ID: "r1"}); err != nil {
 		t.Fatal(err)
 	}
-
-	// No record was dropped: the total records across calls must equal 3 + 3
-	// (the retried batch contains the same records — at-least-once).
-	sink.mu.Lock()
-	total := 0
-	for _, c := range sink.calls {
-		total += c
+	if err := b.Flush(t.Context()); err == nil {
+		t.Fatal("expected initial failure")
 	}
-	sink.mu.Unlock()
-	if total < 3 {
-		t.Fatalf("records written = %d, want >= 3 (nothing dropped)", total)
+	if err := b.Flush(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if len(sink.calls) < 2 {
-		t.Fatalf("flush calls = %d, want >= 2 (failed batch retried)", len(sink.calls))
+	if len(sink.stored) != 1 || sink.stored[0] != "r1" {
+		t.Fatalf("successful Flush after failure: attempts=%d, stored=%v, want [r1]", len(sink.attempts), sink.stored)
 	}
 }
 
-// Flush must also re-buffer the batch on failure so it is not silently lost.
-func TestBatcherFlushRebuffersOnFailure(t *testing.T) {
-	t.Parallel()
-	sink := &failingSink{failures: 1}
-	b := audit.NewBatcher(sink, 100, time.Hour, nil)
-	if err := b.Enqueue(context.Background(), audit.ArchiveRecord{ID: "a-1", Topic: "t.v1", Payload: []byte(`{"x":1}`), OccurredAt: time.Now().UTC()}); err != nil {
+func TestBatcherPeriodicRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := new(retrySink)
+		b := audit.NewBatcher(sink, 10, time.Second, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if err := b.Enqueue(ctx, audit.ArchiveRecord{ID: "r2"}); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- b.Run(ctx) }()
+		time.Sleep(2500 * time.Millisecond)
+		synctest.Wait()
+		if len(sink.stored) != 1 || sink.stored[0] != "r2" {
+			t.Errorf("after two ticks: attempts=%d, stored=%v, want [r2]", len(sink.attempts), sink.stored)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestBatcherBackpressureAndOrderedRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := new(retrySink)
+		b := audit.NewBatcher(sink, 1, time.Second, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- b.Run(ctx) }()
+		for _, id := range []string{"a", "b", "c", "d", "e"} {
+			if err := b.Enqueue(ctx, audit.ArchiveRecord{ID: id}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		// The first batch is pending, and the four queue slots are full.
+		deadline, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer stop()
+		if err := b.Enqueue(deadline, audit.ArchiveRecord{ID: "overflow"}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected backpressure, got %v", err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(sink.stored, []string{"a", "b", "c", "d", "e"}) || len(sink.attempts) != 6 {
+			t.Fatalf("attempts %d, stored %v", len(sink.attempts), sink.stored)
+		}
+		if gap := sink.attempts[1].Sub(sink.attempts[0]); gap != time.Second {
+			t.Fatalf("unexpected retry interval %v", gap)
+		}
+	})
+}
+
+func TestBatcherShutdownFailureCanBeRetried(t *testing.T) {
+	sink := new(retrySink)
+	b := audit.NewBatcher(sink, 10, time.Hour, nil)
+	if err := b.Enqueue(t.Context(), audit.ArchiveRecord{ID: "last"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Flush(context.Background()); err == nil {
-		t.Fatal("first Flush should fail")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := b.Run(ctx); err == nil {
+		t.Fatal("shutdown lost the write error")
 	}
-	// The record must be re-buffered and flushed on the next attempt.
-	if err := b.Flush(context.Background()); err != nil {
-		t.Fatalf("second Flush should succeed: %v", err)
+	if err := b.Flush(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	sink.mu.Lock()
-	total := 0
-	for _, c := range sink.calls {
-		total += c
-	}
-	sink.mu.Unlock()
-	if total < 1 {
-		t.Fatalf("records written = %d, want >= 1", total)
+	if !slices.Equal(sink.stored, []string{"last"}) {
+		t.Fatalf("stored %v", sink.stored)
 	}
 }

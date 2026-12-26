@@ -110,7 +110,7 @@ Service 选择需要原子提交的业务步骤。框架在事务回调内提供
 
 ## B6　合并前怎样发现第二条路径
 
-公开 API 的移除按[稳定性政策](../STABILITY.md)列入 0.x 的破坏性 minor，发布说明需列出 API 差异和迁移步骤。协议数据、数据库历史和仓库保护规则分别评审。
+公开 API 的移除按[稳定性政策](../internal/STABILITY.md)列入 0.x 的破坏性 minor，发布说明需列出 API 差异和迁移步骤。协议数据、数据库历史和仓库保护规则分别评审。
 
 | 约束落点 | 必须通过的正例 | 必须拒绝的反例 |
 |---|---|---|
@@ -130,4 +130,4 @@ Service 选择需要原子提交的业务步骤。框架在事务回调内提供
 4. **补齐宿主与跨仓验证。** 落地完整 A4、A5。按 [#37](https://github.com/forgeplex/appkit/issues/37) 以两个域和低权限登录角色验证授权域可写，未授权的 System、Worker 和其他域不能直写。分开验证 RLS 和含继承、PUBLIC、列授权的有效权限。数据库只识别连接身份，同进程还须限制模块获得的连接和事务。沿用 [#36](https://github.com/forgeplex/appkit/issues/36)、[#39](https://github.com/forgeplex/appkit/issues/39)、[#40](https://github.com/forgeplex/appkit/issues/40) 的固定版本与兼容验证，契约变化按受影响消费者扩测。
 5. **逐仓验收。** 所有应用都执行同一套规则。按 [#41](https://github.com/forgeplex/appkit/issues/41)、[#43](https://github.com/forgeplex/appkit/issues/43) 分别取得实际领域、跨项目和跨业务场景的证据。迁移失败时修复该仓的声明、代码或生成器，保留失败案例。
 
-公开 API 的移除按[稳定性政策](../STABILITY.md)列入 0.x 的破坏性 minor，发布说明需列出 API 差异和迁移步骤。协议数据、数据库历史和仓库保护规则分别评审。
+公开 API 的移除按[稳定性政策](../internal/STABILITY.md)列入 0.x 的破坏性 minor，发布说明需列出 API 差异和迁移步骤。协议数据、数据库历史和仓库保护规则分别评审。

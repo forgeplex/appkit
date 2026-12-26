@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"go/types"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -31,128 +28,6 @@ type method struct {
 	resp       ast.Expr // 可为 nil（仅 error 方法）
 }
 
-// Wrap 解析 srcDir 包中的接口 iface，生成同包的契约 wrapper 文件：
-// wrapped<Iface> 每个方法体经 contract.Call（事务守卫/ctx 防火墙/超时/错误规范化），
-// Wrap<Iface> 供 appkit.ProvideContract 使用——裸实现进不了 registry。
-func Wrap(srcDir, iface, system, outPath string) error {
-	if srcDir == "" || iface == "" || system == "" || outPath == "" {
-		return fmt.Errorf("gen wrap 需要 -src <pkgdir> -iface <Name> -system <name> -out <file.go>")
-	}
-	if err := validateWrapArguments(iface, system); err != nil {
-		return err
-	}
-
-	fset := token.NewFileSet()
-	file, decl, err := findInterface(fset, srcDir, iface)
-	if err != nil {
-		return err
-	}
-	source, err := renderWrapInterface(fset, file, decl, iface, system)
-	if err != nil {
-		return err
-	}
-	return writeGenerated(outPath, source)
-}
-
-// RenderWrapSources renders a wrapper from a captured package-source snapshot
-// without accessing the filesystem. Keys are diagnostic filenames; only .go
-// files other than *_test.go are considered, in lexical filename order. As with
-// Wrap, the first matching interface is used and later files are not parsed.
-// Callers supply the files of one package, without traversing subdirectories.
-// Neither the map nor its contents are modified; the result belongs to the caller.
-func RenderWrapSources(files map[string][]byte, iface, system string) ([]byte, error) {
-	if err := validateWrapArguments(iface, system); err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(files))
-	for name := range files {
-		if eligibleWrapSource(name) {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	fset := token.NewFileSet()
-	for _, name := range names {
-		file, decl, err := parseInterfaceSource(fset, name, files[name], iface)
-		if err != nil {
-			return nil, err
-		}
-		if decl != nil {
-			return renderWrapInterface(fset, file, decl, iface, system)
-		}
-	}
-	return nil, fmt.Errorf("在源码快照中未找到接口 %s（检查 -src 与 -iface）", iface)
-}
-
-func validateWrapArguments(iface, system string) error {
-	if iface == "" || system == "" {
-		return fmt.Errorf("gen wrap 需要 -iface <Name> 与 -system <name>")
-	}
-	if !rePackage.MatchString(system) {
-		return fmt.Errorf("-system %q 非法（须匹配 ^[a-z][a-z0-9]*$，如 ledger）", system)
-	}
-	return nil
-}
-
-func renderWrapInterface(fset *token.FileSet, file *ast.File, decl *ast.InterfaceType, iface, system string) ([]byte, error) {
-	methods, err := checkMethods(fset, iface, decl)
-	if err != nil {
-		return nil, err
-	}
-	imports, err := collectImports(fset, file, iface, methods)
-	if err != nil {
-		return nil, err
-	}
-	return formatGo(file.Name.Name+" wrapper", renderWrap(file.Name.Name, iface, system, methods, imports, false))
-}
-
-func eligibleWrapSource(name string) bool {
-	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
-}
-
-func parseInterfaceSource(fset *token.FileSet, name string, data []byte, iface string) (*ast.File, *ast.InterfaceType, error) {
-	// Even a nil byte slice must mean empty captured content, never ParseFile's
-	// nil-interface sentinel that asks the parser to read name from disk.
-	file, err := parser.ParseFile(fset, name, bytes.NewReader(data), parser.SkipObjectResolution)
-	if err != nil {
-		return nil, nil, fmt.Errorf("解析源码: %w", err)
-	}
-	decl, err := findInterfaceDecl(fset, file, iface)
-	if err != nil {
-		return nil, nil, err
-	}
-	return file, decl, nil
-}
-
-// findInterface 逐文件解析 srcDir（跳过 _test.go），定位 iface 的接口声明。
-func findInterface(fset *token.FileSet, srcDir, iface string) (*ast.File, *ast.InterfaceType, error) {
-	entries, err := os.ReadDir(srcDir)
-	if err != nil {
-		return nil, nil, fmt.Errorf("读取 -src 目录: %w", err)
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !eligibleWrapSource(name) {
-			continue
-		}
-		path := filepath.Join(srcDir, name)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, nil, fmt.Errorf("解析源码: %w", err)
-		}
-		f, it, err := parseInterfaceSource(fset, path, data, iface)
-		if err != nil {
-			return nil, nil, err
-		}
-		if it != nil {
-			return f, it, nil
-		}
-	}
-	return nil, nil, fmt.Errorf("在 %s 中未找到接口 %s（检查 -src 与 -iface）", srcDir, iface)
-}
-
-// findInterfaceDecl also serves in-memory contract generation, so checking a
-// contract never has to write service.gen.go just to parse its interface.
 func findInterfaceDecl(fset *token.FileSet, file *ast.File, iface string) (*ast.InterfaceType, error) {
 	for _, d := range file.Decls {
 		gd, ok := d.(*ast.GenDecl)

@@ -3,7 +3,6 @@ package gen
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"regexp"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -56,33 +55,6 @@ var reCode = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
 
 // ValidErrorCode reports whether a code uses the contract alphabet.
 func ValidErrorCode(code string) bool { return reCode.MatchString(code) }
-
-// Errors 读取错误码 yaml，生成 Code* 常量与 Err* sentinel。见 appkit gen errors。
-func Errors(inPath, outPath string) error {
-	if inPath == "" || outPath == "" {
-		return fmt.Errorf("gen errors 需要 -in <codes.yaml> 与 -out <file.go>")
-	}
-	data, err := os.ReadFile(inPath)
-	if err != nil {
-		return fmt.Errorf("读取输入: %w", err)
-	}
-	source, err := RenderErrorsSource(inPath, data)
-	if err != nil {
-		return err
-	}
-	return writeGenerated(outPath, source)
-}
-
-// RenderErrorsSource renders exactly the supplied codes.yaml snapshot. It
-// performs no filesystem access; sourceName is used only for diagnostics. The
-// formatted result belongs to the caller and does not alias data.
-func RenderErrorsSource(sourceName string, data []byte) ([]byte, error) {
-	doc, err := parseCodesSource(sourceName, data)
-	if err != nil {
-		return nil, err
-	}
-	return formatGo(sourceName, renderCodes(doc))
-}
 
 func parseCodesSource(inPath string, data []byte) (*codesDoc, error) {
 	var doc codesDoc

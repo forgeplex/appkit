@@ -38,6 +38,7 @@ func (o *Operation) paginate() error {
 		field := o.Rules[key]
 		if field.Fields != nil {
 			field.Optional = false
+			field.Nullable = false
 		}
 		row.Fields[key] = field
 	}
@@ -80,7 +81,10 @@ func (o *Operation) paginate() error {
 	return nil
 }
 
-func (o Operation) RowType() string { return goShape(*o.Rules["items"].Items) }
+func (o Operation) RowType() string {
+	name, _ := goRule(*o.Rules["items"].Items, "", fieldDoc{})
+	return name
+}
 
 // renderPageDecoder reuses the contract row and the request's page bounds.
 // RPC keeps its flat reply. Only an HTTP caller sees data and pagination.

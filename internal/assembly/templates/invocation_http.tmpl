@@ -1,11 +1,9 @@
-package http
-
-import (
+{{define "invocation_httpImports"}}
  "log/slog"
  "net/http"
  "github.com/forgeplex/appkit/httpserver"
  domain "{{.Module}}/internal/{{.Domain}}"
-)
+{{end}}
 
 {{with .Op}}
 func New{{.Name}}Handler(log *slog.Logger,svc *domain.Service)http.Handler{

@@ -81,7 +81,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		before[update.Path] = *update
 	}
 	var guards []workspace.DirectorySnapshot
-	var queries []string
+	var userQueries, queries []string
 	for _, path := range []string{sqlcOutput, "db/queries", "db/migrations"} {
 		snap, err := workspace.CaptureDirectory(dir, path)
 		if err != nil {
@@ -93,10 +93,25 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 			// guard, including placeholders that are never copied to sqlc.
 			for _, entry := range snap.Entries {
 				if entry.Kind == workspace.DirectoryFile && strings.HasSuffix(entry.Path, ".sql") {
+					userQueries = append(userQueries, entry.Path)
 					queries = append(queries, entry.Path)
 				}
 			}
 		}
+	}
+	crudData, crudState, err := workspace.ReadFile(dir, "gen/infra/crud.gen.sql", 8<<20)
+	if err != nil {
+		return err
+	}
+	hasCRUD := crudState.Exists && bytes.Contains(crudData, []byte("-- name:"))
+	if hasCRUD {
+		before[crudState.Path] = crudState
+		queries = append(queries, crudState.Path)
+		snap, err := workspace.CaptureDirectory(dir, "gen/infra")
+		if err != nil {
+			return err
+		}
+		guards = append(guards, snap)
 	}
 	receipt, receiptState, err := workspace.ReadFile(dir, sqlcReceipt, 1<<20)
 	if err != nil {
@@ -108,7 +123,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 		return err
 	}
 	// A pristine new domain intentionally has no sqlc package or dependencies.
-	if update == nil && !receiptState.Exists && len(actual) == 0 && len(queries) == 1 && queries[0] == "example.sql" {
+	if update == nil && !receiptState.Exists && len(actual) == 0 && len(userQueries) == 1 && userQueries[0] == "example.sql" {
 		src, _, e := workspace.ReadFile(dir, "db/queries/example.sql", 8<<20)
 		if e != nil {
 			return e
@@ -133,7 +148,7 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 	// this case, including after Git omits the last empty input directory.
 	expected := make(map[string][]byte)
 	if len(queries) > 0 {
-		expected, err = rebuildSQLC(ctx, dir, files["sqlc.yaml"], before)
+		expected, err = rebuildSQLC(ctx, dir, files["sqlc.yaml"], hasCRUD, crudData, before)
 		if err != nil {
 			return err
 		}
@@ -158,13 +173,24 @@ func sqlcFiles(ctx context.Context, dir string, p *manifest.Project, update *wor
 	return applySQLC(ctx, dir, before, guards, receipt, current, expected)
 }
 
-func rebuildSQLC(ctx context.Context, dir string, cfg []byte, before map[string]workspace.File) (map[string][]byte, error) {
+func rebuildSQLC(ctx context.Context, dir string, cfg []byte, hasCRUD bool, crudData []byte, before map[string]workspace.File) (map[string][]byte, error) {
 	tmp, err := os.MkdirTemp("", "appkit-sqlc-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	if err := os.WriteFile(filepath.Join(tmp, "sqlc.yaml"), cfg, 0600); err != nil {
+	effectiveCfg := cfg
+	if hasCRUD {
+		effectiveCfg = bytes.Replace(cfg, []byte(`queries: "db/queries"`), []byte("queries:\n      - \"db/queries\"\n      - \"gen/infra/crud.gen.sql\""), 1)
+		crudDst := filepath.Join(tmp, "gen/infra/crud.gen.sql")
+		if err := os.MkdirAll(filepath.Dir(crudDst), 0700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(crudDst, crudData, 0600); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "sqlc.yaml"), effectiveCfg, 0600); err != nil {
 		return nil, err
 	}
 	for _, input := range []string{"db/migrations", "db/queries"} {

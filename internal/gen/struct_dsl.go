@@ -346,6 +346,9 @@ func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
 	case r.Items != nil:
 		t, inner := goRule(*r.Items, indent, doc)
 		name = "[]" + t
+		if r.Nullable {
+			attrs = append(attrs, "nullable")
+		}
 		if r.MinItems != 0 {
 			attrs = append(attrs, fmt.Sprintf("min_items=%d", r.MinItems))
 		}
@@ -370,7 +373,12 @@ func goRule(r wire.Rule, indent string, doc fieldDoc) (string, []string) {
 	if r.Optional && r.Items == nil && r.StringMapBytes == 0 && !r.IsRaw() {
 		name = "*" + name
 	}
-	if r.Nullable {
+	// A missing pagination cursor is the empty string. Nonempty cursors
+	// still require ValidInput, including its whitespace checks.
+	if r.Cursor {
+		attrs = append(attrs, "omitempty")
+	}
+	if r.Nullable && r.Items == nil {
 		attrs = append(attrs, "nullable")
 	}
 	if r.AllowEmpty {

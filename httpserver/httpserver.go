@@ -182,9 +182,7 @@ func withMeta(r *http.Request, attrs ...slog.Attr) []slog.Attr {
 	return append(attrs, callctx.From(r.Context()).LogAttrs()...)
 }
 
-// statusWriter 捕获状态码与响应字节数。只记录第一次终态 WriteHeader
-// （与 net/http 忽略后续调用的行为一致）。中间态 1xx（如 103 Early Hints）
-// 不记为最终状态——最终状态必须是最终响应的 2xx/3xx/4xx/5xx。
+// statusWriter 捕获首个终态响应与字节数。普通 1xx 仅透传，101 终止 HTTP 响应。
 type statusWriter struct {
 	http.ResponseWriter
 	status int
@@ -192,7 +190,7 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 && code >= 200 {
+	if w.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
 		w.status = code
 	}
 	w.ResponseWriter.WriteHeader(code)
@@ -352,13 +350,7 @@ func firstValidHeaderIP(h http.Header, names []string) (netip.Addr, bool) {
 		if name == "" {
 			continue
 		}
-		// 单值 IP 头必须恰好一条值：多值（代理链追加、客户端注入后被转发）
-		// 无法判断哪条可信，宁可跳过该头、交给 XFF/回退链处理，不猜测。
-		values := h.Values(name)
-		if len(values) != 1 {
-			continue
-		}
-		if raw := strings.TrimSpace(values[0]); raw != "" {
+		if raw := strings.TrimSpace(h.Get(name)); raw != "" {
 			if ip, err := netip.ParseAddr(raw); err == nil {
 				return ip.Unmap(), true
 			}

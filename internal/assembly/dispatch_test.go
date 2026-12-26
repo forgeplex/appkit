@@ -88,11 +88,11 @@ func TestDispatchUserScopes(t *testing.T) {
 			files["internal/catalog/usecase_dispatchrecall_test.go"] = `package catalog
  import "testing"
  func TestDispatchRecall(t *testing.T){if ValidateDispatchRecallInput(DispatchRecallInput{})==nil{t.Fatal("missing shipment")}}`
-			files["internal/http/dispatch_test.go"] = strings.ReplaceAll(`package http_test
+			files["gen/http/dispatch_test.go"] = strings.ReplaceAll(`package http_test
  import(
  "context";"net/http/httptest";"strings";"testing";"log/slog"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest";"github.com/forgeplex/appkit/apperr";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx"
- "example.org/catalog/internal/catalog";api "example.org/catalog/internal/http"
+ "example.org/catalog/internal/catalog";api "example.org/catalog/gen/http"
  )
  func TestDispatch(t *testing.T){
  const scope="SCOPE"
@@ -135,7 +135,7 @@ func TestDispatchUserScopes(t *testing.T) {
  if send(ctx,lost,"uncertain","","")<500||send(ctx,lost,"uncertain","","")!=403||catalog.Attempts!=2{t.Fatal("uncertain result retried",catalog.Attempts)}
  }`, "SCOPE", scope)
 			if secret {
-				const path = "internal/http/dispatch_test.go"
+				const path = "gen/http/dispatch_test.go"
 				s := strings.Replace(files[path], `{\"shipment\":`, `{\"command_id\":\"84892f72-16b3-4fee-9610-c4a3b54ced7c\",\"shipment\":`, 1)
 				s = strings.Replace(s, `"context";`, `"fmt";contractapi "example.org/catalog/contract/api";"context";`, 1)
 				files[path] = s + `
@@ -155,7 +155,7 @@ func TestDispatchUserScopes(t *testing.T) {
 			if err := Generate(t.Context(), dir, true); err != nil {
 				t.Fatal(err)
 			}
-			run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog", "./internal/http", "./internal/module")
+			run(t, dir, "test", "-mod=mod", "-count=1", "./internal/catalog", "./gen/http", "./internal/module")
 		})
 	}
 }

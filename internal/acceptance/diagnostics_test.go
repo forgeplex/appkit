@@ -113,7 +113,7 @@ service catalog {
 			request()
 			write(t, project, original)
 			check(true)
-			lost := []string{"internal/catalog/op_getitem.gen.go", "internal/http/op_getitem.gen.go"}
+			lost := []string{"gen/http/ops.gen.go", "internal/catalog/ops.gen.go"}
 			for _, name := range lost {
 				if err := os.Remove(filepath.Join(dir, name)); err != nil {
 					t.Fatal(err)

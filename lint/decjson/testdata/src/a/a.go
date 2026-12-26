@@ -11,6 +11,8 @@ type wireBad struct {
 	D map[string]decimal.Decimal `json:"d"`           // want `json tag 字段的类型用了 Decimal`
 	E decimal.NullDecimal        `json:"e"`           // want `json tag 字段的类型用了 NullDecimal`
 	F decimal.Decimal            `json:"f,omitempty"` // want `json tag 字段的类型用了 Decimal`
+	G decimal.Decimal            `json:"-,"`          // want `json tag 字段的类型用了 Decimal`
+	H decimal.Decimal            "json:\"h\""         // want `json tag 字段的类型用了 Decimal`
 }
 
 // 合法：字符串字段 + 显式转换才是金额上 JSON 面的正解。

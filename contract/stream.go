@@ -142,16 +142,16 @@ func OpenLocal[Send, Receive any](ctx context.Context, system, method string, cf
 	}()
 	go func() {
 		defer close(session.handlerDone)
-		// A panicking handler must not wedge the stream: recover and finish
-		// the session so Recv/Send/Close observe a terminal error instead of
-		// hanging forever. The panic is surfaced as an internal error.
+		// A parent goroutine cannot recover a handler panic. Complete the
+		// normal terminal path without exposing the panic value to the peer.
+		var err error
 		defer func() {
-			if r := recover(); r != nil {
-				session.finish(fmt.Errorf("contract stream handler panic: %v", r))
+			if recover() != nil {
+				err = apperr.Internal(errors.New("contract: stream handler panicked"))
 			}
+			session.finish(err)
 		}()
-		err := handler(streamCtx, server)
-		session.finish(err)
+		err = handler(streamCtx, server)
 	}()
 	return client, nil
 }

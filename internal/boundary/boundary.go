@@ -327,7 +327,7 @@ func snapshotProject(root, project string, projects []string) (*state, error) {
 			p.BuiltinPackages && strings.HasPrefix(rel, "builtin/") && source || p.ProtectAdapter(rel) || rel == "Makefile" || rel == "sqlc.yaml" || rel == "db/access.yaml" || rel == ".golangci.yml" || rel == ".go-arch-lint.yml" ||
 			strings.HasPrefix(rel, ".github/") || strings.HasPrefix(rel, ".appkit/") || rel == "go.work" ||
 			strings.HasPrefix(rel, "internal/remote/") || strings.HasPrefix(rel, "cmd/") || strings.HasPrefix(rel, "internal/module/") ||
-			strings.HasPrefix(rel, "internal/http/") || strings.HasPrefix(rel, "internal/inbox/")
+			strings.HasPrefix(rel, "gen/http/") || strings.HasPrefix(rel, "gen/inbox/")
 		if !mod && !source && !managed && rel != ".appkit.yml" {
 			return nil
 		}

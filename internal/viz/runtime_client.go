@@ -2,7 +2,6 @@ package viz
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -212,32 +211,11 @@ func extractContractIssues(obj map[string]any, out *[]ContractIssue) {
 	}
 }
 
-func RunPlanApply(ctx context.Context, repo RepoInfo, req PlanApplyRequest) PlanApplyResponse {
+func RunPlanApply(ctx context.Context, repo RepoInfo, _ PlanApplyRequest) PlanApplyResponse {
 	resp := PlanApplyResponse{Repo: repo.Name}
-	if strings.TrimSpace(req.PlanDigest) == "" || strings.TrimSpace(req.RawPlan) == "" {
-		resp.Error = "missing planDigest or rawPlan"
-		resp.Status = "failed"
-		return resp
-	}
-
-	tmpDir, err := os.MkdirTemp("", "appkit-viz-apply-*")
-	if err != nil {
-		resp.Error = err.Error()
-		resp.Status = "failed"
-		return resp
-	}
-	defer os.RemoveAll(tmpDir)
-
-	planFile := filepath.Join(tmpDir, "plan.json")
-	if err := os.WriteFile(planFile, []byte(req.RawPlan), 0o600); err != nil {
-		resp.Error = err.Error()
-		resp.Status = "failed"
-		return resp
-	}
-
 	tctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, appkitBin(), "apply", "-dir", repo.AbsPath, "-plan", planFile, "-digest", req.PlanDigest)
+	cmd := exec.CommandContext(tctx, appkitBin(), "sync", "-dir", repo.AbsPath)
 	out, err := cmd.CombinedOutput()
 	resp.Output = strings.TrimSpace(string(out))
 	resp.ExitCode = exitCodeFromErr(err)
@@ -247,11 +225,7 @@ func RunPlanApply(ctx context.Context, repo RepoInfo, req PlanApplyRequest) Plan
 		resp.Error = resp.Output
 		return resp
 	}
-	if strings.Contains(strings.ToLower(resp.Output), "replayed") {
-		resp.Status = "replayed"
-	} else {
-		resp.Status = "applied"
-	}
+	resp.Status = "applied"
 	return resp
 }
 
@@ -274,7 +248,8 @@ func RunPlanNewPreview(ctx context.Context, req PlanNewRequest) PlanNewResponse 
 	}
 	defer os.RemoveAll(tmpDir)
 
-	args := []string{"plan", "new", kind, name, "-dir", tmpDir, "-target", name}
+	targetDir := filepath.Join(tmpDir, name)
+	args := []string{"new", kind, name, "-dir", targetDir}
 	if kind == "domain" && req.Tenant {
 		args = append(args, "-tenant")
 	}
@@ -285,29 +260,35 @@ func RunPlanNewPreview(ctx context.Context, req PlanNewRequest) PlanNewResponse 
 	cmd := exec.CommandContext(tctx, appkitBin(), args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		resp.Error = fmt.Sprintf("appkit plan new failed: %v\n%s", err, strings.TrimSpace(string(out)))
+		resp.Error = fmt.Sprintf("appkit new failed: %v\n%s", err, strings.TrimSpace(string(out)))
 		return resp
 	}
 
-	raw := string(out)
-	if idx := strings.Index(raw, "{"); idx > 0 {
-		raw = raw[idx:]
-	}
-	var plan rawWorkspacePlan
-	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
-		resp.Error = fmt.Sprintf("parse plan JSON: %v", err)
-		return resp
-	}
-	resp.PlanDigest = plan.PlanDigest
-	for _, ch := range plan.Changes {
-		b, _ := base64.StdEncoding.DecodeString(ch.ContentBase64)
+	_ = filepath.WalkDir(targetDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		rel, err := filepath.Rel(targetDir, path)
+		if err != nil {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		info, _ := d.Info()
+		mode := "0644"
+		if info != nil {
+			mode = fmt.Sprintf("%04o", info.Mode().Perm())
+		}
 		resp.Files = append(resp.Files, ScaffoldedFile{
-			Path:    ch.Path,
-			Mode:    ch.Mode,
+			Path:    filepath.ToSlash(rel),
+			Mode:    mode,
 			Size:    len(b),
 			Content: string(b),
 		})
-	}
+		return nil
+	})
 	return resp
 }
 

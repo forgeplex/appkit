@@ -82,7 +82,7 @@ func TestIntakeOperations(t *testing.T) {
  "context";"fmt";"net/http/httptest";"os";"strings";"testing"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest/pgtest"
  "github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx"
- "example.org/catalog/internal/postgres";"example.org/catalog/internal/catalog";api "example.org/catalog/internal/http"
+ "example.org/catalog/internal/postgres";"example.org/catalog/internal/catalog";api "example.org/catalog/gen/http"
  )
  const attempt="12345678-0000-4000-8000-000000000001"
  func TestBoundary(t *testing.T){

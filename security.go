@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/callctx"
@@ -101,6 +103,99 @@ func ServicePrincipalFrom(ctx context.Context) (ServicePrincipal, bool) {
 	p.Audience = slices.Clone(p.Audience)
 	p.OperationPermissions = slices.Clone(p.OperationPermissions)
 	return p, ok && p.Subject != ""
+}
+
+// RequireVerifiedTenant 校验当前请求已具备非空用户身份且与 callctx 租户严格一致。
+func RequireVerifiedTenant(ctx context.Context) error {
+	actor, ok := ActorFrom(ctx)
+	tenant := callctx.From(ctx).TenantID
+	if !ok || actor.UserID == "" || strings.TrimSpace(tenant) == "" || tenant != actor.TenantID {
+		return apperr.PermissionDenied("verified tenant required")
+	}
+	return nil
+}
+
+// CheckUserScope 校验普通用户作用域（用于 handshake/dispatch），拒绝 API/服务主体与继承事务。
+func CheckUserScope(ctx context.Context, platform bool, perm string, inTx, readsAllTenants bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	actor, ok := ActorFrom(ctx)
+	tenant := callctx.From(ctx).TenantID
+	_, api := AuthPrincipalFrom(ctx)
+	_, service := ServicePrincipalFrom(ctx)
+	tenantMismatch := strings.TrimSpace(tenant) == ""
+	if platform {
+		tenantMismatch = tenant != ""
+	}
+	if !ok || api || service || strings.TrimSpace(actor.UserID) == "" || actor.TenantID != tenant ||
+		tenantMismatch || inTx || readsAllTenants || !Check(ctx, perm) {
+		return apperr.PermissionDenied("verified user scope required")
+	}
+	return nil
+}
+
+// CheckPlatformScope 校验平台无租户主体及权限。
+func CheckPlatformScope(ctx context.Context, perm, scopePerm string, inTx, readsAllTenants bool) error {
+	actor, ok := ActorFrom(ctx)
+	if !ok || strings.TrimSpace(actor.UserID) == "" || actor.TenantID != "" || callctx.From(ctx).TenantID != "" ||
+		inTx || readsAllTenants || !Check(ctx, perm) || (scopePerm != "" && !Check(ctx, scopePerm)) {
+		return apperr.PermissionDenied("platform scope required")
+	}
+	return nil
+}
+
+// CheckCommandScope 校验带代办/共享表额外权限的命令作用域。
+func CheckCommandScope(ctx context.Context, perm, scopePerm string, needScopePerm, inTx, readsAllTenants bool) error {
+	actor, ok := ActorFrom(ctx)
+	tenant := callctx.From(ctx).TenantID
+	if inTx || readsAllTenants || !ok || strings.TrimSpace(actor.UserID) == "" ||
+		strings.TrimSpace(tenant) == "" || actor.TenantID != tenant ||
+		!Check(ctx, perm) || (needScopePerm && !Check(ctx, scopePerm)) {
+		return apperr.PermissionDenied("command scope denied")
+	}
+	return nil
+}
+
+// ValidateTenantOwner 校验对象归属租户主键合法且不与已固定租户冲突。
+func ValidateTenantOwner(owner, pinned string) error {
+	if owner == "" || owner == "00000000-0000-0000-0000-000000000000" ||
+		strings.TrimSpace(owner) != owner || !utf8.ValidString(owner) ||
+		strings.ContainsRune(owner, 0) || (pinned != "" && pinned != owner) {
+		return apperr.PermissionDenied("invalid tenant command scope")
+	}
+	return nil
+}
+
+// RunGuardedWrite 在外部同步守卫回调内只执行一次受管写事务，防止漏调或重入。
+func RunGuardedWrite(ctx context.Context, guard func(func() error) error, write func() error) (guardErr error) {
+	var mu sync.Mutex
+	open := true
+	var result error = apperr.Unavailable(nil)
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		open = false
+		if guardErr == nil {
+			guardErr = result
+		}
+	}()
+	return guard(func() error {
+		if !mu.TryLock() {
+			return apperr.Unavailable(nil)
+		}
+		defer mu.Unlock()
+		if !open {
+			return apperr.Unavailable(nil)
+		}
+		open = false
+		if e := ctx.Err(); e != nil {
+			result = e
+		} else {
+			result = write()
+		}
+		return result
+	})
 }
 
 // WithIdentityExpiry records an expiry from a successfully verified user

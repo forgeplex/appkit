@@ -40,7 +40,7 @@ methods:
  func(s *Service)invokePreview(_ context.Context,in InvokePreviewInput)(InvokePreviewOutput,error){
    return InvokePreviewOutput{Size:len(in.Text)},nil
  }`
-	files["internal/http/invocation_test.go"] = `package http
+	files["gen/http/invocation_test.go"] = `package http
  import(
  "testing";"strings";"net/http/httptest"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx"
@@ -116,7 +116,7 @@ methods:
 	if err != nil || !strings.Contains(string(r.Files["api/http.gen.md"]), "up to 3 MiB") {
 		t.Fatal("missing derived request limit", err)
 	}
-	if !strings.Contains(string(r.Files["internal/http/op_invokepreview.gen.go"]), "Invocation(log, 3,") {
+	if !strings.Contains(string(r.Files["gen/http/ops.gen.go"]), "Invocation(log, 3,") {
 		t.Fatal("HTTP did not inherit new cap")
 	}
 	if _, err := Render(p, []byte(ops+readOp+"    invokeMiB: 1\n"+typedRoutes)); err == nil {

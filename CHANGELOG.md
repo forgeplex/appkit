@@ -2,6 +2,169 @@
 
 按版本倒序；每条是其 annotated tag message 的镜像，事实源是 tag，本文件禁手改（发版后跑 `make changelog` 重新生成）。网页版见 [Releases](https://github.com/forgeplex/appkit/releases)。
 
+## v0.26.10（2026-12-26）
+
+Release v0.26.10
+
+Security hardening:
+- `httpserver/tenant_host.go`: tighten `parseValidHost` (discovered by `FuzzParseValidHost` on `"%"`) to require strict DNS hostname bytes `[a-z0-9.-]` or bracketed zone-less IPv6 so `HostTenantOrigin.BaseURL()` always parses as a clean URL with no percent-escapes or userinfo.
+- `httpserver/typed_stream.go`: enforce `appkit.IdentityExpiryFrom(r.Context())` in `NewTypedWSHandler`, rejecting expired credentials pre-upgrade and closing active WebSocket connections when credentials expire mid-session.
+- `lint/authheader/authheader.go`: add `X-Service-Authorization` and `X-Merchant-Id` to `protectedHeaders` to match `identityBoundary` and `authn.HeaderServiceAuthorization`.
+
+Verification & formal testing:
+- Add 6 Go fuzz targets across security boundaries (`FuzzParseValidHost`, `FuzzTenantSlugFromHost`, `FuzzDecodeFields`, `FuzzCheckServiceEncoding`, `FuzzIsPublicAddr`, `FuzzParseMigrationTables`) plus `TestGoRuleParseTagRuleRoundTrip` and `TestEnvelopeTamperResistance`.
+- Add zero-dependency exhaustive BFS state-machine model checkers in `go test` for `idem` (416 states / 1,363 transitions), `outbox.Relay` (771 states / 2,244 transitions), and `httpserver.WebSocketHub` (138 states / 308 transitions).
+
+## v0.26.9（2026-12-26）
+
+Release v0.26.9
+
+Security hardening:
+- `httpserver/tenant_host.go`: strictly validate `Host` header (port `1..65535` via `net.SplitHostPort`, reject `@/?#\`, whitespace, control chars) to prevent Host header injection into `HostTenantOrigin.BaseURL()`.
+- `pgpartition/manager.go`: execute child partition creation and `pgtx.TenantPolicySQL` atomically inside one transaction and backfill missing RLS on existing child partitions when `PropagateTenantRLS` is enabled.
+- `outbound/client.go`: strip `Authorization`, `Cookie`, and `Proxy-Authorization` in addition to custom auth headers on scheme/host redirect changes.
+- `httpserver/typed_stream.go`: reject `tx.HasTx(r.Context())` before WebSocket upgrade.
+- `authn/oidc.go`: accept case-insensitive `Bearer ` scheme per RFC 9110 and bound stale JWKS fallback to `max(2*cacheTTL, 15m)`.
+
+Bug fixes:
+- `pgpartition/manager.go`: qualify expiration DDL with each child partition's actual schema namespace; reject sharing `Pool` as `LockPool` when `MaxConns == 1`.
+- `pgmigrate/pgmigrate.go`: replace `fs.Glob` with `fs.ReadDir` so directory I/O errors are never silently swallowed.
+- `idem/idem.go`: default `log` to `slog.Default()` when `nil`.
+- `contract/wire` & codegen templates: introduce `wire.NullValue` sentinel to distinguish JSON `null` from literal `"null"` for nullable `*string` fields across HTTP, RPC, and Inbox.
+- `internal/gen/contract_compat.go`: compare V2 invocation `doc.payloads` (fields, aliases, omit) and `InvokeMiB`, using `hasRequest()`/`hasResponse()`.
+- `internal/gen/contract.go` & templates: resolve custom Go field names consistently across SDK structs, validators, bindings, bridge, and Inbox.
+- `internal/gen/struct_dsl.go`: emit array-level `nullable` before `dive`.
+- `internal/gen/pagination.go`: clear `Nullable` alongside `Optional` during temporary envelope validation for optional nullable object columns.
+- `internal/gen/contract_dsl.go` & `contract_v2.go`: enforce `@invokeMiB` `1..64` in DSL parsing and shared V2 validation.
+- `internal/gen/dbmodel.go`: support `RENAME COLUMN`, `ALTER COLUMN TYPE`, `SET/DROP NOT NULL`, `SET/DROP DEFAULT`, and SQL array columns (`[]T`).
+- `internal/scaffold/sqlc.go`: include `gen/infra/crud.gen.sql` (when containing queries) in SQLC rebuild and drift checks while preserving pristine offline domain checks.
+- `lint/decjson/decjson.go`: use `strconv.Unquote` and `name != "-"` so `json:"-,"` and interpreted string tags are classified accurately.
+
+## v0.26.8-rc.3（2026-12-25）
+
+Prerelease v0.26.8-rc.3
+
+- Remove unused `appkit plan`, `appkit apply`, `appkit fix`, and `appkit tenant-exempts` CLI commands (0 references across all downstream forgeplex repositories).
+- Remove unused `internal/agentplan` and `internal/upgrade` packages (~1,550 non-test lines + tests).
+- Remove unused legacy v1 standalone `appkit gen events`, `appkit gen errors`, and `appkit gen wrap` subcommands and their standalone entrypoints/AST scanner code (`Events`, `Errors`, `Wrap`, `RenderEventsSource`, `RenderErrorsSource`, `RenderWrapSources`), while preserving internal `contract.yaml` / `gen contract` generation.
+- Keep `internal/viz` (including human-facing Web workbench) and `appkit add` intact.
+- Update scaffold templates (`Makefile.tmpl`, `AGENTS.md.tmpl`), docs (`README.md`, `docs/DESIGN.md`, `docs/agent/`), `skills/appkit/SKILL.md`, and tests accordingly.
+
+## v0.26.8-rc.2（2026-12-25）
+
+Prerelease v0.26.8-rc.2
+
+- Add zero-third-party-dep runtime helpers in `security.go`: `CheckUserScope`, `CheckPlatformScope`, `CheckCommandScope`, `ValidateTenantOwner`, and `RunGuardedWrite`.
+- Add `wire.ValidatePageBounds` in `contract/wire/struct_validate.go`.
+- Slim `internal/assembly/templates/operation.tmpl` (318 → 260 lines): remove per-operation `check<Op>Actor` boilerplate in favor of `appkit.RequireVerifiedTenant`, replace inline scope checks, owner validation, pagination checks, and guarded-write mutex blocks with 1-line helper calls, and prune `sync`, `unicode/utf8`, and `strconv` imports from generated operation files.
+
+- Split monolithic `internal/viz/scanner.go` (2,995 lines) into 5 cohesive files (`scanner.go`, `scan_repo.go`, `scan_ast.go`, `scan_wiring.go`, `scan_schema.go`, each 441–700 lines).
+- Replace custom `slicesContains` helper with standard library `slices.Contains`.
+
+- Update `scripts/release-tags.sh` to accept SemVer prerelease tags (`vX.Y.Z-rc.N`).
+
+## v0.26.8-rc.1（2026-12-25）
+
+Prerelease v0.26.8-rc.1 (baseline before operation.tmpl and internal/viz slimming)
+
+## v0.26.8（2026-12-25）
+
+Release v0.26.8
+
+- Add zero-third-party-dep runtime helpers in `security.go` (`CheckUserScope`, `CheckPlatformScope`, `CheckCommandScope`, `ValidateTenantOwner`, `RunGuardedWrite`) and `contract/wire` (`ValidatePageBounds`).
+- Slim `internal/assembly/templates/operation.tmpl` (318 → 260 lines): replace per-operation `check<Op>Actor` with `appkit.RequireVerifiedTenant`, collapse inline scope/owner/page/guarded-write boilerplate into 1-line runtime calls, and drop `sync`, `unicode/utf8`, `strconv` imports from generated operations.
+
+- Remove zero-usage legacy CLI commands (`appkit plan`, `appkit apply`, `appkit fix`, `appkit tenant-exempts`, and v1 standalone `appkit gen events|errors|wrap`) plus unused `internal/agentplan` and `internal/upgrade` packages (net -4,882 lines).
+- Preserve `internal/viz` (including human-facing Web workbench, wiring its sync/new endpoints directly to `appkit sync` / `appkit new`) and split monolithic `internal/viz/scanner.go` (2,995 lines) into 5 cohesive files (`scanner.go`, `scan_repo.go`, `scan_ast.go`, `scan_wiring.go`, `scan_schema.go`).
+- Support SemVer prerelease tags (`vX.Y.Z-rc.N`) in `scripts/release-tags.sh`.
+
+## v0.26.7（2026-12-25）
+
+Release v0.26.7
+
+- Filter `tools/list`, `resources/list`, and `resources/templates/list` responses in `httpserver.NewMCPHandler` by each item's `Authorize(ctx)` check so unauthorized tools and resources are not leaked to callers (preserving empty JSON arrays `[]` rather than `null`).
+- Add standard MCP `ping` JSON-RPC method returning `{}`.
+
+- Explicitly set `conn.SetReadLimit(wire.FieldLimit)` in `httpserver.NewTypedWSHandler`.
+- Protect `send` in `NewTypedWSHandler` with a mutex and bounded 10s write timeout to prevent concurrent frame-write races and stalled writes.
+- Explicitly write `http.StatusOK` before flushing headers in `httpserver.NewTypedSSEHandler`.
+
+- Remove unused dead code `Operation.CopyInput` and `copyShape` from `internal/gen/shape.go` (superseded by `wire.Clone` in v0.26.5).
+
+## v0.26.6（2026-12-25）
+
+Release v0.26.6
+
+- Reorganize and slim framework documentation (~63% reduction) into distinct Human quick-read guides (`README.md`, `docs/GUIDE.md`, `docs/APPLICATIONS.md`, `docs/DESIGN.md`, `docs/DSL.md`, `docs/SYSTEM.md`) and structured AI Agent progressive-loading specs (`docs/agent/INDEX.md`, `docs/agent/APPLICATIONS.md`, `docs/agent/HTTP_AND_PROTOCOLS.md`, `docs/agent/WORKFLOW.md`).
+- Consolidate 14 fragmented reference documents into `docs/reference/{SECURITY,OPERATIONS,EVENTS_AND_CONTRACTS}.md` and move maintainer governance docs into `docs/internal/`.
+- Update `docs/DSL.md` with verified `v0.26.5` MCP per-tool/per-resource authorization syntax and add `TestMCPDocumentationExample` parser verification.
+- Update scaffold template (`internal/scaffold/templates/domain/README.md.tmpl`), code comments, and doc-checking tests to the new paths with zero broken markdown links.
+
+- Add `skills/appkit/` (`SKILL.md`, `references/dsl-cheatsheet.md`, `references/troubleshooting.md`) for downstream AppKit v2 repositories, wired into `TestGuideCommandReferences` static command verification.
+
+## v0.26.5（2026-12-25）
+
+Release v0.26.5
+
+- Add `appkit.RequireVerifiedTenant(ctx)` to replace repetitive inline tenant-check boilerplate in generated HTTP handlers.
+- Add generic deep-copy `wire.Clone[T](v T) T` to replace expanded `CopyInput` struct/slice/map clone boilerplate in generated HTTP and operation files.
+- Add `httpserver.WriteOutput`, `httpserver.CheckNoReplayOrQuery`, and `httpserver.CaptureBody` to replace inline response projection, replay/query validation, and confirmation body-teeing blocks in `internal/assembly/templates/http.tmpl`.
+- Slim `internal/assembly/templates/http.tmpl` and `internal/assembly/templates/operation.tmpl` to delegate to these runtime helpers.
+
+- Add `Authorize func(ctx context.Context) error` to `httpserver.MCPTool` and `httpserver.MCPResource`, plus `MCPTool.WithAuthorize(...)`.
+- Enforce per-tool authorization before `tool.Call` (returning MCP tool error `isError: true` with `PERMISSION_DENIED`) and per-resource authorization before `res.Read` (returning JSON-RPC `-32003` with `PERMISSION_DENIED`).
+- Allow a single `/mcp` endpoint in DSL (`internal/gen`) to host tools/resources with distinct `@permission(...)` / `@authenticated` annotations: the HTTP route mounts with `MountAuthenticated` when permissions differ, and each generated tool/resource enforces its own `(appkit.PermissionDecl{Code: ...}).Authorize(ctx)` check.
+
+## v0.26.4（2026-12-25）
+
+修复 MCP 协议细节、WebSocket 严格解码、DistinctFrom 空指针校验，并闭环租户表 CRUD 与 Repo 生成
+
+主要变更：
+1. contract/wire：修复 ValidateStruct 在 DistinctFrom 指向可选 nil 指针字段时的误判。
+2. httpserver/mcp：确保 tools/list、resources/list、resources/templates/list 始终输出 JSON 数组 []（不再输出 null）；按 MCP 2025-03-26 规范拆分静态资源（resources/list）与带变量 URI 模板（resources/templates/list）。
+3. httpserver/typed_stream：NewTypedWSHandler 接入 wire.DecodeFields 严格白名单解码，拒绝未知字段、重复键与非法 null，与 HTTP/MCP 契约保持一致。
+4. internal/gen/dbmodel：支持租户复合主键 PRIMARY KEY (tenant_id, id) 生成 AutoGet<Entity>ByID / AutoCreate<Entity> / AutoDelete<Entity> SQL；将 gen/infra/deps.gen.go 从占位字段升级为强类型 <Entity>Repo 接口与干净的 Deps / TxScope。
+
+## v0.26.3（2026-12-25）
+
+修复 v0.26.2 下游批量升级暴露的 3 个边界问题
+
+主要变更：
+1. 放行手写专有协议目录（internal/assembly/roles.go）：sourceRoles 同时允许 internal/http/ 与 internal/inbox/ 中的手写专有协议及消费适配文件，与 gen/http/ 和 gen/inbox/ 生成目录解耦。
+2. 支持 PostgreSQL 分区表迁移解析（internal/gen/dbmodel.go）：跳过 CREATE TABLE ... PARTITION OF ... 分区子表，并通过括号配对解析带 PARTITION BY / WITH / TABLESPACE 后缀的分区父表。
+3. 桥接复合字段 DTO 与契约类型（contract/wire + operation_bridge.tmpl）：新增 wire.Convert[T]，在 operationService 桥接带 validate tag 的 gen/dto 与仅带 json tag 的 contract/api 匿名复合字段时自动转换，消除编译期类型不匹配。
+
+升级指引：
+1. 同步升级主模块、lint（lint/v0.26.3）、cache/redis（cache/redis/v0.26.3）及 CLI / CI 引用到 v0.26.3。
+2. 运行 appkit sync、appkit gen app、appkit gen app -check 与 go test ./... 验证。
+
+## v0.26.2（2026-12-25）
+
+gen/ 物理隔离、运行时 struct tag 校验、MCP/类型化流 DSL 与自动派生 model/infra
+
+实质变更：
+本版重构受管域的代码生成目录布局与校验方式，并扩展 .appkit 语法以统一对外边界（HTTP / SSE / WebSocket / MCP）。
+
+主要变更：
+1. 运行时 struct tag 校验（contract/wire）
+   - 新增 wire.ParseTagRule、wire.ValidateStruct、wire.ValidateOutput，按 reflect.Type 缓存字段规则。
+   - 生成的操作 DTO 与适配器结构体保留 json / validate / sensitive struct tag，取代每个操作几十行平铺的 wire.Rule 校验代码。
+2. MCP 运行时与类型化流式入口（httpserver + internal/gen）
+   - 新增 httpserver.NewMCPHandler、httpserver.NewTypedMCPTool、httpserver.NewTypedSSEHandler、httpserver.NewTypedWSHandler。
+   - .appkit syntax = "v2" 新增 @server(protocol: "mcp")、@mcp(tool / resource) 以及带类型的 returns (sse EventType) / returns (websocket MsgType)。
+3. gen/ 目录物理隔离与单文件合并（破坏性变更）
+   - 域操作 DTO 收口至 gen/dto/dto.gen.go；HTTP 适配器收口至 gen/http/handler.gen.go 与 gen/http/ops.gen.go；Inbox 收口至 gen/inbox/ops.gen.go。
+   - 域内部几十个 internal/<domain>/op_*.gen.go 合并为单文件 internal/<domain>/ops.gen.go（通过类型别名复用 gen/dto）。
+   - 同步更新 internal/archcheck、ruleset（.go-arch-lint.yml / .golangci.yml）与 internal/scaffold。
+4. 从 db/migrations/*.sql 自动派生 gen/model 与 gen/infra
+   - 新增 internal/gen/dbmodel.go，启用 PostgreSQL 的域自动生成 gen/model/model.gen.go（实体与插入参数）、gen/infra/crud.gen.sql（单表基础 CRUD）与 gen/infra/deps.gen.go（事务/依赖容器）。
+
+升级指引：
+1. 同步升级主模块、lint（lint/v0.26.2）、cache/redis（cache/redis/v0.26.2）及 CLI / CI 引用到 v0.26.2。
+2. 运行 appkit sync 更新 .go-arch-lint.yml / .golangci.yml，再运行 appkit gen app 将生成物切换至 gen/ 目录并回收旧的 internal/http/op_*.gen.go、internal/inbox/op_*.gen.go 与 internal/<domain>/op_*.gen.go。
+3. 将手写测试或装配代码中引用 <module>/internal/http 的受管导入切换为 <module>/gen/http（如有 inbox 则切换为 <module>/gen/inbox）。
+4. 运行 GOWORK=off go mod tidy、appkit gen app -check、appkit check 与 go test ./... 验证。
+
 ## v0.26.1（2026-12-25）
 
 升级 .appkit 类型系统、显式响应边界与 contract.appkit，移除废弃 http.contract 链路

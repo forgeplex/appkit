@@ -23,7 +23,7 @@ func readGuideFixture(t *testing.T, path string) string {
 // can write Git config, start services or require secrets). Keep covered
 // commands as plain appkit/make invocations in fenced shell blocks.
 func TestGuideCommandReferences(t *testing.T) {
-	for _, doc := range []string{"GUIDE.md", "APPLICATIONS.md", "AGENT_WORKFLOW.md"} {
+	for _, doc := range []string{"docs/GUIDE.md", "docs/APPLICATIONS.md", "docs/agent/APPLICATIONS.md", "docs/agent/WORKFLOW.md", "skills/appkit/SKILL.md"} {
 		t.Run(doc, func(t *testing.T) { checkGuide(t, doc) })
 	}
 }
@@ -43,7 +43,7 @@ func checkGuide(t *testing.T, doc string) {
 	invocation := regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z_0-9]*=\S+\s+)*(appkit|make)\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?`)
 	fence := regexp.MustCompile("^(`{3,})([a-z]*)$")
 	fenceWidth, shell, checked := 0, false, 0
-	for i, line := range strings.Split(readGuideFixture(t, "docs/"+doc), "\n") {
+	for i, line := range strings.Split(readGuideFixture(t, doc), "\n") {
 		line = strings.TrimSpace(line)
 		if m := fence.FindStringSubmatch(line); m != nil {
 			if fenceWidth == 0 {

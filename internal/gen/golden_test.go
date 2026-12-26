@@ -13,16 +13,12 @@ var update = flag.Bool("update", false, "重写 genfixture 下的 golden 生成�
 
 // goldenFiles 是每组用例要逐字节比对的检入生成物（相对 internal/gen）。
 var goldenFiles = map[string][]string{
-	"events":      {"genfixture/events.gen.go"},
-	"errors":      {"genfixture/codes.gen.go"},
 	"contract":    {"genfixture/service.gen.go", "genfixture/wrap.gen.go", "genfixture/client.gen.go", "genfixture/server.gen.go", "genfixture/openapi.yaml"},
 	"contract_v2": {"genfixture_v2/service_v2.gen.go", "genfixture_v2/client_v2.gen.go", "genfixture_v2/server_v2.gen.go", "genfixture_v2/openapi_v2.yaml"},
 }
 
 func TestGolden(t *testing.T) {
 	runs := map[string]func(dir string) error{
-		"events":      func(dir string) error { return Events("testdata/events.yaml", filepath.Join(dir, "events.gen.go")) },
-		"errors":      func(dir string) error { return Errors("testdata/codes.yaml", filepath.Join(dir, "codes.gen.go")) },
 		"contract":    func(dir string) error { return Contract("testdata/contract.yaml", dir) },
 		"contract_v2": func(dir string) error { return Contract("testdata/contract_v2.yaml", dir) },
 	}
@@ -59,18 +55,17 @@ func TestGolden(t *testing.T) {
 
 // TestGoldenStable 确认重复生成逐字节稳定（map 迭代序等不确定性没有泄漏进输出）。
 func TestGoldenStable(t *testing.T) {
-	dir := t.TempDir()
-	a := filepath.Join(dir, "a.gen.go")
-	b := filepath.Join(dir, "b.gen.go")
-	if err := Wrap("genfixture", "Service", "greet", a); err != nil {
+	a, err := RenderContract("testdata/contract.yaml")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Wrap("genfixture", "Service", "greet", b); err != nil {
+	b, err := RenderContract("testdata/contract.yaml")
+	if err != nil {
 		t.Fatal(err)
 	}
-	ab, _ := os.ReadFile(a)
-	bb, _ := os.ReadFile(b)
-	if !bytes.Equal(ab, bb) {
-		t.Error("两次生成输出不一致")
+	for name, ab := range a {
+		if !bytes.Equal(ab, b[name]) {
+			t.Errorf("两次生成 %s 输出不一致", name)
+		}
 	}
 }

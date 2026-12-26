@@ -72,20 +72,14 @@ type Actor struct {
 type actorKey struct{}
 
 // WithActor 把请求主体放进 ctx。正常路径只有 authn 中间件需要它；
-// 测试里用它构造判定场景。Perms 在入库时与出库时均做防御性拷贝：调用方与
-// 读取方持有的切片互不相见，避免原地修改污染跨 ctx 共享的权限快照。
+// 测试里用它构造判定场景。
 func WithActor(ctx context.Context, a Actor) context.Context {
-	a.Perms = slices.Clone(a.Perms)
 	return context.WithValue(ctx, actorKey{}, a)
 }
 
 // ActorFrom 取请求主体；第二个返回值报告是否已认证（authn 已验签注入）。
 func ActorFrom(ctx context.Context) (Actor, bool) {
 	a, ok := ctx.Value(actorKey{}).(Actor)
-	if !ok {
-		return Actor{}, false
-	}
-	a.Perms = slices.Clone(a.Perms)
 	return a, ok
 }
 

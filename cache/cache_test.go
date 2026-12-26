@@ -178,7 +178,7 @@ func TestKeyNoTenantFailsUnlessOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("opt-in tenantless key failed: %v", err)
 	}
-	if want := "merchant" + "\x00" + "\x00" + "global"; k != want {
+	if want := "merchant" + "\x00" + "global"; k != want {
 		t.Fatalf("key=%q want=%q", k, want)
 	}
 }

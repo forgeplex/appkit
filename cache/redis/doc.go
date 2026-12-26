@@ -7,5 +7,5 @@
 // 前缀扫描只处理已建索引的键，不覆盖首次回源中的键。
 //
 // 本模块不注册传输层，不为普通 v2 项目提供独立装配路径。
-// 兼容范围和运营前提见主模块 docs/STABILITY.md。
+// 兼容范围和运营前提见主模块 docs/internal/STABILITY.md。
 package redis

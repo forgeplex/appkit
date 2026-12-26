@@ -86,7 +86,7 @@ func testTenantCommand(t *testing.T, format string) {
  "context";"net/http";"net/http/httptest";"os";"strings";"testing"
  "github.com/forgeplex/appkit";"github.com/forgeplex/appkit/apptest/pgtest";"github.com/forgeplex/appkit/idem"
  "github.com/forgeplex/appkit/callctx";"github.com/forgeplex/appkit/tx";"github.com/forgeplex/appkit/pgtx"
- "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/internal/http"
+ "example.org/catalog/internal/catalog";"example.org/catalog/internal/postgres";api "example.org/catalog/gen/http"
  )
  const base="catalog:create"
  const extra="catalog:delegate"

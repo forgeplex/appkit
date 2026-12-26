@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -77,10 +78,11 @@ type Cache[V any] struct {
 
 // call represents one in-flight load shared by concurrent waiters.
 type call[V any] struct {
-	done chan struct{}
-	val  V
-	ok   bool
-	err  error
+	done  chan struct{}
+	val   V
+	ok    bool
+	err   error
+	retry bool // loader failed because its own caller was canceled
 }
 
 // Config configures a [Cache]. Zero values select safe defaults only where the
@@ -152,6 +154,8 @@ func (c *Cache[V]) expiry(storedAt time.Time) time.Time {
 // Get returns the cached value for key, loading it via loader on a miss.
 //
 // Concurrent misses of the same key share a loader until invalidation.
+// If the loader returns its caller's cancellation error, live waiters
+// compete for one fresh load under their own contexts.
 // A new load may start before the invalidated one has returned.
 // A loader returning ok=false is not cached. loader must be non-nil.
 func (c *Cache[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, error) {
@@ -191,6 +195,12 @@ func (c *Cache[V]) Get(ctx context.Context, key string, loader Loader[V]) (V, er
 			return zero, ctx.Err()
 		case <-cl.done:
 		}
+		if cl.retry {
+			if err := ctx.Err(); err != nil {
+				return zero, err
+			}
+			continue
+		}
 		if cl.err != nil {
 			return zero, cl.err
 		}
@@ -215,13 +225,13 @@ func (c *Cache[V]) load(ctx context.Context, key string, loader Loader[V], cl *c
 	if first {
 		c.recordStats(false, true, false, 0)
 	}
-	// The shared loader runs on a context decoupled from the leader's
-	// cancellation/timeout: a leader that is cancelled or times out must not
-	// fail healthy concurrent waiters, which are driven by their own ctx.
-	// The loader itself stays bounded by the cache's caller-visible semantics
-	// (the shared result is published either way).
-	cl.val, cl.ok, cl.err = loader(context.WithoutCancel(ctx), key)
+	cl.val, cl.ok, cl.err = loader(ctx, key)
 	if cl.err != nil {
+		// Publish before closing done. An independent upstream timeout
+		// remains a shared error, so it cannot trigger a retry loop.
+		if canceled := ctx.Err(); canceled != nil {
+			cl.retry = errors.Is(cl.err, canceled) || errors.Is(cl.err, context.Cause(ctx))
+		}
 		var zero V
 		return zero, cl.err
 	}

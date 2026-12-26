@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -132,7 +133,7 @@ func enrichRepoRouteSpecs(repoDir string, repo *RepoInfo, contracts map[string]*
 
 	enums := collectRepoEnums(repoDir)
 
-	// Index all structs and functions in internal/http (and fallback internal/ for system repos like gatewayauth/bff)
+	// Index all structs and functions in gen/http (and fallback internal/ for system repos like gatewayauth/bff)
 	httpIndex := buildHTTPCodeIndex(repoDir, repo.Kind == "system")
 	fileCache := map[string][]string{}
 	protocols := indexProtocolResponses(repo)
@@ -251,7 +252,7 @@ func collectRepoEnums(repoDir string) *enumIndex {
 					prefix := stripLastCamelWord(n)
 					if prefix != "" {
 						key := strings.ToLower(prefix)
-						if !slicesContains(prefixBuckets[key], val) {
+						if !slices.Contains(prefixBuckets[key], val) {
 							prefixBuckets[key] = append(prefixBuckets[key], val)
 						}
 					}
@@ -277,10 +278,10 @@ func extractCheckEnumsInto(ei *enumIndex, tbl, expr string) {
 		}
 		tc := tbl + "." + col
 		for _, v := range vals {
-			if !slicesContains(ei.byTableCol[tc], v) {
+			if !slices.Contains(ei.byTableCol[tc], v) {
 				ei.byTableCol[tc] = append(ei.byTableCol[tc], v)
 			}
-			if !slicesContains(ei.byCol[col], v) {
+			if !slices.Contains(ei.byCol[col], v) {
 				ei.byCol[col] = append(ei.byCol[col], v)
 			}
 		}
@@ -365,7 +366,7 @@ func buildHTTPCodeIndex(repoDir string, scanAllInternal bool) *httpCodeIndex {
 		fset:             token.NewFileSet(),
 	}
 
-	rootDir := filepath.Join(repoDir, "internal", "http")
+	rootDir := filepath.Join(repoDir, "gen", "http")
 	if scanAllInternal {
 		rootDir = filepath.Join(repoDir, "internal")
 	}
@@ -1318,7 +1319,7 @@ func inferParamType(name string) string {
 }
 
 func appendUnique(list []string, s string) []string {
-	if !slicesContains(list, s) {
+	if !slices.Contains(list, s) {
 		return append(list, s)
 	}
 	return list

@@ -1,0 +1,32 @@
+{{define "dtoImports"}}
+{{if .Op.Invocation}}capability "{{.Module}}/contract/{{.Domain}}v2"
+{{else}}
+{{if .Op.UsesRawJSON}}"encoding/json"{{end}}
+{{if or .Op.SensitiveOutput .Op.BodyAttempt .Op.Handshake (and .Op.SensitiveInput (not .Op.LookupTenant))}}"log/slog"{{end}}
+{{end}}
+{{end}}
+{{with .Op}}{{$op:=.}}
+{{if .Invocation}}
+type {{.Name}}Input = capability.{{.Capability}}RequestV2
+type {{.Name}}Output = capability.{{.Capability}}ResponseV2
+{{else}}
+{{if not .LookupTenant}}type {{.Name}}Input struct {
+    {{range $key,$source:=.Input}}{{$op.DTOField $key}}
+    {{end}}
+}
+{{if .SensitiveInput}}
+func ({{.Name}}Input) String()string{return "[REDACTED]"}
+func ({{.Name}}Input) GoString()string{return "[REDACTED]"}
+func ({{.Name}}Input) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
+{{end}}
+{{end}}
+{{if .Paginated}}type {{.Name}}Row = {{.RowType}}{{end}}
+type {{.Name}}Output struct {
+    {{range .Output}}{{$op.DTOField .}}
+    {{end}}
+}
+{{if or .Handshake .BodyAttempt .SensitiveOutput}}
+func ({{.Name}}Output) String()string{return "[REDACTED]"}
+func ({{.Name}}Output) GoString()string{return "[REDACTED]"}
+func ({{.Name}}Output) LogValue()slog.Value{return slog.StringValue("[REDACTED]")}
+{{end}}{{end}}{{end}}

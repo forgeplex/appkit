@@ -66,10 +66,7 @@ type Config[V any] struct {
 	DataKeyPrefix string
 
 	// VersionKeyPrefix namespaces the version markers used by the write-back
-	// fence (ADR-0049 §一致性与 L2 启动). Defaults to "appkit:cache:ver:",
-	// deliberately NOT nested under DataKeyPrefix: a marker key would then
-	// alias the data key for the marker's remainder (e.g. data key
-	// "ver:foo" would share the marker slot for "foo").
+	// fence (ADR-0049 §一致性与 L2 启动). Defaults to "appkit:cache:v1:ver:".
 	// Markers are NOT TTL'd and survive data invalidation; they live 1:1
 	// with entity keys touched by the write path.
 	VersionKeyPrefix string
@@ -108,7 +105,7 @@ func New[V any](rdb *redis.Client, cfg Config[V]) Store[V] {
 	}
 	verPfx := cfg.VersionKeyPrefix
 	if verPfx == "" {
-		verPfx = "appkit:cache:ver:"
+		verPfx = "appkit:cache:v1:ver:"
 	}
 	return &store[V]{rdb: rdb, ttl: cfg.TTL, ser: ser, idxPfx: idxPfx, dataPfx: dataPfx, verPfx: verPfx}
 }

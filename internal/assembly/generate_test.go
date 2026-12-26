@@ -170,8 +170,8 @@ func TestScopeIsDerivedFromTarget(t *testing.T) {
 			}
 			var scope, key, inbox bool
 			for file, b := range files {
-				if strings.HasPrefix(file, "internal/http/") {
-					scope = scope || bytes.Contains(b, []byte("verified tenant required"))
+				if strings.HasPrefix(file, "gen/http/") {
+					scope = scope || bytes.Contains(b, []byte("appkit.RequireVerifiedTenant"))
 					key = key || bytes.Contains(b, []byte("idem.CheckOperationKey"))
 				}
 				inbox = inbox || bytes.Contains(b, []byte("verified delivery tenant required"))
@@ -331,21 +331,21 @@ func TestEditCycle(t *testing.T) {
 	updated := strings.Replace(readOp, "title", "label", 1)
 	mod := generate(ops + updated + writeOp)
 	for k, v := range add {
-		if k == "internal/catalog/op_getitem.gen.go" {
-			_, before, _ := bytes.Cut(v, []byte("package catalog"))
-			_, after, _ := bytes.Cut(mod[k], []byte("package catalog"))
-			if !bytes.Contains(before, []byte("Title string")) || !bytes.Equal(bytes.ReplaceAll(before, []byte("Title"), []byte("Label")), after) {
+		if k == "gen/dto/dto.gen.go" {
+			_, before, _ := bytes.Cut(v, []byte("type GetItemOutput"))
+			_, after, _ := bytes.Cut(mod[k], []byte("type GetItemOutput"))
+			if !bytes.Contains(before, []byte("Title string")) || !bytes.Equal(bytes.ReplaceAll(bytes.ReplaceAll(before, []byte("Title"), []byte("Label")), []byte("title"), []byte("label")), after) {
 				t.Errorf("unexpected DTO change in %s", k)
 			}
 			continue
 		}
-		if k != "contract/api/service.gen.go" && k != "contract/api/openapi.yaml" && k != "api/http.gen.md" && k != "internal/http/op_getitem.gen.go" && !bytes.Equal(v, mod[k]) {
+		if k != "contract/api/service.gen.go" && k != "contract/api/openapi.yaml" && k != "api/http.gen.md" && k != "gen/http/ops.gen.go" && !bytes.Equal(v, mod[k]) {
 			t.Errorf("mapping change touched %s", k)
 		}
 	}
-	generate(ops + strings.Replace(updated, "GetItem", "FetchItem", 1) + writeOp)
-	for _, name := range []string{"internal/catalog/op_getitem.gen.go", "internal/http/op_getitem.gen.go"} {
-		if _, err := os.Stat(filepath.Join(d, name)); !os.IsNotExist(err) {
+	renamed := generate(ops + strings.Replace(updated, "GetItem", "FetchItem", 1) + writeOp)
+	for _, name := range []string{"internal/catalog/ops.gen.go", "gen/http/ops.gen.go", "gen/dto/dto.gen.go"} {
+		if bytes.Contains(renamed[name], []byte("GetItem")) || !bytes.Contains(renamed[name], []byte("FetchItem")) {
 			t.Errorf("stale %s", name)
 		}
 	}
@@ -357,9 +357,9 @@ func TestEditCycle(t *testing.T) {
 func TestOwnershipAndNoClobber(t *testing.T) {
 	for _, tc := range []struct{ path, src, why string }{
 		{"cmd/other/main.go", "package main\nfunc main(){}", "第二个 main"},
-		{"internal/http/new.go", "package http\nfunc NewRoute(){}", "受管目录"},
+		{"gen/http/new.go", "package http\nfunc NewRoute(){}", "受管目录"},
 		{"internal/module/middleware.go", "package module\nfunc AddMiddleware(){}", "受管目录"},
-		{"internal/http/fake.go", header + "package http", "受管目录"},
+		{"gen/http/fake.go", header + "package http", "受管目录"},
 		{"internal/catalog/fake.go", header + "package catalog", "生成标记"},
 		{"internal/catalog/init.go", "package catalog\nfunc init(){}", "禁止手写 init"},
 		{"internal/catalog/aggregate/item/other.go", "package item", "缺少聚合构造入口"},
@@ -381,7 +381,7 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 		{"internal/catalog/call.go", `package catalog; import . "github.com/forgeplex/appkit";var f=Middleware`, "点导入"},
 		{"internal/postgres/bad.go", `package postgres; import trx "github.com/forgeplex/appkit/pgtx";var f=trx.From`, "From"},
 		{"internal/postgres/bad.go", `package postgres; import pg "github.com/jackc/pgx/v5/pgxpool";var f=pg.New`, "连接池"},
-		{"internal/http/op_getitem.gen.go", header + "package http", "内容不一致"},
+		{"gen/http/ops.gen.go", header + "package http", "内容不一致"},
 		{"internal/module/module.go", "", "缺失"},
 		{"internal/postgres/schematool/main.go", header + "package main", "已移除独立快照工具"},
 		{"internal/catalog/op_obsolete.gen.go", header + "package catalog", "过期"},
@@ -413,13 +413,13 @@ func TestOwnershipAndNoClobber(t *testing.T) {
 	if err := Generate(t.Context(), d, false); err != nil {
 		t.Fatal(err)
 	}
-	file := "internal/http/op_getitem.gen.go"
+	file := "gen/http/ops.gen.go"
 	write(t, d, file, []byte(header+"package http"))
 	write(t, d, APIFile, []byte(ops+writeOp))
 	if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), "拒绝覆盖") {
 		t.Fatal("deleted unverified file", err)
 	}
-	if _, err := os.Stat(filepath.Join(d, "internal/inbox/op_createitem.gen.go")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(d, "gen/inbox/ops.gen.go")); !os.IsNotExist(err) {
 		t.Fatal("partial generation")
 	}
 	if b, err := os.ReadFile(filepath.Join(d, file)); err != nil || string(b) != header+"package http" {
@@ -461,7 +461,7 @@ func TestSystemAndRemoteSelection(t *testing.T) {
 	if err := Generate(t.Context(), d, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"queries.sql", "cmd/more/main.go", "internal/actions/job.go", "internal/http/handler.go"} {
+	for _, f := range []string{"queries.sql", "cmd/more/main.go", "internal/actions/job.go", "gen/http/handler.gen.go"} {
 		write(t, d, f, []byte("package surprise"))
 		if e := Generate(t.Context(), d, true); e == nil || !strings.Contains(e.Error(), f) {
 			t.Fatalf("system allowed %s (%v)", f, e)

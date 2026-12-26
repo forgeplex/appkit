@@ -1,6 +1,4 @@
-package inbox
-
-import (
+{{define "inboxImports"}}
     "context"
     {{if .Tenant}}
     "strings"
@@ -11,7 +9,7 @@ import (
     "github.com/forgeplex/appkit/contract/wire"
     "github.com/forgeplex/appkit/tx"
     domain "{{.Module}}/internal/{{.Domain}}"
-)
+{{end}}
 {{with .Op}}{{$op:=.}}
 // Prepare{{.Name}} decodes and authorizes this delivery before the Inbox
 // transaction starts. Only the returned command receives its transaction.
@@ -31,10 +29,11 @@ func Prepare{{.Name}}(ctx context.Context,svc *domain.Service,evt appkit.Event)(
     if err!=nil{return nil,err}
     var in domain.{{.Name}}Input
     {{range $key,$src:=.Input}}
-    {{if and ($op.Complex $key) (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{if err:=wire.Bind(v,&in.{{field $key}});err!=nil{return nil,err}}
-    {{else if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{field $key}});err!=nil{return nil,err}
-    {{else if (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{in.{{field $key}}=&v}
-    {{else}}in.{{field $key}}=fields["{{$key}}"]{{end}}
+    {{if and ($op.Complex $key) (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{if err:=wire.Bind(v,&in.{{$op.FieldName $key}});err!=nil{return nil,err}}
+    {{else if $op.Complex $key}}if err:=wire.Bind(fields["{{$key}}"],&in.{{$op.FieldName $key}});err!=nil{return nil,err}
+    {{else if and (index $op.Rules $key).Optional (index $op.Rules $key).Nullable}}if v,ok:=fields["{{$key}}"];ok&&v!=wire.NullValue{in.{{$op.FieldName $key}}=&v}
+    {{else if (index $op.Rules $key).Optional}}if v,ok:=fields["{{$key}}"];ok{in.{{$op.FieldName $key}}=&v}
+    {{else}}in.{{$op.FieldName $key}}=fields["{{$key}}"]{{end}}
     {{end}}
     return svc.Prepare{{.Name}}Delivery(ctx,evt.ID,in)
 }

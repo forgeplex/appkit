@@ -196,11 +196,14 @@ func checkContractV2Compatibility(old, next *contractDocV2) error {
 		if method.Kind != other.Kind {
 			add(at+".kind", "call_shape_changed:"+method.Kind+"->"+other.Kind)
 		}
-		if (len(method.Request) == 0) != (len(other.Request) == 0) {
+		if method.hasRequest() != other.hasRequest() {
 			add(at+".request", "method_signature_changed")
 		}
-		if (len(method.Response) == 0) != (len(other.Response) == 0) {
+		if method.hasResponse() != other.hasResponse() {
 			add(at+".response", "method_signature_changed")
+		}
+		if method.InvokeMiB != other.InvokeMiB {
+			add(at+".invoke_mib", fmt.Sprintf("invoke_mib_changed:%d->%d", method.InvokeMiB, other.InvokeMiB))
 		}
 		if method.Path != other.Path {
 			add(at+".path", "path_changed")
@@ -238,6 +241,22 @@ func checkContractV2Compatibility(old, next *contractDocV2) error {
 		}
 		compareFields(at+".fields", typ.Fields, other.Fields, add)
 	}
+	payloads := make(map[string]typeDef, len(next.payloads))
+	for _, typ := range next.payloads {
+		payloads[typ.Name] = typ
+	}
+	for _, typ := range old.payloads {
+		at := "payloads." + typ.Name
+		other, ok := payloads[typ.Name]
+		if !ok {
+			add(at, "type_removed")
+			continue
+		}
+		if typ.Alias != other.Alias {
+			add(at+".alias", "alias_changed:"+typ.Alias+"->"+other.Alias)
+		}
+		comparePayloadFields(at+".fields", typ.Fields, other.Fields, add)
+	}
 	if len(issues) == 0 {
 		return nil
 	}
@@ -248,6 +267,19 @@ func checkContractV2Compatibility(old, next *contractDocV2) error {
 		return issues[i].Reason < issues[j].Reason
 	})
 	return &ContractCompatibilityError{Issues: issues}
+}
+
+func comparePayloadFields(at string, old, next []fieldDef, add func(string, string)) {
+	compareFields(at, old, next, add)
+	fields := make(map[string]fieldDef, len(next))
+	for _, field := range next {
+		fields[field.Name] = field
+	}
+	for _, field := range old {
+		if other, ok := fields[field.Name]; ok && field.Omit != other.Omit {
+			add(at+"."+field.Name, fmt.Sprintf("omit_changed:%s->%s", field.Omit, other.Omit))
+		}
+	}
 }
 
 func compareFields(at string, old, next []fieldDef, add func(string, string)) {

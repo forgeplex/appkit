@@ -8,7 +8,7 @@ import (
  "log/slog"
  "github.com/forgeplex/appkit"
  domain "{{.Module}}/internal/{{.Domain}}"
- api "{{.Module}}/internal/http"
+ api "{{.Module}}/gen/http"
  {{if or .HasReadiness .HasRPC .HasProtocolAdapters .Tenant .Layout.Declared .LoginRole .Operations .Jobs .ConsumerMethods}}"context"{{end}}
  {{if or .HasProtocolAdapters .Operations (and .Embedded .HasRPC)}}"net/http"{{end}}
  {{if .HasProtocolAdapters}}"reflect"{{end}}
@@ -19,9 +19,10 @@ import (
  {{if or .Writes .Layout.Declared}}"{{.Module}}/internal/postgres"{{end}}
  {{if .Inbox}}
  "github.com/forgeplex/appkit/outbox"
- "{{.Module}}/internal/inbox"
+ "{{.Module}}/gen/inbox"
  {{end}}
  {{if .Retention}}"github.com/forgeplex/appkit/retention"{{end}}
+ {{if .NeedsWireBridge}}"github.com/forgeplex/appkit/contract/wire"{{end}}
  {{range $i,$pkg:=.Packages}}{{if or $pkg.Provides $pkg.Consumes}}c{{$i}} "{{$pkg.Path}}"
  {{end}}{{end}}
 )

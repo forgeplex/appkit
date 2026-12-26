@@ -41,13 +41,15 @@ func init() {
 
 // protectedHeaders 是由框架身份边界与 authn 接管的请求头（全小写）。
 var protectedHeaders = map[string]bool{
-	"authorization": true,
-	"x-step-up":     true,
-	"x-tenant-id":   true,
-	"x-caller":      true,
-	"x-actor-id":    true,
-	"x-actor-type":  true,
-	"x-actor-perms": true,
+	"authorization":           true,
+	"x-service-authorization": true,
+	"x-step-up":               true,
+	"x-tenant-id":             true,
+	"x-merchant-id":           true,
+	"x-caller":                true,
+	"x-actor-id":              true,
+	"x-actor-type":            true,
+	"x-actor-perms":           true,
 }
 
 func run(pass *analysis.Pass) (any, error) {

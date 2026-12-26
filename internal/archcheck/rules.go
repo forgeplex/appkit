@@ -60,7 +60,7 @@ var rules = []Rule{
 	{ContractCompile, singlePath, "契约接收方类型", "编译与验收测试", "internal/module", "将生成入口绑定到指定 Service", "appkit gen app", "internal/acceptance/managed_test.go#TestManagedDomainAndSystem", "需要执行消费者构建"},
 	{AtomicWriter, singlePath, "事务内写入", "运行时守卫与数据库测试", "internal/postgres", "仅向当前写执行器传事务回调上下文", "sqlc.New(w.db)", "pgtx/writer_test.go#TestAtomicWriterDatabaseFacts", "数据库角色与实际效果需单独复验"},
 	{Gateway, "docs/adr/0248-baseline.md", "已认证的服务入口", "运行时守卫与集成测试", "组合宿主", "验签后仍须通过内部服务路由", "examples/catalog", "internal/acceptance/catalog_test.go#TestCatalogExample", "夹具使用临时密钥，未验证部署"},
-	{IndependentApproval, singlePath, "独立边界批准", "受信检查与人工审批", "受保护的合并入口", "固定工具、基线和差异，由独立维护方批准", "docs/BOUNDARY.md", "internal/boundary/boundary_test.go#TestCandidateCannotApproveItself", "仅有本地反例，平台试点待验 #199"},
+	{IndependentApproval, singlePath, "独立边界批准", "受信检查与人工审批", "受保护的合并入口", "固定工具、基线和差异，由独立维护方批准", "docs/reference/SECURITY.md", "internal/boundary/boundary_test.go#TestCandidateCannotApproveItself", "仅有本地反例，平台试点待验 #199"},
 	{SharedTables, singlePath, "非租户域共享表声明", "静态提示", ".appkit.yml", "仅需角色校验时移除 sharedTables 并声明 db/access.yaml", "sharedTables: [items]", "internal/cli/rules_test.go#TestCheckSharedTablesAdvice", "不验证实际数据库的 RLS 策略"},
 	{ErrorCodes, singlePath, "业务错误码", "静态检查，默认提示，可显式阻断", "internal/<domain>", "核对本域 errors 声明与 apperr.New 的码和 HTTP 状态，按需使用生成常量", "appkit check -json", "internal/archcheck/error_codes_test.go#TestErrorCodes", "仅核对直接构造的常量错误，缺少目录或无法静态求值时标记未核验"},
 }

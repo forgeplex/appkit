@@ -40,7 +40,7 @@ const createItem = `  - name: CreateItem
 
 // Keep the published examples on the path the actual processes exercise.
 func TestApplicationGuide(t *testing.T) {
-	data := string(read(t, "../../docs/APPLICATIONS.md"))
+	data := string(read(t, "../../docs/agent/APPLICATIONS.md"))
 	snippets := strings.Split(data, "\x60\x60\x60yaml\n")[1:]
 	if len(snippets) != 15 {
 		t.Fatalf("expected API, platform dispatch, handshake, dispatch, platform, protocol, domain, system, current query, multi-program, scalar rule, invocation, lifecycle, capability RPC and deployment YAML examples, got %d", len(snippets))
@@ -282,7 +282,7 @@ var _ = GetItemOutput{Secret:"private"}
 		t.Fatalf("missed changed arguments: %v %v", vs, err)
 	}
 	write(t, module, original)
-	name := filepath.Join(dir, "internal/http/op_getitem.gen.go")
+	name := filepath.Join(dir, "gen/http/ops.gen.go")
 	original = read(t, name)
 	for _, replacement := range []string{"svc domain.Store", "svc interface { GetItem(context.Context,domain.GetItemInput)(domain.GetItemOutput,error) }"} {
 		changed := bytes.Replace(original, []byte("svc *domain.Service"), []byte(replacement), 1)
@@ -290,7 +290,7 @@ var _ = GetItemOutput{Secret:"private"}
 			t.Fatal("fixture did not apply")
 		}
 		write(t, name, changed)
-		if vs, err := archcheck.Run(dir); err != nil || len(vs) == 0 || vs[0].File != "internal/http/op_getitem.gen.go" {
+		if vs, err := archcheck.Run(dir); err != nil || len(vs) == 0 || vs[0].File != "gen/http/ops.gen.go" {
 			t.Fatalf("missed receiver change: %v %v", vs, err)
 		}
 	}
@@ -334,12 +334,8 @@ var _ = GetItemOutput{Secret:"private"}
 		}
 		regenerate()
 	}
-	if _, err := os.Stat(name); !os.IsNotExist(err) {
-		t.Fatalf("stale GetItem handler: %v", err)
-	}
-	renamed := filepath.Join(dir, "internal/http/op_finditem.gen.go")
-	if _, err := os.Stat(renamed); err != nil {
-		t.Fatal(err)
+	if data := read(t, name); bytes.Contains(data, []byte("GetItem")) || !bytes.Contains(data, []byte("FindItem")) {
+		t.Fatal("handler rename failed")
 	}
 	write(t, api, initialAPI)
 	for _, file := range []string{impl, test} {
@@ -348,7 +344,7 @@ var _ = GetItemOutput{Secret:"private"}
 		}
 	}
 	regenerate()
-	if _, err := os.Stat(renamed); !os.IsNotExist(err) {
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
 		t.Fatalf("stale FindItem handler: %v", err)
 	}
 }

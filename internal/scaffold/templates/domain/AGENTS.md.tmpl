@@ -69,5 +69,5 @@ func (s *Service) getItem(ctx context.Context, in GetItemInput) (GetItemOutput, 
 
 ## 变更与验证
 
-运行 `make plan` 查看确定性修复计划，审查后用 `make apply PLAN=文件 DIGEST=摘要` 应用。直接修复使用 `make fix`。最后运行 `make verify`。检查失败时用 `appkit check -json` 定位，再用 `appkit rules 编号` 查询依据。
+运行 `make gen` 重新生成受管文件，再运行 `make verify`。检查失败时用 `appkit check -json` 定位，再用 `appkit rules 编号` 查询依据。
 以 GetItem 为例，填写领域包中对应的 usecase_getitem.go 和 usecase_getitem_test.go，替换默认失败的测试。写操作还须完成授权。禁止覆盖已有业务文件。

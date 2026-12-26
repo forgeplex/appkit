@@ -53,6 +53,20 @@ func TestParseAndPlanTable(t *testing.T) {
 	if _, err := pgpartition.PlanTable(pgpartition.TableSpec{Schema: "BadSchema", Table: "t"}, now, 1, nil); err == nil {
 		t.Fatal("expected invalid identifier error")
 	}
+
+	// Cross-schema child partition must qualify expiration DDL with the child's actual schema.
+	crossPlan, err := pgpartition.PlanTable(pgpartition.TableSpec{
+		Schema:        "sales",
+		Table:         "events",
+		Action:        pgpartition.ActionDrop,
+		RetentionDays: 14,
+	}, now, 1, []string{"archive.events_p20261110"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(crossPlan.ExpireSQL) != 1 || crossPlan.ExpireSQL[0] != `DROP TABLE IF EXISTS "archive"."events_p20261110"` {
+		t.Fatalf("unexpected cross-schema ExpireSQL: %v", crossPlan.ExpireSQL)
+	}
 }
 
 func TestEnsurePartitionsAndPropagateRLSIntegration(t *testing.T) {

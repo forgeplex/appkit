@@ -65,20 +65,22 @@ func (b *KeyBuilder) Key(ctx context.Context, segments ...string) (string, error
 			return "", ErrNoTenant
 		}
 	}
-	// Always emit the tenant segment, even when empty: a tenantless key must
-	// never alias a tenant key. Without a marker, tenantless ["tenantA","key"]
-	// would produce the same string as tenant "tenantA" with ["key"].
 	var sb strings.Builder
 	if b.prefix != "" {
 		sb.WriteString(b.prefix)
 		sb.WriteString(keySep)
 	}
-	sb.WriteString(tenant)
-	for _, seg := range segments {
+	if tenant != "" {
+		sb.WriteString(tenant)
+		sb.WriteString(keySep)
+	}
+	for i, seg := range segments {
 		if strings.Contains(seg, keySep) {
 			return "", ErrInvalidKey
 		}
-		sb.WriteString(keySep)
+		if i > 0 {
+			sb.WriteString(keySep)
+		}
 		sb.WriteString(seg)
 	}
 	return sb.String(), nil

@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -64,9 +65,15 @@ func applySet(ctx context.Context, pool *pgxpool.Pool, set appkit.MigrationSet) 
 	if err := ensureSchema(ctx, pool, set.Schema); err != nil {
 		return err
 	}
-	files, err := fs.Glob(set.FS, "*.sql")
+	entries, err := fs.ReadDir(set.FS, ".")
 	if err != nil {
 		return fmt.Errorf("列出迁移文件: %w", err)
+	}
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
+			files = append(files, entry.Name())
+		}
 	}
 	sort.Strings(files)
 	for _, name := range files {

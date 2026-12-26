@@ -32,4 +32,4 @@ go run ./cmd/appkit gen contract -in examples/refsorder/contract.yaml -dir "$ref
 提供方仍要调用对应的 `Schema.Validate`，并通过业务契约校验对象归属。
 当前事件 YAML 生成器未增加 `type: refs`，手写 Go 事件 DTO 可以使用 `refs.Values`。
 
-完整 API 约定与 JSONB 存储/查询边界见 [docs/REFS.md](../../docs/REFS.md)。
+完整 API 约定与 JSONB 存储/查询边界见 [docs/REFS.md](../../docs/reference/EVENTS_AND_CONTRACTS.md)。

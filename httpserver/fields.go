@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -98,7 +99,7 @@ func JSONFields(r *http.Request, binding map[string]string, rules map[string]wir
 	for _, field := range slices.Sorted(maps.Keys(result)) {
 		rule := rules[field]
 		val := result[field]
-		if rule.Nullable && val == "null" && strings.HasPrefix(binding[field], "body.") {
+		if rule.Nullable && (val == wire.NullValue || (val == "null" && (rule.Composite() || rule.IsTypedScalar() || rule.IsRaw()))) && strings.HasPrefix(binding[field], "body.") {
 			continue
 		}
 		if rule.IsRaw() || rule.Composite() {
@@ -145,6 +146,31 @@ func PublicScalar[T interface {
 // WriteFields serializes only explicitly projected scalar fields.
 func WriteFields(w http.ResponseWriter, status int, values map[string]any) {
 	writeEnvelope(w, status, values, nil, nil)
+}
+
+// WriteOutput serializes a validated operation output struct inside the standard data envelope.
+func WriteOutput(w http.ResponseWriter, status int, out any) {
+	writeEnvelope(w, status, out, nil, nil)
+}
+
+// CheckNoReplayOrQuery rejects query strings, Idempotency-Key, and optionally X-Action-Auth-ID.
+func CheckNoReplayOrQuery(r *http.Request, rejectConfirm bool, msg string) error {
+	if len(r.Header.Values("Idempotency-Key")) != 0 ||
+		(rejectConfirm && len(r.Header.Values("X-Action-Auth-ID")) != 0) ||
+		r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return apperr.InvalidArgument("%s", msg)
+	}
+	return nil
+}
+
+// CaptureBody tees r.Body into a buffer so confirmation checks can hash the original payload.
+func CaptureBody(r *http.Request) (*http.Request, *bytes.Buffer) {
+	var buf bytes.Buffer
+	if r.Body != nil {
+		r = r.WithContext(r.Context())
+		r.Body = io.NopCloser(io.TeeReader(r.Body, &buf))
+	}
+	return r, &buf
 }
 
 // WritePage is used only by generated list and report handlers.

@@ -55,7 +55,7 @@ func TestContractRefsTypePositions(t *testing.T) {
 	if err := genContract(t, "version: 1\npackage: fixture\nsystem: fixture\nmethods: [{name: M, path: /m, doc: test, request: [{name: refs, type: refs, required: true}]}]"); err == nil {
 		t.Fatal("refs requiredness must remain a resource Schema concern")
 	}
-	if _, err := RenderEventsSource("events.yaml", []byte("version: 1\npackage: fixture\nevents: [{name: Posted, topic: order.posted, fields: [{name: refs, type: refs}]}]")); err == nil {
+	if _, err := parseEventsSource("events.yaml", []byte("version: 1\npackage: fixture\nevents: [{name: Posted, topic: order.posted, fields: [{name: refs, type: refs}]}]")); err == nil {
 		t.Fatal("contract refs support accidentally widened the events generator")
 	}
 }

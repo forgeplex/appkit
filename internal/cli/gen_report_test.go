@@ -31,7 +31,7 @@ func TestGenerationReport(t *testing.T) {
 	if got := run("json", true); got != "{\"complete\":true,\"issues\":[]}\n" {
 		t.Fatal(got)
 	}
-	for _, file := range []string{"internal/module/module.go", "internal/http/handler.go"} {
+	for _, file := range []string{"internal/module/module.go", "gen/http/handler.gen.go"} {
 		if err := os.Remove(filepath.Join(dir, file)); err != nil {
 			t.Fatal(err)
 		}

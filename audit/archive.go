@@ -410,16 +410,20 @@ func (s *FileArchiveSink) openDayLocked(dayKey string) (*os.File, error) {
 }
 
 // Batcher buffers ArchiveRecord entries and flushes micro-batches to ArchiveSink
-// when BatchSize is reached or FlushInterval elapses.
+// when BatchSize is reached or FlushInterval elapses. A failed batch stays
+// in memory ahead of newer records. Sinks may see a batch again after a
+// partial write and should deduplicate if duplicates are unacceptable.
 type Batcher struct {
 	sink          ArchiveSink
 	batchSize     int
 	flushInterval time.Duration
 	log           *slog.Logger
 
-	mu  sync.Mutex
-	buf []ArchiveRecord
-	ch  chan ArchiveRecord
+	ch    chan ArchiveRecord
+	ready chan struct{} // coalesced notification, never carries records
+
+	mu      sync.Mutex // serializes draining and sink writes
+	pending []ArchiveRecord
 }
 
 // NewBatcher constructs a Batcher with sensible defaults when parameters are <= 0.
@@ -441,7 +445,7 @@ func NewBatcher(sink ArchiveSink, batchSize int, flushInterval time.Duration, lo
 		batchSize:     batchSize,
 		flushInterval: flushInterval,
 		log:           log,
-		buf:           make([]ArchiveRecord, 0, batchSize),
+		ready:         make(chan struct{}, 1),
 		ch:            make(chan ArchiveRecord, batchSize*4),
 	}
 }
@@ -452,93 +456,74 @@ func (b *Batcher) Enqueue(ctx context.Context, rec ArchiveRecord) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case b.ch <- rec:
+		if len(b.ch) >= b.batchSize {
+			select {
+			case b.ready <- struct{}{}:
+			default:
+			}
+		}
 		return nil
 	}
 }
 
-// Flush immediately drains queued records and writes them to the ArchiveSink.
+// Flush retries a failed batch first and drains a snapshot of the queue.
+// Only Flush receives from ch, so a concurrent Run cannot reorder records.
 func (b *Batcher) Flush(ctx context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for {
-		select {
-		case rec := <-b.ch:
-			b.buf = append(b.buf, rec)
-		default:
-			if len(b.buf) == 0 {
-				return nil
-			}
-			batch := slices.Clone(b.buf)
-			clear(b.buf)
-			b.buf = b.buf[:0]
-			if err := b.sink.WriteBatch(ctx, batch); err != nil {
-				// Do not drop the batch: re-buffer it (at-least-once). The
-				// sink must be idempotent for retries to be safe.
-				b.buf = append(batch, b.buf...)
-				return err
-			}
-			return nil
+
+	// A busy producer must not extend this flush indefinitely. During an
+	// outage, at most one batch sits outside the bounded channel.
+	queued := len(b.ch)
+	for len(b.pending) > 0 || queued > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		if len(b.pending) == 0 {
+			n := min(queued, b.batchSize)
+			b.pending = make([]ArchiveRecord, n)
+			for i := range b.pending {
+				b.pending[i] = <-b.ch
+			}
+			queued -= n
+		}
+		if err := b.sink.WriteBatch(ctx, b.pending); err != nil {
+			return err
+		}
+		b.pending = nil
 	}
+	return nil
 }
 
-// Run runs the micro-batch flush loop until ctx is canceled, flushing any
-// buffered records before returning.
+// Run flushes until canceled. If the final drain fails, Run returns the error
+// and the caller can retry Flush on the same Batcher.
 func (b *Batcher) Run(ctx context.Context) error {
 	timer := time.NewTimer(b.flushInterval)
 	defer timer.Stop()
-
-	flush := func() {
-		b.mu.Lock()
-		if len(b.buf) == 0 {
-			b.mu.Unlock()
-			return
-		}
-		batch := slices.Clone(b.buf)
-		clear(b.buf)
-		b.buf = b.buf[:0]
-		b.mu.Unlock()
-
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultArchiveFlushTimeout)
-		defer cancel()
-		if err := b.sink.WriteBatch(wctx, batch); err != nil {
-			b.log.Warn("audit: 批量归档写入失败", "count", len(batch), "err", err)
-			// Do not drop the batch on a failed periodic flush: re-buffer it
-			// ahead of anything queued since, and let the next flush retry.
-			b.mu.Lock()
-			b.buf = append(batch, b.buf...)
-			b.mu.Unlock()
-		}
-	}
-
+	ready := b.ready
 	for {
 		select {
 		case <-ctx.Done():
 			fctx, cancel := context.WithTimeout(context.Background(), defaultArchiveFlushTimeout)
 			defer cancel()
-			if err := b.Flush(fctx); err != nil {
-				b.log.Warn("audit: 关停排空归档失败", "err", err)
-			}
-			return nil
-		case rec := <-b.ch:
-			b.mu.Lock()
-			b.buf = append(b.buf, rec)
-			shouldFlush := len(b.buf) >= b.batchSize
-			b.mu.Unlock()
-			if shouldFlush {
-				flush()
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(b.flushInterval)
+			return b.Flush(fctx)
+		case <-ready:
+			if len(b.ch) < b.batchSize {
+				continue // another Flush already handled this notification
 			}
 		case <-timer.C:
-			flush()
-			timer.Reset(b.flushInterval)
 		}
+
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultArchiveFlushTimeout)
+		err := b.Flush(wctx)
+		cancel()
+		if err != nil {
+			b.log.Warn("audit: 批量归档写入失败，将在下一周期重试", "err", err)
+			ready = nil // wait for the timer even if the queue stays full
+		} else {
+			ready = b.ready
+		}
+		timer.Reset(b.flushInterval)
 	}
 }
 

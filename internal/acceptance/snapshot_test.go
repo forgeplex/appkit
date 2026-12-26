@@ -30,7 +30,7 @@ func TestCommandSnapshot(t *testing.T) {
 	}
 	w.goOK(t, dir, nil, "mod", "tidy")
 	w.goOK(t, dir, nil, "build", "-mod=readonly", "./...")
-	for _, path := range []string{"contract/api/service.gen.go", "contract/api/openapi.yaml", "internal/http/op_createitem.gen.go"} {
+	for _, path := range []string{"contract/api/service.gen.go", "contract/api/openapi.yaml", "gen/http/ops.gen.go"} {
 		data := read(t, filepath.Join(dir, path))
 		if bytes.Contains(data, []byte("HeadSeq")) || bytes.Contains(data, []byte("head_seq")) {
 			t.Fatal("server field exposed", path)
@@ -96,7 +96,7 @@ func TestCreateItem(t *testing.T){
  if err!=nil||p.reads!=1||p.writes!=1||out.Title!="42"||checkCopy(in)!=nil{t.Fatal(out,err,p)}
 }
 `))
-	write(t, filepath.Join(dir, "internal/http/snapshot_test.go"), []byte(`package http
+	write(t, filepath.Join(dir, "gen/http/snapshot_test.go"), []byte(`package http
 import (
  "context"
  "net/http"
