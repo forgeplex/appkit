@@ -33,8 +33,8 @@ func InboxWithTransactor(pool *pgxpool.Pool, transactor *pgtx.Transactor, schema
 
 	return func(ctx context.Context, evt appkit.Event) error {
 		if evt.ID == "" {
-			// 无 ID 无从去重；重试也不会好，直接判为坏事件。
-			return apperr.InvalidArgument("outbox: 事件缺少 ID，无法去重（topic %q）", evt.Topic)
+			// 无 ID 无法去重。标记永久错误，交由消息总线的死信处理器接收。
+			return Permanent(apperr.InvalidArgument("outbox: 事件缺少 ID，无法去重（topic %q）", evt.Topic))
 		}
 		if err := transactor.Do(ctx, func(txctx context.Context) error {
 			tag, err := pgtx.Bound(txctx, pool).Exec(txctx, insertSQL, consumer, evt.ID, evt.Topic)

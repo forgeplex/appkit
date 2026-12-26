@@ -182,8 +182,7 @@ func withMeta(r *http.Request, attrs ...slog.Attr) []slog.Attr {
 	return append(attrs, callctx.From(r.Context()).LogAttrs()...)
 }
 
-// statusWriter 捕获状态码与响应字节数。只记录第一次 WriteHeader
-// （与 net/http 忽略后续调用的行为一致）。
+// statusWriter 捕获首个终态响应与字节数。普通 1xx 仅透传，101 终止 HTTP 响应。
 type statusWriter struct {
 	http.ResponseWriter
 	status int
@@ -191,7 +190,7 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 {
+	if w.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
 		w.status = code
 	}
 	w.ResponseWriter.WriteHeader(code)

@@ -142,8 +142,16 @@ func OpenLocal[Send, Receive any](ctx context.Context, system, method string, cf
 	}()
 	go func() {
 		defer close(session.handlerDone)
-		err := handler(streamCtx, server)
-		session.finish(err)
+		// A parent goroutine cannot recover a handler panic. Complete the
+		// normal terminal path without exposing the panic value to the peer.
+		var err error
+		defer func() {
+			if recover() != nil {
+				err = apperr.Internal(errors.New("contract: stream handler panicked"))
+			}
+			session.finish(err)
+		}()
+		err = handler(streamCtx, server)
 	}()
 	return client, nil
 }

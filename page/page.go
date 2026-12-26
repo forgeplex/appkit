@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/forgeplex/appkit/apperr"
@@ -67,8 +68,14 @@ func Parse(r *http.Request, opts ...Option) (Params, error) {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	p := Params{Limit: cfg.def, Cursor: r.URL.Query().Get("cursor")}
-	s := r.URL.Query().Get("limit")
+	// URL.Query 会忽略解码失败的参数，导致错误的分页请求静默回到首页。
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return Params{}, apperr.InvalidArgument("分页查询串格式错误").
+			WithDetail("field", "query")
+	}
+	p := Params{Limit: cfg.def, Cursor: values.Get("cursor")}
+	s := values.Get("limit")
 	if s == "" {
 		return p, nil
 	}
@@ -128,7 +135,11 @@ type List[T any] struct {
 // limit 即有下一页。返回截断后的 items 与下一页游标锚点 next——锚点是
 // 返回的末行（不是被截掉的那行：keyset (排序键) < 游标 从末行之后继续，
 // 用被截行会跳过整个本页末尾）。next 非 nil 时由调用方 Encode 进信封。
+// limit 非正时返回空页和 nil 游标。
 func Trim[T any](rows []T, limit int) (items []T, next *T) {
+	if limit <= 0 {
+		return rows[:0], nil
+	}
 	if len(rows) <= limit {
 		return rows, nil
 	}
