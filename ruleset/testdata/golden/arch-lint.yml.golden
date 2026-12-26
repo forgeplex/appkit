@@ -118,11 +118,15 @@ deps:
     mayDependOn:
       - contract
       - domain
+      - gen-dto
+      - gen-http
       - http
   inbox:
     mayDependOn:
       - contract
       - domain
+      - gen-dto
+      - gen-inbox
       - inbox
   module:
     mayDependOn:
