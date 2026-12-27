@@ -168,6 +168,30 @@ jobs:
           tidy
           if [ -f contract/go.mod ]; then
             (cd contract && tidy)
+            # tidy 可能只缓存了 .mod 和 .zip。趁同仓只读授权仍有效，补齐根模块
+            # 锁定的契约 .info，避免后续分析器再次联网核验伪版本。
+            root=$(GOWORK=off go list -mod=readonly -m)
+            nested=$(GOWORK=off go -C contract list -mod=readonly -m)
+            if [[ "$root" == "github.com/$GITHUB_REPOSITORY" && "$nested" == "$root/contract" ]]; then
+              # 从 Go 格式化的单行或块声明中精确匹配路径，不查询未引用的模块。
+              version=$(GOWORK=off go mod edit -print | awk -v path="$nested" '
+                ($1 == "require" || $1 == "replace") && $2 == "(" { block=$1; next }
+                $1 == ")" { block=""; next }
+                { op=block ? block : $1; i=block ? 1 : 2 }
+                $i == path && op == "require" { v=$(i+1) }
+                $i == path && op == "replace" { replaced[$(i+1)]=1 }
+                END {
+                  if (!v) exit
+                  if ("=>" in replaced || v in replaced) {
+                    print "::error::本仓契约必须使用根模块锁定的版本" > "/dev/stderr"
+                    exit 1
+                  }
+                  print v
+                }')
+              if [[ -n "$version" ]]; then
+                GOWORK=off go mod download "$nested@$version"
+              fi
+            fi
           fi
 
       # 已发布版本不支持新增符号时，仍应报告嵌套模块和候选的结果。
