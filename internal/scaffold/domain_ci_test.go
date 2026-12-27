@@ -166,6 +166,7 @@ func TestDomainCIModuleIsolation(t *testing.T) {
 	if tidy.Optional || tidy.If != "" || tidy.Run == "" {
 		t.Fatal("mandatory tidy step missing")
 	}
+	testDomainContractPrefetch(t, bash, env, tidy.Run)
 	testDomainTidy(t, bash, dir, proxy, env, tidy.Run)
 	if diff := command("git", "status", "--porcelain", "--untracked-files=all"); diff != "" {
 		t.Fatalf("tidy modified checkout: %s", diff)
@@ -205,6 +206,104 @@ func TestDomainCIModuleIsolation(t *testing.T) {
 	command("go", "mod", "edit", "-replace="+module+"=./contract")
 	commit()
 	check("published", module+" v0.1.1 => ./contract", "根模块引用本地目录")
+}
+
+// Run the entire tidy step with a cold cache. The proxy serves the sources
+// separately from the version metadata that go/packages needs later.
+func testDomainContractPrefetch(t *testing.T, bash string, env []string, script string) {
+	const root = "github.com/example/alpha"
+	const own = root + "/contract"
+	const version = "v0.1.1-0.20260905000000-abcdef123456"
+	const dep = "example.test/dep"
+	const shared = "require " + dep + " v0.1.0\n"
+	const require = shared + "\nrequire " + own + " " + version + "\n"
+	const block = "require (\n\t" + dep + " v0.1.0\n\t// ( pinned )\n\t" + own + " " + version + "\n)\n"
+	const useDep = "import _ \"" + dep + "\"\n"
+	proxy := t.TempDir()
+	writeToolProxyModule(t, proxy, dep, "v0.1.0", map[string]string{
+		"go.mod": "module " + dep + "\n\ngo 1.26.0\n", "dep.go": "package dep\n",
+	})
+	mod := func(path string) string { return "module " + path + "\n\ngo 1.26.0\n\n" }
+	writeToolProxyModule(t, proxy, own, version, map[string]string{
+		"go.mod": mod(own) + shared, "api.go": "package contract\n" + useDep,
+	})
+	for _, tc := range []struct {
+		name, repo, nested, lock string
+		wantInfo                 int32
+		failure                  string
+	}{
+		{"locked pseudo-version", "example/alpha", own, require, 1, ""},
+		{"require block", "example/alpha", own, block, 1, ""},
+		{"metadata denied", "example/alpha", own, require, 1, "403 Forbidden"},
+		{"no nested module", "example/alpha", "", require, 0, ""},
+		{"not required", "example/alpha", own, shared, 0, ""},
+		{"different repository", "example/fork", own, require, 0, ""},
+		{"different nested path", "example/alpha", root + "/other", require, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, body string) { writeToolFixture(t, filepath.Join(dir, name), []byte(body)) }
+			src := "package alpha\n" + useDep
+			if tc.lock != shared {
+				src += "import _ \"" + own + "\"\n"
+			}
+			write("go.mod", mod(root)+tc.lock)
+			write("alpha.go", src)
+			if tc.nested != "" {
+				write("contract/go.mod", mod(tc.nested)+shared)
+				write("contract/api.go", "package contract\n"+useDep)
+			}
+			seed := append(env, "GOPROXY="+(&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String())
+			for _, sub := range []string{".", "contract"} {
+				if sub == "contract" && tc.nested == "" {
+					continue
+				}
+				if out, err := runToolMake(t, "go", filepath.Join(dir, sub), seed, "mod", "tidy"); err != nil {
+					t.Fatalf("seed %s: %v\n%s", sub, err, out)
+				}
+			}
+			for _, args := range [][]string{{"init", "-q"}, {"add", "."}} {
+				if out, err := runToolMake(t, "git", dir, env, args...); err != nil {
+					t.Fatalf("%v: %v\n%s", args, err, out)
+				}
+			}
+			files := http.FileServer(http.Dir(proxy))
+			var info atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/@latest") || strings.HasSuffix(r.URL.Path, "/@v/list") {
+					t.Errorf("unexpected version lookup: %s", r.URL.Path)
+				}
+				if strings.HasSuffix(r.URL.Path, ".info") {
+					info.Add(1)
+					if r.URL.Path != "/"+own+"/@v/"+version+".info" {
+						t.Errorf("unexpected metadata request: %s", r.URL.Path)
+					}
+					if tc.failure != "" {
+						http.Error(w, "denied", http.StatusForbidden)
+						return
+					}
+				}
+				files.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			cold := append(env, "GOMODCACHE="+t.TempDir())
+			step := append(cold, "GITHUB_REPOSITORY="+tc.repo, "GH_TOKEN=fixture", "GOPROXY="+srv.URL)
+			out, err := runToolMake(t, bash, dir, step, "-c", script)
+			if (err != nil) != (tc.failure != "") || !strings.Contains(out, tc.failure) || info.Load() != tc.wantInfo {
+				t.Fatalf("metadata requests=%d, err=%v\n%s", info.Load(), err, out)
+			}
+			if out, err := runToolMake(t, "git", dir, env, "diff", "--exit-code"); err != nil {
+				t.Fatalf("tidy rewrote checkout: %v\n%s", err, out)
+			}
+			if tc.failure == "" && tc.wantInfo != 0 {
+				offline := append(cold, "GOPROXY=off")
+				out, err := runToolMake(t, "go", dir, offline, "list", "-mod=readonly", "-m", "-f", "{{.Version}}", own)
+				if err != nil || strings.TrimSpace(out) != version {
+					t.Fatalf("offline version: %v\n%s", err, out)
+				}
+			}
+		})
+	}
 }
 
 // Serve the fixture through a real proxy. Truncating a successful response
