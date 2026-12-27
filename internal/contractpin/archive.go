@@ -56,18 +56,18 @@ func Load(mod, sums []byte, path string) (*Archive, error) {
 			return nil, fmt.Errorf("go.mod 已排除 %s@%s", path, version)
 		}
 	}
-	var sum string
-	for line := range strings.Lines(string(sums)) {
-		fields := strings.Fields(line)
-		if len(fields) == 3 && fields[0] == path && fields[1] == version {
-			if sum != "" && sum != fields[2] {
-				return nil, fmt.Errorf("go.sum 中 %s@%s 的摘要冲突", path, version)
-			}
-			sum = fields[2]
-		}
+	return LoadVersion(sums, path, version)
+}
+
+// LoadVersion verifies the selected version supplied by an independent Go
+// build list, which may differ from the minimum recorded in go.mod.
+func LoadVersion(sums []byte, path, version string) (*Archive, error) {
+	if module.Check(path, version) != nil {
+		return nil, fmt.Errorf("无效模块 %s@%s", path, version)
 	}
-	if sum == "" {
-		return nil, fmt.Errorf("go.sum 缺少 %s@%s 的模块摘要", path, version)
+	sum, err := pinnedSum(sums, path, version)
+	if err != nil {
+		return nil, err
 	}
 	escaped, err := module.EscapePath(path)
 	if err != nil {
@@ -78,7 +78,7 @@ func Load(mod, sums []byte, path string) (*Archive, error) {
 		return nil, err
 	}
 	const limit = 64 << 20
-	root := cacheRoot()
+	root := CacheRoot()
 	if !filepath.IsAbs(root) {
 		return nil, errors.New("需要绝对路径的本地契约缓存")
 	}
@@ -106,7 +106,41 @@ func Load(mod, sums []byte, path string) (*Archive, error) {
 	return a, nil
 }
 
-func cacheRoot() string {
+func pinnedSum(sums []byte, path, version string) (string, error) {
+	var sum string
+	for line := range strings.Lines(string(sums)) {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[0] == path && fields[1] == version {
+			if sum != "" && sum != fields[2] {
+				return "", fmt.Errorf("go.sum 中 %s@%s 的摘要冲突", path, version)
+			}
+			sum = fields[2]
+		}
+	}
+	if sum == "" {
+		return "", fmt.Errorf("go.sum 缺少 %s@%s 的模块摘要", path, version)
+	}
+	return sum, nil
+}
+
+// VerifyGoMod checks the original project's metadata pin. Offline MVS may
+// fill in missing sums on its disposable copy, unlike a readonly CI build.
+func VerifyGoMod(sums []byte, path, version string, mod []byte) error {
+	sum, err := pinnedSum(sums, path, version+"/go.mod")
+	if err != nil {
+		return err
+	}
+	actual, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(mod)), nil
+	})
+	if err != nil || actual != sum {
+		return fmt.Errorf("%s@%s 的 go.mod 与 go.sum 不一致", path, version)
+	}
+	return nil
+}
+
+// CacheRoot locates the offline module cache used by all pin checks.
+func CacheRoot() string {
 	for _, env := range []string{"APPKIT_CONTRACT_CACHE", "GOMODCACHE"} {
 		if dir := os.Getenv(env); dir != "" {
 			return dir

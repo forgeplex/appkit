@@ -38,6 +38,8 @@ const (
 	IndependentApproval = "AK019"
 	SharedTables        = "AK020"
 	ErrorCodes          = "AK021"
+	ModuleBoundary      = "AK022"
+	HostIdentity        = "AK023"
 )
 const singlePath = "docs/adr/0194-single-development-path.md"
 
@@ -63,6 +65,8 @@ var rules = []Rule{
 	{IndependentApproval, singlePath, "独立边界批准", "受信检查与人工审批", "受保护的合并入口", "固定工具、基线和差异，由独立维护方批准", "docs/reference/SECURITY.md", "internal/boundary/boundary_test.go#TestCandidateCannotApproveItself", "仅有本地反例，平台试点待验 #199"},
 	{SharedTables, singlePath, "非租户域共享表声明", "静态提示", ".appkit.yml", "仅需角色校验时移除 sharedTables 并声明 db/access.yaml", "sharedTables: [items]", "internal/cli/rules_test.go#TestCheckSharedTablesAdvice", "不验证实际数据库的 RLS 策略"},
 	{ErrorCodes, singlePath, "业务错误码", "静态检查，默认提示，可显式阻断", "internal/<domain>", "核对本域 errors 声明与 apperr.New 的码和 HTTP 状态，按需使用生成常量", "appkit check -json", "internal/archcheck/error_codes_test.go#TestErrorCodes", "仅核对直接构造的常量错误，缺少目录或无法静态求值时标记未核验"},
+	{ModuleBoundary, singlePath, "跨模块角色与归属", "显式启用的离线静态检查", "go.mod、contract/go.mod、Go 导入及独立角色清单", "核对选中版本的角色与归属，移除反向依赖", "appkit check -module-roles roles.yml", "internal/archcheck/roles_test.go#TestModuleRoles", "依赖独立维护的清单与离线缓存，不证明真实部署或审批"},
+	{HostIdentity, singlePath, "共享域判断具体宿主身份", "显式启用的 Go 静态检查", "共享域手写代码与独立角色清单的 system.subjects", "用业务能力或受信范围表达约束，保留租户和对象授权", "appkit check -module-roles roles.yml", "internal/archcheck/host_identity_test.go#TestHostIdentity", "仅匹配已登记的主体和可静态识别的 AppKit 身份字段比较，不证明运行时授权"},
 }
 
 func Rules() []Rule { return slices.Clone(rules) }

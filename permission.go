@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/forgeplex/appkit/apperr"
+	"github.com/forgeplex/appkit/internal/delegation"
 )
 
 // stepUpMaxAge 是 step-up 证明的新鲜度窗口：Challenge 码的判定要求证明
@@ -74,7 +75,7 @@ type actorKey struct{}
 // WithActor 把请求主体放进 ctx。正常路径只有 authn 中间件需要它；
 // 测试里用它构造判定场景。
 func WithActor(ctx context.Context, a Actor) context.Context {
-	return context.WithValue(ctx, actorKey{}, a)
+	return delegation.BindRPC(context.WithValue(ctx, actorKey{}, a), authorizeRPC)
 }
 
 // ActorFrom 取请求主体；第二个返回值报告是否已认证（authn 已验签注入）。

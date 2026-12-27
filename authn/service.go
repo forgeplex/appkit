@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/forgeplex/appkit"
+	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/callctx"
 )
 
@@ -73,6 +75,8 @@ type ServiceIssuer struct {
 // MaxTTL defaults to five minutes and may only reduce that limit. ClockSkew is
 // optional, capped at 30 seconds, and never increases the allowed exp-iat span.
 type ServiceVerifierOptions struct {
+	// AuthorizeRPC is required for single-request delegations.
+	AuthorizeRPC RPCPolicy
 	// OperationPermissions resolves the recipient's exact business grants after
 	// verification. A nil resolver grants no generated service operations.
 	OperationPermissions func(appkit.ServicePrincipal) []string
@@ -85,6 +89,7 @@ type ServiceVerifierOptions struct {
 
 // ServiceVerifier is immutable after construction; its zero value is invalid.
 type ServiceVerifier struct {
+	rpc                  RPCPolicy
 	operationPermissions func(appkit.ServicePrincipal) []string
 	audience             string
 	issuers              map[string]ServiceIssuer
@@ -105,7 +110,7 @@ func NewServiceVerifier(o ServiceVerifierOptions) (*ServiceVerifier, error) {
 	if o.MaxTTL < time.Second || o.MaxTTL > maxServiceTTL || o.ClockSkew < 0 || o.ClockSkew > 30*time.Second {
 		return nil, errors.New("authn: service MaxTTL must be 1s..5m and ClockSkew 0..30s")
 	}
-	v := &ServiceVerifier{operationPermissions: o.OperationPermissions, audience: o.Audience, issuers: make(map[string]ServiceIssuer, len(o.Issuers)), maxTTL: o.MaxTTL, skew: o.ClockSkew, policy: o.AuthorizeDelegation}
+	v := &ServiceVerifier{rpc: o.AuthorizeRPC, operationPermissions: o.OperationPermissions, audience: o.Audience, issuers: make(map[string]ServiceIssuer, len(o.Issuers)), maxTTL: o.MaxTTL, skew: o.ClockSkew, policy: o.AuthorizeDelegation}
 	for name, is := range o.Issuers {
 		if !serviceIdentifier(name) || len(is.Keys) == 0 || len(is.Subjects) == 0 {
 			return nil, errors.New("authn: every service issuer requires a valid name, keys and subjects")
@@ -138,6 +143,7 @@ func (v *ServiceVerifier) Validate() error {
 }
 
 type serviceClaims struct {
+	RPC *RPCDelegation `json:"rpc,omitempty"`
 	jwt.RegisteredClaims
 	Purpose    string `json:"purpose"`
 	TenantID   string `json:"tid,omitempty"`
@@ -171,7 +177,8 @@ func (v *ServiceVerifier) Middleware(next http.Handler) http.Handler {
 			writeInvalid(w, errors.New("invalid service authorization header"))
 			return
 		}
-		principal, scope, err := v.verify(r.Context(), strings.TrimPrefix(values[0], "Bearer "))
+		var rpc *RPCDelegation
+		principal, scope, err := v.verifyRequest(r.Context(), strings.TrimPrefix(values[0], "Bearer "), &rpc)
 		if err != nil {
 			writeInvalid(w, err)
 			return
@@ -190,6 +197,15 @@ func (v *ServiceVerifier) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		meta.Caller, meta.TenantID = principal.Subject, scope.TenantID
+		if rpc != nil {
+			bound, err := v.bindRPC(r, principal, *rpc, meta)
+			if err != nil {
+				apperr.WriteProblem(w, err)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(bound, serviceScopeKey{}, scope)))
+			return
+		}
 		if v.operationPermissions != nil {
 			principal.OperationPermissions = v.operationPermissions(principal)
 		}
@@ -200,6 +216,10 @@ func (v *ServiceVerifier) Middleware(next http.Handler) http.Handler {
 }
 
 func (v *ServiceVerifier) verify(ctx context.Context, raw string) (appkit.ServicePrincipal, ServiceDelegation, error) {
+	return v.verifyRequest(ctx, raw, nil)
+}
+
+func (v *ServiceVerifier) verifyRequest(ctx context.Context, raw string, out **RPCDelegation) (appkit.ServicePrincipal, ServiceDelegation, error) {
 	var zero appkit.ServicePrincipal
 	var noScope ServiceDelegation
 	if err := ctx.Err(); err != nil {
@@ -238,6 +258,12 @@ func (v *ServiceVerifier) verify(ctx context.Context, raw string) (appkit.Servic
 	p := appkit.ServicePrincipal{Subject: claims.Subject, Issuer: claims.Issuer, Audience: slices.Clone(claims.Audience), KeyID: kid, IssuedAt: claims.IssuedAt.Time, ExpiresAt: claims.ExpiresAt.Time, TenantID: scope.TenantID, MerchantID: scope.MerchantID}
 	if err := authorizeServiceScope(ctx, v.policy, p, scope); err != nil {
 		return zero, noScope, err
+	}
+	if claims.RPC != nil {
+		if out == nil || v.rpc == nil || !claims.RPC.valid(p) {
+			return zero, noScope, errors.New("invalid service RPC delegation")
+		}
+		*out = claims.RPC
 	}
 	return p, scope, nil
 }
@@ -301,7 +327,7 @@ func checkServiceEncoding(raw string) error {
 	if len(parts) != 3 {
 		return errors.New("invalid service JWT encoding")
 	}
-	for i, allowed := range []string{"alg typ kid", "iss sub aud exp iat nbf jti purpose tid mid"} {
+	for i, allowed := range []string{"alg typ kid", "iss sub aud exp iat nbf jti purpose tid mid rpc"} {
 		data, err := base64.RawURLEncoding.DecodeString(parts[i])
 		if err != nil || !utf8.Valid(data) {
 			return errors.New("invalid service JWT JSON encoding")
@@ -322,6 +348,9 @@ func checkServiceEncoding(raw string) error {
 			var value json.RawMessage
 			if err := dec.Decode(&value); err != nil {
 				return errors.New("invalid service JWT member")
+			}
+			if name == "rpc" && (bytes.Equal(value, []byte("null")) || jsonv2.Unmarshal(value, new(RPCDelegation), jsonv2.RejectUnknownMembers(true)) != nil) {
+				return errors.New("invalid service JWT rpc member")
 			}
 		}
 		if _, err := dec.Token(); err != nil {
@@ -381,6 +410,9 @@ func (s *ServiceSigner) Sign(ctx context.Context, audience string, scope Service
 
 // SignWithExpiry returns the exact signed expiry, not a separately sampled clock.
 func (s *ServiceSigner) SignWithExpiry(ctx context.Context, audience string, scope ServiceDelegation) (string, time.Time, error) {
+	return s.sign(ctx, audience, scope, nil)
+}
+func (s *ServiceSigner) sign(ctx context.Context, audience string, scope ServiceDelegation, rpc *RPCDelegation) (string, time.Time, error) {
 	if s == nil || len(s.key) != ed25519.PrivateKeySize {
 		return "", time.Time{}, errors.New("authn: service signer must be constructed with NewServiceSigner")
 	}
@@ -389,11 +421,25 @@ func (s *ServiceSigner) SignWithExpiry(ctx context.Context, audience string, sco
 	}
 	now := time.Now().Truncate(time.Second)
 	exp := now.Add(s.ttl)
+	if rpc != nil {
+		if deadline := now.Add(rpcTTL); deadline.Before(exp) {
+			exp = deadline
+		}
+		if rpc.Expires > 0 && time.Unix(rpc.Expires, 0).Before(exp) {
+			exp = time.Unix(rpc.Expires, 0)
+		}
+	}
 	p := appkit.ServicePrincipal{Issuer: s.issuer, Subject: s.subject, KeyID: s.kid, Audience: []string{audience}, IssuedAt: now, ExpiresAt: exp, TenantID: scope.TenantID, MerchantID: scope.MerchantID}
 	if err := authorizeServiceScope(ctx, s.policy, p, scope); err != nil {
 		return "", time.Time{}, err
 	}
 	claims := serviceClaims{RegisteredClaims: jwt.RegisteredClaims{Issuer: s.issuer, Subject: s.subject, Audience: jwt.ClaimStrings{audience}, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(exp)}, Purpose: servicePurpose, TenantID: scope.TenantID, MerchantID: scope.MerchantID}
+	if rpc != nil {
+		if !rpc.valid(p) {
+			return "", time.Time{}, apperr.PermissionDenied("invalid RPC claim")
+		}
+		claims.RPC = rpc
+	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
 	tok.Header["typ"], tok.Header["kid"] = serviceTokenType, s.kid
 	raw, err := tok.SignedString(s.key)

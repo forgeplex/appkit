@@ -13,6 +13,7 @@ import (
 
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/internal/delegation"
 )
 
 // SecurityMode 声明进程 HTTP 面的身份边界。零值不是安全模式：每个会监听
@@ -94,7 +95,8 @@ func UntrustedIdentityHeadersFrom(ctx context.Context) http.Header {
 func WithServicePrincipal(ctx context.Context, p ServicePrincipal) context.Context {
 	p.Audience = slices.Clone(p.Audience)
 	p.OperationPermissions = slices.Clone(p.OperationPermissions)
-	return context.WithValue(ctx, servicePrincipalKey{}, p)
+	ctx = context.WithValue(ctx, servicePrincipalKey{}, p)
+	return delegation.BindRPC(ctx, authorizeRPC)
 }
 
 // ServicePrincipalFrom 读取已验证服务身份。Subject 为空视为未认证。

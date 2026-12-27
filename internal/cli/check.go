@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/forgeplex/appkit/internal/archcheck"
+	"github.com/forgeplex/appkit/internal/manifest"
 	"github.com/forgeplex/appkit/internal/scaffold"
 	"github.com/forgeplex/appkit/ruleset"
 )
@@ -30,6 +31,14 @@ func checkProject(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	machine := fs.Bool("json", false, "输出带规则编号的 JSON 诊断")
 	preview := fs.Bool("preview-error-baseline", false, "仅输出候选 AK021 存量 JSON，供审阅后保存")
+	var roles string
+	fs.Func("module-roles", "启用严格模块边界及已登记的宿主身份检查，指定由独立维护者提供的角色清单", func(value string) error {
+		if value == "" || roles != "" {
+			return fmt.Errorf("请指定一份非空的角色清单路径")
+		}
+		roles = value
+		return nil
+	})
 	dir := fs.String("dir", ".", "仓库根目录（须含 .appkit.yml）")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -47,9 +56,19 @@ func checkProject(args []string, out io.Writer) error {
 	if err != nil {
 		return failure(archcheck.Declaration, ".appkit.yml", err)
 	}
+	if roles != "" {
+		data, err := os.ReadFile(roles)
+		if err != nil {
+			return failure(archcheck.ModuleBoundary, roles, err)
+		}
+		cfg.Roles, err = manifest.ParseModuleRoles(data, cfg.Project)
+		if err != nil {
+			return failure(archcheck.ModuleBoundary, roles, err)
+		}
+	}
 	if *preview {
-		if *machine || cfg.Kind != archcheck.KindDomain {
-			return fmt.Errorf("-preview-error-baseline 仅支持域，独立输出 JSON，不能与 -json 组合")
+		if *machine || cfg.Roles != nil || cfg.Kind != archcheck.KindDomain {
+			return fmt.Errorf("-preview-error-baseline 仅支持域，独立输出 JSON，不能与 -json 或 -module-roles 组合")
 		}
 		// A preview collects all confirmed differences, even when the
 		// current baseline is missing. Never silently grant an exception.

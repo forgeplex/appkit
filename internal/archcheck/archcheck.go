@@ -28,13 +28,14 @@ const forgeplexPrefix = "github.com/forgeplex/"
 
 // Config 对应仓库根目录的 .appkit.yml。
 type Config struct {
-	Project       *manifest.Project `yaml:"-"`
-	Version       int               `yaml:"version"`
-	Kind          string            `yaml:"kind"`
-	Domain        string            `yaml:"domain"`
-	Module        string            `yaml:"module"`
-	Contracts     string            `yaml:"contracts"`
-	AllowRequires []string          `yaml:"allowRequires"`
+	Roles         manifest.ModuleRoles `yaml:"-"`
+	Project       *manifest.Project    `yaml:"-"`
+	Version       int                  `yaml:"version"`
+	Kind          string               `yaml:"kind"`
+	Domain        string               `yaml:"domain"`
+	Module        string               `yaml:"module"`
+	Contracts     string               `yaml:"contracts"`
+	AllowRequires []string             `yaml:"allowRequires"`
 }
 
 // Violation 是一条违规。File 为相对仓库根目录的斜杠路径；
@@ -131,11 +132,19 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 	}
 	record(Layout, vs)
 	record(UseCases, checkUseCases(dir, cfg.Project.Name(), report.UseCases))
-	vs, err = CheckImports(dir, cfg)
+	var imports []importSite
+	var visit func(importSite)
+	if cfg.Roles != nil {
+		visit = func(site importSite) { imports = append(imports, site) }
+	}
+	vs, err = checkImports(dir, cfg, visit)
 	if err != nil {
 		return nil, nil, &CheckError{Imports, err}
 	}
 	record(Imports, vs)
+	if cfg.Roles != nil {
+		record(ModuleBoundary, checkModuleRoles(dir, cfg, imports))
+	}
 	if cfg.Kind == KindDomain {
 		vs, err := CheckSQL(dir, cfg)
 		if err != nil {
@@ -149,11 +158,15 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 		record(Queries, vs, hints...)
 		hints = nil
 		business := newBusinessSources()
+		subjects := business.hostSubjects(cfg)
 		findings, sourceHints, err := checkDomainSources(dir, cfg, business, report.LocalServiceRequiresConform)
 		if err != nil {
 			return nil, nil, &CheckError{Sources, err}
 		}
 		record(Sources, findings, sourceHints...)
+		if len(subjects) != 0 {
+			record(HostIdentity, business.checkHostIdentity(cfg.Module, subjects))
+		}
 		codes := business.checkErrorCodes(cfg.Module, report.ErrorDeclarations)
 		blocking, notices := business.applyErrorPolicy(dir, cfg.Project, codes, len(report.ErrorDeclarations) != 0)
 		record(ErrorCodes, blocking, notices...)

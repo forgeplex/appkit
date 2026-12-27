@@ -33,6 +33,7 @@ type businessSources struct {
 	unreadable []string
 	fset       *token.FileSet
 	files      map[string][]*ast.File
+	hostFiles  map[string][]*ast.File // opt-in, also covers handwritten composition and adapters
 	paths      map[*ast.File]string
 }
 
@@ -44,9 +45,14 @@ func newBusinessSources() *businessSources {
 	}
 }
 
-func (b *businessSources) add(rel string, f *ast.File) {
+func (b *businessSources) add(rel string, f *ast.File, inDomain bool) {
 	key := path.Dir(rel) + "/" + f.Name.Name
-	b.files[key] = append(b.files[key], f)
+	if inDomain {
+		b.files[key] = append(b.files[key], f)
+	}
+	if b.hostFiles != nil && !ast.IsGenerated(f) {
+		b.hostFiles[key] = append(b.hostFiles[key], f)
+	}
 	b.paths[f] = rel
 }
 

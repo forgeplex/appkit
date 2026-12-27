@@ -61,7 +61,7 @@ func TestRulesIndex(t *testing.T) {
 			t.Fatalf("%v %s", err, out.String())
 		}
 	}
-	for i := 1; i <= 21; i++ {
+	for i := 1; i <= 23; i++ {
 		if !seen[fmt.Sprintf("AK%03d", i)] {
 			t.Errorf("missing rule %d", i)
 		}

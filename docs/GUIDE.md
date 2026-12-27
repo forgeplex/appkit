@@ -98,6 +98,39 @@ make verify     # 离线校验生成物、架构边界与单测
 | 升级 AppKit 后同步规则与 CI | `appkit sync` |
 | 查看操作/事件/依赖拓扑 | `appkit viz -root . -json` |
 
+### 跨模块角色检查（AK022）
+
+普通 `appkit check` 沿用单仓离线检查。接入时由独立维护者在候选仓外固定角色清单和可信模块缓存，按项目逐个启用。按实际发布版本填入以下示例中的版本列表。
+
+```yaml
+version: 1
+project: github.com/forgeplex/catalog
+modules:
+  - {path: github.com/forgeplex/catalog, kind: domain, scope: shared}
+  - {path: github.com/forgeplex/shop, kind: system, versions: [v1.0.0], subjects: [shop-admin, shop-worker]}
+  - {path: github.com/forgeplex/shop/sdk, kind: library, versions: [v0.4.0]}
+  - {path: github.com/forgeplex/billing, kind: domain, scope: product, contractVersions: [v0.2.0]}
+  - {path: github.com/forgeplex/common-contracts/go, kind: contract, scope: shared, versions: [v1.1.0]}
+```
+
+```sh
+appkit check -dir . -module-roles /trusted/roles.yml -json
+```
+
+- `project` 必须与本仓声明及根模块一致。用 `versions` 登记精确模块版本，用所属项目的 `contractVersions` 单独登记其 `/contract` 版本，契约继承归属。本仓引用已发布的自身契约也要登记。无所属项目的共享契约单独登记为 `contract`。
+- System 可装配 Domain。域只通过契约依赖其他域，不能直接或间接依赖 System。示例中的共享域可以用独立 SDK 和共享契约，禁止依赖产品域及其契约。若 SDK 引回 System，`libraries` 和 `allowRequires` 也不能放行。原有包授权仍须满足。
+- 在临时副本上用本机 Go 分别解析根与 `contract` 的独立构建列表（`GOWORK=off`，拒绝 `replace`、`exclude`）。预填 `APPKIT_CONTRACT_CACHE` 或 `GOMODCACHE` 的模块元数据。受管命名空间、显式登记的依赖与清单内模块还需所选版本的归档和对应构建的 `go.sum` 摘要，框架三个模块免登记。
+- 检查选中模块的依赖链及受管源码的导入，含生成文件、测试和不同构建标签。清单缺失、版本不符、归档身份冲突或离线解析失败均阻断。第三方中间模块只追踪模块依赖。检查结果不证明编译通过或清单已获独立审批。
+
+### 共享域的宿主身份判断（AK023）
+
+同一份外部清单可在 `kind: system` 行登记 `subjects`。由独立维护者根据宿主发布来源、应用声明及调用方绑定逐个核对，保留来源提交。主体按完整字符串区分大小写，不接受通配符、空白、重复或多重归属。即使共享域没有引用宿主模块，也可单独登记主体并省略该行的 `versions`。如果实际选中了该模块，AK022 仍要求精确版本。
+
+使用上例清单执行 `appkit check -dir . -module-roles /trusted/roles.yml -json` 时，`scope: shared` 的 Domain 若用 `if callctx.From(ctx).Caller == "shop-admin"` 或 `switch meta.Caller` 的 `case "shop-worker"` 决定行为，会按 AK023 报出位置、字段、主体和宿主模块。把宿主到能力的映射放回宿主，域内仍须核对业务范围、主体、租户和对象权限。禁止仅删除拒绝分支或把 Caller 当成已验证身份。
+
+- 仅检查根模块手写 Go 源码，含装配和适配器。检查直接的 `callctx.Meta.Caller`、`appkit.ServicePrincipal.Subject` 与字符串常量的相等、不等和 switch 判断，包括布尔赋值及返回值。普通检查、未登记主体的旧清单、产品专属域和 System 不启用此规则。
+- 记录来源、传递调用方、日志参数、权限码或同名业务字段本身不会触发。排除测试、testdata、生成文件及独立子模块。跨函数数据流、提取后单独存储的字符串、动态值、构建变体冲突及无法确定类型的表达式不作阻断。通过检查不代表清单完整或授权正确。
+
 ## 5. 下一步看什么
 
 - **理解设计哲学与边界**：[核心架构设计](DESIGN.md)
@@ -105,3 +138,13 @@ make verify     # 离线校验生成物、架构边界与单测
 - **多程序与后台任务**：[组合系统装配](SYSTEM.md)
 - **鉴权、租户隔离、排障与事件**：[安全与租户](reference/SECURITY.md) · [运维与诊断](reference/OPERATIONS.md) · [事件与契约](reference/EVENTS_AND_CONTRACTS.md)
 - **交给 AI Agent 开发**：把 [docs/agent/INDEX.md](agent/INDEX.md) 作为入口即可。
+
+### 契约中的服务授权与用户代办
+
+接收方通过已有服务验签器的 `OperationPermissions`，按可信签发方、主体、受众及精确委托范围授予 `appkit.RPCPermission(system, method)`。该权限只适用于一个生成的 unary 方法。宿主应限制接收程序与方法，域仍须校验对象归属和操作条件。普通调用无需变更。
+
+- 仅服务的操作在契约实现中检查 `appkit.ServiceRPCAllowed(ctx, system, method)`。混合身份、仅有用户或更窄的商户委托均不能当成租户服务。
+- 代办操作用 `appkit.DelegatedRPCUser(ctx, system, method, required...)` 要求真实用户同时持有列出的域权限。用返回的用户标识做复核、对象及审计检查。服务自身不能指定审核人。跨租户委托仍须额外检查目标租户及平台权限。
+- 仅限本次调用、原元数据及有效期内。防火墙不传递主体、用户上下文或凭据，后续调用不继承授权。远端接收方重新验签两个身份。普通服务客户端不会转发用户凭证，缺少独立用户验证的代办请求将被拒绝。不要把路由元数据、服务名或请求字段当作授权。
+- 双身份写入在原子写回调内使用 `appkit.RunDelegatedRPCCommand` 绑定原调用和当前单租户写事务。生命周期审计只记录同域的验签用户，跨租户要求平台身份和独立代办权限。域仍须核对目标、读权限、复核条件及锁后的有效性。
+- 租户级聚合读取可用 `appkit.RPCTenantRestricted(ctx, system, method)` 排除更窄的委托、租户冲突和过期身份。返回 false 仍须检查租户和对象。跨租户读取可在本地契约内用 `appkit.PlatformRPCUserAllowed(ctx, system, method, permission)` 要求无租户的已验签用户、有效期及本域权限。只传当次权限判定所需的范围，不能代替双身份代办。

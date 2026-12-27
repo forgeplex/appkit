@@ -5,6 +5,7 @@ package contracttest
 import (
 	"archive/zip"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -67,9 +68,13 @@ func (c Cache) Pin(t testing.TB, dir, path, version string, files map[string]str
 	check(f.Close())
 	sum, err := dirhash.HashZip(file+".zip", dirhash.Hash1)
 	check(err)
+	modSum, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
+		return os.Open(file + ".mod")
+	})
+	check(err)
 	lock, err := os.OpenFile(filepath.Join(dir, "go.sum"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	check(err)
-	_, err = fmt.Fprintf(lock, "%s %s %s\n", path, version, sum)
+	_, err = fmt.Fprintf(lock, "%s %s %s\n%s %s/go.mod %s\n", path, version, sum, path, version, modSum)
 	check(err)
 	check(lock.Close())
 	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(root)}).String()
