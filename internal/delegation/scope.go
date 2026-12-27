@@ -14,9 +14,10 @@ type binding struct {
 	live   func(context.Context) bool
 }
 type command struct {
-	writer     *binding
-	authorized func(context.Context) bool
-	active     atomic.Bool
+	auditSystem, auditUser, auditTenant string
+	writer                              *binding
+	authorized                          func(context.Context) bool
+	active                              atomic.Bool
 }
 
 // Bind is installed by a single-tenant atomic writer. Nested writers replace it.
@@ -26,11 +27,17 @@ func Bind(ctx context.Context, tenant string, live func(context.Context) bool) c
 
 // Begin refuses a missing, different or expired writer and nested delegation.
 func Begin(ctx context.Context, target string, authorized func(context.Context) bool) (context.Context, func(), bool) {
+	return BeginAudited(ctx, target, authorized, "", "", "")
+}
+
+// BeginAudited binds attribution to this writer only. No Actor or service
+// principal is installed on the recipient.
+func BeginAudited(ctx context.Context, target string, authorized func(context.Context) bool, system, user, source string) (context.Context, func(), bool) {
 	b, _ := ctx.Value(writerKey{}).(*binding)
 	if b == nil || target == "" || b.tenant != target || !b.live(ctx) || ctx.Value(commandKey{}) != nil || !authorized(ctx) {
 		return ctx, nil, false
 	}
-	c := &command{writer: b, authorized: authorized}
+	c := &command{writer: b, authorized: authorized, auditSystem: system, auditUser: user, auditTenant: source}
 	c.active.Store(true)
 	return context.WithValue(ctx, commandKey{}, c), func() { c.active.Store(false) }, true
 }
@@ -42,4 +49,16 @@ func Current(ctx context.Context) (present, valid bool) {
 		return false, false
 	}
 	return true, c.active.Load() && ctx.Value(writerKey{}) == c.writer && c.authorized(ctx) && c.writer.live(ctx)
+}
+
+// AuditUser is only for lifecycle attribution within a live, authorized writer.
+func AuditUser(ctx context.Context, schema string) (user, source string) {
+	if _, ok := Current(ctx); !ok {
+		return "", ""
+	}
+	c := ctx.Value(commandKey{}).(*command)
+	if c.auditSystem != schema {
+		return "", ""
+	}
+	return c.auditUser, c.auditTenant
 }

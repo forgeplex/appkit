@@ -227,9 +227,7 @@ func (t *serviceTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, apperr.Unavailable(err)
 	}
 	meta := callctx.From(ctx)
-	credential, err := t.provider.ServiceCredential(ctx, ServiceScope{
-		Audience: t.audience, TenantID: meta.TenantID,
-	})
+	credential, err := t.credential(req, ctx, ServiceScope{Audience: t.audience, TenantID: meta.TenantID})
 	if ctx.Err() != nil {
 		return nil, apperr.Unavailable(ctx.Err())
 	}

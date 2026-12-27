@@ -40,7 +40,15 @@ func Advance(ctx context.Context, w *pgtx.Writer, schema, table string, t Transi
 	// Neither can grant a principal, satisfy a permission check or repair an inconsistent actor.
 	actor, runID := a.UserID, ""
 	var event, topic string
-	if !ok {
+	bound, valid := delegation.Current(ctx)
+	var source *string
+	if !ok && bound {
+		var origin string
+		actor, origin = delegation.AuditUser(ctx, schema)
+		if origin != m.TenantID {
+			source = &origin
+		}
+	} else if !ok {
 		name, id := jobrun.Current(ctx)
 		if name != "" {
 			actor, runID = "job:"+name, id
@@ -48,12 +56,10 @@ func Advance(ctx context.Context, w *pgtx.Writer, schema, table string, t Transi
 			actor, event, topic = "consumer:"+r.Consumer, r.Event, r.Topic
 		}
 	}
-	bound, valid := delegation.Current(ctx)
 	if actor == "" || m.RequestID == "" || (bound && !valid) || (ok && a.TenantID != m.TenantID && !valid) {
 		return apperr.InvalidArgument("missing or inconsistent lifecycle identity")
 	}
-	var source *string
-	if valid && a.TenantID != m.TenantID {
+	if ok && valid && a.TenantID != m.TenantID {
 		source = &a.TenantID // An empty source identifies a platform actor.
 	}
 	// Scalar subquery deliberately fails on a non-unique aggregate key so

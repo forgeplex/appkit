@@ -201,3 +201,6 @@ func jitter(d time.Duration) time.Duration {
 	}
 	return half + rand.N(half)
 }
+
+// Running identifies an active scheduler callback. This does not authorize a service.
+func Running(ctx context.Context, name string) bool { return jobrun.Active(ctx, name) }

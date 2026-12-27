@@ -283,6 +283,8 @@ func (v *OIDCVerifier) CheckRequest(w http.ResponseWriter, r *http.Request) cont
 	meta.TenantID = actor.TenantID
 	ctx := callctx.With(appkit.WithActor(r.Context(), actor), meta)
 	ctx = appkit.WithIdentityExpiry(ctx, expiresAt)
+	user.actor.Perms = slices.Clone(actor.Perms)
+	ctx = context.WithValue(ctx, verifiedSubjectKey{}, user)
 	if v.exchange != nil {
 		ctx = v.exchange.bind(ctx, user, v.now, raw)
 	}

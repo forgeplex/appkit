@@ -600,7 +600,7 @@ func checkTypes(inPath string, doc *contractDoc) (map[string]bool, error) {
 			return nil, fmt.Errorf("%s: 类型 %s 没有字段（空 struct 不是契约）", at, t.Name)
 		}
 		// named=nil：命名 DTO 的字段不得再引用命名 DTO，嵌套封顶一层。
-		if err := checkDTOFields(inPath, "类型 "+t.Name, t.Fields, nil, eventOnly[t.Name]); err != nil {
+		if err := checkDTOFields(inPath, "类型 "+t.Name, t.Fields, nil, eventOnly[t.Name], false); err != nil {
 			return nil, err
 		}
 	}
@@ -646,7 +646,8 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 				return fmt.Errorf("%s: 方法 %s 将生成 DTO %s，与 types 里的命名 DTO 撞名，请改其一", at, m.Name, goName)
 			}
 		}
-		if err := checkFields(inPath, "方法 "+m.Name+" 的 request", m.Request, named); err != nil {
+		omitEmptyString := kind == "unary" && m.InternalRPC == "service"
+		if err := checkDTOFields(inPath, "方法 "+m.Name+" 的 request", m.Request, named, false, omitEmptyString); err != nil {
 			return err
 		}
 		if err := checkFields(inPath, "方法 "+m.Name+" 的 response", m.Response, named); err != nil {
@@ -659,14 +660,14 @@ func checkMethodsDoc(inPath string, doc *contractDoc, named map[string]bool) err
 // checkFields 校验一组 DTO 字段。named 为可引用的命名 DTO 集合，
 // nil 表示禁止引用（types 段内部）。
 func checkFields(inPath, owner string, fields []fieldDef, named map[string]bool) error {
-	return checkDTOFields(inPath, owner, fields, named, false)
+	return checkDTOFields(inPath, owner, fields, named, false, false)
 }
-func checkDTOFields(inPath, owner string, fields []fieldDef, named map[string]bool, eventOnly bool) error {
+func checkDTOFields(inPath, owner string, fields []fieldDef, named map[string]bool, eventOnly, omitEmptyString bool) error {
 	seenField := map[string]string{} // Go 字段名 → 原始名（转换后撞名检测）
 	for j := range fields {
 		f := &fields[j]
 		at := fmt.Sprintf("%s:%d", inPath, f.line)
-		if f.Omit != "" && (!eventOnly || f.Omit != "empty" || f.Required) {
+		if f.Omit != "" && (f.Omit != "empty" || f.Required || !(eventOnly || omitEmptyString && f.Type == "string")) {
 			return fmt.Errorf("%s: invalid omit on %s.%s", at, owner, f.Name)
 		}
 		if !reFieldName.MatchString(f.Name) {

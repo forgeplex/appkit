@@ -32,6 +32,8 @@ appkit contract-check -directions -base old/contract.yaml -candidate new/contrac
 - 检查 V1 方法/字段/路径/重试语义，以及 V2 调用形态、方向字段、`cursor` 与终态元数据。
 - `-directions` 区分服务端升级与客户端升级的双向风险；集成测试可配合 `apptest.CheckRPCMatrix` 验证跨版本矩阵。
 
+对 V1 `internalRPC: service` 方法，可在请求的顶层非必填 `string` 字段显式声明 `omit: empty`。生成客户端在字符串为空时省略该 JSON 成员，非空时仍以原字段名发送字符串。只有缺省和空字符串语义相同的字段才应使用此声明。它不改变响应、解码严格性、必填字段或其他零值。声明需要支持该能力的生成器；不支持的固定版本会拒绝生成。
+
 ---
 
 ## 3. 受限消费方法（`methods`）

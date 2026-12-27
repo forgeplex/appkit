@@ -76,8 +76,8 @@ func checkDomainSources(dir string, cfg *Config, business *businessSources, loca
 			hasConform = hasConform || hasConformTest(f)
 			return nil
 		}
-		if underDir(rel, "internal/"+cfg.Domain) {
-			business.add(rel, f)
+		if inDomain := underDir(rel, "internal/"+cfg.Domain); inDomain || business.hostFiles != nil {
+			business.add(rel, f, inDomain)
 		}
 		if underDir(rel, "internal/"+cfg.Domain) || underDir(rel, "internal/http") {
 			if n := fset.File(f.FileStart).LineCount(); n > sourceLineLimit {

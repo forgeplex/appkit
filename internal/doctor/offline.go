@@ -22,9 +22,9 @@ type goEnvironment struct {
 }
 
 type listedModule struct {
-	Path, Version string
-	Main          bool
-	Replace       *listedModule
+	Path, Version, GoMod string
+	Main                 bool
+	Replace              *listedModule
 }
 
 type moduleGraph struct {
@@ -228,4 +228,32 @@ func copyWorkspace(dir, file, dest string) (string, []*modfile.Replace, error) {
 		return "", nil, err
 	}
 	return member, work.Replace, copySum(file+".sum", dest+".sum")
+}
+
+// SelectedModule distinguishes a listed version from a module whose
+// requirements the Go tool actually needed in the isolated build.
+type SelectedModule struct {
+	Version string
+	Loaded  bool
+}
+
+// StandaloneModules resolves the build list on disposable metadata with
+// the same offline Go tool and file proxy as doctor. A strict release check
+// cannot attest local sources or substitute module identities.
+func StandaloneModules(dir string, mod *modfile.File, cache string) (map[string]SelectedModule, error) {
+	if len(mod.Replace) != 0 || len(mod.Exclude) != 0 {
+		return nil, fmt.Errorf("严格检查不接受 replace 或 exclude，请使用发布版本")
+	}
+	graph := resolveModules(dir, mod, cache, "")
+	if graph.problem != "" {
+		return nil, fmt.Errorf("%s，%s", graph.problem, graph.fix)
+	}
+	selected := make(map[string]SelectedModule, len(graph.modules))
+	for path, m := range graph.modules {
+		if m.Main != (path == mod.Module.Mod.Path) || m.Replace != nil || !m.Main && m.Version == "" {
+			return nil, fmt.Errorf("无法核验 %s 的选中版本", path)
+		}
+		selected[path] = SelectedModule{Version: m.Version, Loaded: m.GoMod != ""}
+	}
+	return selected, nil
 }

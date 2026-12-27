@@ -34,6 +34,7 @@ import (
 
 	"github.com/forgeplex/appkit/apperr"
 	"github.com/forgeplex/appkit/callctx"
+	"github.com/forgeplex/appkit/internal/delegation"
 	"github.com/forgeplex/appkit/internal/delivery"
 	"github.com/forgeplex/appkit/internal/jobrun"
 	"github.com/forgeplex/appkit/internal/metrics"
@@ -93,6 +94,12 @@ func Call[T any](ctx context.Context, system, method string, timeout time.Durati
 	// auditing only. Never turn an existing caller into a background actor.
 	cctx = delivery.ForCall(ctx, cctx)
 	cctx = jobrun.ForCall(ctx, cctx)
+	if tx.ReadsAllTenants(ctx) {
+		cctx = delegation.RestrictRead(cctx)
+	} else {
+		cctx = delegation.ForCall(ctx, cctx, system, method)
+		cctx = forTransport(ctx, cctx, system, method)
+	}
 
 	tracer := otel.Tracer("appkit/contract")
 	cctx, span := tracer.Start(cctx, system+"."+method,

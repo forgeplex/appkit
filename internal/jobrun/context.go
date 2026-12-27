@@ -66,3 +66,10 @@ func ForCall(from, to context.Context) context.Context {
 	r.tenant, r.request, r.callDone = m.TenantID, m.RequestID, to.Done()
 	return context.WithValue(to, key{}, r)
 }
+
+// Active excludes audit-only attribution inherited by a contract.
+func Active(ctx context.Context, name string) bool {
+	r, ok := ctx.Value(key{}).(run)
+	n, _ := Current(ctx)
+	return ok && r.callDone == nil && name != "" && name == n
+}

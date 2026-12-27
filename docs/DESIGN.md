@@ -82,8 +82,13 @@ HTTP Request
 |---|---|---|
 | 根包与事务抽象 | `appkit` 根包与 `tx` 零第三方依赖，由 `stdlib_only_test.go` 在 `make check` 守卫 | ★ |
 | 依赖方向与业务包隔离 | Go `internal/` 可见性 + `appkit check`（AK002–AK005）+ `go-arch-lint` + `depguard`（经 `appkit sync` 物化到 CI） | ★ / ▲ |
+| 跨模块角色与归属 | [`appkit check -module-roles`](GUIDE.md#跨模块角色检查ak022)（AK022）按独立清单、Go 选版与离线归档检查域的直接和传递依赖，须由维护方启用并保护清单 | ▲ |
+| 共享域的宿主身份判断 | [AK023](GUIDE.md#共享域的宿主身份判断ak023) 按受保护清单中登记的 System 主体检查已识别的身份字段和常量判断。须显式启用，不能证明运行时授权 | ▲ |
 | 契约与 DSL 一致性 | `contract/*.appkit` 与 `http/*.appkit` 单一解析器生成 DTO/HTTP/Operation/OpenAPI；`gen app -check` 校验漂移 | ★ / ▲ |
 | 跨域调用边界 | `contract.Call` 强制事务守卫、ctx 防火墙、超时与错误规范化；仅允许通过 `.appkit.yml` 显式授权的 `packages` | ★ / ▲ |
+| 服务契约逐次授权 | 接收方通过 `OperationPermissions` 显式授予 `RPCPermission(system, method)`。本次 `contract.Call` 内用 `ServiceRPCAllowed` 验纯服务，或用 `DelegatedRPCUser` 校验同租户的有效用户及域内权限。主体映射和对象校验分别由宿主与域负责。 | ★ / ▲ |
+| 契约写入审计 | RunDelegatedRPCCommand 绑定本次双身份凭据和单租户写事务。audit.Advance 验证生命周期、来源域及审核人，域负责对象范围。 | ★ / ▲ |
+| 契约读取范围 | 接收方显式检查 RPCTenantRestricted 排除更窄、错租户或过期的委托。平台用户跨租户读取还需 PlatformRPCUserAllowed 验本次方法及本域权限。 | ▲ |
 | 认证与凭证边界 | 验签统一在 `authn` 中间件链执行；`appkit-lint:authheader` 拦截生产代码直接从 `http.Header` 读取敏感认证头 | ▲ |
 | 鉴权、租户与 MCP | HTTP 路由与 MCP 每条 tool/resource 强制执行 `PermissionDecl.Authorize`；受保护租户入口经 `appkit.RequireVerifiedTenant` 校验可信租户，写操作强制 `*pgtx.Writer` 绑定事务与租户作用域 | ★ / ▲ |
 | 幂等、确认与敏感输出 | 写命令授权先于 `idem` 占键/回放；`@confirmation` 绑定一次性确认器；`sensitive` 输出强制逐笔确认与整份脱敏 | ★ / ▲ |
