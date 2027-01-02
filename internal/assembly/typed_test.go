@@ -383,6 +383,17 @@ func TestTypedNonTenantSharedTablesWithAccess(t *testing.T) {
 		bytes.Contains(src, []byte("verifyRole")) {
 		t.Fatalf("unexpected generated module.go:\n%s", src)
 	}
+	write(t, dir, "internal/module/layout_test.go", []byte(`package module
+import "testing"
+func TestLayout(t *testing.T){
+ var opts Options
+ first:=opts.TenantLayout()
+ if len(first.SharedTables)!=1 || first.SharedTables[0]!="items" {t.Fatal(first)}
+ first.SharedTables[0]="other"
+ if opts.TenantLayout().SharedTables[0]!="items"{t.Fatal("shared mutable layout")}
+}
+`))
+	run(t, dir, "test", "-mod=mod", "-run", "^TestLayout$", "./internal/module")
 	run(t, dir, "test", "-mod=mod", "-run", "^$", "./...")
 }
 

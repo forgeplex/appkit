@@ -70,6 +70,10 @@ make verify
 
 `make gen` 会根据 `.appkit` 自动生成 `gen/dto/`、`gen/http/`、`gen/operation/` 与装配入口；你只需在 `internal/catalog/` 实现对应的 `usecase_getitem.go` 与 `usecase_getitem_test.go`。
 
+### 网关启动时复核租户表归属
+
+声明了共享表、共享行或子表的域会在装配选项上生成 `TenantLayout()`。网关可以用 `opts.TenantLayout().Isolation()` 在另一个连接池上复核行级安全策略。每次读取都会创建独立的表清单，域服务仍会在启动时校验自己的连接池。
+
 ### 单独装配事件工作进程
 
 只需运行某个本地事件处理器时，可在域清单开启 `builtinPackages: true`，并在本域独立契约的 `packages` 项中声明 `worker.name`。例如设置为 `accrual` 后，运行 `appkit gen app` 会生成 `builtin/accrual/binding.gen.go`，提供 `Options` 和返回该契约 `Service` 的 `Bind`。此入口不注册 HTTP 路由。

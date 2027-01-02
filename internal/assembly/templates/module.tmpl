@@ -26,6 +26,13 @@ import (
     {{range $i,$pkg:=.Packages}}{{if or .Consumes .Provides}}c{{$i}} "{{$pkg.Path}}"
     {{end}}{{end}}
 )
+{{if .Layout.Declared}}
+// TenantLayout returns a fresh copy of the declared schema ownership map
+// for hosts that validate a second connection pool during startup.
+func (Options) TenantLayout() pgtx.TenantLayout {
+ return {{template "tenantLayout" .}}
+}
+{{end}}
 const Schema="{{.Domain}}"{{template "operationBridge" .}}{{if .ConsumerMethods}}{{template "consumerAdapters" .}}{{end}}
 type Options struct {
     Log *slog.Logger
