@@ -113,3 +113,42 @@ packages:
 		}
 	}
 }
+
+func TestWorkerGenerateAndCheck(t *testing.T) {
+	d := t.TempDir()
+	write(t, d, declaration, []byte(project+`builtinPackages: true
+packages:
+- path: example.org/catalog/contract/alerts
+  worker: {name: alerts, writes: true}
+`))
+	write(t, d, APIFile, []byte(ops+writeOp+typedRoutes))
+	const src = "contract/alerts/contract.yaml"
+	write(t, d, src, []byte("version: 1\npackage: alerts\nevents:\n  - {name: Pinged, topic: greet.pinged, fields: [{name: id, type: string}]}\n"))
+	if err := Generate(t.Context(), d, false); err == nil || !strings.Contains(err.Error(), "WrapService") {
+		t.Fatalf("events only: %v", err)
+	}
+	write(t, d, src, []byte(strings.Replace(published, "fixturev2", "alerts", 1)))
+	const ctor = "internal/module/alerts/worker.go"
+	write(t, d, ctor, []byte(`package alerts
+import (
+"log/slog"
+"example.org/catalog/internal/catalog"
+"example.org/catalog/contract/alerts"
+"github.com/jackc/pgx/v5/pgxpool"
+)
+func New(pool *pgxpool.Pool,_ *slog.Logger)alerts.Service{
+ svc:=new(catalog.Service)
+ bindWorkerWrites(svc,pool)
+ return nil
+}
+`))
+	for _, check := range []bool{false, true} {
+		if err := Generate(t.Context(), d, check); err != nil {
+			t.Fatalf("check=%v: %v", check, err)
+		}
+	}
+	write(t, d, ctor, []byte("package alerts\nimport \"example.org/catalog/internal/postgres\"\nfunc New(){postgres.BindWrites(svc,pool)}"))
+	if err := Generate(t.Context(), d, true); err == nil || !strings.Contains(err.Error(), "BindWrites") {
+		t.Fatalf("unmanaged writes: %v", err)
+	}
+}
