@@ -18,7 +18,7 @@ import (
 // CheckImports 用 go/parser（ImportsOnly）扫描全部 .go 文件的 import 边界。
 // v2 的契约源码与测试均检查实现隔离，其他测试仅检查跨仓依赖。v1 保留原有行为。
 func CheckImports(dir string, cfg *Config) ([]Violation, error) {
-	return checkImports(dir, cfg, nil)
+	return checkImports(dir, cfg, nil, nil)
 }
 
 type importSite struct {
@@ -27,7 +27,7 @@ type importSite struct {
 	pkg  string
 }
 
-func checkImports(dir string, cfg *Config, visit func(importSite)) ([]Violation, error) {
+func checkImports(dir string, cfg *Config, visit func(importSite), owned map[string][]byte) ([]Violation, error) {
 	var vs []Violation
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -48,7 +48,7 @@ func checkImports(dir string, cfg *Config, visit func(importSite)) ([]Violation,
 		if err != nil {
 			return err
 		}
-		fvs, err := checkFileImports(path, filepath.ToSlash(rel), cfg, visit)
+		fvs, err := checkFileImports(path, filepath.ToSlash(rel), cfg, visit, owned)
 		if err != nil {
 			return err
 		}
@@ -104,7 +104,7 @@ func isNestedContractImport(imp string) bool {
 	return len(parts) >= 2 && parts[0] != "" && parts[0] != "appkit" && parts[1] == "contract"
 }
 
-func checkFileImports(path, rel string, cfg *Config, visit func(importSite)) ([]Violation, error) {
+func checkFileImports(path, rel string, cfg *Config, visit func(importSite), owned map[string][]byte) ([]Violation, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
 	if err != nil {
@@ -112,6 +112,9 @@ func checkFileImports(path, rel string, cfg *Config, visit func(importSite)) ([]
 	}
 	loc := classify(rel, cfg)
 	var vs []Violation
+	if owned != nil && cfg.Project != nil {
+		vs = checkSurface(path, rel, cfg.Project, owned, fset, f)
+	}
 	for _, spec := range f.Imports {
 		imp, uerr := strconv.Unquote(spec.Path.Value)
 		if uerr != nil {

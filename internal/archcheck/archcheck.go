@@ -137,11 +137,16 @@ func RunWithAdvice(dir string, cfg *Config) (violations, advice []Violation, err
 	if cfg.Roles != nil {
 		visit = func(site importSite) { imports = append(imports, site) }
 	}
-	vs, err = checkImports(dir, cfg, visit)
+	vs, err = checkImports(dir, cfg, visit, report.Files)
 	if err != nil {
 		return nil, nil, &CheckError{Imports, err}
 	}
-	record(Imports, vs)
+	for _, v := range vs {
+		if v.RuleID == "" {
+			v.RuleID = Imports
+		}
+		all = append(all, v)
+	}
 	if cfg.Roles != nil {
 		record(ModuleBoundary, checkModuleRoles(dir, cfg, imports))
 	}
