@@ -62,3 +62,24 @@ func TestRejectInvalidWorker(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerNeedsPublishedService(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(workerProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := t.TempDir()
+	const source = "contract/events/contract.yaml"
+	for _, doc := range []string{"", "version: 1\npackage: events\nevents:\n  - {name: Pinged, topic: greet.pinged, fields: [{name: id, type: string}]}\n"} {
+		if doc != "" {
+			write(t, d, source, []byte(doc))
+		}
+		if _, err := publishedPackages(d, p); err == nil || !strings.Contains(err.Error(), "WrapService") {
+			t.Fatalf("missing worker service: %v", err)
+		}
+	}
+	write(t, d, source, []byte(strings.Replace(published, "fixturev2", "events", 1)))
+	if _, err := publishedPackages(d, p); err != nil {
+		t.Fatal(err)
+	}
+}
