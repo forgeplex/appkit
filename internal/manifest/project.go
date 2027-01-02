@@ -220,8 +220,19 @@ func (p Project) nested(path string) string {
 			continue
 		}
 		repo, tail, ok := strings.Cut(rest, "/")
-		if ok && repo != "" && Under(tail, "contract") {
-			return base + repo + "/contract"
+		if !ok || repo == "" {
+			continue
+		}
+		owner := base + repo
+		if segment, rest, more := strings.Cut(tail, "/"); more && Under(rest, "contract") {
+			// Accept only canonical Go major-version suffixes, never a facade
+			// such as domain-catalog/public/contract.
+			if _, major, valid := module.SplitPathVersion(owner + "/" + segment); valid && major == "/"+segment {
+				return owner + major + "/contract"
+			}
+		}
+		if Under(tail, "contract") {
+			return owner + "/contract"
 		}
 	}
 	return ""
