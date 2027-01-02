@@ -1,0 +1,21 @@
+package {{.WorkerPackage.Worker.Name}}
+
+import (
+ "github.com/forgeplex/appkit/bootstrap"
+ api "{{.WorkerPackage.Path}}"
+ wiring "{{.Module}}/internal/module/{{.WorkerPackage.Worker.Name}}"
+ {{range $i,$input:=.WorkerPackage.Worker.Inputs}}dep{{$i}} "{{$input.Path}}"
+ {{end}}
+)
+
+// Options receives host resources and contract dependencies.
+type Options struct {
+ bootstrap.Deps
+ {{range $i,$input:=.WorkerPackage.Worker.Inputs}}{{$input.Field}} dep{{$i}}.{{$input.Type}}
+ {{end}}
+}
+
+// Bind constructs only the requested worker. Its generated wrapper enforces contract.Call.
+func Bind(opts Options) api.Service {
+ return api.WrapService(wiring.New({{if .Postgres}}opts.Pool,{{end}}opts.Log{{range .WorkerPackage.Worker.Inputs}},opts.{{.Field}}{{end}}),0)
+}

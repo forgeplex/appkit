@@ -1,0 +1,13 @@
+package {{.WorkerPackage.Worker.Name}}
+
+import (
+ "github.com/jackc/pgx/v5/pgxpool"
+ {{if not (or .SharedWrites .BatchCommands)}}"github.com/forgeplex/appkit/pgtx"{{end}}
+ domain "{{.Module}}/internal/{{.Domain}}"
+ "{{.Module}}/internal/postgres"
+)
+
+// bindWorkerWrites uses the same generated command writer as the full module.
+func bindWorkerWrites(svc *domain.Service, pool *pgxpool.Pool{{if .WriteCodec}},codec *postgres.WriteCodec{{end}}) {
+ postgres.BindWrites(svc,{{if or .SharedWrites .BatchCommands}}pool{{else}}pgtx.{{if .Tenant}}NewTenant{{else}}New{{end}}(pool){{end}}{{if .WriteCodec}},codec{{end}})
+}

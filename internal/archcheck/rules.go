@@ -40,6 +40,7 @@ const (
 	ErrorCodes          = "AK021"
 	ModuleBoundary      = "AK022"
 	HostIdentity        = "AK023"
+	ContractSurface     = "AK024"
 )
 const singlePath = "docs/adr/0194-single-development-path.md"
 
@@ -67,6 +68,7 @@ var rules = []Rule{
 	{ErrorCodes, singlePath, "业务错误码", "静态检查，默认提示，可显式阻断", "internal/<domain>", "核对本域 errors 声明与 apperr.New 的码和 HTTP 状态，按需使用生成常量", "appkit check -json", "internal/archcheck/error_codes_test.go#TestErrorCodes", "仅核对直接构造的常量错误，缺少目录或无法静态求值时标记未核验"},
 	{ModuleBoundary, singlePath, "跨模块角色与归属", "显式启用的离线静态检查", "go.mod、contract/go.mod、Go 导入及独立角色清单", "核对选中版本的角色与归属，移除反向依赖", "appkit check -module-roles roles.yml", "internal/archcheck/roles_test.go#TestModuleRoles", "依赖独立维护的清单与离线缓存，不证明真实部署或审批"},
 	{HostIdentity, singlePath, "共享域判断具体宿主身份", "显式启用的 Go 静态检查", "共享域手写代码与独立角色清单的 system.subjects", "用业务能力或受信范围表达约束，保留租户和对象授权", "appkit check -module-roles roles.yml", "internal/archcheck/host_identity_test.go#TestHostIdentity", "仅匹配已登记的主体和可静态识别的 AppKit 身份字段比较，不证明运行时授权"},
+	{ContractSurface, singlePath, "领域公开入口", "受管清单与 Go 静态语法检查", "领域根包和组合仓模块引用", "仅通过生成入口装配，业务接口迁至 contract", "appkit check", "internal/archcheck/surface_test.go#TestContractSurface", "检查生产源码的声明与直接引用，不追踪动态调用"},
 }
 
 func Rules() []Rule { return slices.Clone(rules) }

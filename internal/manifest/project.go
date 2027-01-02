@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/token"
 	"io"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -68,7 +69,21 @@ type Module struct {
 	Path     string   `yaml:"path"`
 	Postgres bool     `yaml:"postgres"`
 }
+
+// Worker binds a local event processor to its generated contract without
+// linking a domain server. Dependencies are named types from declared contracts.
+type Worker struct {
+	Writes bool          `yaml:"writes,omitempty"`
+	Name   string        `yaml:"name"`
+	Inputs []WorkerInput `yaml:"inputs,omitempty"`
+}
+type WorkerInput struct {
+	Field string `yaml:"field"`
+	Path  string `yaml:"path"`
+	Type  string `yaml:"type"`
+}
 type Package struct {
+	Worker   *Worker    `yaml:"worker,omitempty"`
 	Path     string     `yaml:"path"`
 	Provides []Instance `yaml:"provides"`
 	Consumes []Use      `yaml:"consumes"`
@@ -219,8 +234,19 @@ func (p Project) nested(path string) string {
 			continue
 		}
 		repo, tail, ok := strings.Cut(rest, "/")
-		if ok && repo != "" && Under(tail, "contract") {
-			return base + repo + "/contract"
+		if !ok || repo == "" {
+			continue
+		}
+		owner := base + repo
+		if segment, rest, more := strings.Cut(tail, "/"); more && Under(rest, "contract") {
+			// Accept only canonical Go major-version suffixes, never a facade
+			// such as domain-catalog/public/contract.
+			if _, major, valid := module.SplitPathVersion(owner + "/" + segment); valid && major == "/"+segment {
+				return owner + major + "/contract"
+			}
+		}
+		if Under(tail, "contract") {
+			return owner + "/contract"
 		}
 	}
 	return ""
@@ -243,6 +269,8 @@ func (p Project) ContractModule(path string) string {
 	}
 	return p.nested(path)
 }
+
+var workerName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 func (p Project) validate() error {
 	if p.ErrorCodes != "" && (p.Kind != "domain" || p.ErrorCodes != "strict" && p.ErrorCodes != "baseline") {
@@ -362,6 +390,7 @@ func (p Project) validate() error {
 		}
 	}
 	seen = map[string]bool{}
+	workers := map[string]bool{}
 	fields := map[string]bool{"DeclaredPermissions": p.Kind == "system"}
 	for _, pkg := range p.Packages {
 		base := p.ContractModule(pkg.Path)
@@ -369,6 +398,21 @@ func (p Project) validate() error {
 			return fmt.Errorf("packages 需要不重复的完整契约包路径，得到 %q", pkg.Path)
 		}
 		seen[pkg.Path] = true
+		if w := pkg.Worker; w != nil {
+			if p.Kind != "domain" || !p.BuiltinPackages || !strings.HasPrefix(pkg.Path, p.Module+"/contract/") || !workerName.MatchString(w.Name) || !token.IsIdentifier(w.Name) || w.Name == "main" || w.Name == "init" || workers[w.Name] {
+				return fmt.Errorf("worker %q 需要 builtinPackages、本域契约与唯一的一级 Go 包名", w.Name)
+			}
+			workers[w.Name] = true
+			used := map[string]bool{"Deps": true, "Pool": true, "Log": true}
+			paths := map[string]bool{pkg.Path: true}
+			for _, in := range w.Inputs {
+				if used[in.Field] || !token.IsIdentifier(in.Field) || !token.IsExported(in.Field) || !token.IsIdentifier(in.Type) || !token.IsExported(in.Type) || paths[in.Path] || !slices.ContainsFunc(p.Packages, func(dep Package) bool { return dep.Path == in.Path }) {
+					return fmt.Errorf("worker %s 需要不重复的导出字段、类型与已声明契约包，得到 %v", w.Name, in)
+				}
+				used[in.Field] = true
+				paths[in.Path] = true
+			}
+		}
 		if p.Kind == "system" && len(pkg.Provides) > 0 {
 			return fmt.Errorf("system 不提供领域服务")
 		}
@@ -534,4 +578,10 @@ func validateExposure(exposures map[string]HTTPExposure) error {
 		}
 	}
 	return nil
+}
+
+// BuiltinWiring matches only builtin/name/*.go importing internal/module/name.
+func (p Project) BuiltinWiring(rel, imp string) bool {
+	dir := path.Dir(rel)
+	return p.BuiltinPackages && strings.HasPrefix(dir, "builtin/") && strings.Count(dir, "/") == 1 && imp == p.Module+"/internal/module/"+path.Base(dir)
 }

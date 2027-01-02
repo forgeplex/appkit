@@ -122,6 +122,15 @@ func publishedPackages(dir string, p *manifest.Project) (packageInputs, error) {
 			}
 		}
 	}
+	for _, decl := range p.Packages {
+		if decl.Worker == nil {
+			continue
+		}
+		pkg := strings.TrimPrefix(decl.Path, p.Module+"/contract/")
+		if out["contract/"+pkg+"/service.gen.go"] == nil || out["contract/"+pkg+"/wrap.gen.go"] == nil {
+			return packageInputs{}, fmt.Errorf("worker %s requires a generated Service and WrapService in %s", decl.Worker.Name, decl.Path)
+		}
+	}
 	for _, rel := range candidates {
 		if _, ok := out[rel]; !ok {
 			inputs.retired = append(inputs.retired, rel)

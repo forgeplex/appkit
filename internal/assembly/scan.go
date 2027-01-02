@@ -219,8 +219,7 @@ func inspectFile(m model, rel string, src []byte, hasLifecycle, portable bool) [
 		}
 		// A public capability can bind only its matching wiring leaf. It
 		// cannot import the server wiring package or a different capability.
-		if roles.builtin && strings.Count(path.Dir(rel), "/") == 1 &&
-			imp == p.Module+"/internal/module/"+path.Base(path.Dir(rel)) {
+		if p.BuiltinWiring(rel, imp) {
 			continue
 		}
 		// The settings adapter is below internal/module. Referencing the
