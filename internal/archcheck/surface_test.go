@@ -29,6 +29,24 @@ func TestContractSurface(t *testing.T) {
 		{"wiring alias", &builtin, "builtin/events/api.go", "package events\nimport w \"example.org/catalog/internal/module/events\"\ntype Service = w.Service", 1},
 		{"wiring forwarding", &builtin, "builtin/events/api.go", "package events\nimport w \"example.org/catalog/internal/module/events\"\nfunc Apply(){w.Apply()}", 1},
 		{"contract binding", &builtin, "builtin/events/api.go", "package events\nimport w \"example.org/catalog/internal/module/events\"\nimport api \"example.org/catalog/contract/events\"\nfunc Bind() (api.Service,error){return w.Bind()}", 0},
+		{"factory isolation", &builtin, "builtin/events/api.go", `package events
+import w "example.org/catalog/internal/module/events"
+import api "example.org/catalog/contract/events"
+var Exported = w.Service
+func Bind() (api.Service, error) { return w.Bind() }
+var Another = w.Apply
+func Other() api.Service { return w.New() }
+func Apply() { w.Apply() }`, 3},
+		{"multiple wiring aliases", &builtin, "builtin/events/api.go", `package events
+import w "example.org/catalog/internal/module/events"
+import other "example.org/catalog/internal/module/events"
+import api "example.org/catalog/contract/events"
+var Exported = w.Apply
+func Bind() api.Service { return other.New() }`, 1},
+		{"nested argument", system, "internal/assembly/w.go", wiring + `func compose() {
+modules = append(modules, cat.Module(opts.Field))
+modules = append(modules, cat.Module(cat.Business()))
+}`, 1},
 		{"other wiring", &builtin, "builtin/events/api.go", "package events\nimport w \"example.org/catalog/internal/module/other\"", 1},
 		{"deep wiring", &builtin, "builtin/events/sub/api.go", "package sub\nimport w \"example.org/catalog/internal/module/events\"", 1},
 		{"forbidden expressions", system, "internal/wire/w.go", wiring + "type T struct { Value cat.Record }\nvar build=cat.New\nvar _=cat.Load(opts.Field)", 3},

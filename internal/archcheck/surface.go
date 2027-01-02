@@ -28,22 +28,22 @@ func checkSurface(file, rel string, p *manifest.Project, owned map[string][]byte
 			underDir(rel, "cmd") && imports.Name.Name == "main":
 			return nil
 		case p.BuiltinPackages && underDir(rel, "builtin"):
-			var binder string
+			binders := map[string]bool{}
 			for _, spec := range imports.Imports {
 				imp, _ := strconv.Unquote(spec.Path.Value)
 				if p.BuiltinWiring(rel, imp) {
 					if spec.Name == nil || spec.Name.Name == "." || spec.Name.Name == "_" {
 						return []Violation{problem(lines.Position(spec.Pos()).Line, "builtin 装配包必须使用显式别名")}
 					}
-					binder = spec.Name.Name
+					binders[spec.Name.Name] = true
 					continue
 				}
 				if underPkg(imp, p.Module) && !underPkg(imp, p.Module+"/contract") && !underDir(imp, p.Module+"/builtin") {
 					return []Violation{problem(lines.Position(spec.Pos()).Line, fmt.Sprintf("builtin 不可依赖领域实现 %s，请使用独立契约或独立定义扩展接口", imp))}
 				}
 			}
-			if binder != "" {
-				return checkBuiltinFactory(file, rel, p.Module, binder)
+			if len(binders) > 0 {
+				return checkBuiltinFactory(file, rel, p.Module, binders)
 			}
 			return nil
 		default:
@@ -111,7 +111,7 @@ func checkSurface(file, rel string, p *manifest.Project, owned map[string][]byte
 // Wiring is a construction dependency, not a second public domain API.
 // Only a factory returning a value from the independent contract may
 // select symbols from the matching internal/module package.
-func checkBuiltinFactory(file, rel, owner, binder string) []Violation {
+func checkBuiltinFactory(file, rel, owner string, binders map[string]bool) []Violation {
 	fs := token.NewFileSet()
 	f, err := parser.ParseFile(fs, file, nil, 0)
 	if err != nil {
@@ -148,7 +148,7 @@ func checkBuiltinFactory(file, rel, owner, binder string) []Violation {
 				return true
 			}
 			id, ok := ast.Unparen(sel.X).(*ast.Ident)
-			if !ok || id.Obj != nil || id.Name != binder {
+			if !ok || id.Obj != nil || !binders[id.Name] {
 				return true
 			}
 			if body == nil || sel.Pos() < body.Pos() || sel.End() > body.End() {
