@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/token"
 	"io"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -534,4 +535,10 @@ func validateExposure(exposures map[string]HTTPExposure) error {
 		}
 	}
 	return nil
+}
+
+// BuiltinWiring matches only builtin/name/*.go importing internal/module/name.
+func (p Project) BuiltinWiring(rel, imp string) bool {
+	dir := path.Dir(rel)
+	return p.BuiltinPackages && strings.HasPrefix(dir, "builtin/") && strings.Count(dir, "/") == 1 && imp == p.Module+"/internal/module/"+path.Base(dir)
 }

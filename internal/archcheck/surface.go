@@ -30,7 +30,7 @@ func checkSurface(file, rel string, p *manifest.Project, owned map[string][]byte
 		case p.BuiltinPackages && underDir(rel, "builtin"):
 			for _, spec := range imports.Imports {
 				imp, _ := strconv.Unquote(spec.Path.Value)
-				if underPkg(imp, p.Module) && !underPkg(imp, p.Module+"/contract") && !underDir(imp, p.Module+"/builtin") {
+				if underPkg(imp, p.Module) && !p.BuiltinWiring(rel, imp) && !underPkg(imp, p.Module+"/contract") && !underDir(imp, p.Module+"/builtin") {
 					return []Violation{problem(lines.Position(spec.Pos()).Line, fmt.Sprintf("builtin 不可依赖领域实现 %s，请使用独立契约或独立定义扩展接口", imp))}
 				}
 			}
