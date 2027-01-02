@@ -73,6 +73,7 @@ type Module struct {
 // Worker binds a local event processor to its generated contract without
 // linking a domain server. Dependencies are named types from declared contracts.
 type Worker struct {
+	Writes bool          `yaml:"writes,omitempty"`
 	Name   string        `yaml:"name"`
 	Inputs []WorkerInput `yaml:"inputs,omitempty"`
 }

@@ -83,3 +83,33 @@ func TestWorkerNeedsPublishedService(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWorkerCommandWrites(t *testing.T) {
+	p, err := manifest.ParseV2([]byte(project + `builtinPackages: true
+packages:
+- path: example.org/catalog/contract/alerts
+  worker: {name: alerts, writes: true}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Render(p, []byte(empty)); err == nil {
+		t.Fatal("worker accepted without command")
+	}
+	for _, tenant := range []bool{false, true} {
+		p.Tenant = tenant
+		p.WriteCodec = tenant
+		files, err := Render(p, []byte(ops+writeOp+typedRoutes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(files["internal/module/alerts/writes.gen.go"])
+		want := "postgres.BindWrites(svc, pgtx.New(pool))"
+		if tenant {
+			want = "postgres.BindWrites(svc, pgtx.NewTenant(pool), codec)"
+		}
+		if !strings.Contains(src, want) {
+			t.Fatalf("want %s in %s", want, src)
+		}
+	}
+}
