@@ -1,0 +1,64 @@
+package assembly
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/forgeplex/appkit/internal/manifest"
+)
+
+const workerProject = `version: 2
+kind: domain
+domain: ledger
+module: github.com/exampleorg/ledger
+builtinPackages: true
+packages:
+- path: github.com/exampleorg/ledger/contract/events
+  worker:
+    name: accrual
+    inputs:
+    - {field: Policy, path: github.com/exampleorg/settings/contract/policy, type: Provider}
+- path: github.com/exampleorg/settings/contract/policy
+`
+
+func TestWorkerBinding(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		p, err := manifest.ParseV2([]byte(workerProject))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Postgres = pg
+		files, err := Render(p, []byte(empty))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(files["builtin/accrual/binding.gen.go"])
+		args := "opts.Log, opts.Policy"
+		if pg {
+			args = "opts.Pool, " + args
+		}
+		for _, want := range []string{"package accrual", "github.com/exampleorg/ledger/internal/module/accrual", "Policy dep0.Provider", "func Bind(opts Options) api.Service", "api.WrapService(wiring.New(" + args + "), 0)"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("missing %s in %s", want, text)
+			}
+		}
+	}
+}
+func TestRejectInvalidWorker(t *testing.T) {
+	for _, change := range [][2]string{
+		{"builtinPackages: true", "builtinPackages: false"},
+		{"name: accrual", "name: ../foo"},
+		{"name: accrual", "name: func"},
+		{"name: accrual", "name: main"},
+		{"ledger/contract/events", "other/contract/events"},
+		{"field: Policy", "field: policy"},
+		{"field: Policy", "field: Pool"},
+		{"type: Provider", "type: 'Provider; panic()'"},
+		{"path: github.com/exampleorg/settings/contract/policy,", "path: github.com/exampleorg/settings/contract/missing,"},
+		{"- path: github.com/exampleorg/settings/contract/policy", "- path: github.com/exampleorg/ledger/contract/refund\n  worker: {name: accrual}\n- path: github.com/exampleorg/settings/contract/policy"},
+	} {
+		if _, err := manifest.ParseV2([]byte(strings.Replace(workerProject, change[0], change[1], 1))); err == nil {
+			t.Errorf("accepted %v", change)
+		}
+	}
+}

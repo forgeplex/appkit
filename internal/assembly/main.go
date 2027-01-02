@@ -69,6 +69,7 @@ type providerSlot struct {
 	Field   string
 }
 type model struct {
+	WorkerPackage   manifest.Package
 	migrations      map[string][]byte
 	ConsumerMethods map[string][]gen.ConsumerMethod
 	Labels          map[string]string
@@ -464,6 +465,15 @@ func (m model) renderFiles() (map[string][]byte, error) {
 	}
 	for name, content := range m.SDK {
 		out["contract/api/"+name] = content
+	}
+	for _, pkg := range p.Packages {
+		if pkg.Worker == nil {
+			continue
+		}
+		m.WorkerPackage = pkg
+		if err := add("worker", "builtin/"+pkg.Worker.Name+"/binding.gen.go"); err != nil {
+			return nil, err
+		}
 	}
 	domain := "internal/" + p.Domain + "/"
 	for _, f := range [][2]string{

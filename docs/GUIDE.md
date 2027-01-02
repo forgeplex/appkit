@@ -70,6 +70,12 @@ make verify
 
 `make gen` 会根据 `.appkit` 自动生成 `gen/dto/`、`gen/http/`、`gen/operation/` 与装配入口；你只需在 `internal/catalog/` 实现对应的 `usecase_getitem.go` 与 `usecase_getitem_test.go`。
 
+### 单独装配事件工作进程
+
+只需运行某个本地事件处理器时，可在域清单开启 `builtinPackages: true`，并在本域独立契约的 `packages` 项中声明 `worker.name`。例如设置为 `accrual` 后，运行 `appkit gen app` 会生成 `builtin/accrual/binding.gen.go`，提供 `Options` 和返回该契约 `Service` 的 `Bind`。此入口不注册 HTTP 路由。
+
+在 `internal/module/accrual` 实现 `New`，返回未包装的契约实现。PostgreSQL 域先接收宿主连接池，接着接收日志器。无库域从日志器开始。其余参数按 `worker.inputs` 顺序传入，每项通过 `field`、`path`、`type` 声明导出字段名、已登记的契约包和导出类型。每个输入包只声明一次。宿主给 `Options` 的内嵌 `bootstrap.Deps` 和输入字段赋值。生成的入口调用契约的 `WrapService`，请在调用方事务结束后再调用业务方法。
+
 ## 3. 创建组合系统（System）
 
 System 仓库把多个独立 Domain 组合为一个或多个可部署程序（Web / Gateway / Worker）：

@@ -83,6 +83,7 @@ HTTP Request
 | 根包与事务抽象 | `appkit` 根包与 `tx` 零第三方依赖，由 `stdlib_only_test.go` 在 `make check` 守卫 | ★ |
 | 依赖方向与业务包隔离 | Go `internal/` 可见性 + `appkit check`（AK002–AK005）+ `go-arch-lint` + `depguard`（经 `appkit sync` 物化到 CI） | ★ / ▲ |
 | 跨模块角色与归属 | [`appkit check -module-roles`](GUIDE.md#跨模块角色检查ak022)（AK022）按独立清单、Go 选版与离线归档检查域的直接和传递依赖，须由维护方启用并保护清单 | ▲ |
+| 独立工作进程装配 | 清单校验本域契约、工作进程包名及输入契约，生成入口固定调用 SDK 的 WrapService。构造函数与契约类型由 Go 编译器核对。事务、超时、上下文与错误边界在运行时由 contract.Call 执行。 | ★ 编译器、代码生成、运行时 |
 | 领域公开入口 AK024 | 领域根包及 gen 仅接受生成计划内文件，允许 internal、contract、cmd 下的 main 和声明的 builtin。builtin 对本域的依赖限于 contract、其他 builtin 子包及一级 builtin 对应的同名 internal/module 装配包。内部装配包须用显式别名，仅可在返回本域独立契约类型（可附加 error）的工厂函数体中引用。此项检查返回类型语法，不判断构造逻辑或跨文件数据流。System 手写代码仅可在 internal/assembly、已声明应用的 cmd/应用名/program.go 或声明的 composition 目录用显式别名引用模块根包的 Module、Options、PermissionCatalog。测试文件仍受已有导入约束。仅核对直接声明和引用，不追踪反射与运行时调用 | ▲ |
 | 共享域的宿主身份判断 | [AK023](GUIDE.md#共享域的宿主身份判断ak023) 按受保护清单中登记的 System 主体检查已识别的身份字段和常量判断。须显式启用，不能证明运行时授权 | ▲ |
 | 契约与 DSL 一致性 | `contract/*.appkit` 与 `http/*.appkit` 单一解析器生成 DTO/HTTP/Operation/OpenAPI；`gen app -check` 校验漂移 | ★ / ▲ |
