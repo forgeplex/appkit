@@ -25,8 +25,15 @@ func checkSurface(file, rel string, p *manifest.Project, owned map[string][]byte
 	if p.Kind == KindDomain {
 		switch {
 		case underDir(rel, "internal"), underDir(rel, "contract"),
-			underDir(rel, "cmd") && imports.Name.Name == "main",
-			p.BuiltinPackages && underDir(rel, "builtin"):
+			underDir(rel, "cmd") && imports.Name.Name == "main":
+			return nil
+		case p.BuiltinPackages && underDir(rel, "builtin"):
+			for _, spec := range imports.Imports {
+				imp, _ := strconv.Unquote(spec.Path.Value)
+				if underPkg(imp, p.Module) && !underPkg(imp, p.Module+"/contract") && !underDir(imp, p.Module+"/builtin") {
+					return []Violation{problem(lines.Position(spec.Pos()).Line, fmt.Sprintf("builtin 不可依赖领域实现 %s，请使用独立契约或独立定义扩展接口", imp))}
+				}
+			}
 			return nil
 		default:
 			return []Violation{problem(1, "领域只允许受管的根包入口和生成物，手写实现放入 internal/，对外业务能力通过 contract 声明")}
